@@ -31,6 +31,12 @@
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
+pub mod crash;
 pub mod fs;
+pub mod ipc;
 pub mod power;
+pub mod shell_reg;
+pub mod shell_thumb;
+pub mod watch;
 pub mod wic;
+pub mod window;

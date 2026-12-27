@@ -11,6 +11,7 @@
 #![forbid(unsafe_code)]
 
 pub mod cache;
+pub mod cloud;
 pub mod color;
 pub mod encode;
 pub mod orient;

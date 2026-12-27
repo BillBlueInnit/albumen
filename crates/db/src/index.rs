@@ -17,7 +17,7 @@ use crate::schema::{
 };
 use crate::{DbError, map_sqlite};
 
-const ITEM_SELECT_COLS: &str = "
+pub(crate) const ITEM_SELECT_COLS: &str = "
     f.id, f.volume_id, f.rel_path, f.file_size, f.mtime_ns, f.content_hash,
     f.media_kind, f.format, f.width, f.height, f.orientation,
     f.local_wall_ms, f.utc_sort_ms, f.tz_offset_min, f.time_source,
@@ -423,6 +423,11 @@ impl IndexReader {
     /// Lists all tracked storage volumes.
     pub fn list_volumes(&self) -> Result<Vec<VolumeInfo>, DbError> {
         list_volumes_conn(&self.conn)
+    }
+    /// Exposes the underlying read-only connection for intra-crate query modules.
+    #[allow(dead_code, reason = "consumed by M1 queries module")]
+    pub(crate) fn conn(&self) -> &Connection {
+        &self.conn
     }
 }
 
@@ -1050,7 +1055,7 @@ fn list_volumes_conn(conn: &Connection) -> Result<Vec<VolumeInfo>, DbError> {
     rows.collect::<Result<Vec<_>, _>>().map_err(map_sqlite)
 }
 
-fn row_to_item(row: &Row<'_>) -> rusqlite::Result<ItemRecord> {
+pub(crate) fn row_to_item(row: &Row<'_>) -> rusqlite::Result<ItemRecord> {
     let hash_bytes: Option<Vec<u8>> = row.get(5)?;
     let content_hash = hash_bytes
         .and_then(|bytes| <[u8; 32]>::try_from(bytes.as_slice()).ok())

@@ -13,8 +13,19 @@
 //! Must also be usable from a headless CLI / tests (M0 builds a CLI on it).
 #![forbid(unsafe_code)]
 
+pub mod appearance;
+pub mod cloud;
+pub mod diag_bundle;
+pub mod diagnostics;
 pub mod engine;
 pub mod grid;
+pub mod ipc;
+pub mod library;
+pub mod paths;
+pub mod settings;
+pub mod shell_integration;
+pub mod updater;
+pub mod viewer;
 
 pub use albumen_model as model;
 pub use engine::{
@@ -31,6 +42,19 @@ use albumen_metadata as _;
 /// Application version, from the workspace `Cargo.toml`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// Plain-data OS high-contrast system color overrides matching `theme.slint` `hc-*` slots (ADR 0015).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HighContrastPalette {
+    pub window: [u8; 4],
+    pub window_text: [u8; 4],
+    pub highlight: [u8; 4],
+    pub highlight_text: [u8; 4],
+    pub button_face: [u8; 4],
+    pub button_text: [u8; 4],
+    pub gray_text: [u8; 4],
+    pub hotlight: [u8; 4],
+}
+
 /// Plain-data OS appearance snapshot forwarded from platform layers to the UI (M1 hook).
 ///
 /// Keeps Win32/AppKit/GTK types out of `crates/app` while preserving live dark-mode,
@@ -42,6 +66,7 @@ pub struct PlatformAppearance {
     pub accent_rgba: Option<[u8; 4]>,
     pub reduced_motion: bool,
     pub reduced_transparency: bool,
+    pub high_contrast_palette: Option<HighContrastPalette>,
 }
 
 /// Plain-data platform layout metrics forwarded to `theme.slint` (M1 hook).

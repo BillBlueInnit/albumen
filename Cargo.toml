@@ -69,12 +69,53 @@ windows = { version = "0.101.0", features = [
     "Win32_Foundation",
     "Win32_Storage_FileSystem",
     "Win32_Graphics_Imaging",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_NetworkManagement_WNet",
+    "Win32_Security",
+    "Win32_Security_Authorization",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
-    "Win32_System_Variant",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_IO",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Pipes",
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
     "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_UI_Accessibility",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_WindowsAndMessaging",
 ] }
 tempfile = "3.27.0"
+
+# M1 (Shell, chrome, settings, updater, diagnostics, EXIF/time) — verified via
+# `cargo info` against deny.toml licenses and zero cmake/aws-lc-sys/tokio rules.
+slint-borderless = "0.1.4"
+raw-window-handle = "0.6.2"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+toml = "1.2.3"
+# Disable default `rustls` so `aws-lc-sys` / `cmake` are never pulled in (ADR 0017).
+ureq = { version = "3.6.1", default-features = false, features = [
+    "native-tls",
+    "gzip",
+    "json",
+] }
+semver = "1.0.28"
+sha2 = "0.11.3"
+# Pure-Rust deflate only (no bzip2-sys / zstd-sys / aes-crypto).
+zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2"] }
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", default-features = false, features = [
+    "std",
+    "fmt",
+    "env-filter",
+] }
+kamadak-exif = "0.6.2"
+img-parts = "0.4.2"
 
 [workspace.lints.rust]
 # `unsafe_code` is forbidden per crate with `#![forbid(unsafe_code)]` so that

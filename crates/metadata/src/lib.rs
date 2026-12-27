@@ -16,6 +16,7 @@
 #![forbid(unsafe_code)]
 
 pub mod tags;
+pub mod time;
 pub mod validate;
 
 use std::fmt;

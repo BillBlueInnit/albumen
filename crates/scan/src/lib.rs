@@ -19,8 +19,10 @@ use thiserror::Error;
 
 mod cloud;
 mod hash;
+mod suppress;
 mod volume;
 mod walk;
+mod watch;
 
 pub use cloud::{
     FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_RECALL_ON_OPEN,

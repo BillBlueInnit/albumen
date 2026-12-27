@@ -21,6 +21,7 @@ use thiserror::Error;
 mod backup;
 mod index;
 mod library;
+mod queries;
 mod schema;
 mod writer;
 

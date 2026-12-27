@@ -312,6 +312,29 @@ impl GridController {
         self.first_viewport_instant
     }
 
+    /// Returns `(x, y, width, height)` in grid viewport coordinates (adjusted for
+    /// `scroll_y`) so M1 WP3 Container Transform zoom animations launch from and
+    /// return to the exact thumbnail rect.
+    #[expect(dead_code, reason = "M1 WP3 Container Transform viewer zoom hook")]
+    pub(crate) fn item_screen_rect(&self, idx: usize) -> Option<(f32, f32, f32, f32)> {
+        item_viewport_rect_from_layout(&self.layout, self.scroll_y, idx)
+    }
+
+    /// Scrolls the grid so `idx` is fully visible beneath the sticky header.
+    pub(crate) fn ensure_item_visible(&mut self, idx: usize) {
+        if idx >= self.layout.item_count() || self.viewport_height <= 0.0 {
+            return;
+        }
+        let next_scroll = self
+            .layout
+            .scroll_into_view(idx, self.scroll_y, self.viewport_height);
+        if (next_scroll - self.scroll_y).abs() > 0.01 {
+            self.scroll_forward = next_scroll >= self.scroll_y;
+            self.scroll_y = next_scroll;
+            self.sync_viewport(false);
+        }
+    }
+
     pub(crate) fn metrics_snapshot(&self) -> ControllerMetrics {
         let core_stale_dropped = self
             .core
@@ -498,14 +521,7 @@ impl GridController {
         self.update_selection_label();
 
         // Scroll partially occluded tiles out from beneath the sticky header (UX-21).
-        let next_scroll = self
-            .layout
-            .scroll_into_view(idx, self.scroll_y, self.viewport_height);
-        if (next_scroll - self.scroll_y).abs() > 0.01 {
-            self.scroll_forward = next_scroll >= self.scroll_y;
-            self.scroll_y = next_scroll;
-            self.sync_viewport(false);
-        }
+        self.ensure_item_visible(idx);
 
         if range_changed {
             self.refresh_all_active_slots();
@@ -731,14 +747,7 @@ impl GridController {
         self.set_status_override(None);
         self.update_selection_label();
 
-        let next_scroll = self
-            .layout
-            .scroll_into_view(target, self.scroll_y, self.viewport_height);
-        if (next_scroll - self.scroll_y).abs() > 0.01 {
-            self.scroll_forward = next_scroll >= self.scroll_y;
-            self.scroll_y = next_scroll;
-            self.sync_viewport(false);
-        }
+        self.ensure_item_visible(target);
         // Always refresh active slots after focus/selection moves (UX-01):
         // scrolling alone leaves surviving pooled slots untouched!
         if range_changed {
@@ -1384,9 +1393,59 @@ impl GridController {
     }
 }
 
+fn item_viewport_rect_from_layout(
+    layout: &GridLayout,
+    scroll_y: f64,
+    idx: usize,
+) -> Option<(f32, f32, f32, f32)> {
+    let rect = layout.item_rect(idx)?;
+    Some((
+        rect.x as f32,
+        (rect.doc_y - scroll_y) as f32,
+        rect.size as f32,
+        rect.size as f32,
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn item_viewport_rect_adjusts_for_scroll_and_bounds() {
+        let mut layout = GridLayout::new();
+        let spans = [
+            SectionSpan {
+                section_index: 0,
+                first_item_index: 0,
+                item_count: 5,
+            },
+            SectionSpan {
+                section_index: 1,
+                first_item_index: 5,
+                item_count: 3,
+            },
+        ];
+        // 2*16 (padding_x) + 4*160 (tiles) + 3*4 (gaps) = 684.0.
+        layout.rebuild(684.0, &spans, LayoutMetrics::default());
+        assert_eq!(item_viewport_rect_from_layout(&layout, 0.0, 99), None);
+
+        let r0 = item_viewport_rect_from_layout(&layout, 0.0, 0).unwrap();
+        assert!((r0.0 - 16.0).abs() < 1e-3);
+        assert!((r0.1 - 40.0).abs() < 1e-3);
+        assert!((r0.2 - 160.0).abs() < 1e-3);
+        assert!((r0.3 - 160.0).abs() < 1e-3);
+
+        // Scrolling down by 25px shifts viewport y up by 25px.
+        let r0_scrolled = item_viewport_rect_from_layout(&layout, 25.0, 0).unwrap();
+        assert!((r0_scrolled.1 - 15.0).abs() < 1e-3);
+
+        // Scrolling item 5 into view from below clears the 40px sticky header.
+        let raw5 = layout.item_rect(5).unwrap();
+        let next_scroll = layout.scroll_into_view(5, raw5.doc_y - 10.0, 500.0);
+        let r5_visible = item_viewport_rect_from_layout(&layout, next_scroll, 5).unwrap();
+        assert!(r5_visible.1 >= 40.0 - 1e-3);
+    }
 
     #[test]
     fn selection_set_handles_full_backward_range_without_truncating() {
