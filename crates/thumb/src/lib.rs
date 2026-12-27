@@ -1,17 +1,265 @@
 //! Thumbnail pipeline (ADR 0010, ADR 0014, ADR 0021).
 //!
-//! decode -> apply embedded ICC and convert to sRGB (`moxcms`, pure Rust)
-//! -> apply EXIF orientation -> scale -> encode (JPEG or WebP) -> append to a
-//! pack file.
+//! Pipeline stages:
+//! decode -> downscale -> apply EXIF orientation
+//! -> apply embedded ICC and convert to sRGB (`moxcms`, pure Rust)
+//! -> encode sRGB JPEG (`mozjpeg-rs`)
+//! -> append to ~256 MiB pack files (`grid-0001.pack`, `prev-0001.pack`).
 //!
-//! * Two sizes: grid (~320 px long edge) and preview (~1600 px).
-//! * Append-only pack files of ~256 MB in `cache/thumbs/`, offsets stored in
-//!   index.db, read through memory mapping. No one-file-per-thumbnail (slow on
-//!   NTFS, AV scanning) and no thumbnails as SQLite BLOBs (DB bloat).
-//! * Cloud placeholders: ask the shell (`IShellItemImageFactory`) for the
-//!   provider's cached thumbnail instead of reading the file (ADR 0007).
-//! * Decoded-pixel and GPU-texture caches are LRU with configurable budgets.
+//! Reads use safe zero-`unsafe` positioned I/O (`FileExt::seek_read` on Windows,
+//! `FileExt::read_at` on Unix) backed by the OS page cache.
 #![forbid(unsafe_code)]
 
-use albumen_decode as _;
-use albumen_model as _;
+pub mod cache;
+pub mod color;
+pub mod encode;
+pub mod orient;
+pub mod pack;
+pub mod resize;
+
+use std::io;
+
+use albumen_decode::{DecodeError, DecodeRequest, DecodedImage, DecoderRegistry};
+use albumen_model::{ColorSpaceHint, Orientation, PackId, ThumbTier};
+use thiserror::Error;
+
+pub use cache::ByteLruCache;
+pub use color::{ColorConvertOutcome, MAX_ICC_BYTES, to_srgb_rgba};
+pub use encode::{GRID_JPEG_QUALITY, PREVIEW_JPEG_QUALITY, encode_for_tier, encode_srgb_jpeg};
+pub use orient::{apply_orientation_rgba, apply_orientation_rgba_owned};
+pub use pack::{
+    DEFAULT_MAX_PACK_BYTES, FRAME_HEADER_LEN, MAX_PACK_PAYLOAD_BYTES, PACK_HEADER_LEN, PACK_MAGIC,
+    PACK_VERSION, PackReader, PackRecordIter, PackRecordMeta, PackWriter, crc32_ieee,
+    encode_frame_bytes, pack_filename, scan_pack_records,
+};
+pub use resize::{compute_target_size, downscale_rgba};
+
+/// Errors produced by thumbnail processing and pack file I/O.
+#[derive(Debug, Error)]
+pub enum ThumbError {
+    /// Input dimensions were zero or overflowed buffer calculations.
+    #[error("invalid image dimensions {width}x{height}")]
+    InvalidDimensions { width: u32, height: u32 },
+    /// Pixel buffer byte length did not match `width * height * 4`.
+    #[error("pixel buffer length mismatch for {width}x{height}: expected {expected}, got {actual}")]
+    BufferSizeMismatch {
+        width: u32,
+        height: u32,
+        expected: usize,
+        actual: usize,
+    },
+    /// JPEG encoding failed.
+    #[error("JPEG encoding failed: {0}")]
+    Encode(String),
+    /// Pack file header was invalid or mismatched expected version/tier.
+    #[error("invalid pack file header: {0}")]
+    InvalidPackHeader(String),
+    /// Pack record frame failed length or CRC-32 validation.
+    #[error("corrupt pack record in pack {pack_id:?} at offset {offset}: {reason}")]
+    CorruptRecord {
+        pack_id: PackId,
+        offset: u64,
+        reason: String,
+    },
+    /// Record payload exceeded the maximum permitted pack payload size.
+    #[error("pack payload size {0} exceeds maximum allowed bytes")]
+    PayloadTooLarge(usize),
+    /// Underlying decoding error.
+    #[error(transparent)]
+    Decode(#[from] DecodeError),
+    /// Underlying filesystem error.
+    #[error(transparent)]
+    Io(#[from] io::Error),
+    /// Internal mutex was poisoned.
+    #[error("internal lock poisoned")]
+    LockPoisoned,
+    /// Platform does not expose safe positioned reads.
+    #[error("positioned pack reads are unsupported on this platform")]
+    UnsupportedPlatform,
+}
+
+/// Result of converting an RGBA8 image into an encoded thumbnail payload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuiltThumbnail {
+    /// Output tier (`Grid` or `Preview`).
+    pub tier: ThumbTier,
+    /// Encoded image width after orientation and downscaling.
+    pub width: u32,
+    /// Encoded image height after orientation and downscaling.
+    pub height: u32,
+    /// Whether embedded ICC conversion succeeded, was skipped, or fell back.
+    pub color_outcome: ColorConvertOutcome,
+    /// Encoded sRGB JPEG bytes ready to append to a pack file.
+    pub jpeg_bytes: Vec<u8>,
+}
+
+/// Runs the in-memory thumbnail pipeline on an owned [`albumen_decode::DecodedImage`]
+/// without copying the RGBA buffer.
+pub fn build_thumbnail_from_decoded(
+    decoded: DecodedImage,
+    tier: ThumbTier,
+) -> Result<BuiltThumbnail, ThumbError> {
+    build_thumbnail_from_rgba(
+        decoded.width,
+        decoded.height,
+        decoded.rgba,
+        decoded.icc_profile.as_deref(),
+        decoded.color_hint,
+        decoded.orientation,
+        tier,
+    )
+}
+
+/// Decodes `req` through `registry` and builds a ready-to-pack JPEG thumbnail.
+///
+/// Honors all decoder guards (ADR 0007 cloud placeholder rejection and pixel
+/// limits) before allocating or processing pixels.
+pub fn decode_and_build_thumbnail(
+    registry: &DecoderRegistry,
+    req: &DecodeRequest,
+    tier: ThumbTier,
+) -> Result<BuiltThumbnail, ThumbError> {
+    let decoded = registry.decode(req)?;
+    build_thumbnail_from_decoded(decoded, tier)
+}
+
+/// Runs the in-memory thumbnail pipeline (downscale, orientation, `ICC -> sRGB`,
+/// JPEG encode) on an already-decoded RGBA8 buffer.
+pub fn build_thumbnail_from_rgba(
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
+    icc_profile: Option<&[u8]>,
+    color_hint: ColorSpaceHint,
+    orientation: Orientation,
+    tier: ThumbTier,
+) -> Result<BuiltThumbnail, ThumbError> {
+    let expected = checked_rgba_len(width, height)?;
+    if rgba.len() != expected {
+        return Err(ThumbError::BufferSizeMismatch {
+            width,
+            height,
+            expected,
+            actual: rgba.len(),
+        });
+    }
+
+    let max_edge = tier.max_edge();
+    let (scaled_w, scaled_h, scaled) =
+        if compute_target_size(width, height, max_edge) == (width, height) {
+            (width, height, rgba)
+        } else {
+            let res = downscale_rgba(width, height, &rgba, max_edge)?;
+            drop(rgba);
+            res
+        };
+    let (out_w, out_h, mut oriented) =
+        apply_orientation_rgba_owned(scaled_w, scaled_h, scaled, orientation)?;
+    let color_outcome = to_srgb_rgba(&mut oriented, icc_profile, color_hint);
+    let jpeg_bytes = encode_for_tier(out_w, out_h, &oriented, tier)?;
+
+    Ok(BuiltThumbnail {
+        tier,
+        width: out_w,
+        height: out_h,
+        color_outcome,
+        jpeg_bytes,
+    })
+}
+
+pub(crate) fn checked_rgba_len(width: u32, height: u32) -> Result<usize, ThumbError> {
+    if width == 0 || height == 0 {
+        return Err(ThumbError::InvalidDimensions { width, height });
+    }
+    let pixels = u64::from(width)
+        .checked_mul(u64::from(height))
+        .ok_or(ThumbError::InvalidDimensions { width, height })?;
+    let bytes = pixels
+        .checked_mul(4)
+        .ok_or(ThumbError::InvalidDimensions { width, height })?;
+    usize::try_from(bytes).map_err(|_| ThumbError::InvalidDimensions { width, height })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_thumbnail_end_to_end_pipeline() {
+        let width = 64u32;
+        let height = 32u32;
+        let mut rgba = Vec::with_capacity((width * height * 4) as usize);
+        for y in 0..height {
+            for x in 0..width {
+                rgba.extend_from_slice(&[(x * 4) as u8, (y * 8) as u8, 128, 255]);
+            }
+        }
+
+        let thumb = build_thumbnail_from_rgba(
+            width,
+            height,
+            rgba,
+            None,
+            ColorSpaceHint::Srgb,
+            Orientation::from_exif(6),
+            ThumbTier::Grid,
+        )
+        .expect("build thumbnail");
+
+        // Orientation 6 swaps axes (64x32 -> 32x64), already within 320 px grid max edge.
+        assert_eq!(thumb.tier, ThumbTier::Grid);
+        assert_eq!(thumb.width, 32);
+        assert_eq!(thumb.height, 64);
+        assert_eq!(thumb.color_outcome, ColorConvertOutcome::Unchanged);
+        assert!(thumb.jpeg_bytes.starts_with(&[0xFF, 0xD8]));
+        assert!(thumb.jpeg_bytes.ends_with(&[0xFF, 0xD9]));
+    }
+
+    #[test]
+    fn decode_and_build_blocks_cloud_placeholders() {
+        let registry = DecoderRegistry::default_registry();
+        let req = DecodeRequest {
+            path: Some(std::path::PathBuf::from(r"C:\nonexistent\cloud.jpg")),
+            bytes: None,
+            format: albumen_model::ImageFormat::Jpeg,
+            max_edge: Some(320),
+            max_pixels: 100_000,
+            is_cloud_placeholder: true,
+        };
+        let err = decode_and_build_thumbnail(&registry, &req, ThumbTier::Grid)
+            .expect_err("placeholder must be rejected");
+        assert!(matches!(
+            err,
+            ThumbError::Decode(d) if d.kind() == albumen_model::DecodeErrorKind::CloudPlaceholderBlocked
+        ));
+    }
+
+    #[test]
+    fn build_thumbnail_downscales_before_orient_and_color_convert() {
+        let width = 640u32;
+        let height = 320u32;
+        let mut rgba = Vec::with_capacity((width * height * 4) as usize);
+        for y in 0..height {
+            for x in 0..width {
+                let alpha = if x < width / 2 { 128 } else { 255 };
+                rgba.extend_from_slice(&[200, (y % 256) as u8, 40, alpha]);
+            }
+        }
+
+        let thumb = build_thumbnail_from_rgba(
+            width,
+            height,
+            rgba,
+            None,
+            ColorSpaceHint::DisplayP3,
+            Orientation::from_exif(6),
+            ThumbTier::Grid,
+        )
+        .expect("build resized thumbnail");
+
+        assert_eq!((thumb.width, thumb.height), (160, 320));
+        assert_eq!(thumb.color_outcome, ColorConvertOutcome::Converted);
+        assert!(thumb.jpeg_bytes.starts_with(&[0xFF, 0xD8]));
+        assert!(thumb.jpeg_bytes.ends_with(&[0xFF, 0xD9]));
+    }
+}

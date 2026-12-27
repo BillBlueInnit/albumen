@@ -1,0 +1,237 @@
+# Publishes a GitHub Release when a version tag is pushed:
+#   git tag v0.1.0 && git push origin v0.1.0
+# Pre-releases (e.g. v0.2.0-beta.1) are marked `prerelease: true`.
+# The tag must match `[workspace.package].version` in Cargo.toml.
+# Asset naming (ADR 0017 & ADR 0020):
+#   - albumen-<version>-windows-x64.zip
+#   - albumen-<version>-windows-arm64.zip
+#   - albumen-<version>-windows-x64-pdb.zip
+#   - albumen-<version>-windows-arm64-pdb.zip
+#   - SHA256SUMS.txt
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to (re)build, e.g. v0.1.0
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  TAG: ${{ inputs.tag || github.ref_name }}
+
+jobs:
+  # Fail fast if the tag does not match Cargo.toml, and record whether the tag
+  # is a pre-release (`-` suffix per SemVer, e.g. v0.2.0-beta.1).
+  verify-tag:
+    name: Verify tag and version
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      commit: ${{ steps.check.outputs.commit }}
+      version: ${{ steps.check.outputs.version }}
+      prerelease: ${{ steps.check.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ env.TAG }}
+
+      - id: check
+        name: Validate tag against Cargo.toml
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Tag '$TAG' does not match SemVer format v<major>.<minor>.<patch>[-prerelease][+build]"
+            exit 1
+          fi
+          version=$(python3 - <<'PY'
+          import tomllib
+          with open("Cargo.toml", "rb") as f:
+              data = tomllib.load(f)
+          print(data["workspace"]["package"]["version"])
+          PY
+          )
+          if [ -z "$version" ]; then
+            echo "::error::Could not read [workspace.package].version from Cargo.toml"
+            exit 1
+          fi
+          if [ "v$version" != "$TAG" ]; then
+            echo "::error::Tag '$TAG' does not match [workspace.package].version '$version' in Cargo.toml"
+            exit 1
+          fi
+          prerelease=false
+          if [[ "$version" == *-* ]]; then
+            prerelease=true
+          fi
+          commit=$(git rev-parse HEAD)
+          echo "Verified tag $TAG (version=$version, prerelease=$prerelease, commit=$commit)"
+          {
+            echo "commit=$commit"
+            echo "version=$version"
+            echo "prerelease=$prerelease"
+          } >> "$GITHUB_OUTPUT"
+
+  # Run the full Windows CI checks, build the release binary, and package the
+  # portable zip (no .pdb) plus a separate .pdb archive for crash symbolication.
+  build:
+    needs: verify-tag
+    name: ${{ matrix.name }}
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Windows x64, os: windows-latest, target: x86_64-pc-windows-msvc, arch: x64 }
+          - { name: Windows arm64, os: windows-11-arm, target: aarch64-pc-windows-msvc, arch: arm64 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.verify-tag.outputs.commit }}
+
+      # Installs the toolchain pinned in rust-toolchain.toml.
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          cache: false
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.target }}
+
+      - name: Format
+        run: cargo fmt --all -- --check
+
+      - name: Repository rules
+        run: cargo xtask lint
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Tests
+        run: cargo test --workspace --locked
+
+      - name: Build release
+        run: cargo build --release --locked --target ${{ matrix.target }} -p albumen
+
+      - name: App starts
+        run: ./target/${{ matrix.target }}/release/albumen.exe --smoke-test
+
+      - name: Package portable zip and PDB archive
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.verify-tag.outputs.version }}
+          TARGET: ${{ matrix.target }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $baseName = "albumen-$env:VERSION-windows-$env:ARCH"
+          $relDir = "target/$env:TARGET/release"
+          $exePath = "$relDir/albumen.exe"
+          $pdbPath = "$relDir/albumen.pdb"
+
+          if (-not (Test-Path -LiteralPath $exePath)) {
+            throw "Missing release binary: $exePath"
+          }
+          if (-not (Test-Path -LiteralPath $pdbPath)) {
+            throw "Missing release PDB symbols (ADR 0020): $pdbPath"
+          }
+
+          New-Item -ItemType Directory -Force -Path pkg, pdb_pkg, out | Out-Null
+          Copy-Item -LiteralPath $exePath, 'LICENSE', 'README.md' -Destination pkg/
+          # Guard against accidentally shipping debug symbols inside the user zip.
+          if (Get-ChildItem -LiteralPath pkg -Filter '*.pdb' -Recurse) {
+            throw 'Refusing to package .pdb files inside the user portable archive'
+          }
+          Compress-Archive -Path pkg/* -DestinationPath "out/$baseName.zip" -CompressionLevel Optimal -Force
+
+          Copy-Item -LiteralPath $pdbPath -Destination pdb_pkg/
+          Compress-Archive -Path pdb_pkg/* -DestinationPath "out/$baseName-pdb.zip" -CompressionLevel Optimal -Force
+
+          Get-ChildItem -LiteralPath out | Select-Object Name, Length
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-${{ matrix.arch }}
+          path: out/*
+          if-no-files-found: error
+
+  publish:
+    needs: [verify-tag, build]
+    name: Publish GitHub Release
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.verify-tag.outputs.commit }}
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Verify release assets and generate SHA256SUMS.txt
+        shell: bash
+        env:
+          VERSION: ${{ needs.verify-tag.outputs.version }}
+        run: |
+          set -euo pipefail
+          assets=(
+            "albumen-${VERSION}-windows-x64.zip"
+            "albumen-${VERSION}-windows-arm64.zip"
+            "albumen-${VERSION}-windows-x64-pdb.zip"
+            "albumen-${VERSION}-windows-arm64-pdb.zip"
+          )
+          for asset in "${assets[@]}"; do
+            test -s "dist/$asset" || { echo "::error::Missing or empty release asset: $asset"; exit 1; }
+          done
+          (
+            cd dist
+            sha256sum "${assets[@]}" > SHA256SUMS.txt
+            cat SHA256SUMS.txt
+          )
+
+      - name: Generate release notes with git-cliff
+        id: cliff
+        uses: orhun/git-cliff-action@v4
+        with:
+          config: cliff.toml
+          args: --current --strip all
+        env:
+          OUTPUT: RELEASE_NOTES.md
+
+      - name: Create or update GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ env.TAG }}
+          name: Albumen ${{ env.TAG }}
+          prerelease: ${{ needs.verify-tag.outputs.prerelease == 'true' }}
+          body_path: RELEASE_NOTES.md
+          generate_release_notes: false
+          fail_on_unmatched_files: true
+          overwrite_files: true
+          files: |
+            dist/albumen-${{ needs.verify-tag.outputs.version }}-windows-x64.zip
+            dist/albumen-${{ needs.verify-tag.outputs.version }}-windows-arm64.zip
+            dist/albumen-${{ needs.verify-tag.outputs.version }}-windows-x64-pdb.zip
+            dist/albumen-${{ needs.verify-tag.outputs.version }}-windows-arm64-pdb.zip
+            dist/SHA256SUMS.txt

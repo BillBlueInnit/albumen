@@ -11,6 +11,14 @@ workspace = true
 
 [dependencies]
 albumen-model.workspace = true
+gif.workspace = true
+image-webp.workspace = true
+png.workspace = true
+thiserror.workspace = true
+zune-jpeg.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 albumen-platform-win.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

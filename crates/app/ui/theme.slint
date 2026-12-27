@@ -1,29 +1,178 @@
-// The single source of truth for every color in the UI (ADR 0015).
-// Color literals (#rrggbb, rgb(), hsv(), ...) are only allowed in this file;
+// The single source of truth for every color and design token in the UI (ADR 0015).
+// Color literals (#rrggbb, rgb(), hsv(), Colors.*) are only allowed in this file;
 // `cargo xtask lint` rejects them anywhere else under crates/app/ui/.
+// Bare named colors (other than `transparent`) are also prohibited outside this file.
 //
-// `dark` is driven from Rust: follow-system / light / dark setting, updated
-// live on WM_SETTINGCHANGE. `high-contrast` switches to system colors.
+// `dark` and `high-contrast` are driven from Rust (follow-system / light / dark setting,
+// updated live on WM_SETTINGCHANGE / SPI_GETHIGHCONTRAST). Every `out property <color>`
+// branches on `high-contrast` so Windows High Contrast themes work uniformly.
 
 export enum ViewerBackground { dark, black, grey, follow-theme }
 
 export global Theme {
     in-out property <bool> dark: false;
     in-out property <bool> high-contrast: false;
-    in-out property <color> accent: #0067c0; // replaced by the system accent color
+    in-out property <color> accent-color: #0067c0; // replaced by OS accent color (fill)
+    // Light-mode accent text fill (#0067c0 on #ffffff = 5.67:1); Dark mode uses
+    // Fluent 2 AccentTextFillColorPrimary lightened ramp (#60cdff on #2b2b2b = 9.0:1).
+    in-out property <color> accent-text-light: #0067c0;
+    in-out property <color> accent-text-dark: #60cdff;
+    // Foreground on solid `accent-color` fills; updated from OS luminance/theme in M1.
+    in-out property <color> accent-text-on-fill: #ffffff;
     in-out property <ViewerBackground> viewer-background: ViewerBackground.dark;
 
-    out property <color> window-background: dark ? #202020 : #f3f3f3;
-    out property <color> surface: dark ? #2b2b2b : #ffffff;
-    out property <color> surface-hover: dark ? #323232 : #f5f5f5;
-    out property <color> text-primary: dark ? #ffffff : #1a1a1a;
-    out property <color> text-secondary: dark ? #c5c5c5 : #5c5c5c;
-    out property <color> divider: dark ? #3a3a3a : #e5e5e5;
-    out property <color> selection: accent.with-alpha(0.35);
-    out property <color> placeholder: dark ? #383838 : #e8e8e8;
+    // System High Contrast palette inputs (populated via platform-win -> core-api;
+    // defaults mirror Windows High Contrast Black for immediate dry-run testing).
+    in-out property <color> hc-window: #000000;
+    in-out property <color> hc-window-text: #ffffff;
+    in-out property <color> hc-highlight: #1aebff;
+    in-out property <color> hc-highlight-text: #000000;
+    in-out property <color> hc-button-face: #000000;
+    in-out property <color> hc-button-text: #ffffff;
+    in-out property <color> hc-gray-text: #3ff23f;
+    in-out property <color> hc-hotlight: #ffff00;
 
-    out property <color> viewer: viewer-background == ViewerBackground.black ? #000000
+    // Semantic Fluent 2 surfaces (SolidBackgroundFillColorBase verified in WinUI 3).
+    out property <color> window-background: high-contrast ? hc-window
+        : dark ? #202020 : #f3f3f3;
+    out property <color> surface: high-contrast ? hc-button-face
+        : dark ? #2b2b2b : #ffffff;
+    out property <color> surface-hover: high-contrast ? hc-highlight
+        : dark ? #323232 : #f5f5f5;
+    // Solid sticky header backdrop (no live blur during 60 fps scrolling).
+    out property <color> header-background: high-contrast ? hc-window
+        : dark ? #202020 : #f3f3f3;
+
+    // Typography colors.
+    out property <color> text-primary: high-contrast ? hc-window-text
+        : dark ? #ffffff : #1a1a1a;
+    // Active secondary text maps to hc-window-text in High Contrast; reserve
+    // hc-gray-text (COLOR_GRAYTEXT) strictly for disabled controls (`text-disabled`).
+    out property <color> text-secondary: high-contrast ? hc-window-text
+        : dark ? #c5c5c5 : #5c5c5c;
+    out property <color> text-disabled: high-contrast ? hc-gray-text
+        : dark ? #787878 : #8a8a8a;
+    out property <color> text-on-accent: high-contrast ? hc-highlight-text
+        : accent-text-on-fill;
+
+    // Borders, controls (>= 3:1 non-text contrast vs `surface`), accents, selection, and focus visuals.
+    out property <color> divider: high-contrast ? hc-button-text
+        : dark ? #3a3a3a : #e5e5e5;
+    out property <color> control-fill: high-contrast ? hc-button-face
+        : dark ? #353535 : #fdfdfd;
+    out property <color> control-border: high-contrast ? hc-button-text
+        : dark ? #8a8a8a : #767676;
+    out property <color> accent: high-contrast ? hc-highlight
+        : accent-color;
+    out property <color> accent-text: high-contrast ? hc-hotlight
+        : dark ? accent-text-dark : accent-text-light;
+    out property <color> selection: high-contrast ? hc-highlight.with-alpha(0.35)
+        : accent-color.with-alpha(0.35);
+    out property <color> selection-border: high-contrast ? hc-highlight
+        : accent-color;
+    out property <color> focus-outer: high-contrast ? hc-window-text
+        : dark ? #ffffff : #000000;
+    out property <color> focus-inner: high-contrast ? hc-window
+        : dark ? #000000 : #ffffff;
+    out property <color> link: high-contrast ? hc-hotlight
+        : dark ? accent-text-dark : accent-text-light;
+
+    // Media tile placeholder, hover tint, badges, and modal scrim.
+    out property <color> placeholder: high-contrast ? hc-button-face
+        : dark ? #383838 : #e8e8e8;
+    out property <color> tile-hover: high-contrast ? hc-highlight.with-alpha(0.20)
+        : dark ? #ffffff18 : #00000010;
+    out property <color> badge-background: high-contrast ? hc-window
+        : #000000b3;
+    out property <color> badge-foreground: high-contrast ? hc-window-text
+        : #ffffff;
+    out property <color> scrim: high-contrast ? hc-window.with-alpha(0.85)
+        : #00000066;
+
+    // Scrollbar and floating date scrubber tooltip.
+    out property <color> scrollbar-track: high-contrast ? hc-window
+        : transparent;
+    out property <color> scrollbar-thumb: high-contrast ? hc-button-text
+        : dark ? #ffffff66 : #00000073;
+    out property <color> scrollbar-thumb-hover: high-contrast ? hc-highlight
+        : dark ? #ffffff99 : #00000099;
+    out property <color> tooltip-background: high-contrast ? hc-window
+        : dark ? #2b2b2b : #ffffff;
+    out property <color> tooltip-border: high-contrast ? hc-window-text
+        : dark ? #3a3a3a : #e5e5e5;
+    out property <color> tooltip-text: high-contrast ? hc-window-text
+        : dark ? #ffffff : #1a1a1a;
+
+    // Independent photo viewer backdrop (ADR 0015).
+    out property <color> viewer: high-contrast ? hc-window
+        : viewer-background == ViewerBackground.black ? #000000
         : viewer-background == ViewerBackground.grey ? #808080
         : viewer-background == ViewerBackground.follow-theme ? window-background
         : #111111;
+}
+
+// Parameterized platform design metrics seeded with Windows 11 Fluent 2 / WinUI 3
+// defaults. Swap these values at runtime or via platform presets on other OSes:
+// - macOS HIG (AppKit / SwiftUI): SF Pro, body 13pt / caption 10-12pt /
+//   subtitle 17pt / title 26pt, dynamic concentric radii, overlay scroller.
+// - GNOME HIG / libadwaita: Adwaita Sans, semantic user-scaled roles,
+//   AdwHeaderBar, overlay auto-hide scrollbars.
+export global Metrics {
+    // Typography (Win11 Fluent 2 epx; avoid overuse of bold, prefer semibold).
+    in-out property <string> font-family: "Segoe UI Variable";
+    in-out property <length> font-size-caption: 12px;
+    in-out property <length> font-size-body: 14px;
+    in-out property <length> font-size-subtitle: 20px;
+    in-out property <length> font-size-title: 28px;
+    in-out property <int> font-weight-regular: 400;
+    in-out property <int> font-weight-semibold: 600;
+
+    // Spacing (Win11 Fluent 2 4 epx base grid).
+    in-out property <length> spacing-xs: 4px;
+    in-out property <length> spacing-sm: 8px;
+    in-out property <length> spacing-md: 12px;
+    in-out property <length> spacing-lg: 16px;
+    in-out property <length> grid-gap: 4px;
+    in-out property <length> grid-padding-x: 16px;
+    in-out property <length> section-header-height: 40px;
+    in-out property <length> section-spacing-bottom: 12px;
+
+    // Chrome & control heights (4 epx grid; 48px matches WinUI 3 toolbar + slint-borderless default).
+    in-out property <length> toolbar-height: 48px;
+    in-out property <length> status-bar-height: 28px;
+    in-out property <length> control-height: 32px;
+    in-out property <length> badge-height: 20px;
+
+    // Corner radii (WinUI 3: ControlCornerRadius=4px, OverlayCornerRadius=8px).
+    in-out property <length> radius-control: 4px;
+    in-out property <length> radius-overlay: 8px;
+    in-out property <length> radius-pill: 999px;
+
+    // Focus ring and selection borders (WinUI 3 high-visibility focus visual:
+    // 2px outer primary + 1px inner secondary).
+    in-out property <length> focus-outer-width: 2px;
+    in-out property <length> focus-inner-width: 1px;
+    in-out property <length> selection-border-width: 2px;
+    in-out property <length> border-hairline: 1px;
+
+    // Scrollbar (WinUI 3 panning indicator: 2px idle -> 6px hover/drag inside >=16px hit target).
+    in-out property <length> scrollbar-indicator-width: 2px;
+    in-out property <length> scrollbar-thumb-width: 6px;
+    in-out property <length> scrollbar-hit-width: 16px;
+    in-out property <length> scrollbar-thumb-min-height: 32px;
+    in-out property <length> scrollbar-edge-inset: 2px;
+
+    // Motion durations (WinUI 3 Fluent motion ramp; NO infinite idle animations, ADR 0021).
+    // In M1, `reduced-motion` is populated from SPI_GETCLIENTAREAANIMATION / macOS / GTK.
+    in-out property <bool> reduced-motion: false;
+    in-out property <duration> duration-faster: 83ms;
+    in-out property <duration> duration-fast: 167ms;
+    in-out property <duration> duration-normal: 250ms;
+    in-out property <duration> duration-exit: 200ms;
+    in-out property <duration> duration-enter: 300ms;
+    out property <duration> anim-faster: reduced-motion ? 0ms : duration-faster;
+    out property <duration> anim-fast: reduced-motion ? 0ms : duration-fast;
+    out property <duration> anim-normal: reduced-motion ? 0ms : duration-normal;
+    out property <duration> anim-exit: reduced-motion ? 0ms : duration-exit;
+    out property <duration> anim-enter: reduced-motion ? 0ms : duration-enter;
 }

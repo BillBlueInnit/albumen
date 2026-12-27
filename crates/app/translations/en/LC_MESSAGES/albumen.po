@@ -1,0 +1,63 @@
+# English translations for Albumen
+msgid ""
+msgstr ""
+"Project-Id-Version: Albumen\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Language: en\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+msgid "Albumen"
+msgstr "Albumen"
+
+msgid "Photo grid controls"
+msgstr "Photo grid controls"
+
+msgid "Status bar"
+msgstr "Status bar"
+
+msgid "Timeline grid"
+msgstr "Timeline grid"
+
+msgid "Timeline scroll"
+msgstr "Timeline scroll"
+
+msgid "No photos yet"
+msgstr "No photos yet"
+
+msgid "Smaller thumbnails"
+msgstr "Smaller thumbnails"
+
+msgid "Larger thumbnails"
+msgstr "Larger thumbnails"
+
+msgid "Light"
+msgstr "Light"
+
+msgid "Dark"
+msgstr "Dark"
+
+msgid "Switch to light mode"
+msgstr "Switch to light mode"
+
+msgid "Switch to dark mode"
+msgstr "Switch to dark mode"
+
+msgid "HC"
+msgstr "HC"
+
+msgid "Toggle high contrast"
+msgstr "Toggle high contrast"
+
+msgid "LIVE"
+msgstr "LIVE"
+
+msgid "Offline"
+msgstr "Offline"
+
+msgid "Cloud"
+msgstr "Cloud"
+
+msgid "Made with Slint"
+msgstr "Made with Slint"

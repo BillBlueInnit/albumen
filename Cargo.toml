@@ -38,6 +38,44 @@ albumen-media = { path = "crates/media" }
 albumen-core-api = { path = "crates/core-api" }
 albumen-platform-win = { path = "crates/platform-win" }
 
+# Gate 1 (UI) — keep `live-preview` out of workspace defaults (dev feature on crates/app).
+slint = { version = "1.19.1", default-features = false, features = [
+    "std",
+    "backend-winit",
+    "renderer-femtovg",
+    "renderer-software",
+    "accessibility",
+    "compat-1-2",
+] }
+slint-build = "1.19.1"
+
+# Gate 2 (Headless core) — verified against crates.io and deny.toml licenses.
+# `rusqlite` 0.44 enables `ffi-sqlite-wasm-rs` by default, so disable defaults.
+rusqlite = { version = "0.44.0", default-features = false, features = ["cache", "bundled"] }
+blake3 = { version = "1.8.9", features = ["pure"] }
+jiff = "1.1.1"
+zune-jpeg = "0.5.19"
+png = "0.18.1"
+image-webp = "0.2.5"
+gif = "0.14.2"
+# `jpeg-encoder` 0.7.1 carries `AND IJG` (not in deny.toml); `mozjpeg-rs` is BSD-3-Clause pure Rust.
+mozjpeg-rs = { version = "0.10.0", default-features = false }
+moxcms = "0.9.3"
+rayon = "1.12.0"
+crossbeam-channel = "0.5.17"
+thiserror = "2.0.24"
+# Minimal Windows features; consume ONLY inside crates/platform-win.
+windows = { version = "0.101.0", features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_Graphics_Imaging",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Variant",
+    "Win32_System_Threading",
+] }
+tempfile = "3.27.0"
+
 [workspace.lints.rust]
 # `unsafe_code` is forbidden per crate with `#![forbid(unsafe_code)]` so that
 # crates/platform-win can opt out (see docs/adr/0022). `cargo xtask lint` checks it.

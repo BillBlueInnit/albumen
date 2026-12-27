@@ -14,8 +14,17 @@ workspace = true
 name = "albumen"
 path = "src/main.rs"
 
+[features]
+default = []
+# Enable only for local UI iteration (`cargo run -p albumen --features live-preview`).
+# Release builds stay free of `slint-interpreter`.
+live-preview = ["slint/live-preview"]
+
 # Only `albumen-core-api` among internal crates (enforced by `cargo xtask lint`).
-# Slint is added in M0 with the FemtoVG renderer + software fallback, and the
-# `live-preview` feature for dev builds (ADR 0002, ADR 0004).
+# Do NOT enable `slint/gettext` (ADR 0023 uses `slint-build` bundled `.po` files).
 [dependencies]
 albumen-core-api.workspace = true
+slint.workspace = true
+
+[build-dependencies]
+slint-build.workspace = true

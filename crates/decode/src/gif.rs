@@ -1,0 +1,256 @@
+//! Pure-Rust GIF decoder (frame 0 composited to RGBA) backed by `gif` (ADR 0008).
+
+use std::io::{BufReader, Cursor, Read};
+use std::num::NonZeroU64;
+
+use albumen_model::{DecodeErrorKind, ImageFormat, Orientation};
+use gif::{ColorOutput, DecodeOptions, MemoryLimit};
+
+use crate::{
+    DecodeError, DecodeRequest, DecodedImage, Decoder, cap_icc_slice, check_pixel_limit,
+    derive_color_hint, open_req_reader,
+};
+
+const GIF_MEMORY_HEADROOM_BYTES: u64 = 1024 * 1024;
+
+/// GIF backend powered by `gif` (decodes frame 0 onto an RGBA canvas).
+#[derive(Debug, Default, Clone, Copy)]
+pub struct GifDecoder;
+
+impl Decoder for GifDecoder {
+    fn supports(&self, fmt: ImageFormat) -> bool {
+        fmt == ImageFormat::Gif
+    }
+
+    fn decode(&self, req: &DecodeRequest) -> Result<DecodedImage, DecodeError> {
+        req.check_guards()?;
+        if let Some(bytes) = req.bytes.as_deref() {
+            decode_stream(Cursor::new(bytes), req.max_pixels)
+        } else {
+            let file = open_req_reader(req)?;
+            decode_stream(BufReader::new(file), req.max_pixels)
+        }
+    }
+}
+
+fn decode_stream<R: Read>(reader: R, max_pixels: u64) -> Result<DecodedImage, DecodeError> {
+    let mut options = DecodeOptions::new();
+    options.set_color_output(ColorOutput::RGBA);
+    let mem_bytes = max_pixels
+        .saturating_mul(4)
+        .saturating_add(GIF_MEMORY_HEADROOM_BYTES);
+    if let Some(limit) = NonZeroU64::new(mem_bytes) {
+        options.set_memory_limit(MemoryLimit::Bytes(limit));
+    }
+
+    let mut decoder = options
+        .read_info(reader)
+        .map_err(|err| DecodeError::new(DecodeErrorKind::CorruptData, err.to_string()))?;
+
+    let canvas_w = u32::from(decoder.width());
+    let canvas_h = u32::from(decoder.height());
+    let canvas_pixels = check_pixel_limit(canvas_w, canvas_h, max_pixels)?;
+
+    let icc_profile = cap_icc_slice(decoder.icc_profile());
+
+    let (frame_w, frame_h, frame_left, frame_top) = {
+        let frame_info = decoder
+            .next_frame_info()
+            .map_err(|err| DecodeError::new(DecodeErrorKind::CorruptData, err.to_string()))?
+            .ok_or_else(|| {
+                DecodeError::new(DecodeErrorKind::CorruptData, "GIF contains no image frames")
+            })?;
+        (
+            u32::from(frame_info.width),
+            u32::from(frame_info.height),
+            u32::from(frame_info.left),
+            u32::from(frame_info.top),
+        )
+    };
+
+    if frame_left >= canvas_w || frame_top >= canvas_h {
+        return Err(DecodeError::new(
+            DecodeErrorKind::CorruptData,
+            format!(
+                "GIF frame origin ({frame_left}, {frame_top}) lies outside canvas {canvas_w}x{canvas_h}"
+            ),
+        ));
+    }
+
+    let frame_pixels = check_pixel_limit(frame_w, frame_h, max_pixels)?;
+    let mut frame_buf = vec![0u8; frame_pixels * 4];
+    decoder
+        .read_into_buffer(&mut frame_buf)
+        .map_err(|err| DecodeError::new(DecodeErrorKind::CorruptData, err.to_string()))?;
+
+    let rgba = if frame_left == 0 && frame_top == 0 && frame_w == canvas_w && frame_h == canvas_h {
+        frame_buf
+    } else {
+        composite_frame_zero(
+            canvas_w,
+            canvas_h,
+            canvas_pixels,
+            frame_left,
+            frame_top,
+            frame_w,
+            frame_h,
+            &frame_buf,
+        )
+    };
+
+    let color_hint = derive_color_hint(icc_profile.as_deref(), false);
+    Ok(DecodedImage {
+        width: canvas_w,
+        height: canvas_h,
+        rgba,
+        orientation: Orientation::IDENTITY,
+        icc_profile,
+        color_hint,
+    })
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal canvas blit helper mirroring GIF frame descriptor fields"
+)]
+fn composite_frame_zero(
+    canvas_w: u32,
+    canvas_h: u32,
+    canvas_pixels: usize,
+    frame_left: u32,
+    frame_top: u32,
+    frame_w: u32,
+    frame_h: u32,
+    frame_rgba: &[u8],
+) -> Vec<u8> {
+    let mut canvas = vec![0u8; canvas_pixels * 4];
+    if frame_left >= canvas_w || frame_top >= canvas_h {
+        return canvas;
+    }
+    let copy_w = frame_w.min(canvas_w - frame_left) as usize;
+    let copy_h = frame_h.min(canvas_h - frame_top) as usize;
+    let src_stride = (frame_w as usize) * 4;
+    let dst_stride = (canvas_w as usize) * 4;
+    let dst_x_off = (frame_left as usize) * 4;
+
+    for row in 0..copy_h {
+        let src_start = row * src_stride;
+        let dst_start = (frame_top as usize + row) * dst_stride + dst_x_off;
+        let byte_len = copy_w * 4;
+        if let (Some(src), Some(dst)) = (
+            frame_rgba.get(src_start..src_start + byte_len),
+            canvas.get_mut(dst_start..dst_start + byte_len),
+        ) {
+            dst.copy_from_slice(src);
+        }
+    }
+    canvas
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::borrow::Cow;
+
+    fn encode_gif(
+        canvas_w: u16,
+        canvas_h: u16,
+        left: u16,
+        top: u16,
+        frame_w: u16,
+        frame_h: u16,
+        indices: &[u8],
+    ) -> Vec<u8> {
+        let palette = [255, 0, 0, 0, 255, 0];
+        let mut out = Vec::new();
+        {
+            let mut encoder = gif::Encoder::new(&mut out, canvas_w, canvas_h, &palette).unwrap();
+            let frame = gif::Frame {
+                left,
+                top,
+                width: frame_w,
+                height: frame_h,
+                buffer: Cow::Borrowed(indices),
+                ..gif::Frame::default()
+            };
+            encoder.write_frame(&frame).unwrap();
+        }
+        out
+    }
+
+    #[test]
+    fn decodes_full_and_subframe_gif_onto_rgba_canvas() {
+        let full = encode_gif(2, 2, 0, 0, 2, 2, &[0, 1, 1, 0]);
+        let decoded = GifDecoder
+            .decode(&DecodeRequest::from_bytes(full, ImageFormat::Gif, 16))
+            .unwrap();
+        assert_eq!((decoded.width, decoded.height), (2, 2));
+        assert_eq!(
+            decoded.rgba,
+            vec![
+                255, 0, 0, 255, 0, 255, 0, 255, 0, 255, 0, 255, 255, 0, 0, 255
+            ]
+        );
+
+        let sub = encode_gif(2, 2, 1, 1, 1, 1, &[1]);
+        let decoded_sub = GifDecoder
+            .decode(&DecodeRequest::from_bytes(sub, ImageFormat::Gif, 16))
+            .unwrap();
+        assert_eq!(
+            decoded_sub.rgba,
+            vec![0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 0, 255]
+        );
+    }
+
+    #[test]
+    fn enforces_max_pixels_limit() {
+        let gif_bytes = encode_gif(4, 4, 0, 0, 4, 4, &[0; 16]);
+        let err = GifDecoder
+            .decode(&DecodeRequest::from_bytes(gif_bytes, ImageFormat::Gif, 8))
+            .unwrap_err();
+        assert_eq!(err.kind(), DecodeErrorKind::PixelLimitExceeded);
+    }
+
+    #[test]
+    fn decodes_transparent_pixels_and_tiny_max_pixels_with_full_palette() {
+        let mut palette = Vec::with_capacity(256 * 3);
+        for i in 0..=255u8 {
+            palette.extend_from_slice(&[i, 255 - i, 128]);
+        }
+        let mut out = Vec::new();
+        {
+            let mut encoder = gif::Encoder::new(&mut out, 2, 1, &palette).unwrap();
+            let frame = gif::Frame {
+                width: 2,
+                height: 1,
+                transparent: Some(0),
+                buffer: Cow::Borrowed(&[0, 1]),
+                ..gif::Frame::default()
+            };
+            encoder.write_frame(&frame).unwrap();
+        }
+
+        // max_pixels=2 (8 bytes raw RGBA) must still succeed with a 256-color palette thanks to headroom.
+        let decoded = GifDecoder
+            .decode(&DecodeRequest::from_bytes(out, ImageFormat::Gif, 2))
+            .unwrap();
+        assert_eq!((decoded.width, decoded.height), (2, 1));
+        assert_eq!(&decoded.rgba[0..4], &[0, 255, 128, 0]);
+        assert_eq!(&decoded.rgba[4..8], &[1, 254, 128, 255]);
+    }
+
+    #[test]
+    fn rejects_out_of_bounds_subframe() {
+        let oob_x = encode_gif(2, 2, 2, 0, 1, 1, &[1]);
+        let err_x = GifDecoder
+            .decode(&DecodeRequest::from_bytes(oob_x, ImageFormat::Gif, 16))
+            .unwrap_err();
+        assert_eq!(err_x.kind(), DecodeErrorKind::CorruptData);
+
+        let oob_y = encode_gif(2, 2, 0, 2, 1, 1, &[1]);
+        let err_y = GifDecoder
+            .decode(&DecodeRequest::from_bytes(oob_y, ImageFormat::Gif, 16))
+            .unwrap_err();
+        assert_eq!(err_y.kind(), DecodeErrorKind::CorruptData);
+    }
+}

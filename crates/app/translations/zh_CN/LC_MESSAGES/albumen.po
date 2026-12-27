@@ -1,0 +1,63 @@
+# Simplified Chinese translations for Albumen
+msgid ""
+msgstr ""
+"Project-Id-Version: Albumen\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Language: zh_CN\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+
+msgid "Albumen"
+msgstr "Albumen"
+
+msgid "Photo grid controls"
+msgstr "照片网格控件"
+
+msgid "Status bar"
+msgstr "状态栏"
+
+msgid "Timeline grid"
+msgstr "时间轴网格"
+
+msgid "Timeline scroll"
+msgstr "时间轴滚动条"
+
+msgid "No photos yet"
+msgstr "暂无照片"
+
+msgid "Smaller thumbnails"
+msgstr "缩小缩略图"
+
+msgid "Larger thumbnails"
+msgstr "放大缩略图"
+
+msgid "Light"
+msgstr "浅色"
+
+msgid "Dark"
+msgstr "深色"
+
+msgid "Switch to light mode"
+msgstr "切换到浅色模式"
+
+msgid "Switch to dark mode"
+msgstr "切换到深色模式"
+
+msgid "HC"
+msgstr "高对比度"
+
+msgid "Toggle high contrast"
+msgstr "切换高对比度"
+
+msgid "LIVE"
+msgstr "实况"
+
+msgid "Offline"
+msgstr "离线"
+
+msgid "Cloud"
+msgstr "云端"
+
+msgid "Made with Slint"
+msgstr "Made with Slint"

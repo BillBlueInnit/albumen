@@ -12,3 +12,9 @@ workspace = true
 [dependencies]
 albumen-model.workspace = true
 albumen-decode.workspace = true
+moxcms.workspace = true
+mozjpeg-rs.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -11,6 +11,12 @@ workspace = true
 
 [dependencies]
 albumen-model.workspace = true
+blake3.workspace = true
+rayon.workspace = true
+thiserror.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 albumen-platform-win.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

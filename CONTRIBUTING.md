@@ -9,7 +9,10 @@ Thanks for your interest in contributing to **Albumen**! Because photo libraries
 - **Supported Windows Baseline:** Windows 10 22H2 (build 19045+) or Windows 11 (`x86_64` and `aarch64`).
 - **Rust Toolchain:** Managed automatically via [`rust-toolchain.toml`](rust-toolchain.toml). Install [rustup](https://rustup.rs/) and Cargo will pick the exact pinned compiler, `rustfmt`, and `clippy`.
 - **Fast Linking & Builds:**
-  - `.cargo/config.toml` configures `rust-lld.exe` and sets `SLINT_LIVE_PREVIEW=1` so `.slint` UI tweaks hot-reload in dev builds without recompiling Rust.
+  - `.cargo/config.toml` configures `rust-lld.exe` for fast linking. Slint UI hot-reload (`SLINT_LIVE_PREVIEW=1`) is **opt-in** (commented out in `.cargo/config.toml` because `slint-build` emits `live_preview` glue whenever the env var is set); run:
+    ```powershell
+    $env:SLINT_LIVE_PREVIEW = "1"; cargo run -p albumen --features live-preview
+    ```
   - **Tip (Windows 11):** Place your clone and `target/` on a **Dev Drive (ReFS)** for noticeably faster Defender-friendly incremental builds.
 - **Editor Setup:** VS Code with `rust-analyzer` and the official `Slint` extension (`.vscode/extensions.json`).
 
@@ -40,8 +43,8 @@ xtask/              # `cargo xtask lint` architectural & repository invariant ch
 `cargo xtask lint`, `clippy.toml`, and `deny.toml` check these in CI on every Pull Request:
 
 1. **`unsafe` Quarantine:**
-   - Only `crates/platform-win` (and future platform crates) may contain `unsafe`. All other crates must begin with `#![forbid(unsafe_code)]`.
-   - Every `unsafe` block in `platform-win` requires a `// SAFETY:` comment explaining why all preconditions hold, and its public API must be 100 % safe Rust.
+   - Only `crates/platform-win` (and future platform crates) may contain `unsafe`. All other crates must begin with `#![forbid(unsafe_code)]`, with **one** narrow exception: `crates/app/src/main.rs` uses `#![deny(unsafe_code)]` solely to attach a single `#[allow(unsafe_code, ..., reason = "...")]` on `mod slint_ui { slint::include_modules!(); }` because Slint `1.19.1`'s `ItemTreeVTable_static!` macro expansion emits `#[allow(unsafe_code)]`. All other modules and `build.rs` in `crates/app` keep `#![forbid(unsafe_code)]`, and `cargo xtask lint` enforces the exact lint allowlist and forbids `unsafe` items.
+   - Every `unsafe` block in `platform-win` requires a `// SAFETY:` comment explaining why all preconditions hold, `crates/platform-win/src/lib.rs` enforces `#![deny(unsafe_op_in_unsafe_fn)]`, and its public API must be 100 % safe Rust.
 2. **Narrow-Waist UI Boundary:**
    - `crates/app` must depend **only** on `albumen-core-api` among workspace crates — never directly on `albumen-db`, `albumen-scan`, `albumen-platform-win`, etc.
 3. **Never Corrupt or Surprise-Modify User Files:**
@@ -71,6 +74,13 @@ cargo xtask lint
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo run -p albumen -- --smoke-test
+```
+
+For Milestone M0 prototypes, you can also run the UI grid benchmark and headless core CLI:
+
+```powershell
+cargo run --profile release-fast -p albumen -- --bench-grid
+cargo run -p albumen-core-api --example gate2_cli -- --help
 ```
 
 If you have [`cargo-deny`](https://github.com/EmbarkStudios/cargo-deny) installed, also run:

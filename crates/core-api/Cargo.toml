@@ -18,3 +18,11 @@ albumen-decode.workspace = true
 albumen-metadata.workspace = true
 albumen-thumb.workspace = true
 albumen-media.workspace = true
+crossbeam-channel.workspace = true
+thiserror.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+albumen-platform-win.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

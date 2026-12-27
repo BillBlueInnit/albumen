@@ -9,8 +9,8 @@ linker = "rust-lld.exe"
 [target.aarch64-pc-windows-msvc]
 linker = "rust-lld.exe"
 
-[env]
-# Slint: interpret .slint files at runtime in dev builds and hot-reload them
-# (requires the `live-preview` feature on the `slint` dependency; see
-# docs/adr/0004). Has no effect until Slint is added in M0.
-SLINT_LIVE_PREVIEW = { value = "1", force = false }
+# Slint live-preview is opt-in because `slint-build` emits `live_preview` glue
+# whenever `SLINT_LIVE_PREVIEW=1` is set, which requires `--features live-preview`
+# (docs/adr/0004). To iterate on `.slint` files with hot-reload:
+#   $env:SLINT_LIVE_PREVIEW = "1"; cargo run -p albumen --features live-preview
+# SLINT_LIVE_PREVIEW = { value = "1", force = false }

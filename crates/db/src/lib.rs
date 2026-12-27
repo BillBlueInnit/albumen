@@ -14,4 +14,567 @@
 //! `PRAGMA user_version`, a single writer thread (ADR 0012).
 #![forbid(unsafe_code)]
 
-use albumen_model as _;
+use std::io;
+
+use thiserror::Error;
+
+mod backup;
+mod index;
+mod library;
+mod schema;
+mod writer;
+
+pub use backup::MAX_BACKUPS;
+pub use index::{IndexDb, IndexOpenOutcome, IndexReader, IndexStats, open_index_reader};
+pub use library::{LibraryDb, probe_library_schema_version};
+pub use schema::{INDEX_SCHEMA_VERSION, LIBRARY_SCHEMA_VERSION};
+pub use writer::{DbWriteCmd, DbWriterHandle};
+
+/// Error returned by database operations (no `rusqlite` types leak publicly,
+/// and no raw user filesystem paths appear in `Display` output per ADR 0020).
+#[derive(Debug, Error)]
+pub enum DbError {
+    #[error(
+        "database schema version {db_version} is newer than supported version {binary_version}"
+    )]
+    SchemaTooNew {
+        db_version: u32,
+        binary_version: u32,
+    },
+    #[error("missing database migration path from version {from} to {to}")]
+    MissingMigration { from: u32, to: u32 },
+    #[error("sqlite error: {message}")]
+    Sqlite { message: String, code: Option<i32> },
+    #[error("i/o error: {0}")]
+    Io(#[from] io::Error),
+    #[error("database path is not valid UTF-8")]
+    InvalidPath,
+    #[error("database writer thread stopped")]
+    WriterStopped,
+    #[error("database writer thread panicked")]
+    WriterPanicked,
+}
+
+pub(crate) fn map_sqlite(err: rusqlite::Error) -> DbError {
+    let code = err.sqlite_error().map(|e| e.extended_code.get());
+    DbError::Sqlite {
+        message: err.to_string(),
+        code,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::io::Write;
+    use std::path::Path;
+
+    use albumen_model::{
+        ContentHash, DualTime, FileStatus, ImageFormat, ItemRecord, MediaEntry, MediaKind,
+        Orientation, PackId, ThumbLocation, ThumbTier, TimeSource, VolumeId,
+    };
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::backup::{backup_library, prune_old_backups};
+    use crate::index::index_is_healthy;
+    use crate::library::{file_uri_immutable, sidecar_path};
+
+    fn sample_item(volume_id: VolumeId, rel_path: &str, utc_ms: i64, hash_byte: u8) -> ItemRecord {
+        ItemRecord {
+            entry: MediaEntry {
+                id: albumen_model::FileId(0),
+                content_hash: Some(ContentHash([hash_byte; 32])),
+                volume_id,
+                kind: MediaKind::Image,
+                time: DualTime {
+                    local_wall_ms: utc_ms,
+                    utc_sort_ms: utc_ms,
+                    tz_offset_min: Some(480),
+                    source: TimeSource::ExifWithOffset,
+                },
+                width: Some(4000),
+                height: Some(3000),
+                orientation: Orientation::IDENTITY,
+                status: FileStatus::Online,
+                is_cloud_placeholder: false,
+            },
+            rel_path: rel_path.to_owned(),
+            file_size: 2_048_000,
+            mtime_ns: 1_700_000_000_000_000_000,
+            format: ImageFormat::Jpeg,
+            grid_thumb: None,
+            preview_thumb: None,
+        }
+    }
+
+    #[test]
+    fn library_round_trip_favorites_deterministic_order() {
+        let tmp = TempDir::new().unwrap();
+        let db_path = tmp.path().join("data/library.db");
+        let backups = tmp.path().join("data/backups");
+
+        let mut lib = LibraryDb::open(&db_path, &backups).unwrap();
+        assert_eq!(lib.schema_version(), LIBRARY_SCHEMA_VERSION);
+        let h_a = ContentHash([1u8; 32]);
+        let h_b = ContentHash([2u8; 32]);
+        assert!(!lib.is_favorite(h_a).unwrap());
+        lib.set_favorite(h_b, true, 1234).unwrap();
+        lib.set_favorite(h_a, true, 1234).unwrap();
+        assert!(lib.is_favorite(h_a).unwrap());
+        // Tie-breaker orders content_hash ASC when added_at_ms matches.
+        assert_eq!(lib.list_favorites().unwrap(), vec![h_a, h_b]);
+        lib.set_favorite(h_a, false, 1235).unwrap();
+        assert!(!lib.is_favorite(h_a).unwrap());
+    }
+
+    #[test]
+    fn library_downgrade_guard_refuses_and_creates_no_wal() {
+        let tmp = TempDir::new().unwrap();
+        let db_path = tmp.path().join("data/library.db");
+        let backups = tmp.path().join("data/backups");
+        fs::create_dir_all(db_path.parent().unwrap()).unwrap();
+
+        {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            conn.execute_batch("CREATE TABLE future_tbl(x INT); PRAGMA user_version = 99;")
+                .unwrap();
+        }
+        let before = fs::read(&db_path).unwrap();
+        assert!(!sidecar_path(&db_path, "-wal").exists());
+
+        let err = LibraryDb::open(&db_path, &backups).unwrap_err();
+        assert!(matches!(
+            err,
+            DbError::SchemaTooNew {
+                db_version: 99,
+                binary_version: LIBRARY_SCHEMA_VERSION,
+            }
+        ));
+        assert!(!sidecar_path(&db_path, "-wal").exists());
+        assert_eq!(fs::read(&db_path).unwrap(), before);
+    }
+
+    #[test]
+    fn file_uri_immutable_handles_special_chars_unc_extended_and_relative() {
+        let rel_uri = file_uri_immutable(Path::new("data/library.db")).unwrap();
+        assert!(rel_uri.starts_with("file:///"));
+        assert!(rel_uri.ends_with("?mode=ro&immutable=1"));
+        assert!(!rel_uri.starts_with("file:/data/"));
+
+        let amp_uri =
+            file_uri_immutable(Path::new(r"C:\Photos & Videos\a+b;c#1%2\library.db")).unwrap();
+        assert!(amp_uri.contains("%20%26%20"));
+        assert!(amp_uri.contains("a%2Bb%3Bc%231%252"));
+
+        let ext_uri = file_uri_immutable(Path::new(r"\\?\C:\Photos\library.db")).unwrap();
+        assert_eq!(ext_uri, "file:///C:/Photos/library.db?mode=ro&immutable=1");
+
+        let unc_uri = file_uri_immutable(Path::new(r"\\server\share\Photos\library.db")).unwrap();
+        assert_eq!(
+            unc_uri,
+            "file:////server/share/Photos/library.db?mode=ro&immutable=1"
+        );
+
+        let ext_unc_uri =
+            file_uri_immutable(Path::new(r"\\?\UNC\server\share\Photos\library.db")).unwrap();
+        assert_eq!(
+            ext_unc_uri,
+            "file:////server/share/Photos/library.db?mode=ro&immutable=1"
+        );
+
+        // Smoke-check InvalidPath redacts paths.
+        assert!(!DbError::InvalidPath.to_string().contains('\\'));
+    }
+
+    #[test]
+    fn library_migration_creates_backup_zero_padded_sort_and_tmp_prune() {
+        let tmp = TempDir::new().unwrap();
+        let db_path = tmp.path().join("data/library.db");
+        let backups = tmp.path().join("data/backups");
+
+        let mut lib = LibraryDb::open(&db_path, &backups).unwrap();
+        let h = ContentHash([42u8; 32]);
+        lib.set_favorite(h, true, 999).unwrap();
+        drop(lib);
+
+        let upgraded = LibraryDb::open_to_version(
+            &db_path,
+            &backups,
+            2,
+            &[(2, "CREATE TABLE extra_v2 (id INTEGER PRIMARY KEY);")],
+        )
+        .unwrap();
+        assert_eq!(upgraded.schema_version(), 2);
+        assert!(upgraded.is_favorite(h).unwrap());
+
+        let backup_files: Vec<_> = fs::read_dir(&backups)
+            .unwrap()
+            .filter_map(Result::ok)
+            .collect();
+        assert_eq!(backup_files.len(), 1);
+        let snap_path = backup_files[0].path();
+        assert_eq!(probe_library_schema_version(&snap_path).unwrap(), 1);
+
+        // Verify zero-padded sorting keeps the highest collision sequence (not -2 > -10).
+        let synthetic_dir = tmp.path().join("synthetic_backups");
+        fs::create_dir_all(&synthetic_dir).unwrap();
+        let stamp = "20261228T000000000Z";
+        for seq in 0..=12u32 {
+            let name = if seq == 0 {
+                format!("library-v1-{stamp}.db")
+            } else {
+                format!("library-v1-{stamp}-{seq:04}.db")
+            };
+            let mut f = fs::File::create(synthetic_dir.join(name)).unwrap();
+            f.write_all(b"x").unwrap();
+        }
+        let orphan_tmp = synthetic_dir.join(format!("library-v1-{stamp}-0099.db.tmp"));
+        fs::File::create(&orphan_tmp).unwrap();
+
+        prune_old_backups(&synthetic_dir, 3).unwrap();
+        assert!(!orphan_tmp.exists());
+        let mut kept: Vec<String> = fs::read_dir(&synthetic_dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        kept.sort();
+        assert_eq!(
+            kept,
+            vec![
+                format!("library-v1-{stamp}-0010.db"),
+                format!("library-v1-{stamp}-0011.db"),
+                format!("library-v1-{stamp}-0012.db"),
+            ]
+        );
+
+        let live_conn = rusqlite::Connection::open(&db_path).unwrap();
+        for _ in 0..(MAX_BACKUPS + 3) {
+            backup_library(&live_conn, &backups, 1, MAX_BACKUPS).unwrap();
+        }
+        assert_eq!(fs::read_dir(&backups).unwrap().count(), MAX_BACKUPS);
+    }
+
+    #[test]
+    fn on_conflict_preserves_poisoned_and_resets_stale_thumb_on_edit() {
+        let tmp = TempDir::new().unwrap();
+        let mut db = IndexDb::open(&tmp.path().join("cache/index.db"))
+            .unwrap()
+            .db;
+        let vol = db
+            .upsert_volume("vol-1", "D:\\", Some("NTFS"), 1000, true)
+            .unwrap();
+
+        let loc = ThumbLocation {
+            pack_id: PackId(1),
+            offset: 16,
+            len: 500,
+        };
+        let mut orig = sample_item(vol, "2026/a.jpg", 2000, 1);
+        orig.grid_thumb = Some(loc);
+        let id = db.upsert_items(&[orig.clone()]).unwrap()[0];
+        db.mark_poisoned(vol, "2026/a.jpg", orig.file_size, orig.mtime_ns)
+            .unwrap();
+
+        // Rescan with unchanged (file_size, mtime_ns) preserves Poisoned, hash, and thumb.
+        let mut unchanged = sample_item(vol, "2026/a.jpg", 2000, 1);
+        unchanged.entry.content_hash = None;
+        unchanged.entry.width = None;
+        unchanged.entry.height = None;
+        unchanged.grid_thumb = None;
+        db.upsert_items(&[unchanged]).unwrap();
+
+        let kept = db.get_item_by_id(id).unwrap().unwrap();
+        assert_eq!(kept.entry.status, FileStatus::Poisoned);
+        assert_eq!(kept.grid_thumb, Some(loc));
+        assert_eq!(kept.entry.content_hash, Some(ContentHash([1u8; 32])));
+        assert_eq!(kept.entry.width, Some(4000));
+        assert_eq!(
+            db.list_poisoned_tuples(vol).unwrap(),
+            vec![("2026/a.jpg".to_owned(), orig.file_size, orig.mtime_ns)]
+        );
+
+        // Modified file (different size/mtime) clears Poisoned, stale thumb, hash, and dims.
+        let mut modified = sample_item(vol, "2026/a.jpg", 2001, 9);
+        modified.file_size += 123;
+        modified.mtime_ns += 5000;
+        modified.entry.width = None;
+        modified.entry.height = None;
+        modified.grid_thumb = None;
+        db.upsert_items(&[modified.clone()]).unwrap();
+
+        let updated = db.get_item_by_id(id).unwrap().unwrap();
+        assert_eq!(updated.entry.status, FileStatus::Online);
+        assert_eq!(updated.grid_thumb, None);
+        assert_eq!(updated.entry.content_hash, Some(ContentHash([9u8; 32])));
+        assert_eq!(updated.entry.width, None);
+        assert_eq!(updated.entry.height, None);
+        assert!(db.list_poisoned_tuples(vol).unwrap().is_empty());
+
+        // Unsupported status is likewise preserved on unchanged (size, mtime_ns)
+        // and reset to Online when the file is replaced/edited.
+        let mut bad = sample_item(vol, "2026/bad.jpg", 3000, 3);
+        let bad_id = db.upsert_items(&[bad.clone()]).unwrap()[0];
+        db.update_item_status(bad_id, FileStatus::Unsupported)
+            .unwrap();
+        db.upsert_items(&[bad.clone()]).unwrap();
+        assert_eq!(
+            db.get_item_by_id(bad_id).unwrap().unwrap().entry.status,
+            FileStatus::Unsupported
+        );
+        bad.file_size += 77;
+        db.upsert_items(&[bad]).unwrap();
+        assert_eq!(
+            db.get_item_by_id(bad_id).unwrap().unwrap().entry.status,
+            FileStatus::Online
+        );
+    }
+
+    #[test]
+    fn fts5_escaping_triggers_and_sibling_dir_deletion_safety() {
+        let tmp = TempDir::new().unwrap();
+        let mut db = IndexDb::open(&tmp.path().join("cache/index.db"))
+            .unwrap()
+            .db;
+        let vol = db
+            .upsert_volume("vol-fts", "D:\\", Some("NTFS"), 1000, true)
+            .unwrap();
+
+        db.upsert_dirs(
+            vol,
+            &[
+                ("2026".to_owned(), 10),
+                ("2026/kyoto".to_owned(), 20),
+                ("2026/kyoto/day1".to_owned(), 30),
+                ("2026-backup".to_owned(), 40),
+            ],
+        )
+        .unwrap();
+
+        let mut dir_mtimes = db.list_dir_mtimes(vol).unwrap();
+        dir_mtimes.sort();
+        assert_eq!(dir_mtimes.len(), 4);
+
+        let ids = db
+            .upsert_items(&[
+                sample_item(vol, "2026/ramen-shop.jpg", 1000, 1),
+                sample_item(vol, "2026-backup/keep_me.jpg", 2000, 2),
+                sample_item(vol, "2026/kyoto/day1/temple.png", 3000, 3),
+            ])
+            .unwrap();
+
+        // Special FTS5 characters must never error or invert results.
+        assert_eq!(db.fts_search("ramen-shop", 10).unwrap().len(), 1);
+        assert_eq!(db.fts_search("ramen-shop.jpg", 10).unwrap().len(), 1);
+        assert!(db.fts_search(r#"unclosed "quote OR (bad):*"#, 10).is_ok());
+        assert!(db.fts_search("   ", 10).unwrap().is_empty());
+
+        // `mark_deleted_in_dir` must NOT touch sibling-prefix dir `2026-backup`.
+        assert_eq!(db.mark_deleted_in_dir(vol, "2026", &[]).unwrap(), 1);
+        assert_eq!(
+            db.get_item_by_id(ids[0]).unwrap().unwrap().entry.status,
+            FileStatus::Missing
+        );
+        assert_eq!(
+            db.get_item_by_id(ids[1]).unwrap().unwrap().entry.status,
+            FileStatus::Online
+        );
+
+        // `mark_subdir_deleted` removes `2026/kyoto` + descendants, not `2026-backup`.
+        assert_eq!(db.mark_subdir_deleted(vol, "2026/kyoto").unwrap(), 1);
+        assert_eq!(
+            db.get_item_by_id(ids[2]).unwrap().unwrap().entry.status,
+            FileStatus::Missing
+        );
+        assert_eq!(db.get_dir_mtime(vol, "2026/kyoto/day1").unwrap(), None);
+        assert_eq!(db.get_dir_mtime(vol, "2026-backup").unwrap(), Some(40));
+
+        // Verify FTS5 update & delete triggers stay in sync.
+        db.conn()
+            .execute(
+                "UPDATE files SET file_name = 'sushi_bar.jpg', rel_path = '2026/sushi_bar.jpg' WHERE id = ?1;",
+                [ids[0].0],
+            )
+            .unwrap();
+        assert_eq!(db.fts_search("sushi_bar", 10).unwrap().len(), 1);
+        assert_eq!(db.fts_search("ramen", 10).unwrap().len(), 0);
+        db.conn()
+            .execute("DELETE FROM files WHERE id = ?1;", [ids[0].0])
+            .unwrap();
+        assert_eq!(db.fts_search("sushi_bar", 10).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn targeted_reader_queries_stats_thumb_loc_and_keyset_missing() {
+        let tmp = TempDir::new().unwrap();
+        let mut db = IndexDb::open(&tmp.path().join("cache/index.db"))
+            .unwrap()
+            .db;
+        let vol = db
+            .upsert_volume("vol-q", "D:\\", Some("NTFS"), 1000, true)
+            .unwrap();
+
+        let loc = ThumbLocation {
+            pack_id: PackId(2),
+            offset: 64,
+            len: 900,
+        };
+        let mut has_thumb = sample_item(vol, "a/thumb.jpg", 100, 1);
+        has_thumb.grid_thumb = Some(loc);
+        let need_1 = sample_item(vol, "a/need1.jpg", 200, 2);
+        let need_2 = sample_item(vol, "a/need2.jpg", 300, 3);
+        let mut cloud = sample_item(vol, "a/cloud.heic", 400, 4);
+        cloud.entry.is_cloud_placeholder = true;
+        cloud.entry.status = FileStatus::CloudPlaceholder;
+
+        let ids = db
+            .upsert_items(&[has_thumb, need_1, need_2, cloud])
+            .unwrap();
+
+        let reader = db.open_reader().unwrap();
+        assert_eq!(
+            reader.get_thumb_location(ids[0], ThumbTier::Grid).unwrap(),
+            Some(loc)
+        );
+        assert_eq!(
+            reader.get_thumb_location(ids[1], ThumbTier::Grid).unwrap(),
+            None
+        );
+
+        let st = reader.stats().unwrap();
+        assert_eq!(st.volume_count, 1);
+        assert_eq!(st.item_count, 4);
+        assert_eq!(st.grid_thumb_count, 1);
+        assert_eq!(st.cloud_placeholder_count, 1);
+
+        let page1 = reader.query_missing_grid_thumbs(vol, None, 1).unwrap();
+        assert_eq!(page1.len(), 1);
+        assert_eq!(page1[0].entry.id, ids[1]);
+        let page2 = reader
+            .query_missing_grid_thumbs(vol, Some(ids[1]), 10)
+            .unwrap();
+        assert_eq!(page2.len(), 1);
+        assert_eq!(page2[0].entry.id, ids[2]);
+    }
+
+    #[test]
+    fn index_rebuilds_on_corruption_and_keeps_healthy_db_on_busy_error() {
+        let tmp = TempDir::new().unwrap();
+        let db_path = tmp.path().join("cache/index.db");
+        fs::create_dir_all(db_path.parent().unwrap()).unwrap();
+
+        // Corrupt bytes -> healthy returns Ok(false) -> rebuild.
+        {
+            let mut f = fs::File::create(&db_path).unwrap();
+            f.write_all(b"not a valid sqlite database file at all")
+                .unwrap();
+        }
+        assert!(!index_is_healthy(&db_path).unwrap());
+        let outcome = IndexDb::open(&db_path).unwrap();
+        assert!(outcome.was_rebuilt);
+        drop(outcome);
+
+        // Wrong schema version -> rebuild.
+        {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            conn.execute_batch("PRAGMA user_version = 777;").unwrap();
+        }
+        let outcome = IndexDb::open(&db_path).unwrap();
+        assert!(outcome.was_rebuilt);
+        drop(outcome);
+
+        // Stray sidecars with no DB file are cleaned up safely before WAL re-opens.
+        fs::remove_file(&db_path).unwrap();
+        let stray_wal = sidecar_path(&db_path, "-wal");
+        {
+            let mut f = fs::File::create(&stray_wal).unwrap();
+            f.write_all(b"stale wal garbage").unwrap();
+        }
+        let outcome = IndexDb::open(&db_path).unwrap();
+        assert!(!outcome.was_rebuilt);
+        assert_eq!(outcome.db.item_count().unwrap(), 0);
+        // The stale garbage file was removed before SQLite created a fresh WAL.
+        let wal_bytes = fs::read(&stray_wal).unwrap_or_default();
+        assert!(!wal_bytes.starts_with(b"stale wal garbage"));
+
+        // Missing path under health check returns Err (not Ok(false) rebuild signal).
+        let bogus = tmp.path().join("no_such_dir/index.db");
+        assert!(index_is_healthy(&bogus).is_err());
+    }
+
+    #[test]
+    fn writer_drains_over_256_commands_on_shutdown() {
+        let tmp = TempDir::new().unwrap();
+        let db_path = tmp.path().join("cache/index.db");
+        let outcome = IndexDb::open(&db_path).unwrap();
+        let reader = outcome.db.open_reader().unwrap();
+        let writer = DbWriterHandle::spawn(outcome.db).unwrap();
+
+        let (reply_tx, reply_rx) = crossbeam_channel::bounded(1);
+        writer
+            .send(DbWriteCmd::UpsertVolume {
+                volume_key: "vol-drain".to_owned(),
+                mount_point: "E:\\".to_owned(),
+                fs_type: Some("exFAT".to_owned()),
+                last_seen_ms: 100,
+                is_online: true,
+                reply: reply_tx,
+            })
+            .unwrap();
+        let vol = reply_rx.recv().unwrap().unwrap();
+
+        // Queue > MAX_BATCH_COMMANDS (256) single-item upserts, then immediately shut down.
+        for i in 0..320u32 {
+            let item = sample_item(vol, &format!("trip/p_{i:04}.jpg"), i64::from(i), i as u8);
+            writer
+                .send(DbWriteCmd::UpsertItems { items: vec![item] })
+                .unwrap();
+        }
+        writer.shutdown().unwrap();
+
+        assert_eq!(reader.item_count().unwrap(), 320);
+        assert_eq!(reader.fts_search("p_0319", 5).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn writer_batches_with_concurrent_reader() {
+        let tmp = TempDir::new().unwrap();
+        let db_path = tmp.path().join("cache/index.db");
+        let outcome = IndexDb::open(&db_path).unwrap();
+        let reader = outcome.db.open_reader().unwrap();
+        let writer = DbWriterHandle::spawn(outcome.db).unwrap();
+
+        let (reply_tx, reply_rx) = crossbeam_channel::bounded(1);
+        writer
+            .send(DbWriteCmd::UpsertVolume {
+                volume_key: "vol-writer-1".to_owned(),
+                mount_point: "E:\\".to_owned(),
+                fs_type: Some("exFAT".to_owned()),
+                last_seen_ms: 100,
+                is_online: true,
+                reply: reply_tx,
+            })
+            .unwrap();
+        let vol = reply_rx.recv().unwrap().unwrap();
+
+        let items: Vec<ItemRecord> = (0..50)
+            .map(|i| {
+                sample_item(
+                    vol,
+                    &format!("trip/photo_{i:03}.jpg"),
+                    i64::from(i) * 100,
+                    i,
+                )
+            })
+            .collect();
+        writer.send(DbWriteCmd::UpsertItems { items }).unwrap();
+        writer.flush().unwrap();
+
+        assert_eq!(reader.item_count().unwrap(), 50);
+        assert_eq!(reader.fts_search("photo_042", 5).unwrap().len(), 1);
+        assert_eq!(reader.list_volumes().unwrap().len(), 1);
+
+        writer.shutdown().unwrap();
+    }
+}

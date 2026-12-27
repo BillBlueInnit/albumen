@@ -4,21 +4,33 @@
 //! Every `unsafe` block needs a `// SAFETY:` comment (clippy enforces it), and
 //! nothing unsafe or COM-specific may leak through the public API.
 //!
+//! Implemented modules:
+//! * `fs`    — `FindFirstFileExW` large-fetch walking, extended-length path
+//!   normalization, cloud-placeholder and symlink/junction classification,
+//!   checked `FILETIME` conversion, and volume GUID / UNC identity resolution.
+//! * `wic`   — RAII COM MTA guard and WIC image decoding for OS-native codecs
+//!   (HEIF/AVIF/BMP/etc.) with pre-decode pixel-bomb protection, orientation
+//!   metadata lookup, ICC profile extraction, optional scaling, and RGBA8 output.
+//! * `power` — `THREAD_MODE_BACKGROUND_BEGIN` and Windows 11 EcoQoS
+//!   (`ThreadPowerThrottling`) RAII guard with graceful Win10 fallback.
+//!
 //! Planned modules (add as milestones need them):
-//! * `fs`      — `FindFirstFileExW` large-fetch walking, `ReadDirectoryChangesW`,
-//!   volume serial/GUID, cloud-placeholder attributes, `ReplaceFileW`,
-//!   Recycle Bin via `IFileOperation`.
-//! * `wic`     — WIC decoding for HEIF/AVIF, HEVC extension detection.
-//! * `shell`   — `IShellItemImageFactory` thumbnails (cloud placeholders),
+//! * `shell`  — `IShellItemImageFactory` thumbnails (cloud placeholders),
 //!   HKCU file-association registration / unregistration.
-//! * `window`  — DWM dark title bar (`DWMWA_USE_IMMERSIVE_DARK_MODE`), Mica,
+//! * `window` — DWM dark title bar (`DWMWA_USE_IMMERSIVE_DARK_MODE`), Mica,
 //!   accent color, `WM_SETTINGCHANGE`/`ImmersiveColorSet`, high contrast.
-//! * `media`   — `IMFMediaEngine` playback into D3D11 textures.
-//! * `power`   — EcoQoS, background I/O priority, battery / full-screen state.
-//! * `ipc`     — single-instance named pipe with a restrictive DACL.
+//! * `media`  — `IMFMediaEngine` playback into D3D11 textures.
+//! * `ipc`    — single-instance named pipe with a restrictive DACL.
 //!
 //! COM threading: the UI thread is STA; pool threads initialize MTA before
 //! calling WIC; Media Foundation callbacks arrive on OS threads and must not
 //! touch the UI directly. These rules stay inside this crate.
 //!
-//! On non-Windows targets this crate compiles to nothing.
+//! On non-Windows targets this crate compiles cleanly with pure helpers and
+//! `Unsupported` error stubs.
+
+#![deny(unsafe_op_in_unsafe_fn)]
+
+pub mod fs;
+pub mod power;
+pub mod wic;

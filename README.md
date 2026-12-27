@@ -4,7 +4,7 @@
 
 **Albumen** 是一款追求低占用、高性能、非侵入式的桌面本地相册与快速看图工具（纯 Rust + Slint 构建，优先支持 Windows 10 22H2+ / Windows 11 `x64` 与 `ARM64`，核心架构跨平台）。
 
-> **Status:** Early active development (`v0.0.1` workspace skeleton).
+> **Status:** Early active development (`v0.0.1` — Milestone M0 Gate 1 & Gate 2 prototypes implemented; hardening & CI sign-off in progress).
 
 ---
 
@@ -29,8 +29,10 @@ cargo xtask lint
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 
-# Run Albumen
+# Run Albumen (or the M0 grid benchmark / headless core CLI)
 cargo run -p albumen
+cargo run --profile release-fast -p albumen -- --bench-grid
+cargo run -p albumen-core-api --example gate2_cli -- --help
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for workspace architecture, safety rules, and development guidelines.

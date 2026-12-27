@@ -1,0 +1,1202 @@
+use std::collections::HashSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use albumen_model::{
+    ContentHash, DualTime, FileId, FileStatus, ItemRecord, MediaEntry, Orientation, PackId,
+    ThumbLocation, ThumbTier, VolumeId, VolumeInfo,
+};
+use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, Row, params};
+
+use crate::library::sidecar_path;
+use crate::schema::{
+    INDEX_SCHEMA_VERSION, apply_common_pragmas, file_status_from_i64, file_status_to_i64,
+    image_format_from_i64, image_format_to_i64, init_index_v1, media_kind_from_i64,
+    media_kind_to_i64, read_user_version, time_source_from_i64, time_source_to_i64,
+};
+use crate::{DbError, map_sqlite};
+
+const ITEM_SELECT_COLS: &str = "
+    f.id, f.volume_id, f.rel_path, f.file_size, f.mtime_ns, f.content_hash,
+    f.media_kind, f.format, f.width, f.height, f.orientation,
+    f.local_wall_ms, f.utc_sort_ms, f.tz_offset_min, f.time_source,
+    f.status, f.is_cloud_placeholder,
+    f.grid_pack_id, f.grid_offset, f.grid_len,
+    f.prev_pack_id, f.prev_offset, f.prev_len
+";
+
+const MAX_FTS_QUERY_BYTES: usize = 512;
+const MAX_FTS_TERMS: usize = 16;
+
+/// Single-query aggregate diagnostics for `cache/index.db`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct IndexStats {
+    pub volume_count: usize,
+    pub item_count: u64,
+    pub cloud_placeholder_count: u64,
+    pub poisoned_count: u64,
+    pub missing_count: u64,
+    pub grid_thumb_count: u64,
+    pub preview_thumb_count: u64,
+}
+
+/// Result of opening `cache/index.db`.
+#[derive(Debug)]
+pub struct IndexOpenOutcome {
+    pub db: IndexDb,
+    /// `true` if a corrupt or incompatible `index.db` was dropped and recreated.
+    pub was_rebuilt: bool,
+}
+
+/// Read-write handle to the rebuildable `cache/index.db` database.
+#[derive(Debug)]
+pub struct IndexDb {
+    conn: Connection,
+    path: PathBuf,
+}
+
+/// Concurrent read-only handle to `cache/index.db` for paged UI/search queries.
+#[derive(Debug)]
+pub struct IndexReader {
+    conn: Connection,
+}
+
+impl IndexDb {
+    /// Opens `cache/index.db`, rebuilding it automatically ONLY on corruption
+    /// or schema version mismatch (never on transient lock/permission errors;
+    /// ADR 0010, ADR 0018).
+    pub fn open(db_path: &Path) -> Result<IndexOpenOutcome, DbError> {
+        let mut was_rebuilt = false;
+
+        if db_path.exists() {
+            if !index_is_healthy(db_path)? {
+                remove_db_files(db_path)?;
+                was_rebuilt = true;
+            }
+        } else {
+            // Remove stray WAL/SHM sidecars if `index.db` itself is missing.
+            remove_sidecars(db_path)?;
+        }
+
+        if let Some(parent) = db_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent)?;
+        }
+
+        let mut conn = Connection::open_with_flags(
+            db_path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
+        )
+        .map_err(map_sqlite)?;
+        apply_common_pragmas(&conn)?;
+
+        let version = read_user_version(&conn)?;
+        if version == 0 {
+            init_index_v1(&mut conn)?;
+        } else if version != INDEX_SCHEMA_VERSION {
+            drop(conn);
+            remove_db_files(db_path)?;
+            let mut recreated = Connection::open_with_flags(
+                db_path,
+                OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
+            )
+            .map_err(map_sqlite)?;
+            apply_common_pragmas(&recreated)?;
+            init_index_v1(&mut recreated)?;
+            return Ok(IndexOpenOutcome {
+                db: Self {
+                    conn: recreated,
+                    path: db_path.to_path_buf(),
+                },
+                was_rebuilt: true,
+            });
+        }
+
+        Ok(IndexOpenOutcome {
+            db: Self {
+                conn,
+                path: db_path.to_path_buf(),
+            },
+            was_rebuilt,
+        })
+    }
+
+    /// Returns the filesystem path of `index.db`.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Opens an independent read-only connection against the same `index.db`.
+    pub fn open_reader(&self) -> Result<IndexReader, DbError> {
+        open_index_reader(&self.path)
+    }
+
+    /// Inserts or updates a volume identity row and returns its [`VolumeId`].
+    pub fn upsert_volume(
+        &mut self,
+        volume_key: &str,
+        mount_point: &str,
+        fs_type: Option<&str>,
+        last_seen_ms: i64,
+        is_online: bool,
+    ) -> Result<VolumeId, DbError> {
+        upsert_volume_conn(
+            &self.conn,
+            volume_key,
+            mount_point,
+            fs_type,
+            last_seen_ms,
+            is_online,
+        )
+    }
+
+    /// Updates online status for a tracked volume without deleting offline items.
+    pub fn mark_volume_online(
+        &mut self,
+        volume_id: VolumeId,
+        is_online: bool,
+        last_seen_ms: i64,
+    ) -> Result<(), DbError> {
+        mark_volume_online_conn(&self.conn, volume_id, is_online, last_seen_ms)
+    }
+
+    /// Upserts directory modification timestamps inside a single transaction.
+    pub fn upsert_dirs(
+        &mut self,
+        volume_id: VolumeId,
+        dirs: &[(String, i64)],
+    ) -> Result<(), DbError> {
+        let tx = self.conn.transaction().map_err(map_sqlite)?;
+        upsert_dirs_conn(&tx, volume_id, dirs)?;
+        tx.commit().map_err(map_sqlite)
+    }
+
+    /// Looks up the cached directory `mtime_ns` for incremental scan pruning.
+    pub fn get_dir_mtime(
+        &self,
+        volume_id: VolumeId,
+        rel_dir: &str,
+    ) -> Result<Option<i64>, DbError> {
+        get_dir_mtime_conn(&self.conn, volume_id, rel_dir)
+    }
+
+    /// Lists all cached `(rel_dir, mtime_ns)` rows for `volume_id`.
+    pub fn list_dir_mtimes(&self, volume_id: VolumeId) -> Result<Vec<(String, i64)>, DbError> {
+        list_dir_mtimes_conn(&self.conn, volume_id)
+    }
+
+    /// Upserts a batch of [`ItemRecord`] rows in a single transaction, returning their [`FileId`]s.
+    pub fn upsert_items(&mut self, items: &[ItemRecord]) -> Result<Vec<FileId>, DbError> {
+        let tx = self.conn.transaction().map_err(map_sqlite)?;
+        let ids = upsert_items_conn(&tx, items)?;
+        tx.commit().map_err(map_sqlite)?;
+        Ok(ids)
+    }
+
+    /// Marks files inside `(volume_id, rel_dir)` that are absent from `present_rel_paths`
+    /// as [`FileStatus::Missing`]. Call only for online volumes whose directory read succeeded.
+    pub fn mark_deleted_in_dir(
+        &mut self,
+        volume_id: VolumeId,
+        rel_dir: &str,
+        present_rel_paths: &[String],
+    ) -> Result<usize, DbError> {
+        let tx = self.conn.transaction().map_err(map_sqlite)?;
+        let count = mark_deleted_in_dir_conn(&tx, volume_id, rel_dir, present_rel_paths)?;
+        tx.commit().map_err(map_sqlite)?;
+        Ok(count)
+    }
+
+    /// Marks all files in `rel_dir_prefix` and its descendant subdirectories as
+    /// [`FileStatus::Missing`] and removes their rows from `dirs`.
+    pub fn mark_subdir_deleted(
+        &mut self,
+        volume_id: VolumeId,
+        rel_dir_prefix: &str,
+    ) -> Result<usize, DbError> {
+        let tx = self.conn.transaction().map_err(map_sqlite)?;
+        let count = mark_subdir_deleted_conn(&tx, volume_id, rel_dir_prefix)?;
+        tx.commit().map_err(map_sqlite)?;
+        Ok(count)
+    }
+
+    /// Stores the append-only thumbnail pack pointer for `file_id` and `tier`.
+    pub fn update_thumb_location(
+        &mut self,
+        file_id: FileId,
+        tier: ThumbTier,
+        location: ThumbLocation,
+    ) -> Result<(), DbError> {
+        update_thumb_location_conn(&self.conn, file_id, tier, location)
+    }
+
+    /// Updates a single item's [`FileStatus`].
+    pub fn update_item_status(
+        &mut self,
+        file_id: FileId,
+        status: FileStatus,
+    ) -> Result<(), DbError> {
+        update_item_status_conn(&self.conn, file_id, status)
+    }
+
+    /// Marks a matching `(volume_id, rel_path, file_size, mtime_ns)` item as [`FileStatus::Poisoned`].
+    pub fn mark_poisoned(
+        &mut self,
+        volume_id: VolumeId,
+        rel_path: &str,
+        file_size: u64,
+        mtime_ns: i64,
+    ) -> Result<usize, DbError> {
+        mark_poisoned_conn(&self.conn, volume_id, rel_path, file_size, mtime_ns)
+    }
+
+    /// Marks a batch of `(volume_id, rel_path, file_size, mtime_ns)` tuples as
+    /// [`FileStatus::Poisoned`] inside a single transaction.
+    pub fn mark_poisoned_batch(
+        &mut self,
+        entries: &[(VolumeId, String, u64, i64)],
+    ) -> Result<usize, DbError> {
+        let tx = self.conn.transaction().map_err(map_sqlite)?;
+        let count = mark_poisoned_batch_conn(&tx, entries)?;
+        tx.commit().map_err(map_sqlite)?;
+        Ok(count)
+    }
+
+    /// Fetches a single item by primary key.
+    pub fn get_item_by_id(&self, file_id: FileId) -> Result<Option<ItemRecord>, DbError> {
+        get_item_by_id_conn(&self.conn, file_id)
+    }
+
+    /// Fetches a single item's thumbnail pack pointer without scanning `files`.
+    pub fn get_thumb_location(
+        &self,
+        file_id: FileId,
+        tier: ThumbTier,
+    ) -> Result<Option<ThumbLocation>, DbError> {
+        get_thumb_location_conn(&self.conn, file_id, tier)
+    }
+
+    /// Lists `(rel_path, file_size, mtime_ns)` tuples currently marked [`FileStatus::Poisoned`].
+    pub fn list_poisoned_tuples(
+        &self,
+        volume_id: VolumeId,
+    ) -> Result<Vec<(String, u64, i64)>, DbError> {
+        list_poisoned_tuples_conn(&self.conn, volume_id)
+    }
+
+    /// Keyset-paginated query for online non-cloud items missing a `Grid` thumbnail.
+    pub fn query_missing_grid_thumbs(
+        &self,
+        volume_id: VolumeId,
+        after_id: Option<FileId>,
+        limit: usize,
+    ) -> Result<Vec<ItemRecord>, DbError> {
+        query_missing_grid_thumbs_conn(&self.conn, volume_id, after_id, limit)
+    }
+
+    /// Queries a page of timeline items ordered by `utc_sort_ms DESC, id DESC`.
+    pub fn query_items_page(
+        &self,
+        offset: usize,
+        limit: usize,
+    ) -> Result<Vec<ItemRecord>, DbError> {
+        query_items_page_conn(&self.conn, offset, limit)
+    }
+
+    /// Runs an escaped FTS5 match query against `file_name` and `rel_path`.
+    pub fn fts_search(&self, query: &str, limit: usize) -> Result<Vec<ItemRecord>, DbError> {
+        fts_search_conn(&self.conn, query, limit)
+    }
+
+    /// Returns total indexed row count.
+    pub fn item_count(&self) -> Result<u64, DbError> {
+        item_count_conn(&self.conn)
+    }
+
+    /// Returns aggregate index counters in a single SQL query.
+    pub fn stats(&self) -> Result<IndexStats, DbError> {
+        stats_conn(&self.conn)
+    }
+
+    /// Lists all tracked storage volumes.
+    pub fn list_volumes(&self) -> Result<Vec<VolumeInfo>, DbError> {
+        list_volumes_conn(&self.conn)
+    }
+
+    pub(crate) fn begin_immediate(&mut self) -> Result<rusqlite::Transaction<'_>, DbError> {
+        self.conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(map_sqlite)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn conn(&self) -> &Connection {
+        &self.conn
+    }
+}
+
+/// Opens a concurrent read-only connection to `cache/index.db` with a 16 MiB cache.
+pub fn open_index_reader(db_path: &Path) -> Result<IndexReader, DbError> {
+    let conn = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(map_sqlite)?;
+    conn.execute_batch(
+        "PRAGMA busy_timeout = 5000;
+         PRAGMA cache_size = -16384;",
+    )
+    .map_err(map_sqlite)?;
+    Ok(IndexReader { conn })
+}
+
+impl IndexReader {
+    /// Looks up the cached directory `mtime_ns` for incremental scan pruning.
+    pub fn get_dir_mtime(
+        &self,
+        volume_id: VolumeId,
+        rel_dir: &str,
+    ) -> Result<Option<i64>, DbError> {
+        get_dir_mtime_conn(&self.conn, volume_id, rel_dir)
+    }
+
+    /// Lists all cached `(rel_dir, mtime_ns)` rows for `volume_id`.
+    pub fn list_dir_mtimes(&self, volume_id: VolumeId) -> Result<Vec<(String, i64)>, DbError> {
+        list_dir_mtimes_conn(&self.conn, volume_id)
+    }
+
+    /// Fetches a single item by primary key.
+    pub fn get_item_by_id(&self, file_id: FileId) -> Result<Option<ItemRecord>, DbError> {
+        get_item_by_id_conn(&self.conn, file_id)
+    }
+
+    /// Fetches a single item's thumbnail pack pointer without scanning `files`.
+    pub fn get_thumb_location(
+        &self,
+        file_id: FileId,
+        tier: ThumbTier,
+    ) -> Result<Option<ThumbLocation>, DbError> {
+        get_thumb_location_conn(&self.conn, file_id, tier)
+    }
+
+    /// Lists `(rel_path, file_size, mtime_ns)` tuples currently marked [`FileStatus::Poisoned`].
+    pub fn list_poisoned_tuples(
+        &self,
+        volume_id: VolumeId,
+    ) -> Result<Vec<(String, u64, i64)>, DbError> {
+        list_poisoned_tuples_conn(&self.conn, volume_id)
+    }
+
+    /// Keyset-paginated query for online non-cloud items missing a `Grid` thumbnail.
+    pub fn query_missing_grid_thumbs(
+        &self,
+        volume_id: VolumeId,
+        after_id: Option<FileId>,
+        limit: usize,
+    ) -> Result<Vec<ItemRecord>, DbError> {
+        query_missing_grid_thumbs_conn(&self.conn, volume_id, after_id, limit)
+    }
+
+    /// Queries a page of timeline items ordered by `utc_sort_ms DESC, id DESC`.
+    pub fn query_items_page(
+        &self,
+        offset: usize,
+        limit: usize,
+    ) -> Result<Vec<ItemRecord>, DbError> {
+        query_items_page_conn(&self.conn, offset, limit)
+    }
+
+    /// Runs an escaped FTS5 match query against `file_name` and `rel_path`.
+    pub fn fts_search(&self, query: &str, limit: usize) -> Result<Vec<ItemRecord>, DbError> {
+        fts_search_conn(&self.conn, query, limit)
+    }
+
+    /// Returns total indexed row count.
+    pub fn item_count(&self) -> Result<u64, DbError> {
+        item_count_conn(&self.conn)
+    }
+
+    /// Returns aggregate index counters in a single SQL query.
+    pub fn stats(&self) -> Result<IndexStats, DbError> {
+        stats_conn(&self.conn)
+    }
+
+    /// Lists all tracked storage volumes.
+    pub fn list_volumes(&self) -> Result<Vec<VolumeInfo>, DbError> {
+        list_volumes_conn(&self.conn)
+    }
+}
+
+pub(crate) fn upsert_volume_conn(
+    conn: &Connection,
+    volume_key: &str,
+    mount_point: &str,
+    fs_type: Option<&str>,
+    last_seen_ms: i64,
+    is_online: bool,
+) -> Result<VolumeId, DbError> {
+    let id: i64 = conn
+        .query_row(
+            "INSERT INTO volumes(volume_key, mount_point, fs_type, last_seen_ms, is_online)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(volume_key) DO UPDATE SET
+                 mount_point = excluded.mount_point,
+                 fs_type = excluded.fs_type,
+                 last_seen_ms = excluded.last_seen_ms,
+                 is_online = excluded.is_online
+             RETURNING id;",
+            params![
+                volume_key,
+                mount_point,
+                fs_type,
+                last_seen_ms,
+                i64::from(is_online),
+            ],
+            |row| row.get(0),
+        )
+        .map_err(map_sqlite)?;
+    Ok(VolumeId(id))
+}
+
+pub(crate) fn mark_volume_online_conn(
+    conn: &Connection,
+    volume_id: VolumeId,
+    is_online: bool,
+    last_seen_ms: i64,
+) -> Result<(), DbError> {
+    conn.execute(
+        "UPDATE volumes SET is_online = ?1, last_seen_ms = ?2 WHERE id = ?3;",
+        params![i64::from(is_online), last_seen_ms, volume_id.0],
+    )
+    .map_err(map_sqlite)?;
+    Ok(())
+}
+
+pub(crate) fn upsert_dirs_conn(
+    conn: &Connection,
+    volume_id: VolumeId,
+    dirs: &[(String, i64)],
+) -> Result<(), DbError> {
+    let mut stmt = conn
+        .prepare_cached(
+            "INSERT INTO dirs(volume_id, rel_dir, mtime_ns)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(volume_id, rel_dir) DO UPDATE SET mtime_ns = excluded.mtime_ns;",
+        )
+        .map_err(map_sqlite)?;
+    for (rel_dir, mtime_ns) in dirs {
+        stmt.execute(params![volume_id.0, rel_dir, mtime_ns])
+            .map_err(map_sqlite)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn get_dir_mtime_conn(
+    conn: &Connection,
+    volume_id: VolumeId,
+    rel_dir: &str,
+) -> Result<Option<i64>, DbError> {
+    conn.query_row(
+        "SELECT mtime_ns FROM dirs WHERE volume_id = ?1 AND rel_dir = ?2;",
+        params![volume_id.0, rel_dir],
+        |row| row.get(0),
+    )
+    .optional()
+    .map_err(map_sqlite)
+}
+
+fn list_dir_mtimes_conn(
+    conn: &Connection,
+    volume_id: VolumeId,
+) -> Result<Vec<(String, i64)>, DbError> {
+    let mut stmt = conn
+        .prepare_cached("SELECT rel_dir, mtime_ns FROM dirs WHERE volume_id = ?1;")
+        .map_err(map_sqlite)?;
+    let rows = stmt
+        .query_map([volume_id.0], |row| Ok((row.get(0)?, row.get(1)?)))
+        .map_err(map_sqlite)?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(map_sqlite)
+}
+
+pub(crate) fn upsert_items_conn(
+    conn: &Connection,
+    items: &[ItemRecord],
+) -> Result<Vec<FileId>, DbError> {
+    let mut stmt = conn
+        .prepare_cached(
+            "INSERT INTO files(
+                volume_id, rel_path, dir_path, file_name, file_size, mtime_ns,
+                content_hash, media_kind, format, width, height, orientation,
+                local_wall_ms, utc_sort_ms, tz_offset_min, time_source,
+                status, is_cloud_placeholder,
+                grid_pack_id, grid_offset, grid_len,
+                prev_pack_id, prev_offset, prev_len
+             ) VALUES (
+                ?1, ?2, ?3, ?4, ?5, ?6,
+                ?7, ?8, ?9, ?10, ?11, ?12,
+                ?13, ?14, ?15, ?16,
+                ?17, ?18,
+                ?19, ?20, ?21,
+                ?22, ?23, ?24
+             )
+             ON CONFLICT(volume_id, rel_path) DO UPDATE SET
+                dir_path = excluded.dir_path,
+                file_name = excluded.file_name,
+                file_size = excluded.file_size,
+                mtime_ns = excluded.mtime_ns,
+                content_hash = CASE
+                    WHEN files.file_size = excluded.file_size AND files.mtime_ns = excluded.mtime_ns
+                        THEN COALESCE(excluded.content_hash, files.content_hash)
+                    ELSE excluded.content_hash
+                END,
+                media_kind = excluded.media_kind,
+                format = excluded.format,
+                width = CASE
+                    WHEN files.file_size = excluded.file_size AND files.mtime_ns = excluded.mtime_ns
+                        THEN COALESCE(excluded.width, files.width)
+                    ELSE excluded.width
+                END,
+                height = CASE
+                    WHEN files.file_size = excluded.file_size AND files.mtime_ns = excluded.mtime_ns
+                        THEN COALESCE(excluded.height, files.height)
+                    ELSE excluded.height
+                END,
+                orientation = excluded.orientation,
+                local_wall_ms = excluded.local_wall_ms,
+                utc_sort_ms = excluded.utc_sort_ms,
+                tz_offset_min = excluded.tz_offset_min,
+                time_source = excluded.time_source,
+                status = CASE
+                    WHEN files.status IN (4, 5)
+                        AND files.file_size = excluded.file_size
+                        AND files.mtime_ns = excluded.mtime_ns
+                        THEN files.status
+                    ELSE excluded.status
+                END,
+                is_cloud_placeholder = excluded.is_cloud_placeholder,
+                grid_pack_id = CASE
+                    WHEN files.file_size != excluded.file_size OR files.mtime_ns != excluded.mtime_ns
+                        THEN excluded.grid_pack_id
+                    WHEN excluded.grid_pack_id IS NOT NULL
+                        AND excluded.grid_offset IS NOT NULL
+                        AND excluded.grid_len IS NOT NULL
+                        THEN excluded.grid_pack_id
+                    ELSE files.grid_pack_id
+                END,
+                grid_offset = CASE
+                    WHEN files.file_size != excluded.file_size OR files.mtime_ns != excluded.mtime_ns
+                        THEN excluded.grid_offset
+                    WHEN excluded.grid_pack_id IS NOT NULL
+                        AND excluded.grid_offset IS NOT NULL
+                        AND excluded.grid_len IS NOT NULL
+                        THEN excluded.grid_offset
+                    ELSE files.grid_offset
+                END,
+                grid_len = CASE
+                    WHEN files.file_size != excluded.file_size OR files.mtime_ns != excluded.mtime_ns
+                        THEN excluded.grid_len
+                    WHEN excluded.grid_pack_id IS NOT NULL
+                        AND excluded.grid_offset IS NOT NULL
+                        AND excluded.grid_len IS NOT NULL
+                        THEN excluded.grid_len
+                    ELSE files.grid_len
+                END,
+                prev_pack_id = CASE
+                    WHEN files.file_size != excluded.file_size OR files.mtime_ns != excluded.mtime_ns
+                        THEN excluded.prev_pack_id
+                    WHEN excluded.prev_pack_id IS NOT NULL
+                        AND excluded.prev_offset IS NOT NULL
+                        AND excluded.prev_len IS NOT NULL
+                        THEN excluded.prev_pack_id
+                    ELSE files.prev_pack_id
+                END,
+                prev_offset = CASE
+                    WHEN files.file_size != excluded.file_size OR files.mtime_ns != excluded.mtime_ns
+                        THEN excluded.prev_offset
+                    WHEN excluded.prev_pack_id IS NOT NULL
+                        AND excluded.prev_offset IS NOT NULL
+                        AND excluded.prev_len IS NOT NULL
+                        THEN excluded.prev_offset
+                    ELSE files.prev_offset
+                END,
+                prev_len = CASE
+                    WHEN files.file_size != excluded.file_size OR files.mtime_ns != excluded.mtime_ns
+                        THEN excluded.prev_len
+                    WHEN excluded.prev_pack_id IS NOT NULL
+                        AND excluded.prev_offset IS NOT NULL
+                        AND excluded.prev_len IS NOT NULL
+                        THEN excluded.prev_len
+                    ELSE files.prev_len
+                END
+             RETURNING id;",
+        )
+        .map_err(map_sqlite)?;
+
+    let mut ids = Vec::with_capacity(items.len());
+    for item in items {
+        let (dir_path, file_name) = split_rel_path(&item.rel_path);
+        let hash_slice = item.entry.content_hash.as_ref().map(|h| h.0.as_slice());
+        let file_size = i64::try_from(item.file_size).unwrap_or(i64::MAX);
+        let grid_pack = item.grid_thumb.map(|t| i64::from(t.pack_id.0));
+        let grid_off = item
+            .grid_thumb
+            .map(|t| i64::try_from(t.offset).unwrap_or(i64::MAX));
+        let grid_len = item.grid_thumb.map(|t| i64::from(t.len));
+        let prev_pack = item.preview_thumb.map(|t| i64::from(t.pack_id.0));
+        let prev_off = item
+            .preview_thumb
+            .map(|t| i64::try_from(t.offset).unwrap_or(i64::MAX));
+        let prev_len = item.preview_thumb.map(|t| i64::from(t.len));
+
+        let id: i64 = stmt
+            .query_row(
+                params![
+                    item.entry.volume_id.0,
+                    item.rel_path,
+                    dir_path,
+                    file_name,
+                    file_size,
+                    item.mtime_ns,
+                    hash_slice,
+                    media_kind_to_i64(item.entry.kind),
+                    image_format_to_i64(item.format),
+                    item.entry.width.map(i64::from),
+                    item.entry.height.map(i64::from),
+                    i64::from(item.entry.orientation.as_u8()),
+                    item.entry.time.local_wall_ms,
+                    item.entry.time.utc_sort_ms,
+                    item.entry.time.tz_offset_min.map(i64::from),
+                    time_source_to_i64(item.entry.time.source),
+                    file_status_to_i64(item.entry.status),
+                    i64::from(item.entry.is_cloud_placeholder),
+                    grid_pack,
+                    grid_off,
+                    grid_len,
+                    prev_pack,
+                    prev_off,
+                    prev_len,
+                ],
+                |row| row.get(0),
+            )
+            .map_err(map_sqlite)?;
+        ids.push(FileId(id));
+    }
+    Ok(ids)
+}
+
+pub(crate) fn mark_deleted_in_dir_conn(
+    conn: &Connection,
+    volume_id: VolumeId,
+    rel_dir: &str,
+    present_rel_paths: &[String],
+) -> Result<usize, DbError> {
+    let present: HashSet<&str> = present_rel_paths.iter().map(String::as_str).collect();
+    let mut existing = Vec::new();
+    {
+        let mut stmt = conn
+            .prepare_cached(
+                "SELECT id, rel_path FROM files
+                 WHERE volume_id = ?1 AND dir_path = ?2 AND status != ?3;",
+            )
+            .map_err(map_sqlite)?;
+        let rows = stmt
+            .query_map(
+                params![
+                    volume_id.0,
+                    rel_dir,
+                    file_status_to_i64(FileStatus::Missing),
+                ],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+            )
+            .map_err(map_sqlite)?;
+        for row in rows {
+            existing.push(row.map_err(map_sqlite)?);
+        }
+    }
+
+    let mut update_stmt = conn
+        .prepare_cached("UPDATE files SET status = ?1 WHERE id = ?2;")
+        .map_err(map_sqlite)?;
+    let missing_code = file_status_to_i64(FileStatus::Missing);
+    let mut updated = 0usize;
+    for (id, rel_path) in existing {
+        if !present.contains(rel_path.as_str()) {
+            update_stmt
+                .execute(params![missing_code, id])
+                .map_err(map_sqlite)?;
+            updated += 1;
+        }
+    }
+    Ok(updated)
+}
+
+pub(crate) fn mark_subdir_deleted_conn(
+    conn: &Connection,
+    volume_id: VolumeId,
+    rel_dir_prefix: &str,
+) -> Result<usize, DbError> {
+    if rel_dir_prefix.is_empty() {
+        return Ok(0);
+    }
+    let like_pattern = format!("{}/%", escape_like(rel_dir_prefix));
+    let missing_code = file_status_to_i64(FileStatus::Missing);
+    let updated = conn
+        .execute(
+            "UPDATE files SET status = ?1
+             WHERE volume_id = ?2
+               AND status != ?1
+               AND (dir_path = ?3 OR dir_path LIKE ?4 ESCAPE '\\');",
+            params![missing_code, volume_id.0, rel_dir_prefix, like_pattern],
+        )
+        .map_err(map_sqlite)?;
+    conn.execute(
+        "DELETE FROM dirs
+         WHERE volume_id = ?1
+           AND (rel_dir = ?2 OR rel_dir LIKE ?3 ESCAPE '\\');",
+        params![volume_id.0, rel_dir_prefix, like_pattern],
+    )
+    .map_err(map_sqlite)?;
+    Ok(updated)
+}
+
+pub(crate) fn update_thumb_location_conn(
+    conn: &Connection,
+    file_id: FileId,
+    tier: ThumbTier,
+    location: ThumbLocation,
+) -> Result<(), DbError> {
+    let sql = match tier {
+        ThumbTier::Grid => {
+            "UPDATE files SET grid_pack_id = ?1, grid_offset = ?2, grid_len = ?3 WHERE id = ?4;"
+        }
+        ThumbTier::Preview => {
+            "UPDATE files SET prev_pack_id = ?1, prev_offset = ?2, prev_len = ?3 WHERE id = ?4;"
+        }
+    };
+    let offset = i64::try_from(location.offset).unwrap_or(i64::MAX);
+    conn.execute(
+        sql,
+        params![
+            i64::from(location.pack_id.0),
+            offset,
+            i64::from(location.len),
+            file_id.0,
+        ],
+    )
+    .map_err(map_sqlite)?;
+    Ok(())
+}
+
+pub(crate) fn update_item_status_conn(
+    conn: &Connection,
+    file_id: FileId,
+    status: FileStatus,
+) -> Result<(), DbError> {
+    conn.execute(
+        "UPDATE files SET status = ?1 WHERE id = ?2;",
+        params![file_status_to_i64(status), file_id.0],
+    )
+    .map_err(map_sqlite)?;
+    Ok(())
+}
+
+pub(crate) fn mark_poisoned_conn(
+    conn: &Connection,
+    volume_id: VolumeId,
+    rel_path: &str,
+    file_size: u64,
+    mtime_ns: i64,
+) -> Result<usize, DbError> {
+    let file_size = i64::try_from(file_size).unwrap_or(i64::MAX);
+    conn.execute(
+        "UPDATE files SET status = ?1
+         WHERE volume_id = ?2 AND rel_path = ?3 AND file_size = ?4 AND mtime_ns = ?5;",
+        params![
+            file_status_to_i64(FileStatus::Poisoned),
+            volume_id.0,
+            rel_path,
+            file_size,
+            mtime_ns,
+        ],
+    )
+    .map_err(map_sqlite)
+}
+
+pub(crate) fn mark_poisoned_batch_conn(
+    conn: &Connection,
+    entries: &[(VolumeId, String, u64, i64)],
+) -> Result<usize, DbError> {
+    let mut stmt = conn
+        .prepare_cached(
+            "UPDATE files SET status = ?1
+             WHERE volume_id = ?2 AND rel_path = ?3 AND file_size = ?4 AND mtime_ns = ?5;",
+        )
+        .map_err(map_sqlite)?;
+    let poisoned = file_status_to_i64(FileStatus::Poisoned);
+    let mut updated = 0usize;
+    for (volume_id, rel_path, file_size, mtime_ns) in entries {
+        let size = i64::try_from(*file_size).unwrap_or(i64::MAX);
+        updated += stmt
+            .execute(params![poisoned, volume_id.0, rel_path, size, mtime_ns])
+            .map_err(map_sqlite)?;
+    }
+    Ok(updated)
+}
+
+fn get_item_by_id_conn(conn: &Connection, file_id: FileId) -> Result<Option<ItemRecord>, DbError> {
+    let sql = format!("SELECT {ITEM_SELECT_COLS} FROM files f WHERE f.id = ?1;");
+    let mut stmt = conn.prepare_cached(&sql).map_err(map_sqlite)?;
+    stmt.query_row([file_id.0], row_to_item)
+        .optional()
+        .map_err(map_sqlite)
+}
+
+fn get_thumb_location_conn(
+    conn: &Connection,
+    file_id: FileId,
+    tier: ThumbTier,
+) -> Result<Option<ThumbLocation>, DbError> {
+    let sql = match tier {
+        ThumbTier::Grid => "SELECT grid_pack_id, grid_offset, grid_len FROM files WHERE id = ?1;",
+        ThumbTier::Preview => {
+            "SELECT prev_pack_id, prev_offset, prev_len FROM files WHERE id = ?1;"
+        }
+    };
+    let mut stmt = conn.prepare_cached(sql).map_err(map_sqlite)?;
+    let found = stmt
+        .query_row([file_id.0], |row| read_thumb_loc(row, 0, 1, 2))
+        .optional()
+        .map_err(map_sqlite)?;
+    Ok(found.flatten())
+}
+
+fn list_poisoned_tuples_conn(
+    conn: &Connection,
+    volume_id: VolumeId,
+) -> Result<Vec<(String, u64, i64)>, DbError> {
+    let mut stmt = conn
+        .prepare_cached(
+            "SELECT rel_path, file_size, mtime_ns FROM files
+             WHERE volume_id = ?1 AND status = ?2;",
+        )
+        .map_err(map_sqlite)?;
+    let rows = stmt
+        .query_map(
+            params![volume_id.0, file_status_to_i64(FileStatus::Poisoned)],
+            |row| {
+                let rel_path: String = row.get(0)?;
+                let size_i64: i64 = row.get(1)?;
+                let mtime_ns: i64 = row.get(2)?;
+                Ok((rel_path, u64::try_from(size_i64).unwrap_or(0), mtime_ns))
+            },
+        )
+        .map_err(map_sqlite)?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(map_sqlite)
+}
+
+fn query_missing_grid_thumbs_conn(
+    conn: &Connection,
+    volume_id: VolumeId,
+    after_id: Option<FileId>,
+    limit: usize,
+) -> Result<Vec<ItemRecord>, DbError> {
+    let sql = format!(
+        "SELECT {ITEM_SELECT_COLS} FROM files f
+         WHERE f.volume_id = ?1
+           AND f.grid_pack_id IS NULL
+           AND f.is_cloud_placeholder = 0
+           AND f.status = 0
+           AND f.id > ?2
+         ORDER BY f.id ASC
+         LIMIT ?3;"
+    );
+    let mut stmt = conn.prepare_cached(&sql).map_err(map_sqlite)?;
+    let after = after_id.map_or(i64::MIN, |id| id.0);
+    let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+    let rows = stmt
+        .query_map(params![volume_id.0, after, limit], row_to_item)
+        .map_err(map_sqlite)?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(map_sqlite)
+}
+
+fn query_items_page_conn(
+    conn: &Connection,
+    offset: usize,
+    limit: usize,
+) -> Result<Vec<ItemRecord>, DbError> {
+    let sql = format!(
+        "SELECT {ITEM_SELECT_COLS} FROM files f
+         ORDER BY f.utc_sort_ms DESC, f.id DESC
+         LIMIT ?1 OFFSET ?2;"
+    );
+    let mut stmt = conn.prepare_cached(&sql).map_err(map_sqlite)?;
+    let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+    let offset = i64::try_from(offset).unwrap_or(i64::MAX);
+    let rows = stmt
+        .query_map(params![limit, offset], row_to_item)
+        .map_err(map_sqlite)?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(map_sqlite)
+}
+
+/// Escapes free-text user input into safe double-quoted FTS5 terms so special
+/// characters (`-`, `.`, `"`, `:`, `(`, `OR`, etc.) never cause syntax errors.
+pub(crate) fn escape_fts5_query(raw: &str) -> Option<String> {
+    let capped = &raw[..raw.floor_char_boundary(MAX_FTS_QUERY_BYTES)];
+    let mut terms = Vec::new();
+    for token in capped.split_whitespace().take(MAX_FTS_TERMS) {
+        let mut quoted = String::with_capacity(token.len() + 2);
+        quoted.push('"');
+        for ch in token.chars() {
+            if ch == '"' {
+                quoted.push('"');
+            }
+            quoted.push(ch);
+        }
+        quoted.push('"');
+        terms.push(quoted);
+    }
+    if terms.is_empty() {
+        None
+    } else {
+        Some(terms.join(" "))
+    }
+}
+
+fn fts_search_conn(
+    conn: &Connection,
+    query: &str,
+    limit: usize,
+) -> Result<Vec<ItemRecord>, DbError> {
+    let Some(safe_query) = escape_fts5_query(query) else {
+        return Ok(Vec::new());
+    };
+    let sql = format!(
+        "SELECT {ITEM_SELECT_COLS}
+         FROM files_fts
+         JOIN files f ON f.id = files_fts.rowid
+         WHERE files_fts MATCH ?1
+         ORDER BY rank
+         LIMIT ?2;"
+    );
+    let mut stmt = conn.prepare_cached(&sql).map_err(map_sqlite)?;
+    let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+    let rows = stmt
+        .query_map(params![safe_query, limit], row_to_item)
+        .map_err(map_sqlite)?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(map_sqlite)
+}
+
+fn item_count_conn(conn: &Connection) -> Result<u64, DbError> {
+    let count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM files;", [], |row| row.get(0))
+        .map_err(map_sqlite)?;
+    Ok(u64::try_from(count).unwrap_or(0))
+}
+
+fn stats_conn(conn: &Connection) -> Result<IndexStats, DbError> {
+    let volume_count_i64: i64 = conn
+        .query_row("SELECT COUNT(*) FROM volumes;", [], |row| row.get(0))
+        .map_err(map_sqlite)?;
+    let (item_count, cloud, poisoned, missing, grid, prev) = conn
+        .query_row(
+            "SELECT
+                 COUNT(*),
+                 COALESCE(SUM(CASE WHEN is_cloud_placeholder != 0 THEN 1 ELSE 0 END), 0),
+                 COALESCE(SUM(CASE WHEN status = 4 THEN 1 ELSE 0 END), 0),
+                 COALESCE(SUM(CASE WHEN status = 2 THEN 1 ELSE 0 END), 0),
+                 COALESCE(SUM(CASE WHEN grid_pack_id IS NOT NULL THEN 1 ELSE 0 END), 0),
+                 COALESCE(SUM(CASE WHEN prev_pack_id IS NOT NULL THEN 1 ELSE 0 END), 0)
+             FROM files;",
+            [],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, i64>(3)?,
+                    row.get::<_, i64>(4)?,
+                    row.get::<_, i64>(5)?,
+                ))
+            },
+        )
+        .map_err(map_sqlite)?;
+    Ok(IndexStats {
+        volume_count: usize::try_from(volume_count_i64).unwrap_or(0),
+        item_count: u64::try_from(item_count).unwrap_or(0),
+        cloud_placeholder_count: u64::try_from(cloud).unwrap_or(0),
+        poisoned_count: u64::try_from(poisoned).unwrap_or(0),
+        missing_count: u64::try_from(missing).unwrap_or(0),
+        grid_thumb_count: u64::try_from(grid).unwrap_or(0),
+        preview_thumb_count: u64::try_from(prev).unwrap_or(0),
+    })
+}
+
+fn list_volumes_conn(conn: &Connection) -> Result<Vec<VolumeInfo>, DbError> {
+    let mut stmt = conn
+        .prepare_cached(
+            "SELECT id, volume_key, mount_point, fs_type, is_online FROM volumes ORDER BY id;",
+        )
+        .map_err(map_sqlite)?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok(VolumeInfo {
+                id: VolumeId(row.get(0)?),
+                volume_key: row.get(1)?,
+                mount_point: row.get(2)?,
+                fs_type: row.get(3)?,
+                is_online: row.get::<_, i64>(4)? != 0,
+            })
+        })
+        .map_err(map_sqlite)?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(map_sqlite)
+}
+
+fn row_to_item(row: &Row<'_>) -> rusqlite::Result<ItemRecord> {
+    let hash_bytes: Option<Vec<u8>> = row.get(5)?;
+    let content_hash = hash_bytes
+        .and_then(|bytes| <[u8; 32]>::try_from(bytes.as_slice()).ok())
+        .map(ContentHash);
+    let orient_raw: i64 = row.get(10)?;
+    let orient_u8 = u8::try_from(orient_raw).unwrap_or(1);
+    let tz_raw: Option<i64> = row.get(13)?;
+    let tz_offset_min = tz_raw.and_then(|v| i16::try_from(v).ok());
+
+    let entry = MediaEntry {
+        id: FileId(row.get(0)?),
+        content_hash,
+        volume_id: VolumeId(row.get(1)?),
+        kind: media_kind_from_i64(row.get(6)?),
+        time: DualTime {
+            local_wall_ms: row.get(11)?,
+            utc_sort_ms: row.get(12)?,
+            tz_offset_min,
+            source: time_source_from_i64(row.get(14)?),
+        },
+        width: row
+            .get::<_, Option<i64>>(8)?
+            .and_then(|v| u32::try_from(v).ok()),
+        height: row
+            .get::<_, Option<i64>>(9)?
+            .and_then(|v| u32::try_from(v).ok()),
+        orientation: Orientation::from_exif(orient_u8),
+        status: file_status_from_i64(row.get(15)?),
+        is_cloud_placeholder: row.get::<_, i64>(16)? != 0,
+    };
+
+    let grid_thumb = read_thumb_loc(row, 17, 18, 19)?;
+    let preview_thumb = read_thumb_loc(row, 20, 21, 22)?;
+
+    Ok(ItemRecord {
+        entry,
+        rel_path: row.get(2)?,
+        file_size: u64::try_from(row.get::<_, i64>(3)?).unwrap_or(0),
+        mtime_ns: row.get(4)?,
+        format: image_format_from_i64(row.get(7)?),
+        grid_thumb,
+        preview_thumb,
+    })
+}
+
+fn read_thumb_loc(
+    row: &Row<'_>,
+    pack_col: usize,
+    off_col: usize,
+    len_col: usize,
+) -> rusqlite::Result<Option<ThumbLocation>> {
+    let pack: Option<i64> = row.get(pack_col)?;
+    let off: Option<i64> = row.get(off_col)?;
+    let len: Option<i64> = row.get(len_col)?;
+    match (pack, off, len) {
+        (Some(p), Some(o), Some(l)) => {
+            let (Ok(pack_id), Ok(offset), Ok(len)) =
+                (u32::try_from(p), u64::try_from(o), u32::try_from(l))
+            else {
+                return Ok(None);
+            };
+            Ok(Some(ThumbLocation {
+                pack_id: PackId(pack_id),
+                offset,
+                len,
+            }))
+        }
+        _ => Ok(None),
+    }
+}
+
+fn split_rel_path(rel_path: &str) -> (&str, &str) {
+    match rel_path.rfind(['/', '\\']) {
+        Some(idx) => (&rel_path[..idx], &rel_path[idx + 1..]),
+        None => ("", rel_path),
+    }
+}
+
+fn escape_like(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        if matches!(ch, '\\' | '%' | '_') {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn is_corruption_error(err: &rusqlite::Error) -> bool {
+    err.sqlite_error()
+        .is_some_and(|e| matches!(e.code, ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase))
+}
+
+/// Checks whether an existing `index.db` is healthy and matches `INDEX_SCHEMA_VERSION`.
+/// Returns `Ok(false)` only for corruption or schema mismatch; returns `Err` for
+/// lock contention (`SQLITE_BUSY`/`SQLITE_LOCKED`), permission, or transient open errors
+/// so callers never delete a healthy database under contention.
+pub(crate) fn index_is_healthy(db_path: &Path) -> Result<bool, DbError> {
+    let conn = match Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY) {
+        Ok(c) => c,
+        Err(err) if is_corruption_error(&err) => return Ok(false),
+        Err(err) => return Err(map_sqlite(err)),
+    };
+    if let Err(err) = conn.busy_timeout(Duration::from_secs(5)) {
+        return Err(map_sqlite(err));
+    }
+
+    let check = match conn.query_row("PRAGMA quick_check(1);", [], |row| row.get::<_, String>(0)) {
+        Ok(s) => s,
+        Err(err) if is_corruption_error(&err) => return Ok(false),
+        Err(err) => return Err(map_sqlite(err)),
+    };
+    if !check.eq_ignore_ascii_case("ok") {
+        return Ok(false);
+    }
+
+    let version = read_user_version(&conn)?;
+    if version != INDEX_SCHEMA_VERSION {
+        return Ok(false);
+    }
+
+    match conn.query_row("SELECT 1 FROM files_fts LIMIT 1;", [], |_| Ok(())) {
+        Ok(()) | Err(rusqlite::Error::QueryReturnedNoRows) => Ok(true),
+        Err(err) if is_corruption_error(&err) => Ok(false),
+        Err(err) => Err(map_sqlite(err)),
+    }
+}
+
+fn remove_sidecars(db_path: &Path) -> Result<(), DbError> {
+    for suffix in ["-wal", "-shm"] {
+        let path = sidecar_path(db_path, suffix);
+        match fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(DbError::Io(err)),
+        }
+    }
+    Ok(())
+}
+
+fn remove_db_files(db_path: &Path) -> Result<(), DbError> {
+    match fs::remove_file(db_path) {
+        Ok(()) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => return Err(DbError::Io(err)),
+    }
+    remove_sidecars(db_path)
+}

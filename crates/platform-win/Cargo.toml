@@ -9,7 +9,7 @@ publish.workspace = true
 [lints]
 workspace = true
 
-# Add the `windows` crate here with the *minimal* feature list needed
-# (each feature costs compile time; additions are reviewed). Use `windows-sys`
-# for plain Win32 functions where no COM is involved.
+# Only add `windows` features that a module actively consumes (ADR 0004, 0022).
 [target.'cfg(windows)'.dependencies]
+thiserror.workspace = true
+windows.workspace = true

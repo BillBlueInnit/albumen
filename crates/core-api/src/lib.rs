@@ -13,15 +13,58 @@
 //! Must also be usable from a headless CLI / tests (M0 builds a CLI on it).
 #![forbid(unsafe_code)]
 
-pub use albumen_model as model;
+pub mod engine;
+pub mod grid;
 
-use albumen_db as _;
-use albumen_decode as _;
-use albumen_jobs as _;
+pub use albumen_model as model;
+pub use engine::{
+    EngineConfig, EngineError, EnginePaths, EngineStats, HeadlessEngine, ScanSummary,
+};
+pub use grid::{
+    CoreCommand, CoreEvent, CoreHandle, SyntheticConfig, ThumbnailErrorKind, ThumbnailPixels,
+    TimelineItem, TimelineSection,
+};
+
 use albumen_media as _;
 use albumen_metadata as _;
-use albumen_scan as _;
-use albumen_thumb as _;
 
 /// Application version, from the workspace `Cargo.toml`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Plain-data OS appearance snapshot forwarded from platform layers to the UI (M1 hook).
+///
+/// Keeps Win32/AppKit/GTK types out of `crates/app` while preserving live dark-mode,
+/// high-contrast, accent, and accessibility motion/transparency preferences (ADR 0005, 0015).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PlatformAppearance {
+    pub is_dark: bool,
+    pub high_contrast: bool,
+    pub accent_rgba: Option<[u8; 4]>,
+    pub reduced_motion: bool,
+    pub reduced_transparency: bool,
+}
+
+/// Plain-data platform layout metrics forwarded to `theme.slint` (M1 hook).
+///
+/// Defaults match Windows 11 Fluent 2 / WinUI 3; macOS HIG and GNOME Adwaita presets
+/// can override these without changing UI components.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlatformMetrics {
+    pub control_radius_px: f32,
+    pub overlay_radius_px: f32,
+    pub spacing_unit_px: f32,
+    pub section_header_height_px: f32,
+    pub titlebar_height_px: f32,
+}
+
+impl Default for PlatformMetrics {
+    fn default() -> Self {
+        Self {
+            control_radius_px: 4.0,
+            overlay_radius_px: 8.0,
+            spacing_unit_px: 4.0,
+            section_header_height_px: 40.0,
+            titlebar_height_px: 48.0,
+        }
+    }
+}

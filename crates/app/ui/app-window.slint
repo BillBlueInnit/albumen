@@ -1,17 +1,375 @@
-// Root window. Not compiled yet: Slint is added in M0 (see docs/ROADMAP.md).
+// Root window hosting the M0 virtualized timeline grid shell.
 // Every user-visible string goes through @tr() (ADR 0023).
-// Every color comes from Theme (ADR 0015).
+// Every color comes from Theme (ADR 0015); zero color literals here.
 
-import { Theme } from "theme.slint";
+import { Theme, Metrics, ViewerBackground } from "theme.slint";
+import { TimelineGrid, TileData, HeaderData, MediaBadgeKind } from "timeline-grid.slint";
+
+export { Theme, Metrics, ViewerBackground, TileData, HeaderData, MediaBadgeKind }
+
+component ToolbarButton inherits FocusScope {
+    in property <string> label;
+    in property <string> accessibility-name;
+    in property <bool> active: false;
+    in property <bool> checkable: false;
+    in property <length> min-button-width: 32px;
+
+    callback clicked();
+
+    height: Metrics.control-height;
+    width: max(root.min-button-width, btn-text.preferred-width + Metrics.spacing-sm * 2);
+
+    accessible-role: button;
+    accessible-label: root.accessibility-name != "" ? root.accessibility-name : root.label;
+    accessible-checkable: root.checkable;
+    accessible-checked: root.checkable && root.active;
+    accessible-action-default => {
+        root.clicked();
+    }
+
+    key-pressed(event) => {
+        if event.text == Key.Return || event.text == Key.Space {
+            root.clicked();
+            return EventResult.accept;
+        }
+        EventResult.reject
+    }
+
+    Rectangle {
+        width: parent.width;
+        height: parent.height;
+        border-radius: Metrics.radius-control;
+        background: root.active ? Theme.accent
+            : btn-touch.has-hover ? Theme.surface-hover
+            : Theme.control-fill;
+        border-width: Metrics.border-hairline;
+        border-color: root.active ? Theme.selection-border : Theme.control-border;
+
+        animate background, border-color {
+            duration: Metrics.anim-faster;
+            easing: cubic-bezier(0, 0, 0, 1);
+        }
+
+        btn-text := Text {
+            text: root.label;
+            color: root.active ? Theme.text-on-accent
+                : (btn-touch.has-hover && Theme.high-contrast) ? Theme.text-on-accent
+                : Theme.text-primary;
+            font-family: Metrics.font-family;
+            font-size: Metrics.font-size-caption;
+            font-weight: Metrics.font-weight-semibold;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+
+            animate color {
+                duration: Metrics.anim-faster;
+                easing: cubic-bezier(0, 0, 0, 1);
+            }
+        }
+    }
+
+    // High-visibility WinUI 3 focus ring when keyboard focused.
+    if root.has-focus : Rectangle {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        border-radius: Metrics.radius-control;
+        border-width: Metrics.focus-outer-width;
+        border-color: Theme.focus-outer;
+        background: transparent;
+
+        Rectangle {
+            x: Metrics.focus-outer-width;
+            y: Metrics.focus-outer-width;
+            width: parent.width - Metrics.focus-outer-width * 2;
+            height: parent.height - Metrics.focus-outer-width * 2;
+            border-radius: max(0px, Metrics.radius-control - Metrics.focus-outer-width);
+            border-width: Metrics.focus-inner-width;
+            border-color: Theme.focus-inner;
+            background: transparent;
+        }
+    }
+
+    btn-touch := TouchArea {
+        width: parent.width;
+        height: parent.height;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
 
 export component AppWindow inherits Window {
     title: @tr("Albumen");
     preferred-width: 1200px;
     preferred-height: 800px;
+    min-width: 360px;
+    min-height: 240px;
     background: Theme.window-background;
+    default-font-family: Metrics.font-family;
+    default-font-size: Metrics.font-size-body;
+    forward-focus: grid;
 
-    Text {
-        text: @tr("Hello from Albumen");
-        color: Theme.text-primary;
+    // Header / status metadata formatted in Rust (`src/format.rs`).
+    in property <string> item-count-label;
+    in property <string> selection-count-label;
+    in property <string> status-text;
+    in property <string> empty-message;
+    in property <int> total-items: 0;
+
+    // Virtualized grid bindings passed directly to TimelineGrid.
+    in property <[TileData]> visible-tiles;
+    in property <[HeaderData]> visible-headers;
+    in property <HeaderData> sticky-header;
+    in property <bool> show-sticky-header: false;
+    in property <length> viewport-shift-y: 0px;
+    in property <length> tile-size: 160px;
+    in property <float> scroll-ratio: 0.0;
+    in property <float> thumb-ratio: 1.0;
+    in property <bool> scrollbar-needed: false;
+    in property <bool> is-scrubbing: false;
+    in property <string> scrub-date-label;
+
+    // Grid interaction callbacks.
+    callback scroll-by(length);
+    callback viewport-resized(length, length);
+    callback scrub-to(float);
+    callback scrub-state-changed(bool);
+    callback tile-clicked(int, bool, bool);
+    callback tile-double-clicked(int);
+    callback move-focus(int, int, bool, bool);
+    callback page-focus(int, bool, bool);
+    callback home-focus(bool, bool);
+    callback end-focus(bool, bool);
+    callback activate-focused();
+    callback toggle-select-focused();
+    callback clear-selection();
+    callback zoom-density(int);
+
+    // Header quick controls (M0 Light/Dark/High-Contrast dry-run + density).
+    callback toggle-dark-mode();
+    callback toggle-high-contrast();
+
+    VerticalLayout {
+        spacing: 0px;
+
+        // Compact Fluent header bar (48px).
+        Rectangle {
+            height: Metrics.toolbar-height;
+            background: Theme.surface;
+            accessible-role: banner;
+            accessible-label: @tr("Photo grid controls");
+
+            // Explicit geometry detaches the responsive header row from Window layoutinfo-h
+            // so width-based visibility checks (`root.width >= ...`) never form a binding loop.
+            HorizontalLayout {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
+                padding-left: Metrics.grid-padding-x;
+                padding-right: Metrics.grid-padding-x;
+                spacing: Metrics.spacing-sm;
+                alignment: space-between;
+
+                HorizontalLayout {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    spacing: Metrics.spacing-md;
+                    alignment: start;
+
+                    Text {
+                        text: @tr("Albumen");
+                        color: Theme.text-primary;
+                        font-family: Metrics.font-family;
+                        font-size: Metrics.font-size-subtitle;
+                        font-weight: Metrics.font-weight-semibold;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        min-width: 0px;
+                    }
+
+                    if root.item-count-label != "" && root.width >= 520px : Text {
+                        text: root.item-count-label;
+                        color: Theme.text-secondary;
+                        font-family: Metrics.font-family;
+                        font-size: Metrics.font-size-caption;
+                        font-weight: Metrics.font-weight-regular;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        min-width: 0px;
+                    }
+
+                    if root.selection-count-label != "" && root.width >= 420px : Text {
+                        text: root.selection-count-label;
+                        color: Theme.accent-text;
+                        font-family: Metrics.font-family;
+                        font-size: Metrics.font-size-caption;
+                        font-weight: Metrics.font-weight-semibold;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        min-width: 0px;
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: Metrics.spacing-xs;
+                    alignment: end;
+
+                    Rectangle {
+                        vertical-stretch: 1;
+                        width: dec-btn.width;
+                        background: transparent;
+                        dec-btn := ToolbarButton {
+                            y: (parent.height - self.height) / 2;
+                            label: "−";
+                            accessibility-name: @tr("Smaller thumbnails");
+                            clicked => {
+                                root.zoom-density(-1);
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        vertical-stretch: 1;
+                        width: inc-btn.width;
+                        background: transparent;
+                        inc-btn := ToolbarButton {
+                            y: (parent.height - self.height) / 2;
+                            label: "+";
+                            accessibility-name: @tr("Larger thumbnails");
+                            clicked => {
+                                root.zoom-density(1);
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        vertical-stretch: 1;
+                        width: Metrics.spacing-xs;
+                        background: transparent;
+                    }
+
+                    Rectangle {
+                        vertical-stretch: 1;
+                        width: theme-btn.width;
+                        background: transparent;
+                        theme-btn := ToolbarButton {
+                            y: (parent.height - self.height) / 2;
+                            label: Theme.dark ? @tr("Light") : @tr("Dark");
+                            accessibility-name: Theme.dark
+                                ? @tr("Switch to light mode")
+                                : @tr("Switch to dark mode");
+                            min-button-width: 52px;
+                            clicked => {
+                                root.toggle-dark-mode();
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        vertical-stretch: 1;
+                        width: hc-btn.width;
+                        background: transparent;
+                        hc-btn := ToolbarButton {
+                            y: (parent.height - self.height) / 2;
+                            label: @tr("HC");
+                            accessibility-name: @tr("Toggle high contrast");
+                            active: Theme.high-contrast;
+                            checkable: true;
+                            min-button-width: 40px;
+                            clicked => {
+                                root.toggle-high-contrast();
+                            }
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                x: 0px;
+                y: parent.height - Metrics.border-hairline;
+                width: parent.width;
+                height: Metrics.border-hairline;
+                background: Theme.divider;
+            }
+        }
+
+        // Virtualized timeline grid viewport.
+        grid := TimelineGrid {
+            vertical-stretch: 1;
+            visible-tiles: root.visible-tiles;
+            visible-headers: root.visible-headers;
+            sticky-header: root.sticky-header;
+            show-sticky-header: root.show-sticky-header;
+            viewport-shift-y: root.viewport-shift-y;
+            tile-size: root.tile-size;
+            scroll-ratio: root.scroll-ratio;
+            thumb-ratio: root.thumb-ratio;
+            scrollbar-needed: root.scrollbar-needed;
+            is-scrubbing: root.is-scrubbing;
+            scrub-date-label: root.scrub-date-label;
+            total-items: root.total-items;
+            empty-message: root.empty-message;
+
+            scroll-by(delta) => { root.scroll-by(delta); }
+            viewport-resized(w, h) => { root.viewport-resized(w, h); }
+            scrub-to(ratio) => { root.scrub-to(ratio); }
+            scrub-state-changed(dragging) => { root.scrub-state-changed(dragging); }
+            tile-clicked(idx, ctrl, shift) => { root.tile-clicked(idx, ctrl, shift); }
+            tile-double-clicked(idx) => { root.tile-double-clicked(idx); }
+            move-focus(dx, dy, ctrl, shift) => { root.move-focus(dx, dy, ctrl, shift); }
+            page-focus(dir, ctrl, shift) => { root.page-focus(dir, ctrl, shift); }
+            home-focus(ctrl, shift) => { root.home-focus(ctrl, shift); }
+            end-focus(ctrl, shift) => { root.end-focus(ctrl, shift); }
+            activate-focused() => { root.activate-focused(); }
+            toggle-select-focused() => { root.toggle-select-focused(); }
+            clear-selection() => { root.clear-selection(); }
+            zoom-density(delta) => { root.zoom-density(delta); }
+        }
+
+        // Subtle footer status bar with required "Made with Slint" attribution (ADR 0003).
+        Rectangle {
+            height: Metrics.status-bar-height;
+            background: Theme.surface;
+            accessible-role: content-info;
+            accessible-label: @tr("Status bar");
+
+            Rectangle {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: Metrics.border-hairline;
+                background: Theme.divider;
+            }
+
+            HorizontalLayout {
+                padding-left: Metrics.grid-padding-x;
+                padding-right: Metrics.grid-padding-x;
+                alignment: space-between;
+
+                Text {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    text: root.status-text;
+                    color: Theme.text-secondary;
+                    font-family: Metrics.font-family;
+                    font-size: Metrics.font-size-caption;
+                    font-weight: Metrics.font-weight-regular;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+
+                Text {
+                    text: @tr("Made with Slint");
+                    color: Theme.text-secondary;
+                    font-family: Metrics.font-family;
+                    font-size: Metrics.font-size-caption;
+                    font-weight: Metrics.font-weight-regular;
+                    vertical-alignment: center;
+                }
+            }
+        }
     }
 }

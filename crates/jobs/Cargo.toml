@@ -11,3 +11,8 @@ workspace = true
 
 [dependencies]
 albumen-model.workspace = true
+blake3.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

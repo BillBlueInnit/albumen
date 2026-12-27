@@ -14,10 +14,23 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ContentHash(pub [u8; 32]);
 
-/// Where a photo's capture time came from, in decreasing order of trust.
+/// SQLite rowid of a tracked volume in `index.db`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct VolumeId(pub i64);
+
+/// Canonical media item identifier (SQLite rowid in `index.db`, or synthetic
+/// `0..N` during the M0 Gate 1 benchmark).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct FileId(pub i64);
+
+/// Sequence number of an append-only thumbnail pack file (e.g. `grid-0001.pack`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct PackId(pub u32);
+
+/// Where a photo's capture time came from.
 ///
-/// The indexer walks this chain and stores both the chosen time and its
-/// source, so the UI can flag guesses and the user can batch-correct them.
+/// Prefer [`TimeSource::trust_rank`] when comparing confidence — the derived
+/// [`Ord`] reflects enum declaration order (legacy), not trust priority.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum TimeSource {
     /// `DateTimeOriginal` together with `OffsetTimeOriginal`.
@@ -36,6 +49,33 @@ pub enum TimeSource {
     UserOverride,
 }
 
+impl TimeSource {
+    /// Returns a monotonic trust score where higher values are more reliable.
+    pub const fn trust_rank(self) -> u8 {
+        match self {
+            Self::FileMtime => 0,
+            Self::FileName => 1,
+            Self::Container => 2,
+            Self::ExifLocalOnly => 3,
+            Self::ExifWithGpsOffset => 4,
+            Self::ExifWithOffset => 5,
+            Self::UserOverride => 6,
+        }
+    }
+}
+
+/// Dual-time representation (ADR 0011).
+///
+/// `local_wall_ms` preserves the capture location's calendar day for timeline
+/// grouping; `utc_sort_ms` orders mixed-timezone items and Live Photo pairs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct DualTime {
+    pub local_wall_ms: i64,
+    pub utc_sort_ms: i64,
+    pub tz_offset_min: Option<i16>,
+    pub source: TimeSource,
+}
+
 /// Kind of media item in the library.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MediaKind {
@@ -44,4 +84,238 @@ pub enum MediaKind {
     /// Still image with a paired or embedded motion clip
     /// (Apple Live Photo pair, Google/Samsung Motion Photo).
     LivePhoto,
+}
+
+/// Thumbnail tier stored in append-only pack files (ADR 0010).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ThumbTier {
+    /// Small grid thumbnail (~320 px long edge).
+    Grid,
+    /// Fast viewer preview (~1600 px long edge).
+    Preview,
+}
+
+impl ThumbTier {
+    /// Target maximum long-edge dimension in pixels for this tier.
+    pub const fn max_edge(self) -> u32 {
+        match self {
+            Self::Grid => 320,
+            Self::Preview => 1600,
+        }
+    }
+
+    /// Filename prefix used for pack files of this tier.
+    pub const fn prefix(self) -> &'static str {
+        match self {
+            Self::Grid => "grid",
+            Self::Preview => "prev",
+        }
+    }
+}
+
+/// Byte span of a thumbnail record inside a pack file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ThumbLocation {
+    pub pack_id: PackId,
+    pub offset: u64,
+    pub len: u32,
+}
+
+/// EXIF Orientation value clamped to the valid TIFF range `1..=8`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Orientation(pub u8);
+
+impl Orientation {
+    /// Upright identity orientation (`1`).
+    pub const IDENTITY: Self = Self(1);
+
+    /// Normalizes a raw EXIF orientation tag, clamping invalid values to `1`.
+    pub const fn from_exif(value: u8) -> Self {
+        if value >= 1 && value <= 8 {
+            Self(value)
+        } else {
+            Self::IDENTITY
+        }
+    }
+
+    /// Returns the raw orientation tag (`1..=8`).
+    pub const fn as_u8(self) -> u8 {
+        self.0
+    }
+
+    /// Returns `true` when displaying upright swaps width and height (`5..=8`).
+    pub const fn swaps_axes(self) -> bool {
+        matches!(self.0, 5..=8)
+    }
+}
+
+/// Image container format recognized by the indexer and decoder registry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ImageFormat {
+    Jpeg,
+    Png,
+    WebP,
+    Gif,
+    Heif,
+    Avif,
+    Unknown,
+}
+
+impl ImageFormat {
+    /// Detects format from a file extension (with or without leading `.`).
+    pub fn from_extension(ext: &str) -> Self {
+        let ext = ext.strip_prefix('.').unwrap_or(ext);
+        if ext.eq_ignore_ascii_case("jpg") || ext.eq_ignore_ascii_case("jpeg") {
+            Self::Jpeg
+        } else if ext.eq_ignore_ascii_case("png") {
+            Self::Png
+        } else if ext.eq_ignore_ascii_case("webp") {
+            Self::WebP
+        } else if ext.eq_ignore_ascii_case("gif") {
+            Self::Gif
+        } else if ext.eq_ignore_ascii_case("heic")
+            || ext.eq_ignore_ascii_case("heif")
+            || ext.eq_ignore_ascii_case("hif")
+        {
+            Self::Heif
+        } else if ext.eq_ignore_ascii_case("avif") {
+            Self::Avif
+        } else {
+            Self::Unknown
+        }
+    }
+}
+
+/// Coarse color-space hint reported alongside decoded pixel buffers (ADR 0014).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ColorSpaceHint {
+    Unknown,
+    Srgb,
+    DisplayP3,
+    AdobeRgb,
+    IccEmbedded,
+}
+
+/// Current accessibility and decode state of an indexed item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FileStatus {
+    Online,
+    Offline,
+    Missing,
+    CloudPlaceholder,
+    Poisoned,
+    Unsupported,
+}
+
+/// Lightweight summary row shared between paged database queries and the UI.
+///
+/// `is_cloud_placeholder` is kept separate from `status` so marking an item
+/// offline or poisoned never loses its non-hydration flag (ADR 0007).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct MediaEntry {
+    pub id: FileId,
+    pub content_hash: Option<ContentHash>,
+    pub volume_id: VolumeId,
+    pub kind: MediaKind,
+    pub time: DualTime,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub orientation: Orientation,
+    pub status: FileStatus,
+    pub is_cloud_placeholder: bool,
+}
+
+/// Full indexed record exchanged between scanner, database, and `core-api`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ItemRecord {
+    pub entry: MediaEntry,
+    pub rel_path: String,
+    pub file_size: u64,
+    pub mtime_ns: i64,
+    pub format: ImageFormat,
+    pub grid_thumb: Option<ThumbLocation>,
+    pub preview_thumb: Option<ThumbLocation>,
+}
+
+/// Tracked storage volume identity and mount status (ADR 0007).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VolumeInfo {
+    pub id: VolumeId,
+    pub volume_key: String,
+    pub mount_point: String,
+    pub fs_type: Option<String>,
+    pub is_online: bool,
+}
+
+/// Stable error classification shared across decode and thumbnail layers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DecodeErrorKind {
+    UnsupportedFormat,
+    CodecMissing,
+    CorruptData,
+    Io,
+    PixelLimitExceeded,
+    CloudPlaceholderBlocked,
+    Poisoned,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn time_source_trust_rank_orders_override_highest() {
+        let ordered = [
+            TimeSource::FileMtime,
+            TimeSource::FileName,
+            TimeSource::Container,
+            TimeSource::ExifLocalOnly,
+            TimeSource::ExifWithGpsOffset,
+            TimeSource::ExifWithOffset,
+            TimeSource::UserOverride,
+        ];
+        for pair in ordered.windows(2) {
+            assert!(pair[0].trust_rank() < pair[1].trust_rank());
+        }
+    }
+
+    #[test]
+    fn orientation_from_exif_and_swaps_axes() {
+        assert_eq!(Orientation::from_exif(0), Orientation::IDENTITY);
+        assert_eq!(Orientation::from_exif(9), Orientation::IDENTITY);
+        assert_eq!(Orientation::from_exif(255), Orientation::IDENTITY);
+        for v in 1..=4 {
+            let o = Orientation::from_exif(v);
+            assert_eq!(o.as_u8(), v);
+            assert!(!o.swaps_axes());
+        }
+        for v in 5..=8 {
+            let o = Orientation::from_exif(v);
+            assert_eq!(o.as_u8(), v);
+            assert!(o.swaps_axes());
+        }
+    }
+
+    #[test]
+    fn image_format_from_extension_handles_case_and_dot() {
+        assert_eq!(ImageFormat::from_extension("jpg"), ImageFormat::Jpeg);
+        assert_eq!(ImageFormat::from_extension(".JPEG"), ImageFormat::Jpeg);
+        assert_eq!(ImageFormat::from_extension("PnG"), ImageFormat::Png);
+        assert_eq!(ImageFormat::from_extension(".webp"), ImageFormat::WebP);
+        assert_eq!(ImageFormat::from_extension("gif"), ImageFormat::Gif);
+        assert_eq!(ImageFormat::from_extension(".HEIC"), ImageFormat::Heif);
+        assert_eq!(ImageFormat::from_extension("heif"), ImageFormat::Heif);
+        assert_eq!(ImageFormat::from_extension("hif"), ImageFormat::Heif);
+        assert_eq!(ImageFormat::from_extension(".AvIf"), ImageFormat::Avif);
+        assert_eq!(ImageFormat::from_extension("raw"), ImageFormat::Unknown);
+        assert_eq!(ImageFormat::from_extension(""), ImageFormat::Unknown);
+    }
+
+    #[test]
+    fn thumb_tier_metadata() {
+        assert_eq!(ThumbTier::Grid.max_edge(), 320);
+        assert_eq!(ThumbTier::Grid.prefix(), "grid");
+        assert_eq!(ThumbTier::Preview.max_edge(), 1600);
+        assert_eq!(ThumbTier::Preview.prefix(), "prev");
+    }
 }
