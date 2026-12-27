@@ -1,0 +1,17 @@
+// Root window. Not compiled yet: Slint is added in M0 (see docs/ROADMAP.md).
+// Every user-visible string goes through @tr() (ADR 0023).
+// Every color comes from Theme (ADR 0015).
+
+import { Theme } from "theme.slint";
+
+export component AppWindow inherits Window {
+    title: @tr("Albumen");
+    preferred-width: 1200px;
+    preferred-height: 800px;
+    background: Theme.window-background;
+
+    Text {
+        text: @tr("Hello from Albumen");
+        color: Theme.text-primary;
+    }
+}

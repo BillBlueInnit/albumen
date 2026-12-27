@@ -1,0 +1,7 @@
+# Pinned on purpose: a floating `stable` lets new clippy lints break CI with
+# `-D warnings`. Bump deliberately in its own PR (Dependabot/Renovate or by hand).
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]
+targets = ["x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc"]
+profile = "minimal"

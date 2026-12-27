@@ -1,0 +1,79 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/model",
+    "crates/db",
+    "crates/jobs",
+    "crates/scan",
+    "crates/decode",
+    "crates/metadata",
+    "crates/thumb",
+    "crates/media",
+    "crates/core-api",
+    "crates/platform-win",
+    "crates/app",
+    "xtask",
+]
+default-members = ["crates/app"]
+
+[workspace.package]
+# Single source of truth for the app version. The release tag must be `v<version>`.
+version = "0.0.1"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/BillBlueInnit/albumen"
+publish = false
+
+[workspace.dependencies]
+# Internal crates. Third-party dependencies are added here (never with a
+# wildcard version) when a milestone needs them; see docs/adr/0004 and 0005.
+albumen-model = { path = "crates/model" }
+albumen-db = { path = "crates/db" }
+albumen-jobs = { path = "crates/jobs" }
+albumen-scan = { path = "crates/scan" }
+albumen-decode = { path = "crates/decode" }
+albumen-metadata = { path = "crates/metadata" }
+albumen-thumb = { path = "crates/thumb" }
+albumen-media = { path = "crates/media" }
+albumen-core-api = { path = "crates/core-api" }
+albumen-platform-win = { path = "crates/platform-win" }
+
+[workspace.lints.rust]
+# `unsafe_code` is forbidden per crate with `#![forbid(unsafe_code)]` so that
+# crates/platform-win can opt out (see docs/adr/0022). `cargo xtask lint` checks it.
+missing_debug_implementations = "warn"
+unreachable_pub = "warn"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+dbg_macro = "deny"
+todo = "warn"
+unwrap_used = "warn"
+print_stdout = "warn"
+
+[profile.dev]
+# File:line backtraces without heavy PDBs: faster links.
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+# Dependencies are compiled once with optimizations so decoding stays usable in
+# debug builds, while our own crates keep fast opt-level 0 incremental builds.
+opt-level = 2
+debug = false
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "unwind"
+# Keep symbols out of the exe but produce a PDB; CI archives it for minidumps.
+strip = "none"
+debug = "line-tables-only"
+split-debuginfo = "packed"
+
+# Optimized build for local profiling: no LTO, incremental.
+[profile.release-fast]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true

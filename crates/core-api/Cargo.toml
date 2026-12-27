@@ -1,0 +1,20 @@
+[package]
+name = "albumen-core-api"
+description = "The narrow facade the UI talks to. The only internal crate the app may depend on."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+albumen-model.workspace = true
+albumen-db.workspace = true
+albumen-jobs.workspace = true
+albumen-scan.workspace = true
+albumen-decode.workspace = true
+albumen-metadata.workspace = true
+albumen-thumb.workspace = true
+albumen-media.workspace = true

@@ -1,0 +1,16 @@
+[alias]
+xtask = "run --quiet -p xtask --"
+
+# rust-lld links much faster than link.exe. If it ever misbehaves on a machine,
+# comment these out to fall back to the MSVC linker.
+[target.x86_64-pc-windows-msvc]
+linker = "rust-lld.exe"
+
+[target.aarch64-pc-windows-msvc]
+linker = "rust-lld.exe"
+
+[env]
+# Slint: interpret .slint files at runtime in dev builds and hot-reload them
+# (requires the `live-preview` feature on the `slint` dependency; see
+# docs/adr/0004). Has no effect until Slint is added in M0.
+SLINT_LIVE_PREVIEW = { value = "1", force = false }

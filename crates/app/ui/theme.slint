@@ -1,0 +1,29 @@
+// The single source of truth for every color in the UI (ADR 0015).
+// Color literals (#rrggbb, rgb(), hsv(), ...) are only allowed in this file;
+// `cargo xtask lint` rejects them anywhere else under crates/app/ui/.
+//
+// `dark` is driven from Rust: follow-system / light / dark setting, updated
+// live on WM_SETTINGCHANGE. `high-contrast` switches to system colors.
+
+export enum ViewerBackground { dark, black, grey, follow-theme }
+
+export global Theme {
+    in-out property <bool> dark: false;
+    in-out property <bool> high-contrast: false;
+    in-out property <color> accent: #0067c0; // replaced by the system accent color
+    in-out property <ViewerBackground> viewer-background: ViewerBackground.dark;
+
+    out property <color> window-background: dark ? #202020 : #f3f3f3;
+    out property <color> surface: dark ? #2b2b2b : #ffffff;
+    out property <color> surface-hover: dark ? #323232 : #f5f5f5;
+    out property <color> text-primary: dark ? #ffffff : #1a1a1a;
+    out property <color> text-secondary: dark ? #c5c5c5 : #5c5c5c;
+    out property <color> divider: dark ? #3a3a3a : #e5e5e5;
+    out property <color> selection: accent.with-alpha(0.35);
+    out property <color> placeholder: dark ? #383838 : #e8e8e8;
+
+    out property <color> viewer: viewer-background == ViewerBackground.black ? #000000
+        : viewer-background == ViewerBackground.grey ? #808080
+        : viewer-background == ViewerBackground.follow-theme ? window-background
+        : #111111;
+}

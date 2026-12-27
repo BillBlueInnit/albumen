@@ -1,0 +1,16 @@
+[package]
+name = "albumen-media"
+description = "Video playback and Live/Motion Photo handling behind a VideoBackend trait."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+albumen-model.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+albumen-platform-win.workspace = true

@@ -1,0 +1,56 @@
+# cargo-deny: `cargo deny check` (run in CI). See docs/adr/0003.
+
+[graph]
+targets = [
+  "x86_64-pc-windows-msvc",
+  "aarch64-pc-windows-msvc",
+  "aarch64-apple-darwin",
+  "x86_64-unknown-linux-gnu",
+]
+all-features = true
+
+[advisories]
+version = 2
+yanked = "deny"
+
+[licenses]
+version = 2
+confidence-threshold = 0.9
+# Permissive licenses only. MPL-2.0 is file-level copyleft and acceptable.
+# GPL/AGPL/LGPL are NOT allowed to be linked into the binary.
+allow = [
+  "MIT",
+  "MIT-0",
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "ISC",
+  "Zlib",
+  "BSL-1.0",
+  "CC0-1.0",
+  "Unicode-3.0",
+  "MPL-2.0",
+  "Unlicense",
+  # Slint is tri-licensed (GPL-3.0-only OR royalty-free OR commercial).
+  # We use the royalty-free option: show the "Made with Slint" attribution
+  # in the About page. Verify the exact LicenseRef id when adding Slint.
+  "LicenseRef-Slint-Royalty-free-2.0",
+]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+deny = [
+  # No async runtime anywhere (ADR 0012). The update check uses blocking
+  # `ureq` + native-tls on a background thread (ADR 0017).
+  { crate = "tokio" },
+  # Exiv2 is GPL (ADR 0003, ADR 0009).
+  { crate = "rexiv2" },
+  { crate = "gexiv2-sys" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

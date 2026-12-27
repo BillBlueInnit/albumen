@@ -1,0 +1,21 @@
+[package]
+name = "albumen"
+description = "Albumen desktop app: Slint UI shell."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "albumen"
+path = "src/main.rs"
+
+# Only `albumen-core-api` among internal crates (enforced by `cargo xtask lint`).
+# Slint is added in M0 with the FemtoVG renderer + software fallback, and the
+# `live-preview` feature for dev builds (ADR 0002, ADR 0004).
+[dependencies]
+albumen-core-api.workspace = true

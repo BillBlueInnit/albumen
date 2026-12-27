@@ -1,0 +1,10 @@
+allow-unwrap-in-tests = true
+allow-print-in-tests = true
+
+# Writing user files must go through albumen-metadata's safe writer
+# (temp file -> fsync -> verify -> ReplaceFileW). See docs/adr/0009.
+# Crates that legitimately write their own files (db, thumb, app settings)
+# use `#[expect(clippy::disallowed_methods, reason = "...")]` at the call site.
+disallowed-methods = [
+  { path = "std::fs::write", reason = "use an atomic writer; never write user files in place (ADR 0009)" },
+]

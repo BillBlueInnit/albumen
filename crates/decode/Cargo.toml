@@ -1,0 +1,16 @@
+[package]
+name = "albumen-decode"
+description = "Image decoding behind a Decoder trait: pure-Rust decoders plus system codecs."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+albumen-model.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+albumen-platform-win.workspace = true
