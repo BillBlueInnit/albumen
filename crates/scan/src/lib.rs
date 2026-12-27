@@ -31,11 +31,13 @@ pub use cloud::{
 pub use hash::{
     FULL_HASH_THRESHOLD, SAMPLE_CHUNK_BYTES, compute_content_hash, compute_content_hash_with_buf,
 };
+pub use suppress::SelfWriteSuppressor;
 pub use volume::{ResolvedRoot, VolumeTracker, mark_volume_items_offline};
 pub use walk::{
     DirDeletionSet, DirReader, PlatformDirReader, RawDirEntry, ScanBatch, ScanOptions, ScanStats,
     scan_root, scan_root_default,
 };
+pub use watch::{DirectoryWatcher, DirtyNotification};
 
 /// Error returned by scanning and hashing operations.
 #[derive(Debug, Error)]

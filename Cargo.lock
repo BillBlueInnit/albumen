@@ -180,7 +180,6 @@ dependencies = [
  "albumen-scan",
  "albumen-thumb",
  "crossbeam-channel",
- "jiff",
  "semver",
  "serde",
  "serde_json",

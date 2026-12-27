@@ -8,14 +8,284 @@ msgstr ""
 "Language: en\n"
 "Plural-Forms: nplurals=2; plural=(n != 1);\n"
 
+msgid "{}% downloaded"
+msgstr "{}% downloaded"
+
+msgid "1:1"
+msgstr "1:1"
+
+msgid "About"
+msgstr "About"
+
+msgid "Actual size"
+msgstr "Actual size"
+
+msgid "Add Folder"
+msgstr "Add Folder"
+
 msgid "Albumen"
 msgstr "Albumen"
+
+msgid "Appearance"
+msgstr "Appearance"
+
+msgid "Back"
+msgstr "Back"
+
+msgid "Beta"
+msgstr "Beta"
+
+msgid "Black"
+msgstr "Black"
+
+msgid "Cancel"
+msgstr "Cancel"
+
+msgid "Cancelled"
+msgstr "Cancelled"
+
+msgid "Check Now"
+msgstr "Check Now"
+
+msgid "Close"
+msgstr "Close"
+
+msgid "Close diagnostics"
+msgstr "Close diagnostics"
+
+msgid "Close viewer"
+msgstr "Close viewer"
+
+msgid "Cloud"
+msgstr "Cloud"
+
+msgid "Cloud download cancelled"
+msgstr "Cloud download cancelled"
+
+msgid "Cloud download failed"
+msgstr "Cloud download failed"
+
+msgid "Cloud download progress"
+msgstr "Cloud download progress"
+
+msgid "Cloud file download confirmation"
+msgstr "Cloud file download confirmation"
+
+msgid "Cloud file ready"
+msgstr "Cloud file ready"
+
+msgid "Cloud file status"
+msgstr "Cloud file status"
+
+msgid "Could not download file"
+msgstr "Could not download file"
+
+msgid "Crash minidumps may contain snippets of in-memory state; inspect the zip before sharing."
+msgstr "Crash minidumps may contain snippets of in-memory state; inspect the zip before sharing."
+
+msgid "Dark"
+msgstr "Dark"
+
+msgid "Default Apps"
+msgstr "Default Apps"
+
+msgid "Diagnostics"
+msgstr "Diagnostics"
+
+msgid "Download"
+msgstr "Download"
+
+msgid "Download cancelled"
+msgstr "Download cancelled"
+
+msgid "Download from cloud?"
+msgstr "Download from cloud?"
+
+msgid "Downloading cloud file"
+msgstr "Downloading cloud file"
+
+msgid "Downloading original..."
+msgstr "Downloading original..."
+
+msgid "Drive is offline — cached thumbnails remain available"
+msgstr "Drive is offline — cached thumbnails remain available"
+
+msgid "Error"
+msgstr "Error"
+
+msgid "Export Diagnostic Zip"
+msgstr "Export Diagnostic Zip"
+
+msgid "Exporting..."
+msgstr "Exporting..."
+
+msgid "Filmstrip"
+msgstr "Filmstrip"
+
+msgid "Fit"
+msgstr "Fit"
+
+msgid "Fit to window"
+msgstr "Fit to window"
+
+msgid "Folders"
+msgstr "Folders"
+
+msgid "Follow System"
+msgstr "Follow System"
+
+msgid "Follow Theme"
+msgstr "Follow Theme"
+
+msgid "General"
+msgstr "General"
+
+msgid "Grey"
+msgstr "Grey"
+
+msgid "HC"
+msgstr "HC"
+
+msgid "Include latest crash minidump"
+msgstr "Include latest crash minidump"
+
+msgid "Info"
+msgstr "Info"
+
+msgid "Larger thumbnails"
+msgstr "Larger thumbnails"
+
+msgid "Later"
+msgstr "Later"
+
+msgid "Light"
+msgstr "Light"
+
+msgid "LIVE"
+msgstr "LIVE"
+
+msgid "Made with Slint"
+msgstr "Made with Slint"
+
+msgid "Maximize"
+msgstr "Maximize"
+
+msgid "Metadata inspector arrives in M2"
+msgstr "Metadata inspector arrives in M2"
+
+msgid "Minimize"
+msgstr "Minimize"
+
+msgid "Next"
+msgstr "Next"
+
+msgid "Next photo"
+msgstr "Next photo"
+
+msgid "No folders configured yet"
+msgstr "No folders configured yet"
+
+msgid "No library folders configured yet. Add folders in Settings."
+msgstr "No library folders configured yet. Add folders in Settings."
+
+msgid "No photos yet"
+msgstr "No photos yet"
+
+msgid "No subfolders"
+msgstr "No subfolders"
+
+msgid "Offline"
+msgstr "Offline"
+
+msgid "Open Logs Folder"
+msgstr "Open Logs Folder"
 
 msgid "Photo grid controls"
 msgstr "Photo grid controls"
 
+msgid "Photo viewer"
+msgstr "Photo viewer"
+
+msgid "Portable mode detected: HKCU registry integration is disabled by default to avoid leaving stale entries."
+msgstr "Portable mode detected: HKCU registry integration is disabled by default to avoid leaving stale entries."
+
+msgid "Prev"
+msgstr "Prev"
+
+msgid "Previous photo"
+msgstr "Previous photo"
+
+msgid "Ready"
+msgstr "Ready"
+
+msgid "Ready to view"
+msgstr "Ready to view"
+
+msgid "Register Open With"
+msgstr "Register Open With"
+
+msgid "Remove"
+msgstr "Remove"
+
+msgid "Remove System Integration"
+msgstr "Remove System Integration"
+
+msgid "Restart to finish"
+msgstr "Restart to finish"
+
+msgid "Restore"
+msgstr "Restore"
+
+msgid "Root"
+msgstr "Root"
+
+msgid "Settings"
+msgstr "Settings"
+
+msgid "Smaller thumbnails"
+msgstr "Smaller thumbnails"
+
+msgid "Stable"
+msgstr "Stable"
+
+msgid "Startup Check: Off"
+msgstr "Startup Check: Off"
+
+msgid "Startup Check: On"
+msgstr "Startup Check: On"
+
 msgid "Status bar"
 msgstr "Status bar"
+
+msgid "Storage mode: Portable (portable.txt detected)"
+msgstr "Storage mode: Portable (portable.txt detected)"
+
+msgid "Storage mode: Standard (per-user AppData)"
+msgstr "Storage mode: Standard (per-user AppData)"
+
+msgid "Switch to dark mode"
+msgstr "Switch to dark mode"
+
+msgid "Switch to light mode"
+msgstr "Switch to light mode"
+
+msgid "System Integration"
+msgstr "System Integration"
+
+msgid "The cloud provider could not complete this download."
+msgstr "The cloud provider could not complete this download."
+
+msgid "The file remains online only and was not downloaded."
+msgstr "The file remains online only and was not downloaded."
+
+msgid "This item is stored online only ({}). Download it to view the original?"
+msgstr "This item is stored online only ({}). Download it to view the original?"
+
+msgid "This item is stored online only. Download it to view the original?"
+msgstr "This item is stored online only. Download it to view the original?"
+
+msgid "Timeline"
+msgstr "Timeline"
 
 msgid "Timeline grid"
 msgstr "Timeline grid"
@@ -23,41 +293,29 @@ msgstr "Timeline grid"
 msgid "Timeline scroll"
 msgstr "Timeline scroll"
 
-msgid "No photos yet"
-msgstr "No photos yet"
-
-msgid "Smaller thumbnails"
-msgstr "Smaller thumbnails"
-
-msgid "Larger thumbnails"
-msgstr "Larger thumbnails"
-
-msgid "Light"
-msgstr "Light"
-
-msgid "Dark"
-msgstr "Dark"
-
-msgid "Switch to light mode"
-msgstr "Switch to light mode"
-
-msgid "Switch to dark mode"
-msgstr "Switch to dark mode"
-
-msgid "HC"
-msgstr "HC"
-
 msgid "Toggle high contrast"
 msgstr "Toggle high contrast"
 
-msgid "LIVE"
-msgstr "LIVE"
+msgid "Toggle photo info sidebar"
+msgstr "Toggle photo info sidebar"
 
-msgid "Offline"
-msgstr "Offline"
+msgid "Update Now"
+msgstr "Update Now"
 
-msgid "Cloud"
-msgstr "Cloud"
+msgid "Updates"
+msgstr "Updates"
 
-msgid "Made with Slint"
-msgstr "Made with Slint"
+msgid "Viewer Backdrop"
+msgstr "Viewer Backdrop"
+
+msgid "Views"
+msgstr "Views"
+
+msgid "Waiting for cloud provider..."
+msgstr "Waiting for cloud provider..."
+
+msgid "Window title bar"
+msgstr "Window title bar"
+
+msgid "Zero telemetry. Logs redact paths and exclude GPS."
+msgstr "Zero telemetry. Logs redact paths and exclude GPS."

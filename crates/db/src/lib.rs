@@ -28,6 +28,10 @@ mod writer;
 pub use backup::MAX_BACKUPS;
 pub use index::{IndexDb, IndexOpenOutcome, IndexReader, IndexStats, open_index_reader};
 pub use library::{LibraryDb, probe_library_schema_version};
+pub use queries::{
+    FolderChild, TimelineDayGroup, list_folder_children, query_item_by_id, query_item_by_path,
+    query_items_in_dir, query_timeline_keyset, timeline_day_groups,
+};
 pub use schema::{INDEX_SCHEMA_VERSION, LIBRARY_SCHEMA_VERSION};
 pub use writer::{DbWriteCmd, DbWriterHandle};
 

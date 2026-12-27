@@ -25,6 +25,9 @@ use albumen_model::{ColorSpaceHint, Orientation, PackId, ThumbTier};
 use thiserror::Error;
 
 pub use cache::ByteLruCache;
+pub use cloud::{
+    CloudThumbOutcome, fetch_cached_cloud_thumbnail, fetch_cached_cloud_thumbnail_with,
+};
 pub use color::{ColorConvertOutcome, MAX_ICC_BYTES, to_srgb_rgba};
 pub use encode::{GRID_JPEG_QUALITY, PREVIEW_JPEG_QUALITY, encode_for_tier, encode_srgb_jpeg};
 pub use orient::{apply_orientation_rgba, apply_orientation_rgba_owned};

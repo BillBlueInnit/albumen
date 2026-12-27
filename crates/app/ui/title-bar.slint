@@ -1,0 +1,228 @@
+// Custom Win11 Fluent 2 borderless title bar (M1 WP1, ADR 0015, ADR 0023).
+// Native drag, resize, Snap Layouts, Aero Snap, and system menu are provided
+// by `slint-borderless::FrameController` on Windows; the three right-aligned
+// 46px caption slots intentionally have NO `TouchArea` so `WM_NCHITTEST`
+// returns HTMINBUTTON / HTMAXBUTTON / HTCLOSE directly.
+//
+// Zero color literals or bare named colors outside `theme.slint` (ADR 0015).
+// All visible/accessible strings go through `@tr(...)` (ADR 0023).
+// Zero infinite animations when idle (ADR 0021).
+
+import { Theme, Metrics } from "theme.slint";
+
+export component TitleBar inherits Rectangle {
+    // 0 = none, 1 = minimize, 2 = maximize/restore, 3 = close
+    // (matches `slint_borderless::CaptionButton::slint_value`).
+    in property <int> caption-hover: 0;
+    in property <bool> is-maximized: false;
+    in property <bool> show-caption-buttons: true;
+    in property <string> window-title: @tr("Albumen");
+
+    // Reserved leading safe area (e.g. macOS traffic lights during macOS port).
+    in property <length> leading-inset: 0px;
+    in property <length> caption-button-width: 46px;
+    in property <length> icon-size: 10px;
+    out property <length> title-area-width: root.window-title != ""
+        ? (title-label.preferred-width + Metrics.grid-padding-x + Metrics.spacing-sm)
+        : 0px;
+
+    height: Metrics.toolbar-height;
+    background: Theme.surface;
+    accessible-role: banner;
+    accessible-label: @tr("Window title bar");
+
+    HorizontalLayout {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        spacing: 0px;
+
+        if root.leading-inset > 0px : Rectangle {
+            width: root.leading-inset;
+            background: transparent;
+        }
+
+        // Leading title & app mark slot (draggable area outside registered client rects).
+        HorizontalLayout {
+            visible: root.window-title != "";
+            padding-left: root.window-title != "" ? Metrics.grid-padding-x : 0px;
+            padding-right: root.window-title != "" ? Metrics.spacing-sm : 0px;
+            spacing: root.window-title != "" ? Metrics.spacing-sm : 0px;
+            alignment: start;
+
+            title-label := Text {
+                text: root.window-title;
+                color: Theme.text-primary;
+                font-family: Metrics.font-family;
+                font-size: Metrics.font-size-body;
+                font-weight: Metrics.font-weight-semibold;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+
+        // Central slot for view tabs, search input, or toolbar actions.
+        // Register interactive child bounds via `AppChrome::set_client_areas(...)`.
+        HorizontalLayout {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            alignment: start;
+            @children
+        }
+
+        // Windows 11 caption button slots (NO TouchArea — handled by WM_NCHITTEST).
+        if root.show-caption-buttons : HorizontalLayout {
+            spacing: 0px;
+
+            // Minimize (code 1)
+            Rectangle {
+                width: root.caption-button-width;
+                height: parent.height;
+                background: root.caption-hover == 1 ? Theme.caption-hover : transparent;
+                accessible-role: button;
+                accessible-label: @tr("Minimize");
+
+                animate background {
+                    duration: Metrics.anim-faster;
+                    easing: cubic-bezier(0, 0, 0, 1);
+                }
+
+                Rectangle {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    width: root.icon-size;
+                    height: 1px;
+                    background: (root.caption-hover == 1 && Theme.high-contrast)
+                        ? Theme.caption-close-foreground
+                        : Theme.text-primary;
+
+                    animate background {
+                        duration: Metrics.anim-faster;
+                        easing: cubic-bezier(0, 0, 0, 1);
+                    }
+                }
+            }
+
+            // Maximize / Restore (code 2)
+            Rectangle {
+                width: root.caption-button-width;
+                height: parent.height;
+                background: root.caption-hover == 2 ? Theme.caption-hover : transparent;
+                accessible-role: button;
+                accessible-label: root.is-maximized ? @tr("Restore") : @tr("Maximize");
+
+                animate background {
+                    duration: Metrics.anim-faster;
+                    easing: cubic-bezier(0, 0, 0, 1);
+                }
+
+                // Maximize single square.
+                if !root.is-maximized : Rectangle {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    width: root.icon-size;
+                    height: root.icon-size;
+                    background: transparent;
+                    border-width: 1px;
+                    border-color: (root.caption-hover == 2 && Theme.high-contrast)
+                        ? Theme.caption-close-foreground
+                        : Theme.text-primary;
+
+                    animate border-color {
+                        duration: Metrics.anim-faster;
+                        easing: cubic-bezier(0, 0, 0, 1);
+                    }
+                }
+
+                // Restore overlapping squares.
+                if root.is-maximized : Rectangle {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    width: root.icon-size;
+                    height: root.icon-size;
+                    background: transparent;
+
+                    Rectangle {
+                        x: 2px;
+                        y: 0px;
+                        width: root.icon-size - 2px;
+                        height: root.icon-size - 2px;
+                        background: transparent;
+                        border-width: 1px;
+                        border-color: (root.caption-hover == 2 && Theme.high-contrast)
+                            ? Theme.caption-close-foreground
+                            : Theme.text-primary;
+                    }
+
+                    Rectangle {
+                        x: 0px;
+                        y: 2px;
+                        width: root.icon-size - 2px;
+                        height: root.icon-size - 2px;
+                        background: root.caption-hover == 2 ? Theme.caption-hover : Theme.surface;
+                        border-width: 1px;
+                        border-color: (root.caption-hover == 2 && Theme.high-contrast)
+                            ? Theme.caption-close-foreground
+                            : Theme.text-primary;
+                    }
+                }
+            }
+
+            // Close (code 3)
+            Rectangle {
+                width: root.caption-button-width;
+                height: parent.height;
+                background: root.caption-hover == 3 ? Theme.caption-close-hover : transparent;
+                accessible-role: button;
+                accessible-label: @tr("Close");
+
+                animate background {
+                    duration: Metrics.anim-faster;
+                    easing: cubic-bezier(0, 0, 0, 1);
+                }
+
+                Rectangle {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    width: root.icon-size + 2px;
+                    height: 1px;
+                    background: root.caption-hover == 3
+                        ? Theme.caption-close-foreground
+                        : Theme.text-primary;
+                    transform-rotation: 45deg;
+
+                    animate background {
+                        duration: Metrics.anim-faster;
+                        easing: cubic-bezier(0, 0, 0, 1);
+                    }
+                }
+
+                Rectangle {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    width: root.icon-size + 2px;
+                    height: 1px;
+                    background: root.caption-hover == 3
+                        ? Theme.caption-close-foreground
+                        : Theme.text-primary;
+                    transform-rotation: -45deg;
+
+                    animate background {
+                        duration: Metrics.anim-faster;
+                        easing: cubic-bezier(0, 0, 0, 1);
+                    }
+                }
+            }
+        }
+    }
+
+    // Bottom hairline separating title bar from main content.
+    Rectangle {
+        x: 0px;
+        y: parent.height - Metrics.border-hairline;
+        width: parent.width;
+        height: Metrics.border-hairline;
+        background: Theme.divider;
+    }
+}

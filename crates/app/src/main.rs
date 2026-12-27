@@ -1,28 +1,58 @@
-//! Albumen desktop app entry point (M0 Gate 1: Slint 100k Virtualized Grid).
+//! Albumen desktop app entry point (M1 full shell wiring).
 //!
 //! Keep `--smoke-test`: CI runs it to prove the app starts, initializes the
 //! renderer (or software fallback), binds 100,000 synthetic items, and exits 0.
 #![deny(unsafe_code)]
 
+mod chrome;
+mod cloud_ui;
+mod diag_ui;
+mod folders_controller;
 mod format;
 mod grid_controller;
 mod grid_layout;
+mod ipc_client;
+mod settings_controller;
 mod thumb_cache;
+mod viewer_controller;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::thread;
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use albumen_core_api::appearance::ThemeMode;
+use albumen_core_api::cloud::{CloudHydrationController, HydrationState};
+use albumen_core_api::diag_bundle::export_diagnostic_zip;
+use albumen_core_api::diagnostics;
+use albumen_core_api::library::LibraryQueryHandle;
+use albumen_core_api::paths::AppPaths;
+use albumen_core_api::settings::{
+    ThemeModeSetting, UpdateChannel, ViewerBackdropSetting, load_settings,
+};
+use albumen_core_api::updater;
 use albumen_core_api::{CoreEvent, CoreHandle, SyntheticConfig};
-use slint::{ComponentHandle, RenderingState, SetRenderingNotifierError, Timer, TimerMode};
+use slint::{
+    ComponentHandle, Image, ModelRc, RenderingState, SetRenderingNotifierError, SharedString,
+    Timer, TimerMode, VecModel,
+};
 
+use crate::chrome::{AppChrome, CAPTION_BUTTON_WIDTH_PX, TITLEBAR_HEIGHT_PX, TitleBarClientRect};
+use crate::cloud_ui::{HydrationUiPhase, map_hydration_state};
+use crate::diag_ui::DiagnosticsController;
+use crate::folders_controller::FoldersController;
 use crate::format::UiLocale;
 use crate::grid_controller::GridController;
+use crate::ipc_client::LaunchCommand;
+use crate::settings_controller::{SettingsController, SettingsSection, UpdateUiState};
+use crate::viewer_controller::{
+    NavigateAction, SourceRect, ViewerController, WorkerResult, format_viewer_error,
+};
 
 #[allow(
     unsafe_code,
@@ -43,9 +73,15 @@ const MAX_BRIDGE_QUEUE_LEN: usize = 64;
 const MAX_DRAIN_PER_TICK: usize = 16;
 const SMOKE_TEST_HOLD_MS: u64 = 200;
 const BENCH_SETTLE_MS: u64 = 500;
+const VIEWER_EXIT_CLEAR_MS: u64 = 320;
+const VIEWER_NAV_RESET_MS: u64 = 16;
+const VIEWER_NAV_OFFSET_PX: f32 = 24.0;
+const DEFAULT_WINDOW_WIDTH_PX: f64 = 1200.0;
+const DEFAULT_WINDOW_HEIGHT_PX: f64 = 800.0;
 
 thread_local! {
     static ACTIVE_CONTROLLER: RefCell<Option<Rc<RefCell<GridController>>>> = const { RefCell::new(None) };
+    static ACTIVE_SHELL: RefCell<Option<Rc<AppShellState>>> = const { RefCell::new(None) };
 }
 
 fn with_controller<F: FnOnce(&mut GridController)>(f: F) {
@@ -57,6 +93,783 @@ fn with_controller<F: FnOnce(&mut GridController)>(f: F) {
             f(&mut ctrl);
         }
     });
+}
+
+fn with_shell<F: FnOnce(&AppShellState)>(f: F) {
+    ACTIVE_SHELL.with(|slot| {
+        if let Ok(guard) = slot.try_borrow()
+            && let Some(rc) = guard.as_ref()
+        {
+            f(rc);
+        }
+    });
+}
+
+struct FoldersSnapshot {
+    roots: Vec<FolderRootItem>,
+    breadcrumbs: Vec<FolderCrumbItem>,
+    rows: Vec<FolderRowItem>,
+    is_offline: bool,
+    status_error: Option<String>,
+}
+
+struct SettingsSnapshot {
+    section: i32,
+    data_dir: String,
+    cache_dir: String,
+    is_portable: bool,
+    read_only: bool,
+    config_warning: String,
+    theme_mode_index: i32,
+    viewer_backdrop_index: i32,
+    check_updates_on_startup: bool,
+    update_channel_index: i32,
+    shell_supported: bool,
+    shell_enabled: bool,
+    stale_warning: String,
+    library_roots: Vec<SharedString>,
+    update_checking: bool,
+    update_confirm_visible: bool,
+    update_ready: bool,
+    update_status: String,
+    update_version: String,
+    update_notes: String,
+}
+
+struct DiagSnapshot {
+    include_minidump: bool,
+    exporting: bool,
+    status_text: String,
+    status_is_error: bool,
+}
+
+struct ViewerUiSnapshot {
+    source_rect: SourceRect,
+    filename: String,
+    position_label: String,
+    info_open: bool,
+    image_rect: (f32, f32, f32, f32),
+    info_summary: String,
+}
+
+struct AppShellState {
+    ui: slint::Weak<AppWindow>,
+    grid: Rc<RefCell<GridController>>,
+    viewer: RefCell<ViewerController>,
+    active_viewer_grid_index: Cell<Option<usize>>,
+    viewer_clear_timer: RefCell<Option<Timer>>,
+    viewer_nav_timer: RefCell<Option<Timer>>,
+    folders: RefCell<FoldersController>,
+    library: RefCell<Option<LibraryQueryHandle>>,
+    settings: RefCell<Option<SettingsController>>,
+    chrome: Rc<AppChrome>,
+    diag: RefCell<Option<DiagnosticsController>>,
+    hydration: RefCell<CloudHydrationController>,
+    bg_tasks: RefCell<Vec<JoinHandle<()>>>,
+    restart_after_exit: Cell<bool>,
+    exe_path: Option<PathBuf>,
+    cli_theme_overridden: bool,
+    locale: UiLocale,
+}
+
+impl AppShellState {
+    fn track_bg_task(&self, handle: JoinHandle<()>) {
+        if let Ok(mut tasks) = self.bg_tasks.try_borrow_mut() {
+            tasks.retain(|h| !h.is_finished());
+            tasks.push(handle);
+        }
+    }
+
+    fn join_bg_tasks(&self) {
+        let handles: Vec<JoinHandle<()>> = self
+            .bg_tasks
+            .try_borrow_mut()
+            .map(|mut t| std::mem::take(&mut *t))
+            .unwrap_or_default();
+        for h in handles {
+            let _ = h.join();
+        }
+    }
+
+    /// Refreshes native `WM_NCHITTEST` client areas directly from the exact
+    /// spans reported by `AppWindow` (`UX-01` / `arch C-01`).
+    fn sync_client_areas(&self, ui: &AppWindow) {
+        let right_inset = if cfg!(windows) && !ui.window().is_fullscreen() {
+            3.0 * CAPTION_BUTTON_WIDTH_PX
+        } else {
+            0.0
+        };
+        ui.set_viewer_top_bar_right_inset(right_inset);
+        apply_client_area_spans(
+            &self.chrome,
+            ui.get_titlebar_client_left_x(),
+            ui.get_titlebar_client_left_w(),
+            ui.get_titlebar_client_right_x(),
+            ui.get_titlebar_client_right_w(),
+        );
+    }
+
+    fn sync_folders(&self, ui: &AppWindow) {
+        let snapshot = {
+            let Ok(folders) = self.folders.try_borrow() else {
+                return;
+            };
+            let state = folders.state();
+            // Store the row index in `volume_id` so full 64-bit `VolumeId` is never truncated (`arch M-06`).
+            let roots = state
+                .roots
+                .iter()
+                .enumerate()
+                .map(|(idx, r)| FolderRootItem {
+                    volume_id: idx.min(i32::MAX as usize) as i32,
+                    label: SharedString::from(r.label.as_str()),
+                    is_offline: !r.is_online,
+                    selected: state.current_volume == Some(r.volume_id),
+                })
+                .collect();
+            let breadcrumbs = state
+                .breadcrumbs
+                .iter()
+                .map(|c| FolderCrumbItem {
+                    label: SharedString::from(c.label.as_str()),
+                    rel_dir: SharedString::from(c.rel_dir.as_str()),
+                })
+                .collect();
+            let rows = state
+                .subdirs
+                .iter()
+                .map(|f| FolderRowItem {
+                    name: SharedString::from(f.name.as_str()),
+                    rel_dir: SharedString::from(f.rel_dir.as_str()),
+                    file_count: f.direct_file_count.min(i32::MAX as u64) as i32,
+                    is_offline: f.is_offline,
+                })
+                .collect();
+            FoldersSnapshot {
+                roots,
+                breadcrumbs,
+                rows,
+                is_offline: state.is_offline,
+                status_error: state.status_error.clone(),
+            }
+        };
+
+        ui.set_folder_roots(ModelRc::new(VecModel::from(snapshot.roots)));
+        ui.set_folder_breadcrumbs(ModelRc::new(VecModel::from(snapshot.breadcrumbs)));
+        ui.set_folder_rows(ModelRc::new(VecModel::from(snapshot.rows)));
+        ui.set_folder_root_offline(snapshot.is_offline);
+        if let Some(err) = snapshot.status_error {
+            ui.set_status_text(SharedString::from(err));
+        }
+    }
+
+    fn sync_settings(&self, ui: &AppWindow) {
+        let snapshot = {
+            let Ok(guard) = self.settings.try_borrow() else {
+                return;
+            };
+            let Some(ctrl) = guard.as_ref() else {
+                drop(guard);
+                ui.set_app_version(SharedString::from(albumen_core_api::VERSION));
+                ui.set_shell_integration_supported(cfg!(windows));
+                return;
+            };
+
+            let s = ctrl.settings();
+            let paths = ctrl.paths();
+            let shell_status = ctrl.shell_status();
+            let stale_warning = shell_status
+                .stale_registered_exe
+                .as_ref()
+                .map(|_| match self.locale {
+                    UiLocale::ZhCn => {
+                        "检测到旧路径的文件关联，请重新注册以更新到当前位置。".to_string()
+                    }
+                    UiLocale::En => {
+                        "Existing file association points to a moved executable; re-register to update."
+                            .to_string()
+                    }
+                })
+                .unwrap_or_default();
+
+            let (
+                update_checking,
+                update_confirm_visible,
+                update_ready,
+                update_status,
+                update_version,
+                update_notes,
+            ) = match ctrl.update_state() {
+                UpdateUiState::Idle => (
+                    false,
+                    false,
+                    false,
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                ),
+                UpdateUiState::Checking => (
+                    true,
+                    false,
+                    false,
+                    match self.locale {
+                        UiLocale::ZhCn => "正在检查更新…".to_string(),
+                        UiLocale::En => "Checking for updates…".to_string(),
+                    },
+                    String::new(),
+                    String::new(),
+                ),
+                UpdateUiState::UpToDate => (
+                    false,
+                    false,
+                    false,
+                    match self.locale {
+                        UiLocale::ZhCn => "已是最新版本。".to_string(),
+                        UiLocale::En => "You are up to date.".to_string(),
+                    },
+                    String::new(),
+                    String::new(),
+                ),
+                UpdateUiState::ConfirmAvailable {
+                    version,
+                    release_notes,
+                    asset_name,
+                    size_bytes,
+                } => {
+                    let size_mb = *size_bytes as f64 / 1_000_000.0;
+                    (
+                        false,
+                        true,
+                        false,
+                        format!("{asset_name} ({size_mb:.1} MB)"),
+                        format!("v{version}"),
+                        release_notes.clone(),
+                    )
+                }
+                UpdateUiState::Downloading { version } => (
+                    true,
+                    false,
+                    false,
+                    match self.locale {
+                        UiLocale::ZhCn => format!("正在下载并校验 v{version}…"),
+                        UiLocale::En => format!("Downloading and verifying v{version}…"),
+                    },
+                    String::new(),
+                    String::new(),
+                ),
+                UpdateUiState::ReadyToRestart { version } => (
+                    false,
+                    false,
+                    true,
+                    match self.locale {
+                        UiLocale::ZhCn => format!("v{version} 已准备就绪，重启以完成更新。"),
+                        UiLocale::En => {
+                            format!("v{version} is staged. Restart to finish updating.")
+                        }
+                    },
+                    String::new(),
+                    String::new(),
+                ),
+                UpdateUiState::Error(msg) => (
+                    false,
+                    false,
+                    false,
+                    msg.clone(),
+                    String::new(),
+                    String::new(),
+                ),
+            };
+
+            SettingsSnapshot {
+                section: section_to_index(ctrl.active_section()),
+                data_dir: format!("Data: {}", paths.data_dir.display()),
+                cache_dir: format!("Cache: {}", paths.cache_dir.display()),
+                is_portable: paths.is_portable,
+                read_only: ctrl.is_read_only(),
+                config_warning: ctrl.status_message().unwrap_or("").to_string(),
+                theme_mode_index: theme_setting_to_index(s.theme_mode),
+                viewer_backdrop_index: backdrop_setting_to_index(s.viewer_background),
+                check_updates_on_startup: s.check_updates_on_startup,
+                update_channel_index: update_channel_to_index(s.update_channel),
+                shell_supported: shell_status.supported,
+                shell_enabled: s.shell_integration_enabled,
+                stale_warning,
+                library_roots: s
+                    .library_roots
+                    .iter()
+                    .map(|p| SharedString::from(p.to_string_lossy().as_ref()))
+                    .collect(),
+                update_checking,
+                update_confirm_visible,
+                update_ready,
+                update_status,
+                update_version,
+                update_notes,
+            }
+        };
+
+        ui.set_settings_active_section(snapshot.section);
+        ui.set_app_version(SharedString::from(albumen_core_api::VERSION));
+        ui.set_data_dir_label(SharedString::from(snapshot.data_dir));
+        ui.set_cache_dir_label(SharedString::from(snapshot.cache_dir));
+        ui.set_is_portable(snapshot.is_portable);
+        ui.set_read_only_config(snapshot.read_only);
+        ui.set_config_warning_text(SharedString::from(snapshot.config_warning));
+        ui.set_theme_mode_index(snapshot.theme_mode_index);
+        ui.set_viewer_backdrop_index(snapshot.viewer_backdrop_index);
+        ui.set_check_updates_on_startup(snapshot.check_updates_on_startup);
+        ui.set_update_channel_index(snapshot.update_channel_index);
+        ui.set_shell_integration_supported(snapshot.shell_supported);
+        ui.set_shell_integration_enabled(snapshot.shell_enabled);
+        ui.set_stale_exe_warning(SharedString::from(snapshot.stale_warning));
+        ui.set_library_roots(ModelRc::new(VecModel::from(snapshot.library_roots)));
+        ui.set_update_checking(snapshot.update_checking);
+        ui.set_update_confirm_visible(snapshot.update_confirm_visible);
+        ui.set_update_ready_to_restart(snapshot.update_ready);
+        ui.set_update_status_text(SharedString::from(snapshot.update_status));
+        ui.set_update_available_version(SharedString::from(snapshot.update_version));
+        ui.set_update_release_notes(SharedString::from(snapshot.update_notes));
+    }
+
+    fn sync_diag(&self, ui: &AppWindow) {
+        let snapshot = {
+            let Ok(guard) = self.diag.try_borrow() else {
+                return;
+            };
+            let Some(ctrl) = guard.as_ref() else {
+                return;
+            };
+            let st = ctrl.state();
+            DiagSnapshot {
+                include_minidump: st.include_minidump,
+                exporting: st.exporting,
+                status_text: st.status_message.clone(),
+                status_is_error: st.status_is_error,
+            }
+        };
+
+        ui.set_diag_include_minidump(snapshot.include_minidump);
+        ui.set_diag_exporting(snapshot.exporting);
+        ui.set_diag_status_text(SharedString::from(snapshot.status_text));
+        ui.set_diag_status_is_error(snapshot.status_is_error);
+    }
+
+    fn sync_hydration(&self, ui: &AppWindow) {
+        let vm = {
+            let Ok(guard) = self.hydration.try_borrow() else {
+                return;
+            };
+            map_hydration_state(guard.state())
+        };
+        let phase = match vm.phase {
+            HydrationUiPhase::Hidden => HydrationOverlayPhase::Hidden,
+            HydrationUiPhase::Confirm => HydrationOverlayPhase::Confirm,
+            HydrationUiPhase::Downloading => HydrationOverlayPhase::Downloading,
+            HydrationUiPhase::Ready => HydrationOverlayPhase::Ready,
+            HydrationUiPhase::Failed => HydrationOverlayPhase::Failed,
+            HydrationUiPhase::Cancelled => HydrationOverlayPhase::Cancelled,
+        };
+        ui.set_hydration_shown(vm.visible);
+        ui.set_hydration_phase(phase);
+        ui.set_hydration_size_label(SharedString::from(vm.size_label));
+        ui.set_hydration_has_progress(vm.has_progress);
+        ui.set_hydration_progress_pct(vm.progress_pct);
+        ui.set_hydration_error_reason(SharedString::from(vm.error_reason));
+    }
+
+    fn cancel_exit_clear_timer(&self) {
+        if let Ok(mut slot) = self.viewer_clear_timer.try_borrow_mut()
+            && let Some(t) = slot.take()
+        {
+            t.stop();
+        }
+    }
+
+    fn trigger_nav_slide(&self, ui: &AppWindow, delta: isize) {
+        if ui.global::<Metrics>().get_reduced_motion() || delta == 0 {
+            ui.set_viewer_nav_offset_x(0.0);
+            return;
+        }
+        let offset = if delta > 0 {
+            VIEWER_NAV_OFFSET_PX
+        } else {
+            -VIEWER_NAV_OFFSET_PX
+        };
+        ui.set_viewer_nav_offset_x(offset);
+
+        let weak = ui.as_weak();
+        let timer = Timer::default();
+        timer.start(
+            TimerMode::SingleShot,
+            Duration::from_millis(VIEWER_NAV_RESET_MS),
+            move || {
+                if let Some(w) = weak.upgrade() {
+                    w.set_viewer_nav_offset_x(0.0);
+                }
+            },
+        );
+        if let Ok(mut slot) = self.viewer_nav_timer.try_borrow_mut() {
+            *slot = Some(timer);
+        }
+    }
+
+    fn open_grid_item_in_viewer(&self, idx: usize) {
+        let Some(ui) = self.ui.upgrade() else {
+            return;
+        };
+        let toolbar_h = ui.global::<Metrics>().get_toolbar_height();
+        let (rect, filename) = if let Ok(grid) = self.grid.try_borrow() {
+            let r = grid.item_screen_rect(idx).map_or_else(
+                SourceRect::default,
+                |(x, y, width, height)| SourceRect {
+                    x,
+                    y: y + toolbar_h,
+                    width,
+                    height,
+                },
+            );
+            (r, grid.item_filename(idx))
+        } else {
+            return;
+        };
+        let Some(filename) = filename else {
+            return;
+        };
+        self.cancel_exit_clear_timer();
+        self.active_viewer_grid_index.set(Some(idx));
+        ui.set_viewer_source_x(rect.x);
+        ui.set_viewer_source_y(rect.y);
+        ui.set_viewer_source_w(rect.width);
+        ui.set_viewer_source_h(rect.height);
+        ui.set_viewer_has_image(false);
+        ui.set_viewer_image(Image::default());
+        ui.set_viewer_filename(SharedString::from(filename));
+        ui.set_viewer_position_label(SharedString::default());
+        ui.set_viewer_status_message(SharedString::from(match self.locale {
+            UiLocale::ZhCn => "合成预览项目（无本地文件）",
+            UiLocale::En => "Synthetic preview item (no file on disk)",
+        }));
+        ui.set_viewer_open(true);
+        self.sync_client_areas(&ui);
+    }
+
+    fn open_path_in_viewer_async(&self, path: PathBuf, source_rect: SourceRect) {
+        let Some(ui) = self.ui.upgrade() else {
+            return;
+        };
+        self.cancel_exit_clear_timer();
+        let size = ui.window().size().to_logical(ui.window().scale_factor());
+        let vw = f64::from(size.width).max(1.0);
+        let vh = f64::from(size.height).max(1.0);
+
+        let snap = {
+            let Ok(mut vc) = self.viewer.try_borrow_mut() else {
+                return;
+            };
+            vc.begin_open_async(path.clone(), source_rect, vw, vh);
+            viewer_snapshot(&vc, Some(&path))
+        };
+        self.active_viewer_grid_index.set(None);
+
+        push_viewer_snapshot(&ui, &snap);
+        ui.set_viewer_image(Image::default());
+        ui.set_viewer_has_image(false);
+        ui.set_viewer_status_message(SharedString::from(match self.locale {
+            UiLocale::ZhCn => "正在加载…",
+            UiLocale::En => "Loading…",
+        }));
+        ui.set_viewer_open(true);
+        self.sync_client_areas(&ui);
+        ui.window().set_minimized(false);
+        let _ = ui.show();
+    }
+
+    fn handle_viewer_worker_result(&self, res: WorkerResult) {
+        let outcome = {
+            let Ok(mut vc) = self.viewer.try_borrow_mut() else {
+                return;
+            };
+            let result = vc.apply_worker_result(res);
+            result.map(|r| (viewer_snapshot(&vc, None), r))
+        };
+        let Some((snap, img_res)) = outcome else {
+            return;
+        };
+        let Some(ui) = self.ui.upgrade() else {
+            return;
+        };
+        apply_viewer_snapshot_result(&ui, &snap, img_res);
+    }
+
+    fn navigate_viewer(&self, delta: isize) {
+        let Some(ui) = self.ui.upgrade() else {
+            return;
+        };
+        let (action, snap) = {
+            let Ok(mut vc) = self.viewer.try_borrow_mut() else {
+                return;
+            };
+            let action = vc.navigate_async(delta);
+            (action, viewer_snapshot(&vc, None))
+        };
+
+        match action {
+            NavigateAction::NoChange => {}
+            NavigateAction::Ready(image) => {
+                self.trigger_nav_slide(&ui, delta);
+                apply_viewer_snapshot_result(&ui, &snap, Ok(image));
+            }
+            NavigateAction::Loading => {
+                self.trigger_nav_slide(&ui, delta);
+                push_viewer_snapshot(&ui, &snap);
+                ui.set_viewer_status_message(SharedString::from(match self.locale {
+                    UiLocale::ZhCn => "正在加载…",
+                    UiLocale::En => "Loading…",
+                }));
+            }
+        }
+    }
+
+    fn close_viewer(&self) {
+        let Some(ui) = self.ui.upgrade() else {
+            return;
+        };
+        let toolbar_h = ui.global::<Metrics>().get_toolbar_height();
+        let updated_rect = self.active_viewer_grid_index.take().and_then(|idx| {
+            let mut grid = self.grid.try_borrow_mut().ok()?;
+            grid.ensure_item_visible(idx);
+            let (x, y, width, height) = grid.item_screen_rect(idx)?;
+            Some(SourceRect {
+                x,
+                y: y + toolbar_h,
+                width,
+                height,
+            })
+        });
+        let target = {
+            let Ok(mut vc) = self.viewer.try_borrow_mut() else {
+                return;
+            };
+            vc.close(updated_rect)
+        };
+        ui.set_viewer_source_x(target.x);
+        ui.set_viewer_source_y(target.y);
+        ui.set_viewer_source_w(target.width);
+        ui.set_viewer_source_h(target.height);
+        ui.set_viewer_open(false);
+        ui.set_viewer_status_message(SharedString::default());
+        self.sync_client_areas(&ui);
+
+        // Keep the current texture alive while the reverse `spring(0)` Container Transform
+        // fades out (`arch M-04`), then release it to stay well within the RAM budget.
+        self.cancel_exit_clear_timer();
+        let weak = ui.as_weak();
+        let timer = Timer::default();
+        timer.start(
+            TimerMode::SingleShot,
+            Duration::from_millis(VIEWER_EXIT_CLEAR_MS),
+            move || {
+                if let Some(w) = weak.upgrade() {
+                    w.set_viewer_has_image(false);
+                    w.set_viewer_image(Image::default());
+                }
+            },
+        );
+        if let Ok(mut slot) = self.viewer_clear_timer.try_borrow_mut() {
+            *slot = Some(timer);
+        }
+    }
+}
+
+fn apply_client_area_spans(
+    chrome: &AppChrome,
+    left_x: f32,
+    left_w: f32,
+    right_x: f32,
+    right_w: f32,
+) {
+    let mut rects = Vec::with_capacity(2);
+    if left_w > 0.0 {
+        rects.push(TitleBarClientRect {
+            x: left_x,
+            y: 0.0,
+            width: left_w,
+            height: TITLEBAR_HEIGHT_PX,
+        });
+    }
+    if right_w > 0.0 {
+        rects.push(TitleBarClientRect {
+            x: right_x,
+            y: 0.0,
+            width: right_w,
+            height: TITLEBAR_HEIGHT_PX,
+        });
+    }
+    chrome.set_client_areas(&rects);
+}
+
+fn viewer_snapshot(vc: &ViewerController, fallback_path: Option<&Path>) -> ViewerUiSnapshot {
+    let filename = vc
+        .current_path()
+        .or(fallback_path)
+        .and_then(|p| p.file_name())
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let count = vc.sibling_count();
+    let position_label = if count > 0 {
+        format!("{} / {count}", vc.current_index() + 1)
+    } else {
+        String::new()
+    };
+    let (x, y, w, h) = vc.viewport().image_rect();
+    let summary = format!(
+        "{:.0} × {:.0} px · {:.0}%",
+        vc.viewport().image_width,
+        vc.viewport().image_height,
+        vc.viewport().zoom * 100.0
+    );
+    ViewerUiSnapshot {
+        source_rect: vc.source_rect(),
+        filename,
+        position_label,
+        info_open: vc.info_open(),
+        image_rect: (x as f32, y as f32, w as f32, h as f32),
+        info_summary: summary,
+    }
+}
+
+fn push_viewer_snapshot(ui: &AppWindow, snap: &ViewerUiSnapshot) {
+    ui.set_viewer_source_x(snap.source_rect.x);
+    ui.set_viewer_source_y(snap.source_rect.y);
+    ui.set_viewer_source_w(snap.source_rect.width);
+    ui.set_viewer_source_h(snap.source_rect.height);
+    ui.set_viewer_filename(SharedString::from(snap.filename.as_str()));
+    ui.set_viewer_position_label(SharedString::from(snap.position_label.as_str()));
+    ui.set_viewer_info_open(snap.info_open);
+    ui.set_viewer_image_x(snap.image_rect.0);
+    ui.set_viewer_image_y(snap.image_rect.1);
+    ui.set_viewer_image_w(snap.image_rect.2);
+    ui.set_viewer_image_h(snap.image_rect.3);
+    ui.set_viewer_info_summary(SharedString::from(snap.info_summary.as_str()));
+}
+
+fn apply_viewer_snapshot_result(
+    ui: &AppWindow,
+    snap: &ViewerUiSnapshot,
+    result: Result<Image, albumen_core_api::viewer::ViewerError>,
+) {
+    push_viewer_snapshot(ui, snap);
+    match result {
+        Ok(image) => {
+            ui.set_viewer_image(image);
+            ui.set_viewer_has_image(true);
+            ui.set_viewer_status_message(SharedString::default());
+        }
+        Err(err) => {
+            ui.set_viewer_image(Image::default());
+            ui.set_viewer_has_image(false);
+            ui.set_viewer_status_message(SharedString::from(format_viewer_error(&err)));
+        }
+    }
+    ui.set_viewer_open(true);
+}
+
+#[cfg(windows)]
+fn resolve_explorer_exe() -> Option<PathBuf> {
+    let sys_root = std::env::var_os("SystemRoot").map(PathBuf::from)?;
+    let candidate = sys_root.join("explorer.exe");
+    if candidate.is_absolute() && candidate.is_file() {
+        Some(candidate)
+    } else {
+        None
+    }
+}
+
+const fn section_to_index(section: SettingsSection) -> i32 {
+    match section {
+        SettingsSection::General => 0,
+        SettingsSection::Appearance => 1,
+        SettingsSection::Folders => 2,
+        SettingsSection::SystemIntegration => 3,
+        SettingsSection::Updates => 4,
+        SettingsSection::About => 5,
+    }
+}
+
+const fn index_to_section(idx: i32) -> SettingsSection {
+    match idx {
+        1 => SettingsSection::Appearance,
+        2 => SettingsSection::Folders,
+        3 => SettingsSection::SystemIntegration,
+        4 => SettingsSection::Updates,
+        5 => SettingsSection::About,
+        _ => SettingsSection::General,
+    }
+}
+
+const fn theme_setting_to_index(mode: ThemeModeSetting) -> i32 {
+    match mode {
+        ThemeModeSetting::FollowSystem => 0,
+        ThemeModeSetting::Light => 1,
+        ThemeModeSetting::Dark => 2,
+    }
+}
+
+const fn index_to_theme_setting(idx: i32) -> ThemeModeSetting {
+    match idx {
+        1 => ThemeModeSetting::Light,
+        2 => ThemeModeSetting::Dark,
+        _ => ThemeModeSetting::FollowSystem,
+    }
+}
+
+const fn theme_setting_to_mode(mode: ThemeModeSetting) -> ThemeMode {
+    match mode {
+        ThemeModeSetting::FollowSystem => ThemeMode::FollowSystem,
+        ThemeModeSetting::Light => ThemeMode::Light,
+        ThemeModeSetting::Dark => ThemeMode::Dark,
+    }
+}
+
+const fn backdrop_setting_to_index(b: ViewerBackdropSetting) -> i32 {
+    match b {
+        ViewerBackdropSetting::Dark => 0,
+        ViewerBackdropSetting::Black => 1,
+        ViewerBackdropSetting::Grey => 2,
+        ViewerBackdropSetting::FollowTheme => 3,
+    }
+}
+
+const fn index_to_backdrop_setting(idx: i32) -> ViewerBackdropSetting {
+    match idx {
+        1 => ViewerBackdropSetting::Black,
+        2 => ViewerBackdropSetting::Grey,
+        3 => ViewerBackdropSetting::FollowTheme,
+        _ => ViewerBackdropSetting::Dark,
+    }
+}
+
+const fn backdrop_setting_to_slint(b: ViewerBackdropSetting) -> ViewerBackground {
+    match b {
+        ViewerBackdropSetting::Dark => ViewerBackground::Dark,
+        ViewerBackdropSetting::Black => ViewerBackground::Black,
+        ViewerBackdropSetting::Grey => ViewerBackground::Grey,
+        ViewerBackdropSetting::FollowTheme => ViewerBackground::FollowTheme,
+    }
+}
+
+const fn update_channel_to_index(c: UpdateChannel) -> i32 {
+    match c {
+        UpdateChannel::Stable => 0,
+        UpdateChannel::Beta => 1,
+    }
+}
+
+const fn index_to_update_channel(idx: i32) -> UpdateChannel {
+    match idx {
+        1 => UpdateChannel::Beta,
+        _ => UpdateChannel::Stable,
+    }
 }
 
 /// Coalesced event bridge ensuring at most ONE `invoke_from_event_loop` wakeup
@@ -150,7 +963,6 @@ impl BridgeQueue {
             }
         } else {
             self.scheduled.store(false, Ordering::Release);
-            // Re-check in case an item arrived just before releasing `scheduled`.
             let need_reschedule = self.queue.lock().is_ok_and(|q| !q.is_empty());
             if need_reschedule
                 && self
@@ -203,9 +1015,11 @@ struct CliOptions {
     items: usize,
     simulate_decode_ms: u16,
     theme: ThemePreset,
+    theme_explicit: bool,
     reduced_motion: bool,
     locale: Option<UiLocale>,
     locale_warning: Option<String>,
+    open_file: Option<PathBuf>,
     raw_args: Vec<String>,
 }
 
@@ -220,9 +1034,11 @@ impl CliOptions {
             items: 100_000,
             simulate_decode_ms: 0,
             theme: ThemePreset::Dark,
+            theme_explicit: false,
             reduced_motion: false,
             locale: None,
             locale_warning: None,
+            open_file: None,
             raw_args: raw_args.clone(),
         };
 
@@ -234,7 +1050,10 @@ impl CliOptions {
                 "--smoke-test" => opts.smoke_test = true,
                 "--bench-grid" => opts.bench_grid = true,
                 "--fallback-attempted" => opts.fallback_attempted = true,
-                "--high-contrast" => opts.theme = ThemePreset::HighContrast,
+                "--high-contrast" => {
+                    opts.theme = ThemePreset::HighContrast;
+                    opts.theme_explicit = true;
+                }
                 "--reduced-motion" => opts.reduced_motion = true,
                 "--renderer" => {
                     let val = take_flag_value(&raw_args, &mut i, "--renderer")?;
@@ -270,6 +1089,7 @@ impl CliOptions {
                         "hc" | "high-contrast" => ThemePreset::HighContrast,
                         other => return Err(format!("unknown --theme value `{other}`")),
                     };
+                    opts.theme_explicit = true;
                 }
                 "--locale" => {
                     let val = take_flag_value(&raw_args, &mut i, "--locale")?;
@@ -280,6 +1100,13 @@ impl CliOptions {
                         ));
                     }
                     opts.locale = Some(UiLocale::from_tag(val));
+                }
+                other if !other.starts_with('-') => {
+                    if opts.open_file.is_none() {
+                        opts.open_file = Some(PathBuf::from(other));
+                    } else {
+                        return Err(format!("unexpected extra argument `{other}`"));
+                    }
                 }
                 other => return Err(format!("unknown argument `{other}`")),
             }
@@ -306,7 +1133,7 @@ fn take_flag_value<'a>(args: &'a [String], i: &mut usize, flag: &str) -> Result<
 fn print_usage() {
     eprintln!(
         "albumen {}\n\
-         Usage: albumen [OPTIONS]\n\
+         Usage: albumen [OPTIONS] [FILE]\n\
          \n\
          Options:\n\
            -h, --help                     Show this help message and exit\n\
@@ -348,6 +1175,24 @@ fn try_reexec_software_fallback(opts: &CliOptions, reason: &str) -> ExitCode {
     }
 }
 
+fn apply_cli_theme_preset(ui: &AppWindow, preset: ThemePreset) {
+    let theme = ui.global::<Theme>();
+    match preset {
+        ThemePreset::Light => {
+            theme.set_dark(false);
+            theme.set_high_contrast(false);
+        }
+        ThemePreset::Dark => {
+            theme.set_dark(true);
+            theme.set_high_contrast(false);
+        }
+        ThemePreset::HighContrast => {
+            theme.set_dark(true);
+            theme.set_high_contrast(true);
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let start_instant = Instant::now();
     let opts = match CliOptions::parse() {
@@ -365,6 +1210,45 @@ fn main() -> ExitCode {
         eprintln!("albumen: warning: {warn}");
     }
 
+    let is_normal_launch = !opts.smoke_test && !opts.bench_grid;
+    let exe_path = std::env::current_exe().ok();
+    let mut app_paths = if is_normal_launch {
+        match AppPaths::resolve_from_env(None) {
+            Ok(paths) => Some(paths),
+            Err(err) => {
+                eprintln!("albumen: warning: could not resolve app paths: {err}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+
+    if is_normal_launch {
+        if let Some(exe) = exe_path.as_deref()
+            && let Err(err) = updater::cleanup_old_exe(exe)
+        {
+            eprintln!("albumen: warning: failed to remove albumen.old: {err}");
+        }
+        // Single-instance forwarding runs before opening logs, window, or SQLite.
+        if ipc_client::try_forward_launch(opts.open_file.as_deref()) {
+            return ExitCode::SUCCESS;
+        }
+        // Honor `custom_cache_dir` from `config.toml` before initializing logs/crashes (`arch M-07`).
+        if let Some(ref base_paths) = app_paths
+            && let Ok(outcome) = load_settings(&base_paths.config_path())
+            && let Some(custom_cache) = outcome.settings.custom_cache_dir
+            && let Ok(overridden) = AppPaths::resolve_from_env(Some(&custom_cache))
+        {
+            app_paths = Some(overridden);
+        }
+        if let Some(paths) = app_paths.as_ref()
+            && let Err(err) = paths.ensure_dirs()
+        {
+            eprintln!("albumen: warning: could not create app directories: {err}");
+        }
+    }
+
     let active_renderer = opts.renderer.unwrap_or(RendererChoice::FemtoVg);
     if let Err(err) = slint::BackendSelector::new()
         .renderer_name(active_renderer.as_str().to_string())
@@ -379,6 +1263,40 @@ fn main() -> ExitCode {
         );
         return ExitCode::FAILURE;
     }
+
+    let _diag_guard = if is_normal_launch && let Some(paths) = app_paths.as_ref() {
+        match diagnostics::init_diagnostics(
+            &paths.logs_dir(),
+            &paths.crashes_dir(),
+            active_renderer.as_str(),
+        ) {
+            Ok(guard) => Some(guard),
+            Err(err) => {
+                eprintln!("albumen: warning: diagnostics init failed: {err}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+
+    // Fast-path single-image open BEFORE touching SQLite (`< 300 ms` viewer cold start).
+    let poison_journal = app_paths.as_ref().map(AppPaths::poison_journal_path);
+    let mut viewer_ctrl_init = ViewerController::new(poison_journal);
+    viewer_ctrl_init.attach_worker(Arc::new(|res| {
+        let _ = slint::invoke_from_event_loop(move || {
+            with_shell(|sh| sh.handle_viewer_worker_result(res));
+        });
+    }));
+    let startup_viewer_open = opts.open_file.as_ref().map(|path| {
+        let res = viewer_ctrl_init.open_fast(
+            path.clone(),
+            SourceRect::default(),
+            DEFAULT_WINDOW_WIDTH_PX,
+            DEFAULT_WINDOW_HEIGHT_PX,
+        );
+        (path.clone(), res)
+    });
 
     let ui = match AppWindow::new() {
         Ok(w) => w,
@@ -399,25 +1317,56 @@ fn main() -> ExitCode {
         );
     }
 
-    {
-        let theme = ui.global::<Theme>();
+    let settings_ctrl = match (is_normal_launch, exe_path.clone(), app_paths.clone()) {
+        (true, Some(exe), Some(paths)) => Some(SettingsController::load(exe, paths)),
+        _ => None,
+    };
+
+    let cli_theme_overridden = opts.theme_explicit || !is_normal_launch;
+    let initial_mode = if cli_theme_overridden {
         match opts.theme {
-            ThemePreset::Light => {
-                theme.set_dark(false);
-                theme.set_high_contrast(false);
-            }
-            ThemePreset::Dark => {
-                theme.set_dark(true);
-                theme.set_high_contrast(false);
-            }
-            ThemePreset::HighContrast => {
-                theme.set_dark(true);
-                theme.set_high_contrast(true);
-            }
+            ThemePreset::Light => ThemeMode::Light,
+            ThemePreset::Dark | ThemePreset::HighContrast => ThemeMode::Dark,
         }
-        if opts.reduced_motion {
-            ui.global::<Metrics>().set_reduced_motion(true);
-        }
+    } else if let Some(sc) = settings_ctrl.as_ref() {
+        theme_setting_to_mode(sc.settings().theme_mode)
+    } else {
+        ThemeMode::FollowSystem
+    };
+    let initial_hc_override = if cli_theme_overridden {
+        Some(opts.theme == ThemePreset::HighContrast)
+    } else {
+        None
+    };
+
+    let weak_hover = ui.as_weak();
+    let app_chrome = AppChrome::attach(
+        &ui,
+        initial_mode,
+        initial_hc_override,
+        true,
+        Some((360.0, 240.0)),
+        move |hover_code| {
+            if let Some(w) = weak_hover.upgrade() {
+                w.set_caption_hover(hover_code);
+            }
+        },
+    );
+
+    if cli_theme_overridden {
+        apply_cli_theme_preset(&ui, opts.theme);
+    }
+    if opts.reduced_motion {
+        ui.global::<Metrics>().set_reduced_motion(true);
+    }
+    if let Some(sc) = settings_ctrl.as_ref() {
+        ui.global::<Theme>()
+            .set_viewer_background(backdrop_setting_to_slint(sc.settings().viewer_background));
+    }
+
+    if let Some((path, res)) = startup_viewer_open {
+        let snap = viewer_snapshot(&viewer_ctrl_init, Some(&path));
+        apply_viewer_snapshot_result(&ui, &snap, res);
     }
 
     let config = SyntheticConfig {
@@ -430,11 +1379,55 @@ fn main() -> ExitCode {
     let bridge_queue = Arc::new(BridgeQueue::new(Arc::clone(&min_generation)));
     let controller = GridController::new(&ui, core, locale, min_generation);
 
+    let diag_ctrl = app_paths.as_ref().map(|paths| {
+        DiagnosticsController::new(
+            paths.logs_dir(),
+            paths.crashes_dir(),
+            Some(paths.config_path()),
+            active_renderer.as_str(),
+        )
+    });
+
+    let shell = Rc::new(AppShellState {
+        ui: ui.as_weak(),
+        grid: controller.clone(),
+        viewer: RefCell::new(viewer_ctrl_init),
+        active_viewer_grid_index: Cell::new(None),
+        viewer_clear_timer: RefCell::new(None),
+        viewer_nav_timer: RefCell::new(None),
+        folders: RefCell::new(FoldersController::new()),
+        library: RefCell::new(None),
+        settings: RefCell::new(settings_ctrl),
+        chrome: app_chrome.clone(),
+        diag: RefCell::new(diag_ctrl),
+        hydration: RefCell::new(CloudHydrationController::new()),
+        bg_tasks: RefCell::new(Vec::new()),
+        restart_after_exit: Cell::new(false),
+        exe_path,
+        cli_theme_overridden,
+        locale,
+    });
+
     ACTIVE_CONTROLLER.with(|slot| {
         *slot.borrow_mut() = Some(controller.clone());
     });
+    ACTIVE_SHELL.with(|slot| {
+        *slot.borrow_mut() = Some(shell.clone());
+    });
 
-    wire_callbacks(&ui, &controller);
+    shell.sync_folders(&ui);
+    shell.sync_settings(&ui);
+    shell.sync_diag(&ui);
+    shell.sync_hydration(&ui);
+    shell.sync_client_areas(&ui);
+    app_chrome.sync_maximized_state(&ui);
+    if is_normal_launch && app_paths.is_none() {
+        ui.set_status_text(SharedString::from(match locale {
+            UiLocale::ZhCn => "无法确定应用数据目录，设置和诊断导出已禁用。",
+            UiLocale::En => "App data directory unavailable; settings and diagnostics disabled.",
+        }));
+    }
+    wire_callbacks(&ui, &controller, &shell);
 
     let bq_thread = Arc::clone(&bridge_queue);
     let bridge_handle = thread::Builder::new()
@@ -448,6 +1441,14 @@ fn main() -> ExitCode {
         });
 
     if let Err(err) = ui.show() {
+        shell.join_bg_tasks();
+        if let Ok(mut vc) = shell.viewer.try_borrow_mut() {
+            vc.shutdown();
+        }
+        app_chrome.detach();
+        ACTIVE_SHELL.with(|slot| {
+            let _ = slot.borrow_mut().take();
+        });
         ACTIVE_CONTROLLER.with(|slot| {
             if let Some(rc) = slot.borrow_mut().take() {
                 rc.borrow_mut().shutdown();
@@ -462,6 +1463,62 @@ fn main() -> ExitCode {
         eprintln!("albumen: window.show() failed: {err}");
         return ExitCode::FAILURE;
     }
+
+    let _ = app_chrome.try_attach_native_theme(&ui);
+    app_chrome.sync_maximized_state(&ui);
+    shell.sync_client_areas(&ui);
+
+    // Open SQLite index handle ONLY after window is shown (preserves <300ms viewer fast path).
+    if is_normal_launch
+        && let Some(paths) = app_paths.as_ref()
+        && paths.index_db_path().is_file()
+    {
+        match LibraryQueryHandle::open_index(&paths.index_db_path()) {
+            Ok(lib) => {
+                if let Ok(mut folders) = shell.folders.try_borrow_mut()
+                    && let Err(err) = folders.refresh(&lib)
+                {
+                    eprintln!("albumen: warning: could not load folders: {err}");
+                }
+                if let Ok(mut slot) = shell.library.try_borrow_mut() {
+                    *slot = Some(lib);
+                }
+                shell.sync_folders(&ui);
+            }
+            Err(err) => {
+                if let Ok(mut folders) = shell.folders.try_borrow_mut() {
+                    folders.set_error(format!("Could not open index.db: {err}"));
+                }
+                shell.sync_folders(&ui);
+            }
+        }
+    }
+
+    let ipc_server = if is_normal_launch {
+        match ipc_client::start_listener(Box::new(|cmd| {
+            let _ = slint::invoke_from_event_loop(move || {
+                with_shell(|sh| match cmd {
+                    LaunchCommand::OpenPath(path) => {
+                        sh.open_path_in_viewer_async(path, SourceRect::default());
+                    }
+                    LaunchCommand::FocusWindow => {
+                        if let Some(w) = sh.ui.upgrade() {
+                            w.window().set_minimized(false);
+                            let _ = w.show();
+                        }
+                    }
+                });
+            });
+        })) {
+            Ok(srv) => Some(srv),
+            Err(err) => {
+                eprintln!("albumen: warning: single-instance IPC unavailable: {err}");
+                None
+            }
+        }
+    } else {
+        None
+    };
 
     let frame_times: Rc<RefCell<Vec<Instant>>> = Rc::new(RefCell::new(Vec::new()));
     let recording_frames = Rc::new(RefCell::new(false));
@@ -544,6 +1601,24 @@ fn main() -> ExitCode {
     let cold_vp_ms =
         cold_instant.map(|t| t.saturating_duration_since(start_instant).as_secs_f64() * 1000.0);
 
+    let should_restart = shell.restart_after_exit.get();
+    let restart_exe = shell.exe_path.clone();
+
+    // Tear down IPC, active workers, viewer worker, chrome, shell, and grid BEFORE spawning
+    // a restarted binary (`arch C-03`, `arch H-06`).
+    if let Some(srv) = ipc_server {
+        srv.shutdown();
+    }
+    shell.join_bg_tasks();
+    shell.cancel_exit_clear_timer();
+    if let Ok(mut vc) = shell.viewer.try_borrow_mut() {
+        vc.shutdown();
+    }
+    app_chrome.detach();
+    drop(shell);
+    ACTIVE_SHELL.with(|slot| {
+        let _ = slot.borrow_mut().take();
+    });
     ACTIVE_CONTROLLER.with(|slot| {
         if let Some(rc) = slot.borrow_mut().take() {
             rc.borrow_mut().shutdown();
@@ -551,6 +1626,13 @@ fn main() -> ExitCode {
     });
     if let Ok(h) = bridge_handle {
         let _ = h.join();
+    }
+
+    if should_restart
+        && let Some(exe) = restart_exe.as_deref()
+        && let Err(err) = Command::new(exe).spawn()
+    {
+        eprintln!("albumen: failed to restart after update: {err}");
     }
 
     if let Err(err) = run_res {
@@ -616,7 +1698,12 @@ fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn wire_callbacks(ui: &AppWindow, controller: &Rc<RefCell<GridController>>) {
+fn wire_callbacks(
+    ui: &AppWindow,
+    controller: &Rc<RefCell<GridController>>,
+    shell: &Rc<AppShellState>,
+) {
+    // Timeline grid callbacks.
     {
         let c = controller.clone();
         ui.on_scroll_by(move |delta| {
@@ -627,9 +1714,14 @@ fn wire_callbacks(ui: &AppWindow, controller: &Rc<RefCell<GridController>>) {
     }
     {
         let c = controller.clone();
+        let sh = shell.clone();
         ui.on_viewport_resized(move |w, h| {
             if let Ok(mut ctrl) = c.try_borrow_mut() {
                 ctrl.on_viewport_resized(f64::from(w), f64::from(h));
+            }
+            if let Some(win) = sh.ui.upgrade() {
+                sh.chrome.sync_maximized_state(&win);
+                sh.sync_client_areas(&win);
             }
         });
     }
@@ -659,10 +1751,19 @@ fn wire_callbacks(ui: &AppWindow, controller: &Rc<RefCell<GridController>>) {
     }
     {
         let c = controller.clone();
+        let sh = shell.clone();
         ui.on_tile_double_clicked(move |idx| {
+            if idx < 0 {
+                return;
+            }
+            let count = c.try_borrow().map(|ctrl| ctrl.item_count()).unwrap_or(0);
+            if (idx as usize) >= count {
+                return;
+            }
             if let Ok(mut ctrl) = c.try_borrow_mut() {
                 ctrl.on_tile_double_clicked(idx);
             }
+            sh.open_grid_item_in_viewer(idx as usize);
         });
     }
     {
@@ -699,10 +1800,19 @@ fn wire_callbacks(ui: &AppWindow, controller: &Rc<RefCell<GridController>>) {
     }
     {
         let c = controller.clone();
+        let sh = shell.clone();
         ui.on_activate_focused(move || {
-            if let Ok(mut ctrl) = c.try_borrow_mut() {
-                ctrl.on_activate_focused();
-            }
+            let idx = c.try_borrow().ok().and_then(|ctrl| {
+                if ctrl.item_count() == 0 {
+                    None
+                } else {
+                    Some(ctrl.focused_index())
+                }
+            });
+            let Some(i) = idx else {
+                return;
+            };
+            sh.open_grid_item_in_viewer(i);
         });
     }
     {
@@ -730,20 +1840,661 @@ fn wire_callbacks(ui: &AppWindow, controller: &Rc<RefCell<GridController>>) {
         });
     }
     {
-        let weak = ui.as_weak();
+        let sh = shell.clone();
         ui.on_toggle_dark_mode(move || {
-            if let Some(w) = weak.upgrade() {
-                let theme = w.global::<Theme>();
-                theme.set_dark(!theme.get_dark());
+            let Some(w) = sh.ui.upgrade() else {
+                return;
+            };
+            let next_mode = if w.global::<Theme>().get_dark() {
+                ThemeMode::Light
+            } else {
+                ThemeMode::Dark
+            };
+            if !sh.cli_theme_overridden
+                && let Ok(mut guard) = sh.settings.try_borrow_mut()
+                && let Some(ctrl) = guard.as_mut()
+            {
+                let setting = match next_mode {
+                    ThemeMode::Light => ThemeModeSetting::Light,
+                    ThemeMode::Dark | ThemeMode::FollowSystem => ThemeModeSetting::Dark,
+                };
+                let _ = ctrl.set_theme_mode(setting);
+            }
+            sh.chrome.set_theme_mode(&w, next_mode);
+            sh.sync_settings(&w);
+        });
+    }
+    {
+        let sh = shell.clone();
+        ui.on_toggle_high_contrast(move || {
+            if let Some(w) = sh.ui.upgrade() {
+                let _ = sh.chrome.toggle_high_contrast(&w);
+            }
+        });
+    }
+
+    // View switcher & Folders callbacks.
+    {
+        let sh = shell.clone();
+        ui.on_view_selected(move |view| {
+            if let Some(w) = sh.ui.upgrade() {
+                match view {
+                    AppView::Folders => {
+                        if let Ok(lib_guard) = sh.library.try_borrow()
+                            && let Some(lib) = lib_guard.as_ref()
+                            && let Ok(mut folders) = sh.folders.try_borrow_mut()
+                        {
+                            let _ = folders.refresh(lib);
+                        }
+                        sh.sync_folders(&w);
+                    }
+                    AppView::Settings => {
+                        sh.sync_settings(&w);
+                        sh.sync_diag(&w);
+                    }
+                    AppView::Timeline => {}
+                }
+                sh.sync_client_areas(&w);
             }
         });
     }
     {
-        let weak = ui.as_weak();
-        ui.on_toggle_high_contrast(move || {
-            if let Some(w) = weak.upgrade() {
-                let theme = w.global::<Theme>();
-                theme.set_high_contrast(!theme.get_high_contrast());
+        let sh = shell.clone();
+        ui.on_folder_select_root(move |root_idx| {
+            if root_idx < 0 {
+                return;
+            }
+            let vol = sh
+                .folders
+                .try_borrow()
+                .ok()
+                .and_then(|f| f.volume_id_at(root_idx as usize));
+            let Some(vol) = vol else {
+                return;
+            };
+            if let Ok(lib_guard) = sh.library.try_borrow()
+                && let Some(lib) = lib_guard.as_ref()
+                && let Ok(mut folders) = sh.folders.try_borrow_mut()
+            {
+                let _ = folders.select_root(vol, lib);
+            }
+            if let Some(w) = sh.ui.upgrade() {
+                sh.sync_folders(&w);
+            }
+        });
+    }
+    {
+        let sh = shell.clone();
+        ui.on_folder_open(move |rel_dir| {
+            if let Ok(lib_guard) = sh.library.try_borrow()
+                && let Some(lib) = lib_guard.as_ref()
+                && let Ok(mut folders) = sh.folders.try_borrow_mut()
+            {
+                let _ = folders.navigate_to(rel_dir.as_str(), lib);
+            }
+            if let Some(w) = sh.ui.upgrade() {
+                sh.sync_folders(&w);
+            }
+        });
+    }
+    {
+        let sh = shell.clone();
+        ui.on_folder_navigate_breadcrumb(move |rel_dir| {
+            if let Ok(lib_guard) = sh.library.try_borrow()
+                && let Some(lib) = lib_guard.as_ref()
+                && let Ok(mut folders) = sh.folders.try_borrow_mut()
+            {
+                let _ = folders.navigate_to(rel_dir.as_str(), lib);
+            }
+            if let Some(w) = sh.ui.upgrade() {
+                sh.sync_folders(&w);
+            }
+        });
+    }
+
+    // Settings callbacks (manual-confirm updater runs on tracked std threads).
+    {
+        let sh = shell.clone();
+        ui.on_settings_select_section(move |idx| {
+            if let Ok(mut guard) = sh.settings.try_borrow_mut()
+                && let Some(ctrl) = guard.as_mut()
+            {
+                ctrl.set_active_section(index_to_section(idx));
+            }
+            if let Some(w) = sh.ui.upgrade() {
+                w.set_settings_active_section(idx);
+            }
+        });
+    }
+    {
+        let sh = shell.clone();
+        ui.on_settings_set_theme_mode(move |idx| {
+            let setting = index_to_theme_setting(idx);
+            let saved = if let Ok(mut guard) = sh.settings.try_borrow_mut()
+                && let Some(ctrl) = guard.as_mut()
+            {
+                ctrl.set_theme_mode(setting).is_ok()
+            } else {
+                false
+            };
+            if let Some(w) = sh.ui.upgrade() {
+                if saved {
+                    sh.chrome.set_theme_mode(&w, theme_setting_to_mode(setting));
+                }
+                sh.sync_settings(&w);
+            }
+        });
+    }
+    {
+        let sh = shell.clone();
+        ui.on_settings_set_viewer_backdrop(move |idx| {
+            let setting = index_to_backdrop_setting(idx);
+            let saved = if let Ok(mut guard) = sh.settings.try_borrow_mut()
+                && let Some(ctrl) = guard.as_mut()
+            {
+                ctrl.set_viewer_backdrop(setting).is_ok()
+            } else {
+                false
+            };
+            if let Some(w) = sh.ui.upgrade() {
+                if saved {
+                    w.global::<Theme>()
+                        .set_viewer_background(backdrop_setting_to_slint(setting));
+                }
+                sh.sync_settings(&w);
+            }
+        });
+    }
+    {
+        let sh = shell.clone();
+        ui.on_settings_toggle_startup_update_check(move || {
+            if let Ok(mut guard) = sh.settings.try_borrow_mut()
+                && let Some(ctrl) = guard.as_mut()
+            {
+                let next = !ctrl.settings().check_updates_on_startup;
+                let _ = ctrl.set_check_updates_on_startup(next);
+            }
+            if let Some(w) = sh.ui.upgrade() {
+                sh.sync_settings(&w);
+            }
+        });
+    }
+    {
+        let sh = shell.clone();
+        ui.on_settings_set_update_channel(move |idx| {
+            let ch = index_to_update_channel(idx);
+            if let Ok(mut guard) = sh.settings.try_borrow_mut()
+                && let Some(ctrl) = guard.as_mut()
+            {
+                let _ = ctrl.set_update_channel(ch);
+            }
+            if let Some(w) = sh.ui.upgrade() {
+                sh.sync_settings(&w);
+            }
+        });
+    }
+    {
+        let sh = shell.clone();
+        ui.on_settings_add_folder(move || {
+            let msg = match sh.locale {
+                UiLocale::ZhCn => "当前版本请在 config.toml 的 library_roots 中添加图库文件夹。",
+                UiLocale::En => {
+                    "Add library folders via library_roots in config.toml in this milestone."
+                }
+            };
+            if let Ok(mut guard) = sh.settings.try_borrow_mut()
+                && let Some(ctrl) = guard.as_mut()
+            {
+                ctrl.set_status_message(Some(msg.to_string()));
+            }
+            if let Some(w) = sh.ui.upgrade() {
+                sh.sync_settings(&w);
+                w.set_status_text(SharedString::from(msg));
+            }
+        });
+    }
+    {
+        let sh = shell.clone();
+        ui.on_settings_remove_folder(move |idx| {
+            if idx >= 0
+                && let Ok(mut guard) = sh.settings.try_borrow_mut()
+                && let Some(ctrl) = guard.as_mut()
+                && let Some(root) = ctrl.settings().library_roots.get(idx as usize).cloned()
+            {
+                let _ = ctrl.remove_library_root(&root);
+            }
+            if let Some(w) = sh.ui.upgrade() {
+                sh.sync_settings(&w);
+            }
+        });
+    }
+    {
+        let sh = shell.clone();
+        ui.on_settings_enable_shell_integration(move || {
+            if let Ok(mut guard) = sh.settings.try_borrow_mut()
+                && let Some(ctrl) = guard.as_mut()
+            {
+                let _ = ctrl.enable_shell_integration(false);
+            }
+            if let Some(w) = sh.ui.upgrade() {
+                sh.sync_settings(&w);
+            }
+        });
+    }
+    {
+        let sh = shell.clone();
+        ui.on_settings_remove_shell_integration(move || {
+            if let Ok(mut guard) = sh.settings.try_borrow_mut()
+                && let Some(ctrl) = guard.as_mut()
+            {
+                let _ = ctrl.remove_shell_integration();
+            }
+            if let Some(w) = sh.ui.upgrade() {
+                sh.sync_settings(&w);
+            }
+        });
+    }
+    {
+        let sh = shell.clone();
+        ui.on_settings_open_default_apps(move || {
+            if let Ok(mut guard) = sh.settings.try_borrow_mut()
+                && let Some(ctrl) = guard.as_mut()
+            {
+                let _ = ctrl.launch_default_apps();
+            }
+            if let Some(w) = sh.ui.upgrade() {
+                sh.sync_settings(&w);
+            }
+        });
+    }
+    {
+        let sh = shell.clone();
+        ui.on_settings_check_updates_now(move || {
+            let channel = {
+                let Ok(mut guard) = sh.settings.try_borrow_mut() else {
+                    return;
+                };
+                let Some(ctrl) = guard.as_mut() else {
+                    return;
+                };
+                if !ctrl.mark_update_checking() {
+                    return;
+                }
+                ctrl.settings().update_channel
+            };
+            if let Some(w) = sh.ui.upgrade() {
+                sh.sync_settings(&w);
+            }
+            if let Ok(handle) = thread::Builder::new()
+                .name("albumen-update-check".to_string())
+                .spawn(move || {
+                    let result = updater::check_for_update(albumen_core_api::VERSION, channel)
+                        .map_err(|e| e.to_string());
+                    let _ = slint::invoke_from_event_loop(move || {
+                        with_shell(|s| {
+                            if let Ok(mut guard) = s.settings.try_borrow_mut()
+                                && let Some(ctrl) = guard.as_mut()
+                            {
+                                ctrl.apply_update_check(result);
+                            }
+                            if let Some(w) = s.ui.upgrade() {
+                                s.sync_settings(&w);
+                            }
+                        });
+                    });
+                })
+            {
+                sh.track_bg_task(handle);
+            }
+        });
+    }
+    {
+        let sh = shell.clone();
+        ui.on_settings_confirm_update_download(move || {
+            let Some(target_exe) = sh.exe_path.clone() else {
+                if let Ok(mut guard) = sh.settings.try_borrow_mut()
+                    && let Some(ctrl) = guard.as_mut()
+                {
+                    ctrl.apply_download_error("Could not resolve executable path".to_string());
+                }
+                if let Some(w) = sh.ui.upgrade() {
+                    sh.sync_settings(&w);
+                }
+                return;
+            };
+            let (release, cache_dir) = {
+                let Ok(mut guard) = sh.settings.try_borrow_mut() else {
+                    return;
+                };
+                let Some(ctrl) = guard.as_mut() else {
+                    return;
+                };
+                let Some(rel) = ctrl.confirm_download_update() else {
+                    return;
+                };
+                (rel, ctrl.paths().cache_dir.clone())
+            };
+            if let Some(w) = sh.ui.upgrade() {
+                sh.sync_settings(&w);
+            }
+            if let Ok(handle) = thread::Builder::new()
+                .name("albumen-update-download".to_string())
+                .spawn(move || {
+                    let updates_dir = cache_dir.join("updates");
+                    let dest_zip = updates_dir.join(&release.asset_name);
+                    // Extract next to `target_exe` so rename is same-volume (`arch H-03`).
+                    let sibling_staging = target_exe
+                        .parent()
+                        .unwrap_or_else(|| Path::new("."))
+                        .join(format!(".albumen-update-{}", std::process::id()));
+                    let res = updater::download_and_verify_update(&release, &dest_zip)
+                        .and_then(|zip| {
+                            updater::extract_albumen_exe_safe(
+                                &zip,
+                                &sibling_staging,
+                                updater::MAX_EXTRACTED_EXE_BYTES,
+                            )
+                        })
+                        .and_then(|staged| updater::stage_replace_exe(&staged, &target_exe))
+                        .map(|_| release.version.clone())
+                        .map_err(|e| e.to_string());
+                    let _ = std::fs::remove_dir_all(&sibling_staging);
+                    let _ = slint::invoke_from_event_loop(move || {
+                        with_shell(|s| {
+                            if let Ok(mut guard) = s.settings.try_borrow_mut()
+                                && let Some(ctrl) = guard.as_mut()
+                            {
+                                match res {
+                                    Ok(ver) => ctrl.mark_update_ready(ver),
+                                    Err(msg) => ctrl.apply_download_error(msg),
+                                }
+                            }
+                            if let Some(w) = s.ui.upgrade() {
+                                s.sync_settings(&w);
+                            }
+                        });
+                    });
+                })
+            {
+                sh.track_bg_task(handle);
+            }
+        });
+    }
+    {
+        let sh = shell.clone();
+        ui.on_settings_dismiss_update_prompt(move || {
+            if let Ok(mut guard) = sh.settings.try_borrow_mut()
+                && let Some(ctrl) = guard.as_mut()
+            {
+                ctrl.dismiss_update_prompt();
+            }
+            if let Some(w) = sh.ui.upgrade() {
+                sh.sync_settings(&w);
+            }
+        });
+    }
+    {
+        let sh = shell.clone();
+        ui.on_settings_restart_to_apply_update(move || {
+            // Do NOT spawn while `ipc_server` is still running (`arch C-03`).
+            sh.restart_after_exit.set(true);
+            let _ = slint::quit_event_loop();
+        });
+    }
+
+    // Diagnostics panel callbacks.
+    {
+        let sh = shell.clone();
+        ui.on_diag_toggle_include_minidump(move |inc| {
+            if let Ok(mut guard) = sh.diag.try_borrow_mut()
+                && let Some(ctrl) = guard.as_mut()
+            {
+                ctrl.set_include_minidump(inc);
+            }
+            if let Some(w) = sh.ui.upgrade() {
+                sh.sync_diag(&w);
+            }
+        });
+    }
+    {
+        let sh = shell.clone();
+        ui.on_diag_export_requested(move |inc| {
+            let Some((opts, dest_zip)) = sh
+                .diag
+                .try_borrow_mut()
+                .ok()
+                .and_then(|mut g| g.as_mut()?.begin_export(inc))
+            else {
+                return;
+            };
+            if let Some(w) = sh.ui.upgrade() {
+                sh.sync_diag(&w);
+            }
+            if let Ok(handle) = thread::Builder::new()
+                .name("albumen-diag-export".to_string())
+                .spawn(move || {
+                    let result = export_diagnostic_zip(&opts, &dest_zip).map_err(|e| e.to_string());
+                    let _ = slint::invoke_from_event_loop(move || {
+                        with_shell(|s| {
+                            if let Ok(mut guard) = s.diag.try_borrow_mut()
+                                && let Some(ctrl) = guard.as_mut()
+                            {
+                                ctrl.finish_export(result);
+                            }
+                            if let Some(w) = s.ui.upgrade() {
+                                s.sync_diag(&w);
+                            }
+                        });
+                    });
+                })
+            {
+                sh.track_bg_task(handle);
+            }
+        });
+    }
+    {
+        let sh = shell.clone();
+        ui.on_diag_open_logs_requested(move || {
+            let logs_dir = sh
+                .diag
+                .try_borrow()
+                .ok()
+                .and_then(|g| g.as_ref().map(|c| c.logs_dir().to_path_buf()));
+            let Some(logs_dir) = logs_dir else {
+                return;
+            };
+            #[cfg(windows)]
+            {
+                let res = match resolve_explorer_exe() {
+                    Some(explorer) => Command::new(explorer)
+                        .arg(&logs_dir)
+                        .spawn()
+                        .map(|_| ())
+                        .map_err(|e| format!("Failed to open logs folder: {e}")),
+                    None => Err("Could not locate SystemRoot\\explorer.exe".to_string()),
+                };
+                if let Err(msg) = res {
+                    if let Ok(mut guard) = sh.diag.try_borrow_mut()
+                        && let Some(ctrl) = guard.as_mut()
+                    {
+                        ctrl.set_status_error(msg);
+                    }
+                    if let Some(w) = sh.ui.upgrade() {
+                        sh.sync_diag(&w);
+                    }
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                let _ = logs_dir;
+                if let Ok(mut guard) = sh.diag.try_borrow_mut()
+                    && let Some(ctrl) = guard.as_mut()
+                {
+                    ctrl.set_status_error("Opening logs folder is Windows-only.".to_string());
+                }
+                if let Some(w) = sh.ui.upgrade() {
+                    sh.sync_diag(&w);
+                }
+            }
+        });
+    }
+
+    // Borderless title bar client-area sync (`UX-01` / `arch C-01`).
+    {
+        let sh = shell.clone();
+        ui.on_titlebar_client_rects_changed(move |left_x, left_w, right_x, right_w| {
+            apply_client_area_spans(&sh.chrome, left_x, left_w, right_x, right_w);
+        });
+    }
+
+    // Quick Viewer callbacks.
+    {
+        let sh = shell.clone();
+        ui.on_viewer_close_requested(move || {
+            sh.close_viewer();
+        });
+    }
+    {
+        let sh = shell.clone();
+        ui.on_viewer_navigate_prev(move || {
+            sh.navigate_viewer(-1);
+        });
+    }
+    {
+        let sh = shell.clone();
+        ui.on_viewer_navigate_next(move || {
+            sh.navigate_viewer(1);
+        });
+    }
+    {
+        let sh = shell.clone();
+        ui.on_viewer_toggle_fullscreen(move || {
+            if let Some(w) = sh.ui.upgrade() {
+                let win = w.window();
+                win.set_fullscreen(!win.is_fullscreen());
+                sh.sync_client_areas(&w);
+            }
+        });
+    }
+    {
+        let sh = shell.clone();
+        ui.on_viewer_toggle_info(move || {
+            let info_open = sh
+                .viewer
+                .try_borrow_mut()
+                .ok()
+                .map(|mut vc| vc.toggle_info());
+            if let Some(open) = info_open
+                && let Some(w) = sh.ui.upgrade()
+            {
+                w.set_viewer_info_open(open);
+            }
+        });
+    }
+    {
+        let sh = shell.clone();
+        ui.on_viewer_fit_to_window(move || {
+            let snap = sh.viewer.try_borrow_mut().ok().map(|mut vc| {
+                vc.fit_to_window();
+                viewer_snapshot(&vc, None)
+            });
+            if let Some(snap) = snap
+                && let Some(w) = sh.ui.upgrade()
+            {
+                push_viewer_snapshot(&w, &snap);
+            }
+        });
+    }
+    {
+        let sh = shell.clone();
+        ui.on_viewer_actual_pixels(move || {
+            let snap = sh.viewer.try_borrow_mut().ok().map(|mut vc| {
+                vc.actual_pixels_1to1();
+                viewer_snapshot(&vc, None)
+            });
+            if let Some(snap) = snap
+                && let Some(w) = sh.ui.upgrade()
+            {
+                push_viewer_snapshot(&w, &snap);
+            }
+        });
+    }
+    {
+        let sh = shell.clone();
+        ui.on_viewer_zoom_by(move |factor, cx, cy| {
+            let snap = sh.viewer.try_borrow_mut().ok().map(|mut vc| {
+                vc.zoom_at_cursor(f64::from(factor), f64::from(cx), f64::from(cy));
+                viewer_snapshot(&vc, None)
+            });
+            if let Some(snap) = snap
+                && let Some(w) = sh.ui.upgrade()
+            {
+                push_viewer_snapshot(&w, &snap);
+            }
+        });
+    }
+    {
+        let sh = shell.clone();
+        ui.on_viewer_pan_by(move |dx, dy| {
+            let snap = sh.viewer.try_borrow_mut().ok().map(|mut vc| {
+                vc.pan_by(f64::from(dx), f64::from(dy));
+                viewer_snapshot(&vc, None)
+            });
+            if let Some(snap) = snap
+                && let Some(w) = sh.ui.upgrade()
+            {
+                push_viewer_snapshot(&w, &snap);
+            }
+        });
+    }
+    {
+        let sh = shell.clone();
+        ui.on_viewer_viewport_resized(move |vw, vh| {
+            let snap = sh.viewer.try_borrow_mut().ok().map(|mut vc| {
+                vc.set_viewport_size(f64::from(vw), f64::from(vh));
+                viewer_snapshot(&vc, None)
+            });
+            if let Some(snap) = snap
+                && let Some(w) = sh.ui.upgrade()
+            {
+                push_viewer_snapshot(&w, &snap);
+            }
+        });
+    }
+
+    // Cloud hydration overlay callbacks (M1 WP2, ADR 0007).
+    {
+        let sh = shell.clone();
+        ui.on_hydration_confirm_download(move || {
+            if let Ok(mut guard) = sh.hydration.try_borrow_mut()
+                && let HydrationState::ConfirmRequired { file_id, .. } = *guard.state()
+            {
+                let _ = guard.confirm_download(file_id);
+            }
+            if let Some(w) = sh.ui.upgrade() {
+                sh.sync_hydration(&w);
+            }
+        });
+    }
+    {
+        let sh = shell.clone();
+        ui.on_hydration_cancel_download(move || {
+            if let Ok(mut guard) = sh.hydration.try_borrow_mut() {
+                let _ = guard.cancel();
+            }
+            if let Some(w) = sh.ui.upgrade() {
+                sh.sync_hydration(&w);
+            }
+        });
+    }
+    {
+        let sh = shell.clone();
+        ui.on_hydration_dismiss(move || {
+            if let Ok(mut guard) = sh.hydration.try_borrow_mut() {
+                guard.dismiss();
+            }
+            if let Some(w) = sh.ui.upgrade() {
+                sh.sync_hydration(&w);
             }
         });
     }
@@ -894,13 +2645,23 @@ mod tests {
         assert_eq!(opts.items, 250);
         assert_eq!(opts.simulate_decode_ms, 4);
         assert_eq!(opts.theme, ThemePreset::HighContrast);
+        assert!(opts.theme_explicit);
         assert!(opts.reduced_motion);
         assert_eq!(opts.locale, Some(UiLocale::ZhCn));
         assert!(opts.locale_warning.is_none());
+        assert!(opts.open_file.is_none());
     }
 
     #[test]
-    fn cli_parse_rejects_bad_values_and_warns_unknown_locale() {
+    fn cli_parse_accepts_single_positional_file_and_rejects_bad_flags() {
+        let with_file =
+            CliOptions::parse_from(args(&["--theme", "dark", r"C:\Photos\shot.jpg"])).unwrap();
+        assert_eq!(
+            with_file.open_file,
+            Some(PathBuf::from(r"C:\Photos\shot.jpg"))
+        );
+        assert!(CliOptions::parse_from(args(&["a.jpg", "b.jpg"])).is_err());
+
         assert!(CliOptions::parse_from(args(&["--renderer", "--items", "10"])).is_err());
         assert!(CliOptions::parse_from(args(&["--items", "99999999"])).is_err());
         assert!(CliOptions::parse_from(args(&["--theme", "neon"])).is_err());

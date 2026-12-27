@@ -1,0 +1,304 @@
+//! UI-thread window chrome controller combining `slint-borderless` (Windows native
+//! frame / Snap Layouts / resize) with `albumen_core_api::appearance` (DWM dark
+//! title bar, Win11 Mica, live accent/HC/reduced-motion sync).
+//!
+//! Uses only `albumen_core_api`, `slint`, `raw_window_handle`, and `slint_borderless`
+//! (on Windows) — zero direct Win32/COM calls (ADR 0005, ADR 0015).
+#![forbid(unsafe_code)]
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use albumen_core_api::PlatformAppearance;
+use albumen_core_api::appearance::{
+    ThemeMode, WindowChrome, WindowChromeStatus, apply_window_chrome, is_window_maximized,
+    pick_accent_foreground, query_os_appearance, resolve_appearance,
+};
+#[cfg(windows)]
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use slint::{Color, ComponentHandle};
+
+#[cfg(windows)]
+use slint_borderless::{CaptionButton, ClientArea, FrameController, FrameEvent, FrameOptions};
+
+use crate::{AppWindow, Metrics, Theme};
+
+/// Default title bar height in logical pixels (matches `Metrics.toolbar-height`).
+pub(crate) const TITLEBAR_HEIGHT_PX: f32 = 48.0;
+/// Default Win11 caption button width in logical pixels (matches `slint-borderless`).
+pub(crate) const CAPTION_BUTTON_WIDTH_PX: f32 = 46.0;
+
+/// Interactive client-area rectangle inside the custom title bar (logical pixels,
+/// measured from the left edge of the window).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct TitleBarClientRect {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+/// UI-thread controller owning the native borderless frame and live OS theme listener.
+pub(crate) struct AppChrome {
+    #[cfg(windows)]
+    frame: Option<FrameController>,
+    theme_mode: Rc<Cell<ThemeMode>>,
+    hc_override: Rc<Cell<Option<bool>>>,
+    want_mica: Cell<bool>,
+    hwnd: Cell<Option<isize>>,
+    live_chrome: RefCell<Option<WindowChrome>>,
+    last_appearance: Rc<Cell<PlatformAppearance>>,
+    mica_active: Cell<bool>,
+}
+
+impl AppChrome {
+    /// Attaches the borderless frame (on Windows) and wires OS theme/HC/reduced-motion
+    /// updates into `Theme` and `Metrics`.
+    ///
+    /// Gracefully degrades on non-Windows targets or if native attachment fails.
+    pub(crate) fn attach(
+        component: &AppWindow,
+        mode: ThemeMode,
+        initial_hc_override: Option<bool>,
+        want_mica: bool,
+        min_size: Option<(f32, f32)>,
+        on_caption_hover: impl Fn(i32) + 'static,
+    ) -> Rc<Self> {
+        let os_initial = query_os_appearance();
+        let mut resolved = resolve_appearance(mode, os_initial);
+        if let Some(hc) = initial_hc_override {
+            resolved.high_contrast = hc;
+        }
+        apply_appearance_to_slint(component, resolved);
+
+        let theme_mode = Rc::new(Cell::new(mode));
+        let hc_override = Rc::new(Cell::new(initial_hc_override));
+        let last_appearance = Rc::new(Cell::new(resolved));
+
+        #[cfg(windows)]
+        let frame = {
+            let options = FrameOptions {
+                titlebar_height: TITLEBAR_HEIGHT_PX,
+                caption_button_width: CAPTION_BUTTON_WIDTH_PX,
+                minimum_size: min_size
+                    .map(|(width, height)| slint_borderless::LogicalSize { width, height }),
+                rounded_corners: true,
+                client_areas: Vec::new(),
+            };
+            match FrameController::attach(component, options) {
+                Ok(ctrl) => Some(ctrl),
+                Err(err) => {
+                    eprintln!("albumen chrome: borderless unavailable: {err}");
+                    None
+                }
+            }
+        };
+
+        #[cfg(not(windows))]
+        let _ = (min_size, on_caption_hover);
+
+        let this = Rc::new(Self {
+            #[cfg(windows)]
+            frame,
+            theme_mode,
+            hc_override,
+            want_mica: Cell::new(want_mica),
+            hwnd: Cell::new(None),
+            live_chrome: RefCell::new(None),
+            last_appearance,
+            mica_active: Cell::new(false),
+        });
+
+        #[cfg(windows)]
+        if let Some(ctrl) = &this.frame {
+            let weak_self = Rc::downgrade(&this);
+            let weak_ui = component.as_weak();
+            ctrl.on_event(move |event| match event {
+                FrameEvent::Installed => {
+                    if let (Some(chrome), Some(ui)) = (weak_self.upgrade(), weak_ui.upgrade()) {
+                        let _ = chrome.try_attach_native_theme(&ui);
+                    }
+                }
+                FrameEvent::CaptionHoverChanged(btn) => {
+                    let code = btn.map_or(0, CaptionButton::slint_value);
+                    on_caption_hover(code);
+                }
+                FrameEvent::Failed(err) => {
+                    eprintln!("albumen chrome: borderless attach failed: {err}");
+                }
+                FrameEvent::Detached => {}
+            });
+        }
+
+        this.try_attach_native_theme(component);
+        this
+    }
+
+    /// Attempts to extract the native `HWND` and install the live DWM/theme listener.
+    ///
+    /// Safe to call repeatedly after `window.show()` if the handle was not ready earlier.
+    pub(crate) fn try_attach_native_theme(
+        self: &Rc<Self>,
+        component: &AppWindow,
+    ) -> WindowChromeStatus {
+        let Some(hwnd) = extract_win32_hwnd(component.window()) else {
+            return WindowChromeStatus::default();
+        };
+        if self.hwnd.get() == Some(hwnd) && self.live_chrome.borrow().is_some() {
+            return WindowChromeStatus {
+                mica_active: self.mica_active.get(),
+                ..WindowChromeStatus::default()
+            };
+        }
+
+        let initial = self.last_appearance.get();
+        let want_mica = self.want_mica.get();
+        let weak_ui = component.as_weak();
+        let theme_mode = Rc::clone(&self.theme_mode);
+        let hc_override = Rc::clone(&self.hc_override);
+        let last_appearance = Rc::clone(&self.last_appearance);
+        let hwnd_copy = hwnd;
+
+        let (chrome, status) = WindowChrome::attach(hwnd, initial, want_mica, move |os| {
+            let mut resolved = resolve_appearance(theme_mode.get(), os);
+            if let Some(hc) = hc_override.get() {
+                resolved.high_contrast = hc;
+            }
+            last_appearance.set(resolved);
+            let _ = apply_window_chrome(hwnd_copy, resolved, want_mica);
+            if let Some(ui) = weak_ui.upgrade() {
+                apply_appearance_to_slint(&ui, resolved);
+            }
+        });
+
+        self.hwnd.set(Some(hwnd));
+        self.mica_active.set(status.mica_active);
+        *self.live_chrome.borrow_mut() = Some(chrome);
+        status
+    }
+
+    /// Updates interactive Slint control rectangles inside the custom title bar.
+    #[cfg(windows)]
+    pub(crate) fn set_client_areas(&self, rects: &[TitleBarClientRect]) {
+        let Some(frame) = &self.frame else {
+            return;
+        };
+        let areas: Vec<ClientArea> = rects
+            .iter()
+            .filter(|r| r.width > 0.0 && r.height > 0.0)
+            .map(|r| ClientArea::left(r.x, r.y, r.width, r.height))
+            .collect();
+        frame.set_client_areas(areas);
+    }
+
+    /// Non-Windows no-op stub.
+    #[cfg(not(windows))]
+    pub(crate) fn set_client_areas(&self, _rects: &[TitleBarClientRect]) {}
+
+    /// Switches user [`ThemeMode`] live, syncing `Theme`, `Metrics`, and DWM chrome.
+    pub(crate) fn set_theme_mode(&self, component: &AppWindow, mode: ThemeMode) {
+        self.theme_mode.set(mode);
+        let mut resolved = resolve_appearance(mode, query_os_appearance());
+        if let Some(hc) = self.hc_override.get() {
+            resolved.high_contrast = hc;
+        }
+        self.last_appearance.set(resolved);
+        apply_appearance_to_slint(component, resolved);
+        if let Some(hwnd) = self.hwnd.get() {
+            let status = apply_window_chrome(hwnd, resolved, self.want_mica.get());
+            self.mica_active.set(status.mica_active);
+        }
+    }
+
+    /// Toggles an explicit High Contrast override while keeping DWM/Mica in sync (`arch M-03`).
+    pub(crate) fn toggle_high_contrast(&self, component: &AppWindow) -> bool {
+        let next = !self.last_appearance.get().high_contrast;
+        self.hc_override.set(Some(next));
+        let mut resolved = resolve_appearance(self.theme_mode.get(), query_os_appearance());
+        resolved.high_contrast = next;
+        self.last_appearance.set(resolved);
+        apply_appearance_to_slint(component, resolved);
+        if let Some(hwnd) = self.hwnd.get() {
+            let status = apply_window_chrome(hwnd, resolved, self.want_mica.get());
+            self.mica_active.set(status.mica_active);
+        }
+        next
+    }
+
+    /// Synchronizes `TitleBar.is-maximized` from native window state (`arch M-01`).
+    pub(crate) fn sync_maximized_state(&self, component: &AppWindow) {
+        let maximized = self
+            .hwnd
+            .get()
+            .map_or_else(|| component.window().is_maximized(), is_window_maximized);
+        component.set_is_maximized(maximized);
+    }
+
+    /// Returns whether Win11 Mica backdrop is currently active on the window.
+    #[expect(dead_code, reason = "diagnostic/UI hook for backdrop indicator")]
+    pub(crate) fn is_mica_active(&self) -> bool {
+        self.mica_active.get()
+    }
+
+    /// Returns the last resolved [`PlatformAppearance`] pushed to Slint.
+    #[expect(dead_code, reason = "diagnostic/UI hook for live appearance state")]
+    pub(crate) fn current_appearance(&self) -> PlatformAppearance {
+        self.last_appearance.get()
+    }
+
+    /// Detaches native subclass listeners cleanly before window shutdown.
+    pub(crate) fn detach(&self) {
+        if let Some(chrome) = self.live_chrome.borrow_mut().take() {
+            chrome.detach();
+        }
+        #[cfg(windows)]
+        if let Some(frame) = &self.frame {
+            let _ = frame.detach();
+        }
+    }
+}
+
+/// Applies a resolved [`PlatformAppearance`] to Slint `Theme` and `Metrics` globals.
+pub(crate) fn apply_appearance_to_slint(component: &AppWindow, appearance: PlatformAppearance) {
+    let theme = component.global::<Theme>();
+    theme.set_dark(appearance.is_dark);
+    theme.set_high_contrast(appearance.high_contrast);
+
+    if let Some(accent) = appearance.accent_rgba {
+        theme.set_accent_color(rgba_to_slint(accent));
+        theme.set_accent_text_on_fill(rgba_to_slint(pick_accent_foreground(accent)));
+    }
+
+    if let Some(hc) = appearance.high_contrast_palette {
+        theme.set_hc_window(rgba_to_slint(hc.window));
+        theme.set_hc_window_text(rgba_to_slint(hc.window_text));
+        theme.set_hc_highlight(rgba_to_slint(hc.highlight));
+        theme.set_hc_highlight_text(rgba_to_slint(hc.highlight_text));
+        theme.set_hc_button_face(rgba_to_slint(hc.button_face));
+        theme.set_hc_button_text(rgba_to_slint(hc.button_text));
+        theme.set_hc_gray_text(rgba_to_slint(hc.gray_text));
+        theme.set_hc_hotlight(rgba_to_slint(hc.hotlight));
+    }
+
+    let metrics = component.global::<Metrics>();
+    metrics.set_reduced_motion(appearance.reduced_motion);
+}
+
+const fn rgba_to_slint(rgba: [u8; 4]) -> Color {
+    Color::from_argb_u8(rgba[3], rgba[0], rgba[1], rgba[2])
+}
+
+#[cfg(windows)]
+fn extract_win32_hwnd(window: &slint::Window) -> Option<isize> {
+    let handle = window.window_handle();
+    let raw = handle.window_handle().ok()?;
+    match raw.as_raw() {
+        RawWindowHandle::Win32(win32) => Some(win32.hwnd.get()),
+        _ => None,
+    }
+}
+
+#[cfg(not(windows))]
+fn extract_win32_hwnd(_window: &slint::Window) -> Option<isize> {
+    None
+}

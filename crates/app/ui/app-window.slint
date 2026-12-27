@@ -1,11 +1,36 @@
-// Root window hosting the M0 virtualized timeline grid shell.
+// Root window hosting the M1 borderless shell, view switcher (Timeline / Folders / Settings
+// with embedded Diagnostics), Quick Viewer overlay, and Cloud Hydration overlay.
 // Every user-visible string goes through @tr() (ADR 0023).
-// Every color comes from Theme (ADR 0015); zero color literals here.
+// Every color comes from Theme (ADR 0015); zero color literals or bare named colors here.
+// Zero linear easing and zero infinite idle animations (ADR 0021).
 
-import { Theme, Metrics, ViewerBackground } from "theme.slint";
+import { Theme, Metrics, ViewerBackground, FocusRing } from "theme.slint";
 import { TimelineGrid, TileData, HeaderData, MediaBadgeKind } from "timeline-grid.slint";
+import { TitleBar } from "title-bar.slint";
+import { FoldersView, FolderRootItem, FolderCrumbItem, FolderRowItem } from "folders-view.slint";
+import { SettingsView } from "settings-view.slint";
+import { DiagnosticsPanel } from "diagnostics-panel.slint";
+import { PhotoViewer } from "viewer.slint";
+import { HydrationOverlay, HydrationOverlayPhase } from "hydration-overlay.slint";
 
-export { Theme, Metrics, ViewerBackground, TileData, HeaderData, MediaBadgeKind }
+export {
+    Theme,
+    Metrics,
+    ViewerBackground,
+    TileData,
+    HeaderData,
+    MediaBadgeKind,
+    FolderRootItem,
+    FolderCrumbItem,
+    FolderRowItem,
+    HydrationOverlayPhase,
+}
+
+export enum AppView {
+    timeline,
+    folders,
+    settings,
+}
 
 component ToolbarButton inherits FocusScope {
     in property <string> label;
@@ -53,13 +78,14 @@ component ToolbarButton inherits FocusScope {
         btn-text := Text {
             text: root.label;
             color: root.active ? Theme.text-on-accent
-                : (btn-touch.has-hover && Theme.high-contrast) ? Theme.text-on-accent
+                : btn-touch.has-hover ? Theme.text-on-hover
                 : Theme.text-primary;
             font-family: Metrics.font-family;
             font-size: Metrics.font-size-caption;
             font-weight: Metrics.font-weight-semibold;
             horizontal-alignment: center;
             vertical-alignment: center;
+            overflow: elide;
 
             animate color {
                 duration: Metrics.anim-faster;
@@ -69,29 +95,91 @@ component ToolbarButton inherits FocusScope {
     }
 
     // High-visibility WinUI 3 focus ring when keyboard focused.
-    if root.has-focus : Rectangle {
-        x: 0px;
-        y: 0px;
+    if root.has-focus : FocusRing {}
+
+    btn-touch := TouchArea {
+        width: parent.width;
+        height: parent.height;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+component ViewTabButton inherits FocusScope {
+    in property <string> label;
+    in property <bool> selected: false;
+    in property <bool> compact: false;
+
+    callback clicked();
+    callback arrow-nav(int /* -1 left, +1 right */);
+
+    height: Metrics.control-height;
+    width: tab-text.preferred-width + (root.compact ? Metrics.spacing-xs : Metrics.spacing-sm) * 2;
+
+    accessible-role: tab;
+    accessible-label: root.label;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.selected;
+    accessible-action-default => {
+        root.clicked();
+    }
+
+    key-pressed(event) => {
+        if event.text == Key.Return || event.text == Key.Space {
+            root.clicked();
+            return EventResult.accept;
+        }
+        if event.text == Key.LeftArrow {
+            root.arrow-nav(-1);
+            return EventResult.accept;
+        }
+        if event.text == Key.RightArrow {
+            root.arrow-nav(1);
+            return EventResult.accept;
+        }
+        EventResult.reject
+    }
+
+    Rectangle {
         width: parent.width;
         height: parent.height;
         border-radius: Metrics.radius-control;
-        border-width: Metrics.focus-outer-width;
-        border-color: Theme.focus-outer;
-        background: transparent;
+        background: root.selected ? Theme.selection
+            : tab-touch.has-hover ? Theme.surface-hover
+            : transparent;
+        border-width: root.selected ? Metrics.border-hairline : 0px;
+        border-color: Theme.selection-border;
 
-        Rectangle {
-            x: Metrics.focus-outer-width;
-            y: Metrics.focus-outer-width;
-            width: parent.width - Metrics.focus-outer-width * 2;
-            height: parent.height - Metrics.focus-outer-width * 2;
-            border-radius: max(0px, Metrics.radius-control - Metrics.focus-outer-width);
-            border-width: Metrics.focus-inner-width;
-            border-color: Theme.focus-inner;
-            background: transparent;
+        animate background {
+            duration: Metrics.anim-faster;
+            easing: cubic-bezier(0, 0, 0, 1);
+        }
+
+        tab-text := Text {
+            text: root.label;
+            color: tab-touch.has-hover ? Theme.text-on-hover
+                : root.selected ? Theme.text-primary
+                : Theme.text-secondary;
+            font-family: Metrics.font-family;
+            font-size: Metrics.font-size-caption;
+            font-weight: root.selected
+                ? Metrics.font-weight-semibold
+                : Metrics.font-weight-regular;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+
+            animate color {
+                duration: Metrics.anim-faster;
+                easing: cubic-bezier(0, 0, 0, 1);
+            }
         }
     }
 
-    btn-touch := TouchArea {
+    if root.has-focus : FocusRing {}
+
+    tab-touch := TouchArea {
         width: parent.width;
         height: parent.height;
         clicked => {
@@ -110,6 +198,107 @@ export component AppWindow inherits Window {
     default-font-family: Metrics.font-family;
     default-font-size: Metrics.font-size-body;
     forward-focus: grid;
+
+    // Borderless frame state (`slint-borderless` / `AppChrome`).
+    in property <int> caption-hover: 0;
+    in property <bool> is-maximized: false;
+    in property <length> titlebar-leading-inset: 0px;
+    in property <length> viewer-top-bar-right-inset: 0px;
+
+    // Interactive logical-pixel hit-test spans inside the 48px borderless title bar.
+    // Rust forwards these to `AppChrome::set_client_areas(&[...])` so `WM_NCHITTEST`
+    // keeps controls clickable while blank title/spacer regions still drag/maximize.
+    out property <length> titlebar-client-left-x: root.viewer-open
+        ? viewer.back-client-x
+        : (title-bar.title-area-width + root.titlebar-leading-inset);
+    out property <length> titlebar-client-left-w: root.viewer-open
+        ? viewer.back-client-w
+        : tabs-group-width;
+    out property <length> titlebar-client-right-w: root.viewer-open
+        ? viewer.right-client-w
+        : (root.width >= 480px ? right-controls-width : 0px);
+    out property <length> titlebar-client-right-x: root.viewer-open
+        ? viewer.right-client-x
+        : max(0px, root.width - 138px - Metrics.spacing-sm - root.titlebar-client-right-w);
+    callback titlebar-client-rects-changed(length, length, length, length);
+
+    private property <length> tabs-group-width: timeline-tab-slot.width
+        + folders-tab-slot.width
+        + settings-tab-slot.width
+        + Metrics.spacing-xs * 2;
+    private property <length> right-controls-width: (
+        (root.active-view == AppView.timeline && root.width >= 620px)
+            ? (32px * 2 + Metrics.spacing-xs * 2)
+            : 0px
+    ) + theme-btn-width + hc-btn-width + Metrics.spacing-xs;
+    private property <length> theme-btn-width: 52px;
+    private property <length> hc-btn-width: 40px;
+
+    changed titlebar-client-left-x => {
+        root.titlebar-client-rects-changed(
+            root.titlebar-client-left-x,
+            root.titlebar-client-left-w,
+            root.titlebar-client-right-x,
+            root.titlebar-client-right-w
+        );
+    }
+    changed titlebar-client-left-w => {
+        root.titlebar-client-rects-changed(
+            root.titlebar-client-left-x,
+            root.titlebar-client-left-w,
+            root.titlebar-client-right-x,
+            root.titlebar-client-right-w
+        );
+    }
+    changed titlebar-client-right-x => {
+        root.titlebar-client-rects-changed(
+            root.titlebar-client-left-x,
+            root.titlebar-client-left-w,
+            root.titlebar-client-right-x,
+            root.titlebar-client-right-w
+        );
+    }
+    changed titlebar-client-right-w => {
+        root.titlebar-client-rects-changed(
+            root.titlebar-client-left-x,
+            root.titlebar-client-left-w,
+            root.titlebar-client-right-x,
+            root.titlebar-client-right-w
+        );
+    }
+
+    init => {
+        root.titlebar-client-rects-changed(
+            root.titlebar-client-left-x,
+            root.titlebar-client-left-w,
+            root.titlebar-client-right-x,
+            root.titlebar-client-right-w
+        );
+    }
+
+    // Active top-level view (default: Timeline).
+    in-out property <AppView> active-view: AppView.timeline;
+    callback view-selected(AppView);
+
+    private property <bool> modal-active: root.viewer-open
+        || (root.hydration-shown && root.hydration-phase != HydrationOverlayPhase.hidden)
+        || root.diag-panel-open;
+
+    changed viewer-open => {
+        if !self.viewer-open && !self.modal-active && self.active-view == AppView.timeline {
+            grid.focus();
+        }
+    }
+    changed hydration-shown => {
+        if !self.hydration-shown && !self.modal-active && self.active-view == AppView.timeline {
+            grid.focus();
+        }
+    }
+    changed diag-panel-open => {
+        if !self.diag-panel-open && !self.modal-active && self.active-view == AppView.timeline {
+            grid.focus();
+        }
+    }
 
     // Header / status metadata formatted in Rust (`src/format.rs`).
     in property <string> item-count-label;
@@ -147,50 +336,227 @@ export component AppWindow inherits Window {
     callback clear-selection();
     callback zoom-density(int);
 
-    // Header quick controls (M0 Light/Dark/High-Contrast dry-run + density).
+    // Header quick controls (Light/Dark/High-Contrast + density).
     callback toggle-dark-mode();
     callback toggle-high-contrast();
 
+    // Folders view state and callbacks (M1 WP4).
+    in property <[FolderRootItem]> folder-roots;
+    in property <[FolderCrumbItem]> folder-breadcrumbs;
+    in property <[FolderRowItem]> folder-rows;
+    in property <bool> folder-root-offline: false;
+    callback folder-select-root(int);
+    callback folder-open(string);
+    callback folder-navigate-breadcrumb(string);
+
+    // Settings view & embedded Diagnostics panel state and callbacks (M1 WP5 / WP6).
+    in-out property <int> settings-active-section: 0;
+    in property <string> app-version: "";
+    in property <string> data-dir-label;
+    in property <string> cache-dir-label;
+    in property <bool> is-portable: false;
+    in property <bool> read-only-config: false;
+    in property <string> config-warning-text;
+    in property <int> theme-mode-index: 0;
+    in property <int> viewer-backdrop-index: 0;
+    in property <bool> check-updates-on-startup: true;
+    in property <int> update-channel-index: 0;
+    in property <bool> shell-integration-supported: true;
+    in property <bool> shell-integration-enabled: false;
+    in property <string> stale-exe-warning;
+    in property <string> update-status-text;
+    in property <bool> update-checking: false;
+    in property <bool> update-confirm-visible: false;
+    in property <string> update-available-version;
+    in property <string> update-release-notes;
+    in property <bool> update-ready-to-restart: false;
+    in property <[string]> library-roots;
+    callback settings-select-section(int);
+    callback settings-set-theme-mode(int);
+    callback settings-set-viewer-backdrop(int);
+    callback settings-toggle-startup-update-check();
+    callback settings-set-update-channel(int);
+    callback settings-add-folder();
+    callback settings-remove-folder(int);
+    callback settings-enable-shell-integration();
+    callback settings-remove-shell-integration();
+    callback settings-open-default-apps();
+    callback settings-check-updates-now();
+    callback settings-confirm-update-download();
+    callback settings-dismiss-update-prompt();
+    callback settings-restart-to-apply-update();
+
+    in-out property <bool> diag-panel-open: false;
+    in-out property <bool> diag-include-minidump: true;
+    in property <bool> diag-exporting: false;
+    in property <string> diag-status-text;
+    in property <bool> diag-status-is-error: false;
+    callback diag-export-requested(bool);
+    callback diag-open-logs-requested();
+    callback diag-toggle-include-minidump(bool);
+
+    // Quick Viewer overlay state and callbacks (M1 WP3).
+    in property <bool> viewer-open: false;
+    in property <bool> viewer-has-image: false;
+    in property <image> viewer-image;
+    in property <string> viewer-filename;
+    in property <string> viewer-position-label;
+    in property <string> viewer-status-message;
+    in property <bool> viewer-info-open: false;
+    in property <string> viewer-info-summary;
+    in property <bool> viewer-filmstrip-visible: true;
+    in property <length> viewer-source-x: 0px;
+    in property <length> viewer-source-y: 0px;
+    in property <length> viewer-source-w: 160px;
+    in property <length> viewer-source-h: 160px;
+    in property <length> viewer-image-x: 0px;
+    in property <length> viewer-image-y: 0px;
+    in property <length> viewer-image-w: 0px;
+    in property <length> viewer-image-h: 0px;
+    in property <length> viewer-nav-offset-x: 0px;
+    callback viewer-close-requested();
+    callback viewer-navigate-prev();
+    callback viewer-navigate-next();
+    callback viewer-toggle-fullscreen();
+    callback viewer-toggle-info();
+    callback viewer-fit-to-window();
+    callback viewer-actual-pixels();
+    callback viewer-zoom-by(float, length, length);
+    callback viewer-pan-by(length, length);
+    callback viewer-viewport-resized(length, length);
+
+    // Cloud hydration overlay state and callbacks (M1 WP2).
+    in property <bool> hydration-shown: false;
+    in property <HydrationOverlayPhase> hydration-phase: HydrationOverlayPhase.hidden;
+    in property <string> hydration-size-label;
+    in property <bool> hydration-has-progress: false;
+    in property <int> hydration-progress-pct: 0;
+    in property <string> hydration-error-reason;
+    callback hydration-confirm-download();
+    callback hydration-cancel-download();
+    callback hydration-dismiss();
+
+    // Main chrome + views stack (tab stops disabled while any modal overlay is open).
+    shell-scope := FocusScope {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        enabled: !root.modal-active;
+
     VerticalLayout {
+        width: parent.width;
+        height: parent.height;
         spacing: 0px;
 
-        // Compact Fluent header bar (48px).
-        Rectangle {
-            height: Metrics.toolbar-height;
-            background: Theme.surface;
-            accessible-role: banner;
-            accessible-label: @tr("Photo grid controls");
+        // Borderless Fluent 2 title bar (48px); caption slots stay touch-area free.
+        title-bar := TitleBar {
+            caption-hover: root.caption-hover;
+            is-maximized: root.is-maximized;
+            leading-inset: root.titlebar-leading-inset;
+            window-title: root.width >= 540px ? @tr("Albumen") : "";
 
-            // Explicit geometry detaches the responsive header row from Window layoutinfo-h
-            // so width-based visibility checks (`root.width >= ...`) never form a binding loop.
             HorizontalLayout {
-                x: 0px;
-                y: 0px;
                 width: parent.width;
                 height: parent.height;
-                padding-left: Metrics.grid-padding-x;
-                padding-right: Metrics.grid-padding-x;
+                padding-right: Metrics.spacing-sm;
                 spacing: Metrics.spacing-sm;
                 alignment: space-between;
 
+                // Left group: view switch tabs + contextual counts on wide windows.
                 HorizontalLayout {
                     horizontal-stretch: 1;
                     min-width: 0px;
-                    spacing: Metrics.spacing-md;
+                    spacing: Metrics.spacing-xs;
                     alignment: start;
+                    accessible-role: tab-list;
+                    accessible-label: @tr("Views");
 
-                    Text {
-                        text: @tr("Albumen");
-                        color: Theme.text-primary;
-                        font-family: Metrics.font-family;
-                        font-size: Metrics.font-size-subtitle;
-                        font-weight: Metrics.font-weight-semibold;
-                        vertical-alignment: center;
-                        overflow: elide;
-                        min-width: 0px;
+                    timeline-tab-slot := Rectangle {
+                        vertical-stretch: 1;
+                        width: timeline-tab.width;
+                        background: transparent;
+                        timeline-tab := ViewTabButton {
+                            y: (parent.height - self.height) / 2;
+                            label: @tr("Timeline");
+                            compact: root.width < 420px;
+                            selected: root.active-view == AppView.timeline;
+                            clicked => {
+                                root.active-view = AppView.timeline;
+                                root.diag-panel-open = false;
+                                root.view-selected(AppView.timeline);
+                                grid.focus();
+                            }
+                            arrow-nav(dir) => {
+                                if dir > 0 {
+                                    root.active-view = AppView.folders;
+                                    root.view-selected(AppView.folders);
+                                    folders-tab.focus();
+                                } else {
+                                    root.active-view = AppView.settings;
+                                    root.view-selected(AppView.settings);
+                                    settings-tab.focus();
+                                }
+                            }
+                        }
                     }
 
-                    if root.item-count-label != "" && root.width >= 520px : Text {
+                    folders-tab-slot := Rectangle {
+                        vertical-stretch: 1;
+                        width: folders-tab.width;
+                        background: transparent;
+                        folders-tab := ViewTabButton {
+                            y: (parent.height - self.height) / 2;
+                            label: @tr("Folders");
+                            compact: root.width < 420px;
+                            selected: root.active-view == AppView.folders;
+                            clicked => {
+                                root.active-view = AppView.folders;
+                                root.diag-panel-open = false;
+                                root.view-selected(AppView.folders);
+                            }
+                            arrow-nav(dir) => {
+                                if dir > 0 {
+                                    root.active-view = AppView.settings;
+                                    root.view-selected(AppView.settings);
+                                    settings-tab.focus();
+                                } else {
+                                    root.active-view = AppView.timeline;
+                                    root.view-selected(AppView.timeline);
+                                    timeline-tab.focus();
+                                }
+                            }
+                        }
+                    }
+
+                    settings-tab-slot := Rectangle {
+                        vertical-stretch: 1;
+                        width: settings-tab.width;
+                        background: transparent;
+                        settings-tab := ViewTabButton {
+                            y: (parent.height - self.height) / 2;
+                            label: @tr("Settings");
+                            compact: root.width < 420px;
+                            selected: root.active-view == AppView.settings;
+                            clicked => {
+                                root.active-view = AppView.settings;
+                                root.view-selected(AppView.settings);
+                            }
+                            arrow-nav(dir) => {
+                                if dir > 0 {
+                                    root.active-view = AppView.timeline;
+                                    root.view-selected(AppView.timeline);
+                                    timeline-tab.focus();
+                                } else {
+                                    root.active-view = AppView.folders;
+                                    root.view-selected(AppView.folders);
+                                    folders-tab.focus();
+                                }
+                            }
+                        }
+                    }
+
+                    if root.active-view == AppView.timeline && root.item-count-label != "" && root.width >= 780px : Text {
                         text: root.item-count-label;
                         color: Theme.text-secondary;
                         font-family: Metrics.font-family;
@@ -201,7 +567,7 @@ export component AppWindow inherits Window {
                         min-width: 0px;
                     }
 
-                    if root.selection-count-label != "" && root.width >= 420px : Text {
+                    if root.active-view == AppView.timeline && root.selection-count-label != "" && root.width >= 660px : Text {
                         text: root.selection-count-label;
                         color: Theme.accent-text;
                         font-family: Metrics.font-family;
@@ -213,11 +579,14 @@ export component AppWindow inherits Window {
                     }
                 }
 
-                HorizontalLayout {
+                // Right group: density +/- (wide Timeline) + quick Light/Dark + HC toggles.
+                if root.width >= 480px : HorizontalLayout {
                     spacing: Metrics.spacing-xs;
                     alignment: end;
+                    accessible-role: region;
+                    accessible-label: @tr("Photo grid controls");
 
-                    Rectangle {
+                    if root.active-view == AppView.timeline && root.width >= 620px : Rectangle {
                         vertical-stretch: 1;
                         width: dec-btn.width;
                         background: transparent;
@@ -231,7 +600,7 @@ export component AppWindow inherits Window {
                         }
                     }
 
-                    Rectangle {
+                    if root.active-view == AppView.timeline && root.width >= 620px : Rectangle {
                         vertical-stretch: 1;
                         width: inc-btn.width;
                         background: transparent;
@@ -243,12 +612,6 @@ export component AppWindow inherits Window {
                                 root.zoom-density(1);
                             }
                         }
-                    }
-
-                    Rectangle {
-                        vertical-stretch: 1;
-                        width: Metrics.spacing-xs;
-                        background: transparent;
                     }
 
                     Rectangle {
@@ -265,6 +628,12 @@ export component AppWindow inherits Window {
                             clicked => {
                                 root.toggle-dark-mode();
                             }
+                        }
+                        changed width => {
+                            root.theme-btn-width = self.width;
+                        }
+                        init => {
+                            root.theme-btn-width = self.width;
                         }
                     }
 
@@ -283,50 +652,197 @@ export component AppWindow inherits Window {
                                 root.toggle-high-contrast();
                             }
                         }
+                        changed width => {
+                            root.hc-btn-width = self.width;
+                        }
+                        init => {
+                            root.hc-btn-width = self.width;
+                        }
                     }
                 }
             }
-
-            Rectangle {
-                x: 0px;
-                y: parent.height - Metrics.border-hairline;
-                width: parent.width;
-                height: Metrics.border-hairline;
-                background: Theme.divider;
-            }
         }
 
-        // Virtualized timeline grid viewport.
-        grid := TimelineGrid {
+        // Main content area: M3 Fade Through between Timeline, Folders, and Settings.
+        Rectangle {
             vertical-stretch: 1;
-            visible-tiles: root.visible-tiles;
-            visible-headers: root.visible-headers;
-            sticky-header: root.sticky-header;
-            show-sticky-header: root.show-sticky-header;
-            viewport-shift-y: root.viewport-shift-y;
-            tile-size: root.tile-size;
-            scroll-ratio: root.scroll-ratio;
-            thumb-ratio: root.thumb-ratio;
-            scrollbar-needed: root.scrollbar-needed;
-            is-scrubbing: root.is-scrubbing;
-            scrub-date-label: root.scrub-date-label;
-            total-items: root.total-items;
-            empty-message: root.empty-message;
+            clip: true;
+            background: Theme.window-background;
 
-            scroll-by(delta) => { root.scroll-by(delta); }
-            viewport-resized(w, h) => { root.viewport-resized(w, h); }
-            scrub-to(ratio) => { root.scrub-to(ratio); }
-            scrub-state-changed(dragging) => { root.scrub-state-changed(dragging); }
-            tile-clicked(idx, ctrl, shift) => { root.tile-clicked(idx, ctrl, shift); }
-            tile-double-clicked(idx) => { root.tile-double-clicked(idx); }
-            move-focus(dx, dy, ctrl, shift) => { root.move-focus(dx, dy, ctrl, shift); }
-            page-focus(dir, ctrl, shift) => { root.page-focus(dir, ctrl, shift); }
-            home-focus(ctrl, shift) => { root.home-focus(ctrl, shift); }
-            end-focus(ctrl, shift) => { root.end-focus(ctrl, shift); }
-            activate-focused() => { root.activate-focused(); }
-            toggle-select-focused() => { root.toggle-select-focused(); }
-            clear-selection() => { root.clear-selection(); }
-            zoom-density(delta) => { root.zoom-density(delta); }
+            // Timeline grid stays mounted so scroll position & pooled textures persist.
+            grid := TimelineGrid {
+                width: parent.width;
+                height: parent.height;
+                enabled: root.active-view == AppView.timeline && !root.modal-active;
+                opacity: 0.0;
+                visible: self.opacity > 0.01 || root.active-view == AppView.timeline;
+                visible-tiles: root.visible-tiles;
+                visible-headers: root.visible-headers;
+                sticky-header: root.sticky-header;
+                show-sticky-header: root.show-sticky-header;
+                viewport-shift-y: root.viewport-shift-y;
+                tile-size: root.tile-size;
+                scroll-ratio: root.scroll-ratio;
+                thumb-ratio: root.thumb-ratio;
+                scrollbar-needed: root.scrollbar-needed;
+                is-scrubbing: root.is-scrubbing;
+                scrub-date-label: root.scrub-date-label;
+                total-items: root.total-items;
+                empty-message: root.empty-message;
+
+                states [
+                    active when root.active-view == AppView.timeline : {
+                        opacity: 1.0;
+                        in {
+                            animate opacity {
+                                duration: Metrics.anim-fast;
+                                easing: cubic-bezier(0, 0, 0, 1);
+                            }
+                        }
+                        out {
+                            animate opacity {
+                                duration: Metrics.anim-faster;
+                                easing: cubic-bezier(0.3, 0, 1, 1);
+                            }
+                        }
+                    }
+                ]
+
+                scroll-by(delta) => { root.scroll-by(delta); }
+                viewport-resized(w, h) => { root.viewport-resized(w, h); }
+                scrub-to(ratio) => { root.scrub-to(ratio); }
+                scrub-state-changed(dragging) => { root.scrub-state-changed(dragging); }
+                tile-clicked(idx, ctrl, shift) => { root.tile-clicked(idx, ctrl, shift); }
+                tile-double-clicked(idx) => { root.tile-double-clicked(idx); }
+                move-focus(dx, dy, ctrl, shift) => { root.move-focus(dx, dy, ctrl, shift); }
+                page-focus(dir, ctrl, shift) => { root.page-focus(dir, ctrl, shift); }
+                home-focus(ctrl, shift) => { root.home-focus(ctrl, shift); }
+                end-focus(ctrl, shift) => { root.end-focus(ctrl, shift); }
+                activate-focused() => { root.activate-focused(); }
+                toggle-select-focused() => { root.toggle-select-focused(); }
+                clear-selection() => { root.clear-selection(); }
+                zoom-density(delta) => { root.zoom-density(delta); }
+            }
+
+            // Folders tree view (M1 WP4).
+            FocusScope {
+                width: parent.width;
+                height: parent.height;
+                enabled: root.active-view == AppView.folders && !root.modal-active;
+                opacity: 0.0;
+                visible: self.opacity > 0.01 || root.active-view == AppView.folders;
+
+                states [
+                    active when root.active-view == AppView.folders : {
+                        opacity: 1.0;
+                        in {
+                            animate opacity {
+                                duration: Metrics.anim-fast;
+                                easing: cubic-bezier(0, 0, 0, 1);
+                            }
+                        }
+                        out {
+                            animate opacity {
+                                duration: Metrics.anim-faster;
+                                easing: cubic-bezier(0.3, 0, 1, 1);
+                            }
+                        }
+                    }
+                ]
+
+                FoldersView {
+                    width: parent.width;
+                    height: parent.height;
+                    roots: root.folder-roots;
+                    breadcrumbs: root.folder-breadcrumbs;
+                    folders: root.folder-rows;
+                    current-root-offline: root.folder-root-offline;
+
+                    select-root(vol) => { root.folder-select-root(vol); }
+                    open-folder(dir) => { root.folder-open(dir); }
+                    navigate-breadcrumb(dir) => { root.folder-navigate-breadcrumb(dir); }
+                }
+            }
+
+            // Settings view (M1 WP5).
+            FocusScope {
+                width: parent.width;
+                height: parent.height;
+                enabled: root.active-view == AppView.settings && !root.modal-active;
+                opacity: 0.0;
+                visible: self.opacity > 0.01 || root.active-view == AppView.settings;
+
+                states [
+                    active when root.active-view == AppView.settings : {
+                        opacity: 1.0;
+                        in {
+                            animate opacity {
+                                duration: Metrics.anim-fast;
+                                easing: cubic-bezier(0, 0, 0, 1);
+                            }
+                        }
+                        out {
+                            animate opacity {
+                                duration: Metrics.anim-faster;
+                                easing: cubic-bezier(0.3, 0, 1, 1);
+                            }
+                        }
+                    }
+                ]
+
+                SettingsView {
+                    width: parent.width;
+                    height: parent.height;
+                    active-section <=> root.settings-active-section;
+                    app-version: root.app-version;
+                    data-dir-label: root.data-dir-label;
+                    cache-dir-label: root.cache-dir-label;
+                    is-portable: root.is-portable;
+                    read-only-config: root.read-only-config;
+                    config-warning-text: root.config-warning-text;
+                    theme-mode-index: root.theme-mode-index;
+                    viewer-backdrop-index: root.viewer-backdrop-index;
+                    check-updates-on-startup: root.check-updates-on-startup;
+                    update-channel-index: root.update-channel-index;
+                    shell-integration-supported: root.shell-integration-supported;
+                    shell-integration-enabled: root.shell-integration-enabled;
+                    stale-exe-warning: root.stale-exe-warning;
+                    update-status-text: root.update-status-text;
+                    update-checking: root.update-checking;
+                    update-confirm-visible: root.update-confirm-visible;
+                    update-available-version: root.update-available-version;
+                    update-release-notes: root.update-release-notes;
+                    update-ready-to-restart: root.update-ready-to-restart;
+                    library-roots: root.library-roots;
+
+                    close-requested => {
+                        root.diag-panel-open = false;
+                        root.active-view = AppView.timeline;
+                        root.view-selected(AppView.timeline);
+                        grid.focus();
+                    }
+                    select-section(idx) => {
+                        root.diag-panel-open = false;
+                        root.settings-select-section(idx);
+                    }
+                    set-theme-mode(idx) => { root.settings-set-theme-mode(idx); }
+                    set-viewer-backdrop(idx) => { root.settings-set-viewer-backdrop(idx); }
+                    toggle-startup-update-check => { root.settings-toggle-startup-update-check(); }
+                    set-update-channel(idx) => { root.settings-set-update-channel(idx); }
+                    add-folder-clicked => { root.settings-add-folder(); }
+                    remove-folder-clicked(idx) => { root.settings-remove-folder(idx); }
+                    enable-shell-integration => { root.settings-enable-shell-integration(); }
+                    remove-shell-integration => { root.settings-remove-shell-integration(); }
+                    open-default-apps => { root.settings-open-default-apps(); }
+                    check-updates-now => { root.settings-check-updates-now(); }
+                    confirm-update-download => { root.settings-confirm-update-download(); }
+                    dismiss-update-prompt => { root.settings-dismiss-update-prompt(); }
+                    restart-to-apply-update => { root.settings-restart-to-apply-update(); }
+                    open-diagnostics => {
+                        root.diag-panel-open = true;
+                    }
+                }
+            }
         }
 
         // Subtle footer status bar with required "Made with Slint" attribution (ADR 0003).
@@ -371,5 +887,126 @@ export component AppWindow inherits Window {
                 }
             }
         }
+    }
+    }
+
+    // Embedded Diagnostics modal when opened from Settings -> About (keyboard trapped + Esc).
+    if root.diag-panel-open : diag-modal := FocusScope {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+
+        init => {
+            self.focus();
+        }
+
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.diag-panel-open = false;
+                return EventResult.accept;
+            }
+            EventResult.reject
+        }
+
+        Rectangle {
+            width: parent.width;
+            height: parent.height;
+            background: Theme.scrim;
+        }
+
+        TouchArea {
+            width: parent.width;
+            height: parent.height;
+            clicked => { root.diag-panel-open = false; }
+            scroll-event(event) => {
+                EventResult.accept
+            }
+        }
+
+        diag-card := VerticalLayout {
+            width: min(560px, max(280px, parent.width - Metrics.spacing-lg * 2));
+            height: self.preferred-height;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            spacing: Metrics.spacing-xs;
+
+            DiagnosticsPanel {
+                include-minidump <=> root.diag-include-minidump;
+                exporting: root.diag-exporting;
+                status-text: root.diag-status-text;
+                status-is-error: root.diag-status-is-error;
+
+                export-requested(inc) => { root.diag-export-requested(inc); }
+                open-logs-requested => { root.diag-open-logs-requested(); }
+                toggle-include-minidump(inc) => { root.diag-toggle-include-minidump(inc); }
+            }
+
+            HorizontalLayout {
+                alignment: end;
+                ToolbarButton {
+                    label: @tr("Close");
+                    accessibility-name: @tr("Close diagnostics");
+                    min-button-width: 72px;
+                    clicked => { root.diag-panel-open = false; }
+                }
+            }
+        }
+    }
+
+    // Quick Viewer overlay layer (M1 WP3, Container Transform via `spring(0)`).
+    viewer := PhotoViewer {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        top-bar-right-inset: root.viewer-top-bar-right-inset;
+        is-open: root.viewer-open;
+        has-image: root.viewer-has-image;
+        current-image: root.viewer-image;
+        filename: root.viewer-filename;
+        position-label: root.viewer-position-label;
+        status-message: root.viewer-status-message;
+        info-open: root.viewer-info-open;
+        info-summary: root.viewer-info-summary;
+        filmstrip-visible: root.viewer-filmstrip-visible;
+        source-x: root.viewer-source-x;
+        source-y: root.viewer-source-y;
+        source-w: root.viewer-source-w;
+        source-h: root.viewer-source-h;
+        image-x: root.viewer-image-x;
+        image-y: root.viewer-image-y;
+        image-w: root.viewer-image-w;
+        image-h: root.viewer-image-h;
+        nav-offset-x: root.viewer-nav-offset-x;
+
+        close-requested => { root.viewer-close-requested(); }
+        navigate-prev => { root.viewer-navigate-prev(); }
+        navigate-next => { root.viewer-navigate-next(); }
+        toggle-fullscreen => { root.viewer-toggle-fullscreen(); }
+        toggle-info => { root.viewer-toggle-info(); }
+        fit-to-window => { root.viewer-fit-to-window(); }
+        actual-pixels => { root.viewer-actual-pixels(); }
+        zoom-by(factor, cx, cy) => { root.viewer-zoom-by(factor, cx, cy); }
+        pan-by(dx, dy) => { root.viewer-pan-by(dx, dy); }
+        viewport-resized(w, h) => { root.viewer-viewport-resized(w, h); }
+    }
+
+    // Explicit cloud-placeholder hydration confirmation overlay (M1 WP2, ADR 0007).
+    HydrationOverlay {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        shown: root.hydration-shown && root.hydration-phase != HydrationOverlayPhase.hidden;
+        phase: root.hydration-phase;
+        size-label: root.hydration-size-label;
+        has-progress: root.hydration-has-progress;
+        progress-pct: root.hydration-progress-pct;
+        error-reason: root.hydration-error-reason;
+
+        confirm-download => { root.hydration-confirm-download(); }
+        cancel-download => { root.hydration-cancel-download(); }
+        dismiss => { root.hydration-dismiss(); }
     }
 }

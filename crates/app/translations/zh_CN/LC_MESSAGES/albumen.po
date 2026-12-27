@@ -8,14 +8,284 @@ msgstr ""
 "Language: zh_CN\n"
 "Plural-Forms: nplurals=1; plural=0;\n"
 
+msgid "{}% downloaded"
+msgstr "已下载 {}%"
+
+msgid "1:1"
+msgstr "1:1"
+
+msgid "About"
+msgstr "关于"
+
+msgid "Actual size"
+msgstr "实际大小"
+
+msgid "Add Folder"
+msgstr "添加文件夹"
+
 msgid "Albumen"
 msgstr "Albumen"
+
+msgid "Appearance"
+msgstr "外观"
+
+msgid "Back"
+msgstr "返回"
+
+msgid "Beta"
+msgstr "测试版"
+
+msgid "Black"
+msgstr "纯黑"
+
+msgid "Cancel"
+msgstr "取消"
+
+msgid "Cancelled"
+msgstr "已取消"
+
+msgid "Check Now"
+msgstr "立即检查"
+
+msgid "Close"
+msgstr "关闭"
+
+msgid "Close diagnostics"
+msgstr "关闭诊断面板"
+
+msgid "Close viewer"
+msgstr "关闭查看器"
+
+msgid "Cloud"
+msgstr "云端"
+
+msgid "Cloud download cancelled"
+msgstr "云端下载已取消"
+
+msgid "Cloud download failed"
+msgstr "云端下载失败"
+
+msgid "Cloud download progress"
+msgstr "云端下载进度"
+
+msgid "Cloud file download confirmation"
+msgstr "云端文件下载确认"
+
+msgid "Cloud file ready"
+msgstr "云端文件已就绪"
+
+msgid "Cloud file status"
+msgstr "云端文件状态"
+
+msgid "Could not download file"
+msgstr "无法下载文件"
+
+msgid "Crash minidumps may contain snippets of in-memory state; inspect the zip before sharing."
+msgstr "崩溃转储文件可能包含内存状态片段；分享压缩包前请先检查内容。"
+
+msgid "Dark"
+msgstr "深色"
+
+msgid "Default Apps"
+msgstr "默认应用"
+
+msgid "Diagnostics"
+msgstr "诊断"
+
+msgid "Download"
+msgstr "下载"
+
+msgid "Download cancelled"
+msgstr "下载已取消"
+
+msgid "Download from cloud?"
+msgstr "从云端下载？"
+
+msgid "Downloading cloud file"
+msgstr "正在下载云端文件"
+
+msgid "Downloading original..."
+msgstr "正在下载原图..."
+
+msgid "Drive is offline — cached thumbnails remain available"
+msgstr "驱动器已离线 — 仍可浏览缓存的缩略图"
+
+msgid "Error"
+msgstr "错误"
+
+msgid "Export Diagnostic Zip"
+msgstr "导出诊断压缩包"
+
+msgid "Exporting..."
+msgstr "正在导出..."
+
+msgid "Filmstrip"
+msgstr "胶片条"
+
+msgid "Fit"
+msgstr "适应"
+
+msgid "Fit to window"
+msgstr "适应窗口"
+
+msgid "Folders"
+msgstr "文件夹"
+
+msgid "Follow System"
+msgstr "跟随系统"
+
+msgid "Follow Theme"
+msgstr "跟随主题"
+
+msgid "General"
+msgstr "常规"
+
+msgid "Grey"
+msgstr "中性灰"
+
+msgid "HC"
+msgstr "高对比度"
+
+msgid "Include latest crash minidump"
+msgstr "包含最新崩溃转储文件"
+
+msgid "Info"
+msgstr "信息"
+
+msgid "Larger thumbnails"
+msgstr "放大缩略图"
+
+msgid "Later"
+msgstr "稍后"
+
+msgid "Light"
+msgstr "浅色"
+
+msgid "LIVE"
+msgstr "实况"
+
+msgid "Made with Slint"
+msgstr "Made with Slint"
+
+msgid "Maximize"
+msgstr "最大化"
+
+msgid "Metadata inspector arrives in M2"
+msgstr "元数据检查器将于 M2 提供"
+
+msgid "Minimize"
+msgstr "最小化"
+
+msgid "Next"
+msgstr "下一张"
+
+msgid "Next photo"
+msgstr "下一张照片"
+
+msgid "No folders configured yet"
+msgstr "尚未配置文件夹"
+
+msgid "No library folders configured yet. Add folders in Settings."
+msgstr "尚未配置图库文件夹，请在设置中添加。"
+
+msgid "No photos yet"
+msgstr "暂无照片"
+
+msgid "No subfolders"
+msgstr "暂无子文件夹"
+
+msgid "Offline"
+msgstr "离线"
+
+msgid "Open Logs Folder"
+msgstr "打开日志文件夹"
 
 msgid "Photo grid controls"
 msgstr "照片网格控件"
 
+msgid "Photo viewer"
+msgstr "照片查看器"
+
+msgid "Portable mode detected: HKCU registry integration is disabled by default to avoid leaving stale entries."
+msgstr "检测到便携模式：默认禁用 HKCU 注册表集成，以避免留下失效条目。"
+
+msgid "Prev"
+msgstr "上一张"
+
+msgid "Previous photo"
+msgstr "上一张照片"
+
+msgid "Ready"
+msgstr "就绪"
+
+msgid "Ready to view"
+msgstr "已就绪，可以查看"
+
+msgid "Register Open With"
+msgstr "注册打开方式"
+
+msgid "Remove"
+msgstr "移除"
+
+msgid "Remove System Integration"
+msgstr "移除系统集成"
+
+msgid "Restart to finish"
+msgstr "重启以完成更新"
+
+msgid "Restore"
+msgstr "还原"
+
+msgid "Root"
+msgstr "根目录"
+
+msgid "Settings"
+msgstr "设置"
+
+msgid "Smaller thumbnails"
+msgstr "缩小缩略图"
+
+msgid "Stable"
+msgstr "稳定版"
+
+msgid "Startup Check: Off"
+msgstr "启动时检查：关"
+
+msgid "Startup Check: On"
+msgstr "启动时检查：开"
+
 msgid "Status bar"
 msgstr "状态栏"
+
+msgid "Storage mode: Portable (portable.txt detected)"
+msgstr "存储模式：便携模式（检测到 portable.txt）"
+
+msgid "Storage mode: Standard (per-user AppData)"
+msgstr "存储模式：标准模式（当前用户 AppData）"
+
+msgid "Switch to dark mode"
+msgstr "切换到深色模式"
+
+msgid "Switch to light mode"
+msgstr "切换到浅色模式"
+
+msgid "System Integration"
+msgstr "系统集成"
+
+msgid "The cloud provider could not complete this download."
+msgstr "云盘服务未能完成本次下载。"
+
+msgid "The file remains online only and was not downloaded."
+msgstr "该文件仍仅保存在云端，尚未下载。"
+
+msgid "This item is stored online only ({}). Download it to view the original?"
+msgstr "此项目仅保存在云端（{}）。是否下载以查看原图？"
+
+msgid "This item is stored online only. Download it to view the original?"
+msgstr "此项目仅保存在云端。是否下载以查看原图？"
+
+msgid "Timeline"
+msgstr "时间轴"
 
 msgid "Timeline grid"
 msgstr "时间轴网格"
@@ -23,41 +293,29 @@ msgstr "时间轴网格"
 msgid "Timeline scroll"
 msgstr "时间轴滚动条"
 
-msgid "No photos yet"
-msgstr "暂无照片"
-
-msgid "Smaller thumbnails"
-msgstr "缩小缩略图"
-
-msgid "Larger thumbnails"
-msgstr "放大缩略图"
-
-msgid "Light"
-msgstr "浅色"
-
-msgid "Dark"
-msgstr "深色"
-
-msgid "Switch to light mode"
-msgstr "切换到浅色模式"
-
-msgid "Switch to dark mode"
-msgstr "切换到深色模式"
-
-msgid "HC"
-msgstr "高对比度"
-
 msgid "Toggle high contrast"
 msgstr "切换高对比度"
 
-msgid "LIVE"
-msgstr "实况"
+msgid "Toggle photo info sidebar"
+msgstr "切换照片信息侧栏"
 
-msgid "Offline"
-msgstr "离线"
+msgid "Update Now"
+msgstr "立即更新"
 
-msgid "Cloud"
-msgstr "云端"
+msgid "Updates"
+msgstr "更新"
 
-msgid "Made with Slint"
-msgstr "Made with Slint"
+msgid "Viewer Backdrop"
+msgstr "查看器背景"
+
+msgid "Views"
+msgstr "视图"
+
+msgid "Waiting for cloud provider..."
+msgstr "正在等待云盘服务..."
+
+msgid "Window title bar"
+msgstr "窗口标题栏"
+
+msgid "Zero telemetry. Logs redact paths and exclude GPS."
+msgstr "零遥测。日志自动脱敏路径并排除 GPS 信息。"

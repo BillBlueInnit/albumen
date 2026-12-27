@@ -312,12 +312,26 @@ impl GridController {
         self.first_viewport_instant
     }
 
+    /// Returns the total item count currently bound in the grid layout.
+    pub(crate) fn item_count(&self) -> usize {
+        self.layout.item_count()
+    }
+
+    /// Returns the index of the currently focused tile.
+    pub(crate) fn focused_index(&self) -> usize {
+        self.focused_index
+    }
+
     /// Returns `(x, y, width, height)` in grid viewport coordinates (adjusted for
     /// `scroll_y`) so M1 WP3 Container Transform zoom animations launch from and
     /// return to the exact thumbnail rect.
-    #[expect(dead_code, reason = "M1 WP3 Container Transform viewer zoom hook")]
     pub(crate) fn item_screen_rect(&self, idx: usize) -> Option<(f32, f32, f32, f32)> {
         item_viewport_rect_from_layout(&self.layout, self.scroll_y, idx)
+    }
+
+    /// Returns the filename label of `idx`, if available.
+    pub(crate) fn item_filename(&self, idx: usize) -> Option<String> {
+        self.item_for_index(idx).map(|item| item.filename)
     }
 
     /// Scrolls the grid so `idx` is fully visible beneath the sticky header.
@@ -570,13 +584,6 @@ impl GridController {
             return;
         }
         self.apply_focus_move(count - 1, ctrl, shift);
-    }
-
-    pub(crate) fn on_activate_focused(&mut self) {
-        if self.layout.item_count() == 0 {
-            return;
-        }
-        self.activate_index(self.focused_index);
     }
 
     pub(crate) fn on_toggle_select_focused(&mut self) {

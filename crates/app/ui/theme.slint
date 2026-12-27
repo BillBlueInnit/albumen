@@ -67,6 +67,8 @@ export global Theme {
         : dark ? #787878 : #8a8a8a;
     out property <color> text-on-accent: high-contrast ? hc-highlight-text
         : accent-text-on-fill;
+    out property <color> text-on-hover: high-contrast ? hc-highlight-text
+        : text-primary;
 
     // Borders, controls (>= 3:1 non-text contrast vs `surface`), accents, selection, and focus visuals.
     out property <color> divider: high-contrast ? hc-button-text
@@ -97,10 +99,15 @@ export global Theme {
         : dark ? #ffffff18 : #00000010;
     out property <color> badge-background: high-contrast ? hc-window
         : #000000b3;
+    out property <color> badge-background-hover: high-contrast ? hc-highlight
+        : #2b2b2bcc;
     out property <color> badge-foreground: high-contrast ? hc-window-text
         : #ffffff;
     out property <color> scrim: high-contrast ? hc-window.with-alpha(0.85)
         : #00000066;
+    // Higher-opacity scrim for viewer overlay bars (>= 8.5:1 even over Light FollowTheme).
+    out property <color> viewer-chrome-scrim: high-contrast ? hc-window
+        : #000000b3;
 
     // Scrollbar and floating date scrubber tooltip.
     out property <color> scrollbar-track: high-contrast ? hc-window
@@ -196,4 +203,29 @@ export global Metrics {
     out property <duration> anim-normal: reduced-motion ? 0ms : duration-normal;
     out property <duration> anim-exit: reduced-motion ? 0ms : duration-exit;
     out property <duration> anim-enter: reduced-motion ? 0ms : duration-enter;
+}
+
+// Shared WinUI 3 high-visibility concentric focus ring (2px outer + 1px inner).
+export component FocusRing inherits Rectangle {
+    in property <length> ring-radius: Metrics.radius-control;
+
+    x: 0px;
+    y: 0px;
+    width: 100%;
+    height: 100%;
+    border-radius: root.ring-radius;
+    border-width: Metrics.focus-outer-width;
+    border-color: Theme.focus-outer;
+    background: transparent;
+
+    Rectangle {
+        x: Metrics.focus-outer-width;
+        y: Metrics.focus-outer-width;
+        width: max(0px, parent.width - Metrics.focus-outer-width * 2);
+        height: max(0px, parent.height - Metrics.focus-outer-width * 2);
+        border-radius: max(0px, root.ring-radius - Metrics.focus-outer-width);
+        border-width: Metrics.focus-inner-width;
+        border-color: Theme.focus-inner;
+        background: transparent;
+    }
 }

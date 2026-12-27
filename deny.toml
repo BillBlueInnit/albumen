@@ -35,6 +35,8 @@ allow = [
   "Unicode-3.0",
   "MPL-2.0",
   "Unlicense",
+  # Mozilla CA root bundle (`webpki-root-certs`, transitive dep of `ureq 3.6.1`).
+  "CDLA-Permissive-2.0",
   # Slint is tri-licensed (GPL-3.0-only OR royalty-free OR commercial).
   # We use the royalty-free option: show the "Made with Slint" attribution
   # in the About page. Verify the exact LicenseRef id when adding Slint.
