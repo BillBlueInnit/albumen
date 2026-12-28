@@ -35,6 +35,21 @@ msgstr "相册"
 msgid "All"
 msgstr "全部"
 
+msgid "All Media"
+msgstr "全部类型"
+
+msgid "Any Time"
+msgstr "任意时间"
+
+msgid "Any lens"
+msgstr "任意镜头"
+
+msgid "Any make"
+msgstr "任意品牌"
+
+msgid "Any model"
+msgstr "任意型号"
+
 msgid "Appearance"
 msgstr "外观"
 
@@ -43,6 +58,9 @@ msgstr "应用"
 
 msgid "Applying..."
 msgstr "正在应用..."
+
+msgid "Auto-Select Extras"
+msgstr "自动勾选重复项"
 
 msgid "Back"
 msgstr "返回"
@@ -59,6 +77,12 @@ msgstr "测试版"
 msgid "Black"
 msgstr "纯黑"
 
+msgid "Camera make"
+msgstr "相机品牌"
+
+msgid "Camera model"
+msgstr "相机型号"
+
 msgid "Cancel"
 msgstr "取消"
 
@@ -67,6 +91,12 @@ msgstr "已取消"
 
 msgid "Check Now"
 msgstr "立即检查"
+
+msgid "Clear Filters"
+msgstr "清除筛选"
+
+msgid "Clear Selection"
+msgstr "清除选择"
 
 msgid "Close"
 msgstr "关闭"
@@ -113,6 +143,9 @@ msgstr "崩溃转储文件可能包含内存状态片段；分享压缩包前请
 msgid "Dark"
 msgstr "深色"
 
+msgid "Decrease similarity threshold"
+msgstr "降低相似度阈值"
+
 msgid "Default Apps"
 msgstr "默认应用"
 
@@ -146,6 +179,18 @@ msgstr "正在下载原图..."
 msgid "Drive is offline — cached thumbnails remain available"
 msgstr "驱动器已离线 — 仍可浏览缓存的缩略图"
 
+msgid "Duplicate scan mode"
+msgstr "查重模式"
+
+msgid "Duplicates"
+msgstr "去重"
+
+msgid "Duplicates & Similar"
+msgstr "重复与相似照片"
+
+msgid "EXIF+"
+msgstr "EXIF 及以上"
+
 msgid "Empty"
 msgstr "未填写"
 
@@ -154,6 +199,12 @@ msgstr "枚举值 — 请输入标准代码或名称"
 
 msgid "Error"
 msgstr "错误"
+
+msgid "Exact Duplicates"
+msgstr "完全重复"
+
+msgid "Exact Offset"
+msgstr "含时区偏移"
 
 msgid "Export Diagnostic Zip"
 msgstr "导出诊断压缩包"
@@ -167,6 +218,12 @@ msgstr "收藏"
 msgid "Filmstrip"
 msgstr "胶片条"
 
+msgid "Filters"
+msgstr "筛选"
+
+msgid "Filters ({})"
+msgstr "筛选 ({})"
+
 msgid "Fit"
 msgstr "适应"
 
@@ -176,6 +233,9 @@ msgstr "适应窗口"
 msgid "Fix invalid fields before saving"
 msgstr "保存前请先修正无效字段"
 
+msgid "Folder prefix"
+msgstr "路径前缀"
+
 msgid "Folders"
 msgstr "文件夹"
 
@@ -184,6 +244,9 @@ msgstr "跟随系统"
 
 msgid "Follow Theme"
 msgstr "跟随主题"
+
+msgid "From date"
+msgstr "开始日期"
 
 msgid "General"
 msgstr "常规"
@@ -197,11 +260,26 @@ msgstr "高对比度"
 msgid "Hours"
 msgstr "小时"
 
+msgid "Image"
+msgstr "图片"
+
+msgid "Include Offline: Off"
+msgstr "包含离线：关"
+
+msgid "Include Offline: On"
+msgstr "包含离线：开"
+
 msgid "Include latest crash minidump"
 msgstr "包含最新崩溃转储文件"
 
+msgid "Increase similarity threshold"
+msgstr "提高相似度阈值"
+
 msgid "Info"
 msgstr "信息"
+
+msgid "Keep"
+msgstr "保留"
 
 msgid "Keep Editing"
 msgstr "继续编辑"
@@ -215,11 +293,23 @@ msgstr "放大缩略图"
 msgid "Later"
 msgstr "稍后"
 
+msgid "Lens model"
+msgstr "镜头型号"
+
 msgid "Light"
 msgstr "浅色"
 
+msgid "Live"
+msgstr "实况"
+
+msgid "Load More"
+msgstr "加载更多"
+
 msgid "Made with Slint"
 msgstr "Made with Slint"
+
+msgid "Mark {} for Recycle Bin"
+msgstr "标记 {} 移至回收站"
 
 msgid "Maximize"
 msgstr "最大化"
@@ -236,11 +326,23 @@ msgstr "元数据检查器"
 msgid "Minimize"
 msgstr "最小化"
 
+msgid "Minimum rating"
+msgstr "最低评分"
+
 msgid "Minutes"
 msgstr "分钟"
 
 msgid "Modified"
 msgstr "已修改"
+
+msgid "Move Selected to Recycle Bin"
+msgstr "将所选移至回收站"
+
+msgid "Move Selected to Recycle Bin ({})"
+msgstr "将所选移至回收站 ({})"
+
+msgid "Move duplicates to Recycle Bin?"
+msgstr "将重复文件移至回收站？"
 
 msgid "Move to Recycle Bin"
 msgstr "移至回收站"
@@ -260,6 +362,9 @@ msgstr "下一张"
 msgid "Next photo"
 msgstr "下一张照片"
 
+msgid "No exact duplicate groups found. Click Scan to check your library."
+msgstr "未发现完全重复的文件。点击“扫描”检查图库。"
+
 msgid "No favorite photos yet. Mark photos with a star to keep them here."
 msgstr "暂无收藏照片。为照片加星标即可在此集中查看。"
 
@@ -275,6 +380,9 @@ msgstr "尚未配置图库文件夹，请在设置中添加。"
 msgid "No metadata fields match the current filter."
 msgstr "没有符合当前筛选条件的元数据字段。"
 
+msgid "No photos match your search criteria."
+msgstr "没有符合搜索条件的照片。"
+
 msgid "No photos yet"
 msgstr "暂无照片"
 
@@ -283,6 +391,9 @@ msgstr "暂无子文件夹"
 
 msgid "No unsaved changes"
 msgstr "无未保存的更改"
+
+msgid "No visually similar photo groups found at this threshold."
+msgstr "当前阈值下未发现相似照片。"
 
 msgid "Offline"
 msgstr "离线"
@@ -311,6 +422,9 @@ msgstr "预览更改"
 msgid "Previous photo"
 msgstr "上一张照片"
 
+msgid "Rating"
+msgstr "评分"
+
 msgid "Read-only"
 msgstr "只读"
 
@@ -322,6 +436,9 @@ msgstr "就绪"
 
 msgid "Ready to view"
 msgstr "已就绪，可以查看"
+
+msgid "Recycle"
+msgstr "回收"
 
 msgid "Recycle Bin"
 msgstr "回收站"
@@ -371,14 +488,38 @@ msgstr "保存并继续"
 msgid "Saving..."
 msgstr "正在保存..."
 
+msgid "Scan"
+msgstr "扫描"
+
+msgid "Scanning library..."
+msgstr "正在扫描图库..."
+
+msgid "Scanning..."
+msgstr "正在扫描..."
+
+msgid "Search"
+msgstr "搜索"
+
+msgid "Search filenames, camera, lens, tags, or notes"
+msgstr "搜索文件名、相机、镜头、标签或备注"
+
 msgid "Search metadata tags"
 msgstr "搜索元数据标签"
+
+msgid "Search photos"
+msgstr "搜索照片"
 
 msgid "Search tags, IFD, or value"
 msgstr "搜索标签、IFD 或值"
 
+msgid "Searching..."
+msgstr "正在搜索..."
+
 msgid "Select an album"
 msgstr "选择一个相册"
+
+msgid "Selected files will be moved to the OS Recycle Bin and can be recovered. Album and favorite links remain preserved by content hash."
+msgstr "所选文件将被移至系统回收站，可随时恢复。相册与收藏关联将通过内容哈希完整保留。"
 
 msgid "Selected files will be moved to the OS Recycle Bin. They are recoverable and never permanently deleted."
 msgstr "所选文件将被移至系统回收站，可随时恢复，绝不会永久删除。"
@@ -391,6 +532,9 @@ msgstr "减少时间偏移"
 
 msgid "Shift forward"
 msgstr "增加时间偏移"
+
+msgid "Similar Photos"
+msgstr "相似照片"
 
 msgid "Smaller thumbnails"
 msgstr "缩小缩略图"
@@ -440,6 +584,9 @@ msgstr "此项目仅保存在云端。是否下载以查看原图？"
 msgid "This removes the album record only. Photo files on disk remain untouched."
 msgstr "此操作仅移除相册记录，磁盘上的照片文件不会被修改或删除。"
 
+msgid "Threshold"
+msgstr "阈值"
+
 msgid "Time Shift"
 msgstr "时间偏移"
 
@@ -458,6 +605,9 @@ msgstr "时区：保持"
 msgid "Timezone: Override"
 msgstr "时区：覆盖"
 
+msgid "To date"
+msgstr "结束日期"
+
 msgid "Toggle high contrast"
 msgstr "切换高对比度"
 
@@ -466,6 +616,9 @@ msgstr "切换元数据编辑器 (Ctrl+I)"
 
 msgid "Toggle photo info sidebar"
 msgstr "切换照片信息侧栏"
+
+msgid "Type keywords or open Filters to search your library."
+msgstr "输入关键词或展开“筛选”以搜索图库。"
 
 msgid "UTC offset"
 msgstr "UTC 偏移"
@@ -481,6 +634,9 @@ msgstr "更新"
 
 msgid "Uses a fixed UTC offset (no automatic DST adjustment)."
 msgstr "使用固定 UTC 偏移量（不自动调整夏令时）。"
+
+msgid "Video"
+msgstr "视频"
 
 msgid "Viewer Backdrop"
 msgstr "查看器背景"
@@ -505,6 +661,21 @@ msgstr "您有未保存的更改。"
 
 msgid "Zero telemetry. Logs redact paths and exclude GPS."
 msgstr "零遥测。日志自动脱敏路径并排除 GPS 信息。"
+
+msgid "diff {}"
+msgstr "差异 {}"
+
+msgid "e.g. 2026/Trips"
+msgstr "例如 2026/Trips"
+
+msgid "{} group(s)"
+msgstr "{} 组"
+
+msgid "{} group(s) — {} reclaimable"
+msgstr "{} 组 — 可释放 {}"
+
+msgid "{} matching item(s)"
+msgstr "{} 项匹配结果"
 
 msgid "{} selected item(s)"
 msgstr "已选择 {} 项"

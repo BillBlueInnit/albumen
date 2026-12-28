@@ -17,6 +17,7 @@ pub mod albums;
 pub mod appearance;
 pub mod batch_time;
 pub mod cloud;
+pub mod dedupe;
 pub mod diag_bundle;
 pub mod diagnostics;
 pub mod engine;
@@ -25,8 +26,10 @@ pub mod ipc;
 pub mod library;
 pub mod metadata_api;
 pub mod paths;
+pub mod search;
 pub mod settings;
 pub mod shell_integration;
+pub mod similar;
 pub mod updater;
 pub mod viewer;
 

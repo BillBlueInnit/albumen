@@ -8,6 +8,7 @@ mod albums_controller;
 mod batch_time_controller;
 mod chrome;
 mod cloud_ui;
+mod dedupe_controller;
 mod diag_ui;
 mod folders_controller;
 mod format;
@@ -15,6 +16,7 @@ mod grid_controller;
 mod grid_layout;
 mod ipc_client;
 mod metadata_controller;
+mod search_controller;
 mod settings_controller;
 mod thumb_cache;
 mod viewer_controller;
@@ -56,6 +58,7 @@ use crate::batch_time_controller::{
 };
 use crate::chrome::{AppChrome, CAPTION_BUTTON_WIDTH_PX, TITLEBAR_HEIGHT_PX, TitleBarClientRect};
 use crate::cloud_ui::{HydrationUiPhase, map_hydration_state};
+use crate::dedupe_controller::{DedupeController, DedupeTabMode, DedupeWorkerOutcome};
 use crate::diag_ui::DiagnosticsController;
 use crate::folders_controller::FoldersController;
 use crate::format::UiLocale;
@@ -64,6 +67,7 @@ use crate::ipc_client::LaunchCommand;
 use crate::metadata_controller::{
     ActiveMetaTarget, MetaWorkerOutcome, MetadataController, PendingMetaAction,
 };
+use crate::search_controller::{SearchController, SearchFilterInputs, SearchWorkerOutcome};
 use crate::settings_controller::{SettingsController, SettingsSection, UpdateUiState};
 use crate::viewer_controller::{
     NavigateAction, SourceRect, ViewerController, WorkerResult, format_viewer_error,
@@ -183,6 +187,8 @@ struct AppShellState {
     metadata: RefCell<MetadataController>,
     albums: RefCell<AlbumsController>,
     batch_time: RefCell<BatchTimeController>,
+    search: RefCell<SearchController>,
+    dedupe: RefCell<DedupeController>,
     library_db_path: Option<PathBuf>,
     backups_dir: Option<PathBuf>,
     bg_tasks: RefCell<Vec<JoinHandle<()>>>,
@@ -773,35 +779,191 @@ impl AppShellState {
             albums.apply_worker_outcome(outcome)
         };
         if !recycled.is_empty() {
-            let removed_current = self
-                .viewer
-                .try_borrow_mut()
-                .ok()
-                .is_some_and(|mut vc| vc.evict_paths(&recycled));
-            if removed_current {
-                self.close_viewer_unchecked();
-            }
-            let cleared_meta = {
-                let Ok(mut meta) = self.metadata.try_borrow_mut() else {
-                    return;
-                };
-                let matches = meta
-                    .active_target()
-                    .is_some_and(|t| recycled.contains(&t.path));
-                if matches {
-                    meta.clear_target(match self.locale {
-                        UiLocale::ZhCn => "该照片已移至回收站。",
-                        UiLocale::En => "This photo was moved to the Recycle Bin.",
-                    });
-                }
-                matches
-            };
-            if cleared_meta && let Some(ui) = self.ui.upgrade() {
-                self.sync_metadata(&ui);
-            }
+            self.evict_recycled_paths(&recycled);
         }
         if let Some(ui) = self.ui.upgrade() {
             self.sync_albums(&ui);
+        }
+    }
+
+    fn evict_recycled_paths(&self, recycled: &[PathBuf]) {
+        if recycled.is_empty() {
+            return;
+        }
+        if let Ok(mut search) = self.search.try_borrow_mut() {
+            search.evict_paths(recycled);
+        }
+        if let Some(ui) = self.ui.upgrade() {
+            self.sync_search(&ui, false);
+        }
+        let removed_current = self
+            .viewer
+            .try_borrow_mut()
+            .ok()
+            .is_some_and(|mut vc| vc.evict_paths(recycled));
+        if removed_current {
+            self.close_viewer_unchecked();
+        }
+        let cleared_meta = {
+            let Ok(mut meta) = self.metadata.try_borrow_mut() else {
+                return;
+            };
+            let matches = meta
+                .active_target()
+                .is_some_and(|t| recycled.contains(&t.path));
+            if matches {
+                meta.clear_target(match self.locale {
+                    UiLocale::ZhCn => "该照片已移至回收站。",
+                    UiLocale::En => "This photo was moved to the Recycle Bin.",
+                });
+            }
+            matches
+        };
+        if cleared_meta && let Some(ui) = self.ui.upgrade() {
+            self.sync_metadata(&ui);
+        }
+    }
+
+    fn sync_search(&self, ui: &AppWindow, sync_inputs: bool) {
+        let snap = {
+            let Ok(search) = self.search.try_borrow() else {
+                return;
+            };
+            search.build_ui_snapshot()
+        };
+        if sync_inputs {
+            ui.set_search_query(SharedString::from(snap.inputs.query));
+            ui.set_search_date_from(SharedString::from(snap.inputs.date_from));
+            ui.set_search_date_to(SharedString::from(snap.inputs.date_to));
+            ui.set_search_camera_make(SharedString::from(snap.inputs.camera_make));
+            ui.set_search_camera_model(SharedString::from(snap.inputs.camera_model));
+            ui.set_search_lens_model(SharedString::from(snap.inputs.lens_model));
+            ui.set_search_folder_prefix(SharedString::from(snap.inputs.folder_prefix));
+            ui.set_search_min_rating(snap.inputs.min_rating);
+            ui.set_search_media_kind_index(snap.inputs.media_kind_index);
+            ui.set_search_time_confidence_index(snap.inputs.time_confidence_index);
+            ui.set_search_include_offline(snap.inputs.include_offline);
+        }
+        let results: Vec<SearchResultTile> = snap
+            .results
+            .into_iter()
+            .map(|r| SearchResultTile {
+                index: r.index,
+                file_id: r.index,
+                file_name: SharedString::from(r.file_name),
+                folder_label: SharedString::from(r.folder_label),
+                date_label: SharedString::from(r.date_label),
+                camera_label: SharedString::from(r.camera_label),
+                rating: r.rating,
+                is_offline: r.is_offline,
+                is_cloud: r.is_cloud,
+                has_thumb: false,
+                thumb: Image::default(),
+            })
+            .collect();
+        ui.set_search_active_filter_count(snap.active_filter_count);
+        ui.set_search_total_count(snap.total_count);
+        ui.set_search_searching(snap.searching);
+        ui.set_search_status_message(SharedString::from(snap.status_message));
+        ui.set_search_status_is_error(snap.status_is_error);
+        ui.set_search_results(ModelRc::new(VecModel::from(results)));
+        ui.set_search_has_more(snap.has_more);
+    }
+
+    fn sync_dedupe(&self, ui: &AppWindow) {
+        let snap = {
+            let Ok(dedupe) = self.dedupe.try_borrow() else {
+                return;
+            };
+            dedupe.build_ui_snapshot()
+        };
+        let groups: Vec<DedupeGroupItem> = snap
+            .groups
+            .into_iter()
+            .map(|g| {
+                let members: Vec<DedupeMemberItem> = g
+                    .members
+                    .into_iter()
+                    .map(|m| DedupeMemberItem {
+                        group_index: m.group_index,
+                        member_index: m.member_index,
+                        file_id: m.member_index,
+                        file_name: SharedString::from(m.file_name),
+                        folder_label: SharedString::from(m.folder_label),
+                        dims_label: SharedString::from(m.dims_label),
+                        size_label: SharedString::from(m.size_label),
+                        date_label: SharedString::from(m.date_label),
+                        distance: m.distance,
+                        is_kept: m.is_kept,
+                        is_selected: m.is_selected,
+                        is_cloud: m.is_cloud,
+                        is_offline: m.is_offline,
+                        can_recycle: m.can_recycle,
+                        has_thumb: false,
+                        thumb: Image::default(),
+                    })
+                    .collect();
+                DedupeGroupItem {
+                    index: g.index,
+                    title: SharedString::from(g.title),
+                    summary: SharedString::from(g.summary),
+                    reclaimable_label: SharedString::from(g.reclaimable_label),
+                    members: ModelRc::new(VecModel::from(members)),
+                }
+            })
+            .collect();
+        ui.set_dedupe_mode(match snap.mode {
+            DedupeTabMode::Exact => DedupeMode::Exact,
+            DedupeTabMode::Similar => DedupeMode::Similar,
+        });
+        ui.set_dedupe_threshold(snap.threshold);
+        ui.set_dedupe_include_offline(snap.include_offline);
+        ui.set_dedupe_scanning(snap.scanning);
+        ui.set_dedupe_total_groups(snap.total_groups);
+        ui.set_dedupe_selected_recycle_count(snap.selected_recycle_count);
+        ui.set_dedupe_total_reclaimable_label(SharedString::from(snap.total_reclaimable_label));
+        ui.set_dedupe_confirm_target_label(SharedString::from(snap.confirm_target_label));
+        ui.set_dedupe_status_message(SharedString::from(snap.status_message));
+        ui.set_dedupe_status_is_error(snap.status_is_error);
+        ui.set_dedupe_groups(ModelRc::new(VecModel::from(groups)));
+    }
+
+    fn handle_search_worker_outcome(&self, outcome: SearchWorkerOutcome) {
+        let open_path = {
+            let Ok(mut search) = self.search.try_borrow_mut() else {
+                return;
+            };
+            search.apply_worker_outcome(outcome)
+        };
+        if let Some(ui) = self.ui.upgrade() {
+            self.sync_search(&ui, false);
+        }
+        if let Some(path) = open_path {
+            self.open_path_in_viewer_async(path, SourceRect::default());
+        }
+    }
+
+    fn handle_dedupe_worker_outcome(&self, outcome: DedupeWorkerOutcome) {
+        let (preview_path, recycled_paths) = {
+            let Ok(mut dedupe) = self.dedupe.try_borrow_mut() else {
+                return;
+            };
+            dedupe.apply_worker_outcome(outcome)
+        };
+        if !recycled_paths.is_empty() {
+            self.evict_recycled_paths(&recycled_paths);
+            if let Ok(mut albums) = self.albums.try_borrow_mut() {
+                albums.request_refresh();
+            }
+        }
+        if let Some(ui) = self.ui.upgrade() {
+            self.sync_dedupe(&ui);
+            if !recycled_paths.is_empty() {
+                self.sync_albums(&ui);
+            }
+        }
+        if let Some(path) = preview_path {
+            self.open_path_in_viewer_async(path, SourceRect::default());
         }
     }
 
@@ -1767,11 +1929,28 @@ fn main() -> ExitCode {
         locale,
         library_db_path.clone(),
         backups_dir.clone(),
-        index_db_path,
+        index_db_path.clone(),
     );
     albums_ctrl_init.configure_worker(Arc::new(|outcome| {
         let _ = slint::invoke_from_event_loop(move || {
             with_shell(|sh| sh.handle_albums_worker_outcome(outcome));
+        });
+    }));
+
+    let mut search_ctrl_init = SearchController::new(locale);
+    search_ctrl_init.configure_worker(
+        index_db_path.clone(),
+        Arc::new(|outcome| {
+            let _ = slint::invoke_from_event_loop(move || {
+                with_shell(|sh| sh.handle_search_worker_outcome(outcome));
+            });
+        }),
+    );
+
+    let mut dedupe_ctrl_init = DedupeController::new(locale, index_db_path);
+    dedupe_ctrl_init.configure_worker(Arc::new(|outcome| {
+        let _ = slint::invoke_from_event_loop(move || {
+            with_shell(|sh| sh.handle_dedupe_worker_outcome(outcome));
         });
     }));
 
@@ -1791,6 +1970,8 @@ fn main() -> ExitCode {
         metadata: RefCell::new(meta_ctrl_init),
         albums: RefCell::new(albums_ctrl_init),
         batch_time: RefCell::new(BatchTimeController::new(locale)),
+        search: RefCell::new(search_ctrl_init),
+        dedupe: RefCell::new(dedupe_ctrl_init),
         library_db_path,
         backups_dir,
         bg_tasks: RefCell::new(Vec::new()),
@@ -1814,6 +1995,8 @@ fn main() -> ExitCode {
     shell.sync_metadata(&ui);
     shell.sync_albums(&ui);
     shell.sync_batch_time(&ui);
+    shell.sync_search(&ui, true);
+    shell.sync_dedupe(&ui);
     shell.sync_client_areas(&ui);
     app_chrome.sync_maximized_state(&ui);
     if is_normal_launch && app_paths.is_none() {
@@ -1837,6 +2020,12 @@ fn main() -> ExitCode {
 
     if let Err(err) = ui.show() {
         shell.join_bg_tasks();
+        if let Ok(mut dedupe) = shell.dedupe.try_borrow_mut() {
+            dedupe.shutdown();
+        }
+        if let Ok(mut search) = shell.search.try_borrow_mut() {
+            search.shutdown();
+        }
         if let Ok(mut albums) = shell.albums.try_borrow_mut() {
             albums.shutdown();
         }
@@ -2015,6 +2204,12 @@ fn main() -> ExitCode {
     }
     shell.join_bg_tasks();
     shell.cancel_exit_clear_timer();
+    if let Ok(mut dedupe) = shell.dedupe.try_borrow_mut() {
+        dedupe.shutdown();
+    }
+    if let Ok(mut search) = shell.search.try_borrow_mut() {
+        search.shutdown();
+    }
     if let Ok(mut albums) = shell.albums.try_borrow_mut() {
         albums.shutdown();
     }
@@ -3347,6 +3542,218 @@ fn wire_callbacks(
                 })
             {
                 sh.track_bg_task(handle);
+            }
+        });
+    }
+
+    // M3 Instant Search view callbacks (`search-view.slint`).
+    {
+        let sh = shell.clone();
+        ui.on_search_view_selected(move |open| {
+            if open && let Ok(mut search) = sh.search.try_borrow_mut() {
+                search.on_view_opened();
+            }
+            if let Some(w) = sh.ui.upgrade() {
+                if open {
+                    sh.sync_search(&w, false);
+                }
+                sh.sync_client_areas(&w);
+            }
+        });
+    }
+    {
+        let sh = shell.clone();
+        ui.on_search_query_changed(move |q| {
+            if let Ok(mut search) = sh.search.try_borrow_mut() {
+                search.set_query_text(q.to_string());
+            }
+            if let Some(w) = sh.ui.upgrade() {
+                sh.sync_search(&w, false);
+            }
+        });
+    }
+    {
+        let sh = shell.clone();
+        ui.on_search_filters_changed(move || {
+            let Some(w) = sh.ui.upgrade() else {
+                return;
+            };
+            let inputs = SearchFilterInputs {
+                query: w.get_search_query().to_string(),
+                date_from: w.get_search_date_from().to_string(),
+                date_to: w.get_search_date_to().to_string(),
+                camera_make: w.get_search_camera_make().to_string(),
+                camera_model: w.get_search_camera_model().to_string(),
+                lens_model: w.get_search_lens_model().to_string(),
+                folder_prefix: w.get_search_folder_prefix().to_string(),
+                min_rating: w.get_search_min_rating(),
+                media_kind_index: w.get_search_media_kind_index(),
+                time_confidence_index: w.get_search_time_confidence_index(),
+                include_offline: w.get_search_include_offline(),
+            };
+            if let Ok(mut search) = sh.search.try_borrow_mut() {
+                search.update_filters(inputs);
+            }
+            sh.sync_search(&w, false);
+        });
+    }
+    {
+        let sh = shell.clone();
+        ui.on_search_clear_filters(move || {
+            if let Ok(mut search) = sh.search.try_borrow_mut() {
+                search.clear_filters();
+            }
+            if let Some(w) = sh.ui.upgrade() {
+                sh.sync_search(&w, true);
+            }
+        });
+    }
+    {
+        let sh = shell.clone();
+        ui.on_search_result_clicked(move |idx| {
+            if let Ok(mut search) = sh.search.try_borrow_mut() {
+                search.request_open_result(idx);
+            }
+            if let Some(w) = sh.ui.upgrade() {
+                sh.sync_search(&w, false);
+            }
+        });
+    }
+    {
+        let sh = shell.clone();
+        ui.on_search_load_more(move || {
+            if let Ok(mut search) = sh.search.try_borrow_mut() {
+                search.load_more();
+            }
+            if let Some(w) = sh.ui.upgrade() {
+                sh.sync_search(&w, false);
+            }
+        });
+    }
+
+    // M3 Duplicates & Visually Similar view callbacks (`dedupe-view.slint`).
+    {
+        let sh = shell.clone();
+        ui.on_dedupe_view_selected(move |open| {
+            if let Some(w) = sh.ui.upgrade() {
+                if open {
+                    sh.sync_dedupe(&w);
+                }
+                sh.sync_client_areas(&w);
+            }
+        });
+    }
+    {
+        let sh = shell.clone();
+        ui.on_dedupe_mode_changed(move |mode| {
+            let tab = match mode {
+                DedupeMode::Exact => DedupeTabMode::Exact,
+                DedupeMode::Similar => DedupeTabMode::Similar,
+            };
+            if let Ok(mut dedupe) = sh.dedupe.try_borrow_mut() {
+                dedupe.set_mode(tab);
+            }
+            if let Some(w) = sh.ui.upgrade() {
+                sh.sync_dedupe(&w);
+            }
+        });
+    }
+    {
+        let sh = shell.clone();
+        ui.on_dedupe_threshold_changed(move |t| {
+            if let Ok(mut dedupe) = sh.dedupe.try_borrow_mut() {
+                dedupe.set_threshold(t);
+            }
+            if let Some(w) = sh.ui.upgrade() {
+                sh.sync_dedupe(&w);
+            }
+        });
+    }
+    {
+        let sh = shell.clone();
+        ui.on_dedupe_include_offline_changed(move |on| {
+            if let Ok(mut dedupe) = sh.dedupe.try_borrow_mut() {
+                dedupe.set_include_offline(on);
+            }
+            if let Some(w) = sh.ui.upgrade() {
+                sh.sync_dedupe(&w);
+            }
+        });
+    }
+    {
+        let sh = shell.clone();
+        ui.on_dedupe_scan_requested(move || {
+            if let Ok(mut dedupe) = sh.dedupe.try_borrow_mut() {
+                dedupe.request_scan();
+            }
+            if let Some(w) = sh.ui.upgrade() {
+                sh.sync_dedupe(&w);
+            }
+        });
+    }
+    {
+        let sh = shell.clone();
+        ui.on_dedupe_keep_member_clicked(move |g, m| {
+            if let Ok(mut dedupe) = sh.dedupe.try_borrow_mut() {
+                dedupe.keep_member_clicked(g, m);
+            }
+            if let Some(w) = sh.ui.upgrade() {
+                sh.sync_dedupe(&w);
+            }
+        });
+    }
+    {
+        let sh = shell.clone();
+        ui.on_dedupe_toggle_recycle_clicked(move |g, m| {
+            if let Ok(mut dedupe) = sh.dedupe.try_borrow_mut() {
+                dedupe.toggle_recycle_clicked(g, m);
+            }
+            if let Some(w) = sh.ui.upgrade() {
+                sh.sync_dedupe(&w);
+            }
+        });
+    }
+    {
+        let sh = shell.clone();
+        ui.on_dedupe_auto_select_duplicates(move || {
+            if let Ok(mut dedupe) = sh.dedupe.try_borrow_mut() {
+                dedupe.auto_select_duplicates();
+            }
+            if let Some(w) = sh.ui.upgrade() {
+                sh.sync_dedupe(&w);
+            }
+        });
+    }
+    {
+        let sh = shell.clone();
+        ui.on_dedupe_clear_selection(move || {
+            if let Ok(mut dedupe) = sh.dedupe.try_borrow_mut() {
+                dedupe.clear_selection();
+            }
+            if let Some(w) = sh.ui.upgrade() {
+                sh.sync_dedupe(&w);
+            }
+        });
+    }
+    {
+        let sh = shell.clone();
+        ui.on_dedupe_recycle_selected_confirmed(move || {
+            if let Ok(mut dedupe) = sh.dedupe.try_borrow_mut() {
+                dedupe.request_recycle_selected();
+            }
+            if let Some(w) = sh.ui.upgrade() {
+                sh.sync_dedupe(&w);
+            }
+        });
+    }
+    {
+        let sh = shell.clone();
+        ui.on_dedupe_member_preview_clicked(move |g, m| {
+            if let Ok(mut dedupe) = sh.dedupe.try_borrow_mut() {
+                dedupe.request_preview(g, m);
+            }
+            if let Some(w) = sh.ui.upgrade() {
+                sh.sync_dedupe(&w);
             }
         });
     }

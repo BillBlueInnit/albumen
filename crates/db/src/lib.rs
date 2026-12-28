@@ -20,20 +20,28 @@ use thiserror::Error;
 
 pub mod albums;
 mod backup;
+pub mod dedupe;
 mod index;
 mod library;
 mod queries;
 mod schema;
+pub mod search;
 mod writer;
 
 pub use backup::MAX_BACKUPS;
-pub use index::{IndexDb, IndexOpenOutcome, IndexReader, IndexStats, open_index_reader};
+pub use dedupe::{
+    DhashCandidate, DuplicateGroup, DuplicateMember, find_exact_duplicates, list_dhash_candidates,
+};
+pub use index::{
+    IndexDb, IndexOpenOutcome, IndexReader, IndexStats, ItemSearchMeta, open_index_reader,
+};
 pub use library::{LibraryDb, probe_library_schema_version};
 pub use queries::{
     FolderChild, TimelineDayGroup, list_folder_children, query_item_by_id, query_item_by_path,
     query_items_in_dir, query_timeline_keyset, timeline_day_groups,
 };
 pub use schema::{INDEX_SCHEMA_VERSION, LIBRARY_SCHEMA_VERSION};
+pub use search::{SearchFilter, SearchHit, SearchResult, search_items};
 pub use writer::{DbWriteCmd, DbWriterHandle};
 
 /// Error returned by database operations (no `rusqlite` types leak publicly,

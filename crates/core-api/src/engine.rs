@@ -173,6 +173,7 @@ enum ThumbJobOutcome {
     Built {
         file_id: FileId,
         location: ThumbLocation,
+        dhash: u64,
     },
     FailedPermanent {
         file_id: FileId,
@@ -698,8 +699,12 @@ impl HeadlessEngine {
             let mut pending_unsupported = Vec::new();
             for _ in 0..scheduled {
                 match done_rx.recv() {
-                    Ok(ThumbJobOutcome::Built { file_id, location }) => {
-                        pending_thumb_updates.push((file_id, location));
+                    Ok(ThumbJobOutcome::Built {
+                        file_id,
+                        location,
+                        dhash,
+                    }) => {
+                        pending_thumb_updates.push((file_id, location, dhash));
                     }
                     Ok(ThumbJobOutcome::FailedPermanent { file_id }) => {
                         pending_unsupported.push(file_id);
@@ -721,12 +726,13 @@ impl HeadlessEngine {
                     .lock()
                     .map_err(|_| EngineError::LockPoisoned)?
                     .sync_data()?;
-                for (file_id, location) in pending_thumb_updates {
+                for (file_id, location, dhash) in pending_thumb_updates {
                     writer.send(DbWriteCmd::UpdateThumbLocation {
                         file_id,
                         tier: ThumbTier::Grid,
                         location,
                     })?;
+                    writer.send(DbWriteCmd::UpdateItemDhash { id: file_id, dhash })?;
                     built += 1;
                 }
             }
@@ -958,7 +964,11 @@ fn run_single_thumb_job(
         }
     };
 
-    ThumbJobOutcome::Built { file_id, location }
+    ThumbJobOutcome::Built {
+        file_id,
+        location,
+        dhash: built.dhash,
+    }
 }
 
 fn apply_replayed_poison_keys(

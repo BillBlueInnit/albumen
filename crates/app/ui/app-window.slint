@@ -20,6 +20,8 @@ import {
 } from "metadata-editor.slint";
 import { AlbumsView, AlbumItem, AlbumPreviewTile } from "albums-view.slint";
 import { BatchTimeDialog, TimeShiftDiffItem } from "batch-time-dialog.slint";
+import { SearchView, SearchResultTile } from "search-view.slint";
+import { DedupeView, DedupeMode, DedupeMemberItem, DedupeGroupItem } from "dedupe-view.slint";
 
 export {
     Theme,
@@ -38,6 +40,10 @@ export {
     AlbumItem,
     AlbumPreviewTile,
     TimeShiftDiffItem,
+    SearchResultTile,
+    DedupeMode,
+    DedupeMemberItem,
+    DedupeGroupItem,
 }
 
 export enum AppView {
@@ -228,28 +234,33 @@ export component AppWindow inherits Window {
         : (title-bar.title-area-width + root.titlebar-leading-inset);
     out property <length> titlebar-client-left-w: root.viewer-open
         ? viewer.back-client-w
-        : tabs-group-width;
+        : min(
+            tabs-group-width,
+            max(0px, root.titlebar-client-right-x - root.titlebar-client-left-x)
+        );
     out property <length> titlebar-tabs-width: tabs-group-width;
     out property <length> titlebar-client-right-w: root.viewer-open
         ? viewer.right-client-w
-        : (root.width >= 540px ? right-controls-width : 0px);
+        : (root.width >= 660px ? right-controls-width : 0px);
     out property <length> titlebar-client-right-x: root.viewer-open
         ? viewer.right-client-x
         : max(0px, root.width - title-bar.caption-area-width - Metrics.spacing-sm - root.titlebar-client-right-w);
     callback titlebar-client-rects-changed(length, length, length, length);
 
-    private property <bool> tabs-compact: root.width < 440px;
+    private property <bool> tabs-compact: root.width < 520px;
     private property <length> tabs-gap: root.tabs-compact ? 2px : Metrics.spacing-xs;
     private property <length> tabs-group-width: timeline-tab-slot.width
         + folders-tab-slot.width
         + albums-tab-slot.width
+        + search-tab-slot.width
+        + dedupe-tab-slot.width
         + settings-tab-slot.width
-        + root.tabs-gap * 3;
+        + root.tabs-gap * 5;
     private property <length> right-controls-width: (
-        (root.timeline-active && root.width >= 720px)
+        (root.timeline-active && root.width >= 980px)
             ? (32px * 2 + Metrics.spacing-xs * 2)
             : 0px
-    ) + (root.width >= 780px ? (info-btn-width + Metrics.spacing-xs) : 0px)
+    ) + (root.width >= 920px ? (info-btn-width + Metrics.spacing-xs) : 0px)
       + theme-btn-width + hc-btn-width + Metrics.spacing-xs;
     private property <length> info-btn-width: 44px;
     private property <length> theme-btn-width: 52px;
@@ -299,26 +310,48 @@ export component AppWindow inherits Window {
 
     // Active top-level view (default: Timeline).
     // `AppView` intentionally keeps its M1 variants so `src/main.rs` continues to compile
-    // without edits; `albums-open` and `metadata-editor-open` switch to the M2 views.
+    // without edits; `albums-open`, `search-open`, `dedupe-open`, and `metadata-editor-open`
+    // switch to the M2/M3 views.
     in-out property <AppView> active-view: AppView.timeline;
     in-out property <bool> albums-open: false;
+    in-out property <bool> search-open: false;
+    in-out property <bool> dedupe-open: false;
     in-out property <bool> metadata-editor-open: false;
     callback view-selected(AppView);
     callback albums-view-selected(bool);
+    callback search-view-selected(bool);
+    callback dedupe-view-selected(bool);
     callback metadata-editor-toggled(bool);
 
     private property <bool> timeline-active: !root.albums-open
+        && !root.search-open
+        && !root.dedupe-open
         && !root.metadata-editor-open
         && root.active-view == AppView.timeline;
     private property <bool> folders-active: !root.albums-open
+        && !root.search-open
+        && !root.dedupe-open
         && !root.metadata-editor-open
         && root.active-view == AppView.folders;
-    private property <bool> albums-active: root.albums-open && !root.metadata-editor-open;
+    private property <bool> albums-active: root.albums-open
+        && !root.search-open
+        && !root.dedupe-open
+        && !root.metadata-editor-open;
+    private property <bool> search-active: root.search-open
+        && !root.metadata-editor-open;
+    private property <bool> dedupe-active: root.dedupe-open
+        && !root.search-open
+        && !root.metadata-editor-open;
     private property <bool> settings-active: !root.albums-open
+        && !root.search-open
+        && !root.dedupe-open
         && !root.metadata-editor-open
         && root.active-view == AppView.settings;
 
-    private property <bool> modal-active: root.viewer-open
+    private property <bool> modal-active: root.dedupe-confirm-open || root.overlay-active;
+    private property <bool> shortcuts-blocked: root.modal-active || root.album-confirm-open
+        || root.album-name-prompt-open || root.meta-unsaved-prompt-open || root.update-confirm-visible;
+    private property <bool> overlay-active: root.viewer-open
         || (root.hydration-shown && root.hydration-phase != HydrationOverlayPhase.hidden)
         || root.diag-panel-open
         || root.batch-time-open;
@@ -362,6 +395,10 @@ export component AppWindow inherits Window {
                 folders-scope.focus();
             } else if self.albums-active {
                 albums-scope.focus();
+            } else if self.search-active {
+                search-view.focus-search();
+            } else if self.dedupe-active {
+                dedupe-view.focus();
             } else if self.settings-active {
                 settings-scope.focus();
             }
@@ -577,16 +614,79 @@ export component AppWindow inherits Window {
     callback batch-time-cancel-requested();
     callback batch-time-apply-requested();
 
+    // Instant Search view state and callbacks (M3 WP-M3-6 / Wave 2b).
+    in-out property <string> search-query;
+    in-out property <bool> search-filters-open: false;
+    in-out property <string> search-date-from;
+    in-out property <string> search-date-to;
+    in-out property <string> search-camera-make;
+    in-out property <string> search-camera-model;
+    in-out property <string> search-lens-model;
+    in-out property <string> search-folder-prefix;
+    in-out property <int> search-min-rating: 0;
+    in-out property <int> search-media-kind-index: 0;
+    in-out property <int> search-time-confidence-index: 0;
+    in-out property <bool> search-include-offline: true;
+    in property <int> search-active-filter-count: 0;
+    in property <int> search-total-count: 0;
+    in property <bool> search-searching: false;
+    in property <string> search-status-message;
+    in property <bool> search-status-is-error: false;
+    in property <[SearchResultTile]> search-results;
+    in property <bool> search-has-more: false;
+    callback search-query-changed(string);
+    callback search-filters-changed();
+    callback search-clear-filters();
+    callback search-result-clicked(int);
+    callback search-load-more();
+
+    // Exact Duplicate & Visually Similar view state and callbacks (M3 WP-M3-6 / Wave 2b).
+    in-out property <DedupeMode> dedupe-mode: DedupeMode.exact;
+    in-out property <int> dedupe-threshold: 6;
+    in-out property <bool> dedupe-include-offline: false;
+    in property <bool> dedupe-scanning: false;
+    in property <int> dedupe-total-groups: 0;
+    in property <int> dedupe-selected-recycle-count: 0;
+    in property <string> dedupe-total-reclaimable-label;
+    in property <string> dedupe-status-message;
+    in property <bool> dedupe-status-is-error: false;
+    in property <[DedupeGroupItem]> dedupe-groups;
+    in-out property <bool> dedupe-confirm-open: false;
+    in property <string> dedupe-confirm-target-label;
+    callback dedupe-mode-changed(DedupeMode);
+    callback dedupe-threshold-changed(int);
+    callback dedupe-include-offline-changed(bool);
+    callback dedupe-scan-requested();
+    callback dedupe-keep-member-clicked(int, int);
+    callback dedupe-toggle-recycle-clicked(int, int);
+    callback dedupe-auto-select-duplicates();
+    callback dedupe-clear-selection();
+    callback dedupe-recycle-selected-confirmed();
+    callback dedupe-member-preview-clicked(int, int);
+
     // Main chrome + views stack (tab stops disabled while any modal overlay is open).
     shell-scope := FocusScope {
         x: 0px;
         y: 0px;
         width: parent.width;
         height: parent.height;
-        enabled: !root.modal-active;
+        enabled: !root.overlay-active;
 
         key-pressed(event) => {
-            if !root.modal-active && (event.text == Key.F2
+            if !root.shortcuts-blocked && event.modifiers.control && (event.text == "f" || event.text == "F") {
+                root.albums-open = false;
+                root.dedupe-open = false;
+                root.metadata-editor-open = false;
+                root.diag-panel-open = false;
+                root.search-open = true;
+                root.albums-view-selected(false);
+                root.dedupe-view-selected(false);
+                root.metadata-editor-toggled(false);
+                root.search-view-selected(true);
+                search-view.focus-search();
+                return EventResult.accept;
+            }
+            if !root.shortcuts-blocked && (event.text == Key.F2
                 || (event.modifiers.control && (event.text == "i" || event.text == "I"))) {
                 root.metadata-editor-open = !root.metadata-editor-open;
                 root.metadata-editor-toggled(root.metadata-editor-open);
@@ -598,6 +698,10 @@ export component AppWindow inherits Window {
                     folders-scope.focus();
                 } else if root.albums-active {
                     albums-scope.focus();
+                } else if root.search-active {
+                    search-view.focus-search();
+                } else if root.dedupe-active {
+                    dedupe-view.focus();
                 } else if root.settings-active {
                     settings-scope.focus();
                 }
@@ -617,173 +721,312 @@ export component AppWindow inherits Window {
             is-maximized: root.is-maximized;
             show-caption-buttons: !root.is-fullscreen;
             leading-inset: root.titlebar-leading-inset;
-            window-title: root.width >= 680px ? @tr("Albumen") : "";
+            window-title: root.width >= 820px ? @tr("Albumen") : "";
 
-            HorizontalLayout {
+            FocusScope {
                 horizontal-stretch: 1;
                 min-width: 0px;
-                padding-right: root.tabs-compact ? Metrics.spacing-xs : Metrics.spacing-sm;
-                spacing: root.tabs-compact ? Metrics.spacing-xs : Metrics.spacing-sm;
-                alignment: space-between;
+                enabled: !root.modal-active;
 
-                // Left group: view switch tabs + contextual counts on wide windows.
+                HorizontalLayout {
+                    width: parent.width;
+                    height: parent.height;
+                    padding-right: root.tabs-compact ? Metrics.spacing-xs : Metrics.spacing-sm;
+                    spacing: root.tabs-compact ? Metrics.spacing-xs : Metrics.spacing-sm;
+                    alignment: space-between;
+
+                // Left group: scrollable 6-tab bar + contextual counts on wide windows.
                 HorizontalLayout {
                     horizontal-stretch: 1;
                     min-width: 0px;
                     spacing: root.tabs-gap;
                     alignment: start;
-                    accessible-role: tab-list;
-                    accessible-label: @tr("Views");
 
-                    timeline-tab-slot := Rectangle {
-                        vertical-stretch: 1;
-                        width: timeline-tab.width;
-                        background: transparent;
-                        timeline-tab := ViewTabButton {
-                            y: (parent.height - self.height) / 2;
-                            label: @tr("Timeline");
-                            compact: root.tabs-compact;
-                            selected: root.timeline-active;
-                            clicked => {
-                                root.albums-open = false;
-                                root.metadata-editor-open = false;
-                                root.active-view = AppView.timeline;
-                                root.diag-panel-open = false;
-                                root.albums-view-selected(false);
-                                root.metadata-editor-toggled(false);
-                                root.view-selected(AppView.timeline);
-                                grid.focus();
+                    tabs-flick := Flickable {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        height: title-bar.height;
+                        content-width: max(self.width, tabs-row.preferred-width);
+                        content-height: title-bar.height;
+
+                        tabs-row := HorizontalLayout {
+                            x: 0px;
+                            y: 0px;
+                            width: self.preferred-width;
+                            height: tabs-flick.height;
+                            spacing: root.tabs-gap;
+                            alignment: start;
+                            accessible-role: tab-list;
+                            accessible-label: @tr("Views");
+
+                            timeline-tab-slot := Rectangle {
+                                height: tabs-flick.height;
+                                width: timeline-tab.width;
+                                background: transparent;
+                                timeline-tab := ViewTabButton {
+                                    y: (parent.height - self.height) / 2;
+                                    label: @tr("Timeline");
+                                    compact: root.tabs-compact;
+                                    selected: root.timeline-active;
+                                    clicked => {
+                                        root.albums-open = false;
+                                        root.search-open = false;
+                                        root.dedupe-open = false;
+                                        root.metadata-editor-open = false;
+                                        root.active-view = AppView.timeline;
+                                        root.diag-panel-open = false;
+                                        root.albums-view-selected(false);
+                                        root.search-view-selected(false);
+                                        root.dedupe-view-selected(false);
+                                        root.metadata-editor-toggled(false);
+                                        root.view-selected(AppView.timeline);
+                                        grid.focus();
+                                    }
+                                    arrow-nav(dir) => {
+                                        root.metadata-editor-open = false;
+                                        root.metadata-editor-toggled(false);
+                                        root.albums-open = false;
+                                        root.search-open = false;
+                                        root.dedupe-open = false;
+                                        root.albums-view-selected(false);
+                                        root.search-view-selected(false);
+                                        root.dedupe-view-selected(false);
+                                        if dir > 0 {
+                                            root.active-view = AppView.folders;
+                                            root.view-selected(AppView.folders);
+                                            folders-tab.focus();
+                                        } else {
+                                            root.active-view = AppView.settings;
+                                            root.view-selected(AppView.settings);
+                                            settings-tab.focus();
+                                        }
+                                    }
+                                }
                             }
-                            arrow-nav(dir) => {
-                                root.metadata-editor-open = false;
-                                root.metadata-editor-toggled(false);
-                                if dir > 0 {
-                                    root.albums-open = false;
-                                    root.active-view = AppView.folders;
-                                    root.albums-view-selected(false);
-                                    root.view-selected(AppView.folders);
-                                    folders-tab.focus();
-                                } else {
-                                    root.albums-open = false;
-                                    root.active-view = AppView.settings;
-                                    root.albums-view-selected(false);
-                                    root.view-selected(AppView.settings);
-                                    settings-tab.focus();
+
+                            folders-tab-slot := Rectangle {
+                                height: tabs-flick.height;
+                                width: folders-tab.width;
+                                background: transparent;
+                                folders-tab := ViewTabButton {
+                                    y: (parent.height - self.height) / 2;
+                                    label: @tr("Folders");
+                                    compact: root.tabs-compact;
+                                    selected: root.folders-active;
+                                    clicked => {
+                                        root.albums-open = false;
+                                        root.search-open = false;
+                                        root.dedupe-open = false;
+                                        root.metadata-editor-open = false;
+                                        root.active-view = AppView.folders;
+                                        root.diag-panel-open = false;
+                                        root.albums-view-selected(false);
+                                        root.search-view-selected(false);
+                                        root.dedupe-view-selected(false);
+                                        root.metadata-editor-toggled(false);
+                                        root.view-selected(AppView.folders);
+                                    }
+                                    arrow-nav(dir) => {
+                                        root.metadata-editor-open = false;
+                                        root.metadata-editor-toggled(false);
+                                        root.search-open = false;
+                                        root.dedupe-open = false;
+                                        root.search-view-selected(false);
+                                        root.dedupe-view-selected(false);
+                                        if dir > 0 {
+                                            root.albums-open = true;
+                                            root.diag-panel-open = false;
+                                            root.albums-view-selected(true);
+                                            albums-tab.focus();
+                                        } else {
+                                            root.albums-open = false;
+                                            root.active-view = AppView.timeline;
+                                            root.albums-view-selected(false);
+                                            root.view-selected(AppView.timeline);
+                                            timeline-tab.focus();
+                                        }
+                                    }
+                                }
+                            }
+
+                            albums-tab-slot := Rectangle {
+                                height: tabs-flick.height;
+                                width: albums-tab.width;
+                                background: transparent;
+                                albums-tab := ViewTabButton {
+                                    y: (parent.height - self.height) / 2;
+                                    label: @tr("Albums");
+                                    compact: root.tabs-compact;
+                                    selected: root.albums-active;
+                                    clicked => {
+                                        root.albums-open = true;
+                                        root.search-open = false;
+                                        root.dedupe-open = false;
+                                        root.metadata-editor-open = false;
+                                        root.diag-panel-open = false;
+                                        root.search-view-selected(false);
+                                        root.dedupe-view-selected(false);
+                                        root.metadata-editor-toggled(false);
+                                        root.albums-view-selected(true);
+                                    }
+                                    arrow-nav(dir) => {
+                                        root.metadata-editor-open = false;
+                                        root.metadata-editor-toggled(false);
+                                        root.albums-open = false;
+                                        root.dedupe-open = false;
+                                        root.albums-view-selected(false);
+                                        root.dedupe-view-selected(false);
+                                        if dir > 0 {
+                                            root.search-open = true;
+                                            root.diag-panel-open = false;
+                                            root.search-view-selected(true);
+                                            search-tab.focus();
+                                        } else {
+                                            root.search-open = false;
+                                            root.active-view = AppView.folders;
+                                            root.search-view-selected(false);
+                                            root.view-selected(AppView.folders);
+                                            folders-tab.focus();
+                                        }
+                                    }
+                                }
+                            }
+
+                            search-tab-slot := Rectangle {
+                                height: tabs-flick.height;
+                                width: search-tab.width;
+                                background: transparent;
+                                search-tab := ViewTabButton {
+                                    y: (parent.height - self.height) / 2;
+                                    label: @tr("Search");
+                                    compact: root.tabs-compact;
+                                    selected: root.search-active;
+                                    clicked => {
+                                        root.albums-open = false;
+                                        root.dedupe-open = false;
+                                        root.metadata-editor-open = false;
+                                        root.diag-panel-open = false;
+                                        root.search-open = true;
+                                        root.albums-view-selected(false);
+                                        root.dedupe-view-selected(false);
+                                        root.metadata-editor-toggled(false);
+                                        root.search-view-selected(true);
+                                        search-view.focus-search();
+                                    }
+                                    arrow-nav(dir) => {
+                                        root.metadata-editor-open = false;
+                                        root.metadata-editor-toggled(false);
+                                        root.search-open = false;
+                                        root.search-view-selected(false);
+                                        if dir > 0 {
+                                            root.albums-open = false;
+                                            root.dedupe-open = true;
+                                            root.diag-panel-open = false;
+                                            root.albums-view-selected(false);
+                                            root.dedupe-view-selected(true);
+                                            dedupe-tab.focus();
+                                        } else {
+                                            root.dedupe-open = false;
+                                            root.albums-open = true;
+                                            root.diag-panel-open = false;
+                                            root.dedupe-view-selected(false);
+                                            root.albums-view-selected(true);
+                                            albums-tab.focus();
+                                        }
+                                    }
+                                }
+                            }
+
+                            dedupe-tab-slot := Rectangle {
+                                height: tabs-flick.height;
+                                width: dedupe-tab.width;
+                                background: transparent;
+                                dedupe-tab := ViewTabButton {
+                                    y: (parent.height - self.height) / 2;
+                                    label: @tr("Duplicates");
+                                    compact: root.tabs-compact;
+                                    selected: root.dedupe-active;
+                                    clicked => {
+                                        root.albums-open = false;
+                                        root.search-open = false;
+                                        root.metadata-editor-open = false;
+                                        root.diag-panel-open = false;
+                                        root.dedupe-open = true;
+                                        root.albums-view-selected(false);
+                                        root.search-view-selected(false);
+                                        root.metadata-editor-toggled(false);
+                                        root.dedupe-view-selected(true);
+                                    }
+                                    arrow-nav(dir) => {
+                                        root.metadata-editor-open = false;
+                                        root.metadata-editor-toggled(false);
+                                        root.dedupe-open = false;
+                                        root.albums-open = false;
+                                        root.dedupe-view-selected(false);
+                                        root.albums-view-selected(false);
+                                        if dir > 0 {
+                                            root.search-open = false;
+                                            root.active-view = AppView.settings;
+                                            root.search-view-selected(false);
+                                            root.view-selected(AppView.settings);
+                                            settings-tab.focus();
+                                        } else {
+                                            root.search-open = true;
+                                            root.diag-panel-open = false;
+                                            root.search-view-selected(true);
+                                            search-tab.focus();
+                                        }
+                                    }
+                                }
+                            }
+
+                            settings-tab-slot := Rectangle {
+                                height: tabs-flick.height;
+                                width: settings-tab.width;
+                                background: transparent;
+                                settings-tab := ViewTabButton {
+                                    y: (parent.height - self.height) / 2;
+                                    label: @tr("Settings");
+                                    compact: root.tabs-compact;
+                                    selected: root.settings-active;
+                                    clicked => {
+                                        root.albums-open = false;
+                                        root.search-open = false;
+                                        root.dedupe-open = false;
+                                        root.metadata-editor-open = false;
+                                        root.active-view = AppView.settings;
+                                        root.albums-view-selected(false);
+                                        root.search-view-selected(false);
+                                        root.dedupe-view-selected(false);
+                                        root.metadata-editor-toggled(false);
+                                        root.view-selected(AppView.settings);
+                                    }
+                                    arrow-nav(dir) => {
+                                        root.metadata-editor-open = false;
+                                        root.metadata-editor-toggled(false);
+                                        root.albums-open = false;
+                                        root.search-open = false;
+                                        root.albums-view-selected(false);
+                                        root.search-view-selected(false);
+                                        if dir > 0 {
+                                            root.dedupe-open = false;
+                                            root.active-view = AppView.timeline;
+                                            root.dedupe-view-selected(false);
+                                            root.view-selected(AppView.timeline);
+                                            timeline-tab.focus();
+                                        } else {
+                                            root.dedupe-open = true;
+                                            root.diag-panel-open = false;
+                                            root.dedupe-view-selected(true);
+                                            dedupe-tab.focus();
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
 
-                    folders-tab-slot := Rectangle {
-                        vertical-stretch: 1;
-                        width: folders-tab.width;
-                        background: transparent;
-                        folders-tab := ViewTabButton {
-                            y: (parent.height - self.height) / 2;
-                            label: @tr("Folders");
-                            compact: root.tabs-compact;
-                            selected: root.folders-active;
-                            clicked => {
-                                root.albums-open = false;
-                                root.metadata-editor-open = false;
-                                root.active-view = AppView.folders;
-                                root.diag-panel-open = false;
-                                root.albums-view-selected(false);
-                                root.metadata-editor-toggled(false);
-                                root.view-selected(AppView.folders);
-                            }
-                            arrow-nav(dir) => {
-                                root.metadata-editor-open = false;
-                                root.metadata-editor-toggled(false);
-                                if dir > 0 {
-                                    root.albums-open = true;
-                                    root.diag-panel-open = false;
-                                    root.albums-view-selected(true);
-                                    albums-tab.focus();
-                                } else {
-                                    root.albums-open = false;
-                                    root.active-view = AppView.timeline;
-                                    root.albums-view-selected(false);
-                                    root.view-selected(AppView.timeline);
-                                    timeline-tab.focus();
-                                }
-                            }
-                        }
-                    }
-
-                    albums-tab-slot := Rectangle {
-                        vertical-stretch: 1;
-                        width: albums-tab.width;
-                        background: transparent;
-                        albums-tab := ViewTabButton {
-                            y: (parent.height - self.height) / 2;
-                            label: @tr("Albums");
-                            compact: root.tabs-compact;
-                            selected: root.albums-active;
-                            clicked => {
-                                root.albums-open = true;
-                                root.metadata-editor-open = false;
-                                root.diag-panel-open = false;
-                                root.metadata-editor-toggled(false);
-                                root.albums-view-selected(true);
-                            }
-                            arrow-nav(dir) => {
-                                root.metadata-editor-open = false;
-                                root.metadata-editor-toggled(false);
-                                if dir > 0 {
-                                    root.albums-open = false;
-                                    root.active-view = AppView.settings;
-                                    root.albums-view-selected(false);
-                                    root.view-selected(AppView.settings);
-                                    settings-tab.focus();
-                                } else {
-                                    root.albums-open = false;
-                                    root.active-view = AppView.folders;
-                                    root.albums-view-selected(false);
-                                    root.view-selected(AppView.folders);
-                                    folders-tab.focus();
-                                }
-                            }
-                        }
-                    }
-
-                    settings-tab-slot := Rectangle {
-                        vertical-stretch: 1;
-                        width: settings-tab.width;
-                        background: transparent;
-                        settings-tab := ViewTabButton {
-                            y: (parent.height - self.height) / 2;
-                            label: @tr("Settings");
-                            compact: root.tabs-compact;
-                            selected: root.settings-active;
-                            clicked => {
-                                root.albums-open = false;
-                                root.metadata-editor-open = false;
-                                root.active-view = AppView.settings;
-                                root.albums-view-selected(false);
-                                root.metadata-editor-toggled(false);
-                                root.view-selected(AppView.settings);
-                            }
-                            arrow-nav(dir) => {
-                                root.metadata-editor-open = false;
-                                root.metadata-editor-toggled(false);
-                                if dir > 0 {
-                                    root.albums-open = false;
-                                    root.active-view = AppView.timeline;
-                                    root.albums-view-selected(false);
-                                    root.view-selected(AppView.timeline);
-                                    timeline-tab.focus();
-                                } else {
-                                    root.albums-open = true;
-                                    root.diag-panel-open = false;
-                                    root.albums-view-selected(true);
-                                    albums-tab.focus();
-                                }
-                            }
-                        }
-                    }
-
-                    if root.timeline-active && root.item-count-label != "" && root.width >= 980px : Text {
+                    if root.timeline-active && root.item-count-label != "" && root.width >= 1160px : Text {
                         text: root.item-count-label;
                         color: Theme.text-secondary;
                         font-family: Metrics.font-family;
@@ -794,7 +1037,7 @@ export component AppWindow inherits Window {
                         min-width: 0px;
                     }
 
-                    if root.timeline-active && root.selection-count-label != "" && root.width >= 860px : Text {
+                    if root.timeline-active && root.selection-count-label != "" && root.width >= 1060px : Text {
                         text: root.selection-count-label;
                         color: Theme.accent-text;
                         font-family: Metrics.font-family;
@@ -807,13 +1050,13 @@ export component AppWindow inherits Window {
                 }
 
                 // Right group: density +/- (wide Timeline) + metadata editor + quick Light/Dark + HC toggles.
-                if root.width >= 540px : HorizontalLayout {
+                if root.width >= 660px : HorizontalLayout {
                     spacing: Metrics.spacing-xs;
                     alignment: end;
                     accessible-role: region;
                     accessible-label: @tr("Photo grid controls");
 
-                    if root.timeline-active && root.width >= 720px : Rectangle {
+                    if root.timeline-active && root.width >= 980px : Rectangle {
                         vertical-stretch: 1;
                         width: dec-btn.width;
                         background: transparent;
@@ -827,7 +1070,7 @@ export component AppWindow inherits Window {
                         }
                     }
 
-                    if root.timeline-active && root.width >= 720px : Rectangle {
+                    if root.timeline-active && root.width >= 980px : Rectangle {
                         vertical-stretch: 1;
                         width: inc-btn.width;
                         background: transparent;
@@ -841,7 +1084,7 @@ export component AppWindow inherits Window {
                         }
                     }
 
-                    if root.width >= 780px : Rectangle {
+                    if root.width >= 920px : Rectangle {
                         vertical-stretch: 1;
                         width: info-btn.width;
                         background: transparent;
@@ -863,6 +1106,10 @@ export component AppWindow inherits Window {
                                     folders-scope.focus();
                                 } else if root.albums-active {
                                     albums-scope.focus();
+                                } else if root.search-active {
+                                    search-view.focus-search();
+                                } else if root.dedupe-active {
+                                    dedupe-view.focus();
                                 } else if root.settings-active {
                                     settings-scope.focus();
                                 }
@@ -922,10 +1169,11 @@ export component AppWindow inherits Window {
                         }
                     }
                 }
+                }
             }
         }
 
-        // Main content area: M3 Fade Through between Timeline, Folders, Albums, Metadata, and Settings.
+        // Main content area: M3 Fade Through between Timeline, Folders, Albums, Metadata, Search, Duplicates, and Settings.
         Rectangle {
             vertical-stretch: 1;
             min-height: 0px;
@@ -933,7 +1181,7 @@ export component AppWindow inherits Window {
             clip: true;
             background: Theme.window-background;
 
-            // Timeline grid stays mounted so scroll position & pooled textures persist.
+            // Dedupe confirmation modal disables siblings while keeping `dedupe-scope` active.
             grid := TimelineGrid {
                 width: parent.width;
                 height: parent.height;
@@ -1158,10 +1406,128 @@ export component AppWindow inherits Window {
                             folders-scope.focus();
                         } else if root.albums-active {
                             albums-scope.focus();
+                        } else if root.search-active {
+                            search-view.focus-search();
+                        } else if root.dedupe-active {
+                            dedupe-view.focus();
                         } else if root.settings-active {
                             settings-scope.focus();
                         }
                     }
+                }
+            }
+
+            // Instant Search view (M3 WP-M3-6 / Wave 2b, Ctrl+F).
+            search-scope := FocusScope {
+                width: parent.width;
+                height: parent.height;
+                enabled: root.search-active && !root.modal-active;
+                opacity: 0.0;
+                visible: self.opacity > 0.01 || root.search-active;
+
+                states [
+                    active when root.search-active : {
+                        opacity: 1.0;
+                        in {
+                            animate opacity {
+                                duration: Metrics.anim-fast;
+                                easing: cubic-bezier(0, 0, 0, 1);
+                            }
+                        }
+                        out {
+                            animate opacity {
+                                duration: Metrics.anim-faster;
+                                easing: cubic-bezier(0.3, 0, 1, 1);
+                            }
+                        }
+                    }
+                ]
+
+                search-view := SearchView {
+                    width: parent.width;
+                    height: parent.height;
+                    query <=> root.search-query;
+                    filters-open <=> root.search-filters-open;
+                    date-from <=> root.search-date-from;
+                    date-to <=> root.search-date-to;
+                    camera-make <=> root.search-camera-make;
+                    camera-model <=> root.search-camera-model;
+                    lens-model <=> root.search-lens-model;
+                    folder-prefix <=> root.search-folder-prefix;
+                    min-rating <=> root.search-min-rating;
+                    media-kind-index <=> root.search-media-kind-index;
+                    time-confidence-index <=> root.search-time-confidence-index;
+                    include-offline <=> root.search-include-offline;
+                    active-filter-count: root.search-active-filter-count;
+                    total-count: root.search-total-count;
+                    searching: root.search-searching;
+                    status-message: root.search-status-message;
+                    status-is-error: root.search-status-is-error;
+                    results: root.search-results;
+                    has-more: root.search-has-more;
+                    compact-height: root.height < 360px;
+
+                    query-changed(q) => { root.search-query-changed(q); }
+                    filters-changed() => { root.search-filters-changed(); }
+                    clear-filters() => { root.search-clear-filters(); }
+                    result-clicked(idx) => { root.search-result-clicked(idx); }
+                    load-more() => { root.search-load-more(); }
+                }
+            }
+
+            // Exact Duplicate & Visually Similar Finder view (M3 WP-M3-6 / Wave 2b).
+            dedupe-scope := FocusScope {
+                width: parent.width;
+                height: parent.height;
+                enabled: root.dedupe-active && !root.overlay-active;
+                opacity: 0.0;
+                visible: self.opacity > 0.01 || root.dedupe-active;
+
+                states [
+                    active when root.dedupe-active : {
+                        opacity: 1.0;
+                        in {
+                            animate opacity {
+                                duration: Metrics.anim-fast;
+                                easing: cubic-bezier(0, 0, 0, 1);
+                            }
+                        }
+                        out {
+                            animate opacity {
+                                duration: Metrics.anim-faster;
+                                easing: cubic-bezier(0.3, 0, 1, 1);
+                            }
+                        }
+                    }
+                ]
+
+                dedupe-view := DedupeView {
+                    width: parent.width;
+                    height: parent.height;
+                    mode <=> root.dedupe-mode;
+                    threshold <=> root.dedupe-threshold;
+                    include-offline <=> root.dedupe-include-offline;
+                    scanning: root.dedupe-scanning;
+                    total-groups: root.dedupe-total-groups;
+                    selected-recycle-count: root.dedupe-selected-recycle-count;
+                    total-reclaimable-label: root.dedupe-total-reclaimable-label;
+                    status-message: root.dedupe-status-message;
+                    status-is-error: root.dedupe-status-is-error;
+                    groups: root.dedupe-groups;
+                    confirm-open <=> root.dedupe-confirm-open;
+                    confirm-target-label: root.dedupe-confirm-target-label;
+                    compact-height: root.height < 360px;
+
+                    mode-changed(m) => { root.dedupe-mode-changed(m); }
+                    threshold-changed(t) => { root.dedupe-threshold-changed(t); }
+                    include-offline-changed(on) => { root.dedupe-include-offline-changed(on); }
+                    scan-requested() => { root.dedupe-scan-requested(); }
+                    keep-member-clicked(g, m) => { root.dedupe-keep-member-clicked(g, m); }
+                    toggle-recycle-clicked(g, m) => { root.dedupe-toggle-recycle-clicked(g, m); }
+                    auto-select-duplicates() => { root.dedupe-auto-select-duplicates(); }
+                    clear-selection() => { root.dedupe-clear-selection(); }
+                    recycle-selected-confirmed() => { root.dedupe-recycle-selected-confirmed(); }
+                    member-preview-clicked(g, m) => { root.dedupe-member-preview-clicked(g, m); }
                 }
             }
 
@@ -1365,6 +1731,7 @@ export component AppWindow inherits Window {
         height: parent.height;
         enabled: root.viewer-open
             && !root.batch-time-open
+            && !root.dedupe-confirm-open
             && !(root.hydration-shown && root.hydration-phase != HydrationOverlayPhase.hidden)
             && !root.diag-panel-open;
         top-bar-right-inset: root.viewer-top-bar-right-inset;

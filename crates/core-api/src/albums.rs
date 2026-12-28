@@ -273,13 +273,47 @@ fn validate_album_name(name: &str) -> Result<&str, AlbumsError> {
     Ok(trimmed)
 }
 
-fn validate_recyclable_local_file(path: &Path) -> Result<(), AlbumsError> {
+pub(crate) fn safe_ancestors(path: &Path) -> bool {
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return false;
+    }
+    let mut dir = std::path::PathBuf::new();
+    for part in path.parent().into_iter().flat_map(Path::components) {
+        dir.push(part);
+        if !dir.is_absolute() {
+            continue;
+        }
+        let Ok(meta) = fs::symlink_metadata(&dir) else {
+            return false;
+        };
+        if !meta.is_dir() || meta.is_symlink() {
+            return false;
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            if meta.file_attributes() & 0x0400 != 0 {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+pub(crate) fn validate_recyclable_local_file(path: &Path) -> Result<(), AlbumsError> {
+    if !safe_ancestors(path) {
+        return Err(AlbumsError::NotRecyclable);
+    }
     let raw = path.as_os_str().as_encoded_bytes();
     if raw.is_empty() || raw.contains(&0) || !path.is_absolute() {
         return Err(AlbumsError::NotRecyclable);
     }
     let meta = fs::symlink_metadata(path).map_err(|_| AlbumsError::NotRecyclable)?;
-    if meta.file_type().is_symlink() || meta.is_dir() {
+    if !meta.is_file() {
         return Err(AlbumsError::NotRecyclable);
     }
     #[cfg(windows)]

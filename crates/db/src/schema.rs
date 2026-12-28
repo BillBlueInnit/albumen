@@ -7,7 +7,7 @@ use crate::{DbError, map_sqlite};
 pub const LIBRARY_SCHEMA_VERSION: u32 = 1;
 
 /// Current schema version for rebuildable cache database `cache/index.db`.
-pub const INDEX_SCHEMA_VERSION: u32 = 1;
+pub const INDEX_SCHEMA_VERSION: u32 = 2;
 
 pub(crate) const LIBRARY_V1_DDL: &str = r#"
 CREATE TABLE IF NOT EXISTS roots (
@@ -63,7 +63,7 @@ CREATE TABLE IF NOT EXISTS user_overrides (
 );
 "#;
 
-pub(crate) const INDEX_V1_DDL: &str = r#"
+pub(crate) const INDEX_V2_DDL: &str = r#"
 CREATE TABLE IF NOT EXISTS volumes (
     id INTEGER PRIMARY KEY,
     volume_key TEXT NOT NULL UNIQUE,
@@ -106,6 +106,14 @@ CREATE TABLE IF NOT EXISTS files (
     prev_pack_id INTEGER,
     prev_offset INTEGER,
     prev_len INTEGER,
+    camera_make TEXT,
+    camera_model TEXT,
+    lens_model TEXT,
+    keywords TEXT,
+    title TEXT,
+    description TEXT,
+    rating INTEGER,
+    dhash INTEGER,
     UNIQUE(volume_id, rel_path)
 );
 
@@ -115,32 +123,76 @@ CREATE INDEX IF NOT EXISTS idx_files_hash ON files(content_hash) WHERE content_h
 CREATE INDEX IF NOT EXISTS idx_files_missing_grid ON files(volume_id, id)
     WHERE grid_pack_id IS NULL AND is_cloud_placeholder = 0;
 CREATE INDEX IF NOT EXISTS idx_files_status ON files(volume_id, status) WHERE status != 0;
+CREATE INDEX IF NOT EXISTS idx_files_size_hash ON files(file_size, content_hash)
+    WHERE content_hash IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_files_dhash ON files(dhash) WHERE dhash IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_files_rating ON files(rating) WHERE rating IS NOT NULL;
 
 CREATE VIRTUAL TABLE IF NOT EXISTS files_fts USING fts5(
     file_name,
     rel_path,
+    camera_make,
+    camera_model,
+    lens_model,
+    keywords,
+    title,
+    description,
     content='files',
     content_rowid='id',
     tokenize='unicode61'
 );
 
 CREATE TRIGGER IF NOT EXISTS files_ai AFTER INSERT ON files BEGIN
-    INSERT INTO files_fts(rowid, file_name, rel_path)
-    VALUES (new.id, new.file_name, new.rel_path);
+    INSERT INTO files_fts(
+        rowid, file_name, rel_path, camera_make, camera_model,
+        lens_model, keywords, title, description
+    )
+    VALUES (
+        new.id, new.file_name, new.rel_path, new.camera_make, new.camera_model,
+        new.lens_model, new.keywords, new.title, new.description
+    );
 END;
 
 CREATE TRIGGER IF NOT EXISTS files_ad AFTER DELETE ON files BEGIN
-    INSERT INTO files_fts(files_fts, rowid, file_name, rel_path)
-    VALUES ('delete', old.id, old.file_name, old.rel_path);
+    INSERT INTO files_fts(
+        files_fts, rowid, file_name, rel_path, camera_make, camera_model,
+        lens_model, keywords, title, description
+    )
+    VALUES (
+        'delete', old.id, old.file_name, old.rel_path, old.camera_make, old.camera_model,
+        old.lens_model, old.keywords, old.title, old.description
+    );
 END;
 
-CREATE TRIGGER IF NOT EXISTS files_au AFTER UPDATE OF file_name, rel_path ON files
-WHEN old.file_name IS NOT new.file_name OR old.rel_path IS NOT new.rel_path
+CREATE TRIGGER IF NOT EXISTS files_au AFTER UPDATE OF
+    file_name, rel_path, camera_make, camera_model,
+    lens_model, keywords, title, description
+ON files
+WHEN old.file_name IS NOT new.file_name
+  OR old.rel_path IS NOT new.rel_path
+  OR old.camera_make IS NOT new.camera_make
+  OR old.camera_model IS NOT new.camera_model
+  OR old.lens_model IS NOT new.lens_model
+  OR old.keywords IS NOT new.keywords
+  OR old.title IS NOT new.title
+  OR old.description IS NOT new.description
 BEGIN
-    INSERT INTO files_fts(files_fts, rowid, file_name, rel_path)
-    VALUES ('delete', old.id, old.file_name, old.rel_path);
-    INSERT INTO files_fts(rowid, file_name, rel_path)
-    VALUES (new.id, new.file_name, new.rel_path);
+    INSERT INTO files_fts(
+        files_fts, rowid, file_name, rel_path, camera_make, camera_model,
+        lens_model, keywords, title, description
+    )
+    VALUES (
+        'delete', old.id, old.file_name, old.rel_path, old.camera_make, old.camera_model,
+        old.lens_model, old.keywords, old.title, old.description
+    );
+    INSERT INTO files_fts(
+        rowid, file_name, rel_path, camera_make, camera_model,
+        lens_model, keywords, title, description
+    )
+    VALUES (
+        new.id, new.file_name, new.rel_path, new.camera_make, new.camera_model,
+        new.lens_model, new.keywords, new.title, new.description
+    );
 END;
 "#;
 
@@ -160,11 +212,11 @@ pub(crate) fn read_user_version(conn: &Connection) -> Result<u32, DbError> {
         .map_err(map_sqlite)
 }
 
-pub(crate) fn init_index_v1(conn: &mut Connection) -> Result<(), DbError> {
+pub(crate) fn init_index_v2(conn: &mut Connection) -> Result<(), DbError> {
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Exclusive)
         .map_err(map_sqlite)?;
-    tx.execute_batch(INDEX_V1_DDL).map_err(map_sqlite)?;
+    tx.execute_batch(INDEX_V2_DDL).map_err(map_sqlite)?;
     tx.pragma_update(None, "user_version", INDEX_SCHEMA_VERSION)
         .map_err(map_sqlite)?;
     tx.commit().map_err(map_sqlite)

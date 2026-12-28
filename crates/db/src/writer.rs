@@ -6,9 +6,10 @@ use rusqlite::Connection;
 
 use crate::DbError;
 use crate::index::{
-    IndexDb, mark_deleted_in_dir_conn, mark_poisoned_batch_conn, mark_poisoned_conn,
-    mark_subdir_deleted_conn, mark_volume_online_conn, update_item_status_conn,
-    update_thumb_location_conn, upsert_dirs_conn, upsert_items_conn, upsert_volume_conn,
+    IndexDb, ItemSearchMeta, mark_deleted_in_dir_conn, mark_poisoned_batch_conn,
+    mark_poisoned_conn, mark_subdir_deleted_conn, mark_volume_online_conn, update_item_dhash_conn,
+    update_item_search_meta_conn, update_item_status_conn, update_thumb_location_conn,
+    upsert_dirs_conn, upsert_items_conn, upsert_volume_conn,
 };
 
 const MAX_BATCH_COMMANDS: usize = 256;
@@ -54,6 +55,14 @@ pub enum DbWriteCmd {
     UpdateItemStatus {
         file_id: FileId,
         status: FileStatus,
+    },
+    UpdateItemDhash {
+        id: FileId,
+        dhash: u64,
+    },
+    UpdateItemSearchMeta {
+        id: FileId,
+        meta: ItemSearchMeta,
     },
     MarkPoisoned {
         volume_id: VolumeId,
@@ -304,6 +313,12 @@ fn execute_non_reply_cmd(conn: &Connection, cmd: &DbWriteCmd) -> Result<(), DbEr
         } => update_thumb_location_conn(conn, *file_id, *tier, *location),
         DbWriteCmd::UpdateItemStatus { file_id, status } => {
             update_item_status_conn(conn, *file_id, *status)
+        }
+        DbWriteCmd::UpdateItemDhash { id, dhash } => {
+            update_item_dhash_conn(conn, *id, Some(*dhash))
+        }
+        DbWriteCmd::UpdateItemSearchMeta { id, meta } => {
+            update_item_search_meta_conn(conn, *id, meta)
         }
         DbWriteCmd::MarkPoisoned {
             volume_id,

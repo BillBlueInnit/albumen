@@ -12,7 +12,7 @@ use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, Row, params}
 use crate::library::sidecar_path;
 use crate::schema::{
     INDEX_SCHEMA_VERSION, apply_common_pragmas, file_status_from_i64, file_status_to_i64,
-    image_format_from_i64, image_format_to_i64, init_index_v1, media_kind_from_i64,
+    image_format_from_i64, image_format_to_i64, init_index_v2, media_kind_from_i64,
     media_kind_to_i64, read_user_version, time_source_from_i64, time_source_to_i64,
 };
 use crate::{DbError, map_sqlite};
@@ -28,6 +28,18 @@ pub(crate) const ITEM_SELECT_COLS: &str = "
 
 const MAX_FTS_QUERY_BYTES: usize = 512;
 const MAX_FTS_TERMS: usize = 16;
+
+/// Additive searchable metadata columns stored on `files` in `index.db` v2 (M3).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ItemSearchMeta {
+    pub camera_make: Option<String>,
+    pub camera_model: Option<String>,
+    pub lens_model: Option<String>,
+    pub keywords: Option<String>,
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub rating: Option<i8>,
+}
 
 /// Single-query aggregate diagnostics for `cache/index.db`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -63,6 +75,23 @@ pub struct IndexReader {
 }
 
 impl IndexDb {
+    /// Update only the existing index, without opening the rebuild/migration path.
+    pub fn mark_items_missing_by_ids(path: &Path, ids: &[FileId]) -> Result<(), DbError> {
+        let mut conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)
+            .map_err(map_sqlite)?;
+        let tx = conn.transaction().map_err(map_sqlite)?;
+        {
+            let mut stmt = tx
+                .prepare("UPDATE files SET status = ?1 WHERE id = ?2")
+                .map_err(map_sqlite)?;
+            for id in ids {
+                stmt.execute(params![file_status_to_i64(FileStatus::Missing), id.0])
+                    .map_err(map_sqlite)?;
+            }
+        }
+        tx.commit().map_err(map_sqlite)
+    }
+
     /// Opens `cache/index.db`, rebuilding it automatically ONLY on corruption
     /// or schema version mismatch (never on transient lock/permission errors;
     /// ADR 0010, ADR 0018).
@@ -94,7 +123,7 @@ impl IndexDb {
 
         let version = read_user_version(&conn)?;
         if version == 0 {
-            init_index_v1(&mut conn)?;
+            init_index_v2(&mut conn)?;
         } else if version != INDEX_SCHEMA_VERSION {
             drop(conn);
             remove_db_files(db_path)?;
@@ -104,7 +133,7 @@ impl IndexDb {
             )
             .map_err(map_sqlite)?;
             apply_common_pragmas(&recreated)?;
-            init_index_v1(&mut recreated)?;
+            init_index_v2(&mut recreated)?;
             return Ok(IndexOpenOutcome {
                 db: Self {
                     conn: recreated,
@@ -325,6 +354,24 @@ impl IndexDb {
         list_volumes_conn(&self.conn)
     }
 
+    /// Updates searchable metadata columns for `file_id` (syncing `files_fts` via trigger).
+    pub fn update_item_search_meta(
+        &mut self,
+        file_id: FileId,
+        meta: &ItemSearchMeta,
+    ) -> Result<(), DbError> {
+        update_item_search_meta_conn(&self.conn, file_id, meta)
+    }
+
+    /// Updates the 64-bit perceptual `dHash` stored as an `i64` bitcast for `file_id`.
+    pub fn update_item_dhash(
+        &mut self,
+        file_id: FileId,
+        dhash: Option<u64>,
+    ) -> Result<(), DbError> {
+        update_item_dhash_conn(&self.conn, file_id, dhash)
+    }
+
     pub(crate) fn begin_immediate(&mut self) -> Result<rusqlite::Transaction<'_>, DbError> {
         self.conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
@@ -424,6 +471,17 @@ impl IndexReader {
     pub fn list_volumes(&self) -> Result<Vec<VolumeInfo>, DbError> {
         list_volumes_conn(&self.conn)
     }
+
+    /// Reads the additive searchable metadata columns for `file_id`.
+    pub fn get_item_search_meta(&self, file_id: FileId) -> Result<Option<ItemSearchMeta>, DbError> {
+        get_item_search_meta_conn(&self.conn, file_id)
+    }
+
+    /// Reads the 64-bit perceptual `dHash` stored for `file_id` (bitcast from `i64`).
+    pub fn get_item_dhash(&self, file_id: FileId) -> Result<Option<u64>, DbError> {
+        get_item_dhash_conn(&self.conn, file_id)
+    }
+
     /// Exposes the underlying read-only connection for intra-crate query modules.
     #[allow(dead_code, reason = "consumed by M1 queries module")]
     pub(crate) fn conn(&self) -> &Connection {
@@ -553,6 +611,30 @@ pub(crate) fn upsert_items_conn(
                         THEN COALESCE(excluded.content_hash, files.content_hash)
                     ELSE excluded.content_hash
                 END,
+                dhash = CASE WHEN files.file_size = excluded.file_size AND files.mtime_ns = excluded.mtime_ns
+                    AND (excluded.content_hash IS NULL OR files.content_hash IS NULL OR files.content_hash = excluded.content_hash)
+                    THEN files.dhash END,
+                camera_make = CASE WHEN files.file_size = excluded.file_size AND files.mtime_ns = excluded.mtime_ns
+                    AND (excluded.content_hash IS NULL OR files.content_hash IS NULL OR files.content_hash = excluded.content_hash)
+                    THEN files.camera_make END,
+                camera_model = CASE WHEN files.file_size = excluded.file_size AND files.mtime_ns = excluded.mtime_ns
+                    AND (excluded.content_hash IS NULL OR files.content_hash IS NULL OR files.content_hash = excluded.content_hash)
+                    THEN files.camera_model END,
+                lens_model = CASE WHEN files.file_size = excluded.file_size AND files.mtime_ns = excluded.mtime_ns
+                    AND (excluded.content_hash IS NULL OR files.content_hash IS NULL OR files.content_hash = excluded.content_hash)
+                    THEN files.lens_model END,
+                keywords = CASE WHEN files.file_size = excluded.file_size AND files.mtime_ns = excluded.mtime_ns
+                    AND (excluded.content_hash IS NULL OR files.content_hash IS NULL OR files.content_hash = excluded.content_hash)
+                    THEN files.keywords END,
+                title = CASE WHEN files.file_size = excluded.file_size AND files.mtime_ns = excluded.mtime_ns
+                    AND (excluded.content_hash IS NULL OR files.content_hash IS NULL OR files.content_hash = excluded.content_hash)
+                    THEN files.title END,
+                description = CASE WHEN files.file_size = excluded.file_size AND files.mtime_ns = excluded.mtime_ns
+                    AND (excluded.content_hash IS NULL OR files.content_hash IS NULL OR files.content_hash = excluded.content_hash)
+                    THEN files.description END,
+                rating = CASE WHEN files.file_size = excluded.file_size AND files.mtime_ns = excluded.mtime_ns
+                    AND (excluded.content_hash IS NULL OR files.content_hash IS NULL OR files.content_hash = excluded.content_hash)
+                    THEN files.rating END,
                 media_kind = excluded.media_kind,
                 format = excluded.format,
                 width = CASE
@@ -1053,6 +1135,93 @@ fn list_volumes_conn(conn: &Connection) -> Result<Vec<VolumeInfo>, DbError> {
         })
         .map_err(map_sqlite)?;
     rows.collect::<Result<Vec<_>, _>>().map_err(map_sqlite)
+}
+
+pub(crate) fn update_item_search_meta_conn(
+    conn: &Connection,
+    file_id: FileId,
+    meta: &ItemSearchMeta,
+) -> Result<(), DbError> {
+    let mut stmt = conn
+        .prepare_cached(
+            "UPDATE files SET
+                 camera_make = ?1,
+                 camera_model = ?2,
+                 lens_model = ?3,
+                 keywords = ?4,
+                 title = ?5,
+                 description = ?6,
+                 rating = ?7
+             WHERE id = ?8;",
+        )
+        .map_err(map_sqlite)?;
+    stmt.execute(params![
+        meta.camera_make.as_deref(),
+        meta.camera_model.as_deref(),
+        meta.lens_model.as_deref(),
+        meta.keywords.as_deref(),
+        meta.title.as_deref(),
+        meta.description.as_deref(),
+        meta.rating.map(i64::from),
+        file_id.0,
+    ])
+    .map_err(map_sqlite)?;
+    Ok(())
+}
+
+pub(crate) fn update_item_dhash_conn(
+    conn: &Connection,
+    file_id: FileId,
+    dhash: Option<u64>,
+) -> Result<(), DbError> {
+    let mut stmt = conn
+        .prepare_cached("UPDATE files SET dhash = ?1 WHERE id = ?2;")
+        .map_err(map_sqlite)?;
+    let bits = dhash.map(|v| i64::from_ne_bytes(v.to_ne_bytes()));
+    stmt.execute(params![bits, file_id.0]).map_err(map_sqlite)?;
+    Ok(())
+}
+
+pub(crate) fn get_item_search_meta_conn(
+    conn: &Connection,
+    file_id: FileId,
+) -> Result<Option<ItemSearchMeta>, DbError> {
+    let mut stmt = conn
+        .prepare_cached(
+            "SELECT camera_make, camera_model, lens_model, keywords, title, description, rating
+             FROM files WHERE id = ?1;",
+        )
+        .map_err(map_sqlite)?;
+    stmt.query_row([file_id.0], |row| {
+        let rating_raw: Option<i64> = row.get(6)?;
+        Ok(ItemSearchMeta {
+            camera_make: row.get(0)?,
+            camera_model: row.get(1)?,
+            lens_model: row.get(2)?,
+            keywords: row.get(3)?,
+            title: row.get(4)?,
+            description: row.get(5)?,
+            rating: rating_raw.and_then(|v| i8::try_from(v).ok()),
+        })
+    })
+    .optional()
+    .map_err(map_sqlite)
+}
+
+pub(crate) fn get_item_dhash_conn(
+    conn: &Connection,
+    file_id: FileId,
+) -> Result<Option<u64>, DbError> {
+    let mut stmt = conn
+        .prepare_cached("SELECT dhash FROM files WHERE id = ?1;")
+        .map_err(map_sqlite)?;
+    let found: Option<Option<i64>> = stmt
+        .query_row([file_id.0], |row| row.get(0))
+        .optional()
+        .map_err(map_sqlite)?;
+    Ok(found
+        .flatten()
+        .map(|bits| u64::from_ne_bytes(bits.to_ne_bytes())))
 }
 
 pub(crate) fn row_to_item(row: &Row<'_>) -> rusqlite::Result<ItemRecord> {

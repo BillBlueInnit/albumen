@@ -35,6 +35,21 @@ msgstr "Albums"
 msgid "All"
 msgstr "All"
 
+msgid "All Media"
+msgstr "All Media"
+
+msgid "Any Time"
+msgstr "Any Time"
+
+msgid "Any lens"
+msgstr "Any lens"
+
+msgid "Any make"
+msgstr "Any make"
+
+msgid "Any model"
+msgstr "Any model"
+
 msgid "Appearance"
 msgstr "Appearance"
 
@@ -43,6 +58,9 @@ msgstr "Apply"
 
 msgid "Applying..."
 msgstr "Applying..."
+
+msgid "Auto-Select Extras"
+msgstr "Auto-Select Extras"
 
 msgid "Back"
 msgstr "Back"
@@ -59,6 +77,12 @@ msgstr "Beta"
 msgid "Black"
 msgstr "Black"
 
+msgid "Camera make"
+msgstr "Camera make"
+
+msgid "Camera model"
+msgstr "Camera model"
+
 msgid "Cancel"
 msgstr "Cancel"
 
@@ -67,6 +91,12 @@ msgstr "Cancelled"
 
 msgid "Check Now"
 msgstr "Check Now"
+
+msgid "Clear Filters"
+msgstr "Clear Filters"
+
+msgid "Clear Selection"
+msgstr "Clear Selection"
 
 msgid "Close"
 msgstr "Close"
@@ -113,6 +143,9 @@ msgstr "Crash minidumps may contain snippets of in-memory state; inspect the zip
 msgid "Dark"
 msgstr "Dark"
 
+msgid "Decrease similarity threshold"
+msgstr "Decrease similarity threshold"
+
 msgid "Default Apps"
 msgstr "Default Apps"
 
@@ -146,6 +179,18 @@ msgstr "Downloading original..."
 msgid "Drive is offline — cached thumbnails remain available"
 msgstr "Drive is offline — cached thumbnails remain available"
 
+msgid "Duplicate scan mode"
+msgstr "Duplicate scan mode"
+
+msgid "Duplicates"
+msgstr "Duplicates"
+
+msgid "Duplicates & Similar"
+msgstr "Duplicates & Similar"
+
+msgid "EXIF+"
+msgstr "EXIF+"
+
 msgid "Empty"
 msgstr "Empty"
 
@@ -154,6 +199,12 @@ msgstr "Enum value — enter a standard code or label"
 
 msgid "Error"
 msgstr "Error"
+
+msgid "Exact Duplicates"
+msgstr "Exact Duplicates"
+
+msgid "Exact Offset"
+msgstr "Exact Offset"
 
 msgid "Export Diagnostic Zip"
 msgstr "Export Diagnostic Zip"
@@ -167,6 +218,12 @@ msgstr "Favorites"
 msgid "Filmstrip"
 msgstr "Filmstrip"
 
+msgid "Filters"
+msgstr "Filters"
+
+msgid "Filters ({})"
+msgstr "Filters ({})"
+
 msgid "Fit"
 msgstr "Fit"
 
@@ -176,6 +233,9 @@ msgstr "Fit to window"
 msgid "Fix invalid fields before saving"
 msgstr "Fix invalid fields before saving"
 
+msgid "Folder prefix"
+msgstr "Folder prefix"
+
 msgid "Folders"
 msgstr "Folders"
 
@@ -184,6 +244,9 @@ msgstr "Follow System"
 
 msgid "Follow Theme"
 msgstr "Follow Theme"
+
+msgid "From date"
+msgstr "From date"
 
 msgid "General"
 msgstr "General"
@@ -197,11 +260,26 @@ msgstr "HC"
 msgid "Hours"
 msgstr "Hours"
 
+msgid "Image"
+msgstr "Image"
+
+msgid "Include Offline: Off"
+msgstr "Include Offline: Off"
+
+msgid "Include Offline: On"
+msgstr "Include Offline: On"
+
 msgid "Include latest crash minidump"
 msgstr "Include latest crash minidump"
 
+msgid "Increase similarity threshold"
+msgstr "Increase similarity threshold"
+
 msgid "Info"
 msgstr "Info"
+
+msgid "Keep"
+msgstr "Keep"
 
 msgid "Keep Editing"
 msgstr "Keep Editing"
@@ -215,11 +293,23 @@ msgstr "Larger thumbnails"
 msgid "Later"
 msgstr "Later"
 
+msgid "Lens model"
+msgstr "Lens model"
+
 msgid "Light"
 msgstr "Light"
 
+msgid "Live"
+msgstr "Live"
+
+msgid "Load More"
+msgstr "Load More"
+
 msgid "Made with Slint"
 msgstr "Made with Slint"
+
+msgid "Mark {} for Recycle Bin"
+msgstr "Mark {} for Recycle Bin"
 
 msgid "Maximize"
 msgstr "Maximize"
@@ -236,11 +326,23 @@ msgstr "Metadata inspector"
 msgid "Minimize"
 msgstr "Minimize"
 
+msgid "Minimum rating"
+msgstr "Minimum rating"
+
 msgid "Minutes"
 msgstr "Minutes"
 
 msgid "Modified"
 msgstr "Modified"
+
+msgid "Move Selected to Recycle Bin"
+msgstr "Move Selected to Recycle Bin"
+
+msgid "Move Selected to Recycle Bin ({})"
+msgstr "Move Selected to Recycle Bin ({})"
+
+msgid "Move duplicates to Recycle Bin?"
+msgstr "Move duplicates to Recycle Bin?"
 
 msgid "Move to Recycle Bin"
 msgstr "Move to Recycle Bin"
@@ -260,6 +362,9 @@ msgstr "Next"
 msgid "Next photo"
 msgstr "Next photo"
 
+msgid "No exact duplicate groups found. Click Scan to check your library."
+msgstr "No exact duplicate groups found. Click Scan to check your library."
+
 msgid "No favorite photos yet. Mark photos with a star to keep them here."
 msgstr "No favorite photos yet. Mark photos with a star to keep them here."
 
@@ -275,6 +380,9 @@ msgstr "No library folders configured yet. Add folders in Settings."
 msgid "No metadata fields match the current filter."
 msgstr "No metadata fields match the current filter."
 
+msgid "No photos match your search criteria."
+msgstr "No photos match your search criteria."
+
 msgid "No photos yet"
 msgstr "No photos yet"
 
@@ -283,6 +391,9 @@ msgstr "No subfolders"
 
 msgid "No unsaved changes"
 msgstr "No unsaved changes"
+
+msgid "No visually similar photo groups found at this threshold."
+msgstr "No visually similar photo groups found at this threshold."
 
 msgid "Offline"
 msgstr "Offline"
@@ -311,6 +422,9 @@ msgstr "Preview changes"
 msgid "Previous photo"
 msgstr "Previous photo"
 
+msgid "Rating"
+msgstr "Rating"
+
 msgid "Read-only"
 msgstr "Read-only"
 
@@ -322,6 +436,9 @@ msgstr "Ready"
 
 msgid "Ready to view"
 msgstr "Ready to view"
+
+msgid "Recycle"
+msgstr "Recycle"
 
 msgid "Recycle Bin"
 msgstr "Recycle Bin"
@@ -371,14 +488,38 @@ msgstr "Save & Continue"
 msgid "Saving..."
 msgstr "Saving..."
 
+msgid "Scan"
+msgstr "Scan"
+
+msgid "Scanning library..."
+msgstr "Scanning library..."
+
+msgid "Scanning..."
+msgstr "Scanning..."
+
+msgid "Search"
+msgstr "Search"
+
+msgid "Search filenames, camera, lens, tags, or notes"
+msgstr "Search filenames, camera, lens, tags, or notes"
+
 msgid "Search metadata tags"
 msgstr "Search metadata tags"
+
+msgid "Search photos"
+msgstr "Search photos"
 
 msgid "Search tags, IFD, or value"
 msgstr "Search tags, IFD, or value"
 
+msgid "Searching..."
+msgstr "Searching..."
+
 msgid "Select an album"
 msgstr "Select an album"
+
+msgid "Selected files will be moved to the OS Recycle Bin and can be recovered. Album and favorite links remain preserved by content hash."
+msgstr "Selected files will be moved to the OS Recycle Bin and can be recovered. Album and favorite links remain preserved by content hash."
 
 msgid "Selected files will be moved to the OS Recycle Bin. They are recoverable and never permanently deleted."
 msgstr "Selected files will be moved to the OS Recycle Bin. They are recoverable and never permanently deleted."
@@ -391,6 +532,9 @@ msgstr "Shift backward"
 
 msgid "Shift forward"
 msgstr "Shift forward"
+
+msgid "Similar Photos"
+msgstr "Similar Photos"
 
 msgid "Smaller thumbnails"
 msgstr "Smaller thumbnails"
@@ -440,6 +584,9 @@ msgstr "This item is stored online only. Download it to view the original?"
 msgid "This removes the album record only. Photo files on disk remain untouched."
 msgstr "This removes the album record only. Photo files on disk remain untouched."
 
+msgid "Threshold"
+msgstr "Threshold"
+
 msgid "Time Shift"
 msgstr "Time Shift"
 
@@ -458,6 +605,9 @@ msgstr "Timezone: Keep"
 msgid "Timezone: Override"
 msgstr "Timezone: Override"
 
+msgid "To date"
+msgstr "To date"
+
 msgid "Toggle high contrast"
 msgstr "Toggle high contrast"
 
@@ -466,6 +616,9 @@ msgstr "Toggle metadata editor (Ctrl+I)"
 
 msgid "Toggle photo info sidebar"
 msgstr "Toggle photo info sidebar"
+
+msgid "Type keywords or open Filters to search your library."
+msgstr "Type keywords or open Filters to search your library."
 
 msgid "UTC offset"
 msgstr "UTC offset"
@@ -481,6 +634,9 @@ msgstr "Updates"
 
 msgid "Uses a fixed UTC offset (no automatic DST adjustment)."
 msgstr "Uses a fixed UTC offset (no automatic DST adjustment)."
+
+msgid "Video"
+msgstr "Video"
 
 msgid "Viewer Backdrop"
 msgstr "Viewer Backdrop"
@@ -505,6 +661,21 @@ msgstr "You have unsaved changes."
 
 msgid "Zero telemetry. Logs redact paths and exclude GPS."
 msgstr "Zero telemetry. Logs redact paths and exclude GPS."
+
+msgid "diff {}"
+msgstr "diff {}"
+
+msgid "e.g. 2026/Trips"
+msgstr "e.g. 2026/Trips"
+
+msgid "{} group(s)"
+msgstr "{} group(s)"
+
+msgid "{} group(s) — {} reclaimable"
+msgstr "{} group(s) — {} reclaimable"
+
+msgid "{} matching item(s)"
+msgstr "{} matching item(s)"
 
 msgid "{} selected item(s)"
 msgstr "{} selected item(s)"

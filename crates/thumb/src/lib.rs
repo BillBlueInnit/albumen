@@ -16,6 +16,7 @@ pub mod color;
 pub mod encode;
 pub mod orient;
 pub mod pack;
+pub mod phash;
 pub mod resize;
 
 use std::io;
@@ -36,6 +37,7 @@ pub use pack::{
     PACK_VERSION, PackReader, PackRecordIter, PackRecordMeta, PackWriter, crc32_ieee,
     encode_frame_bytes, pack_filename, scan_pack_records,
 };
+pub use phash::{compute_dhash_rgba, compute_phash_rgba, hamming_distance};
 pub use resize::{compute_target_size, downscale_rgba};
 
 /// Errors produced by thumbnail processing and pack file I/O.
@@ -93,6 +95,8 @@ pub struct BuiltThumbnail {
     pub height: u32,
     /// Whether embedded ICC conversion succeeded, was skipped, or fell back.
     pub color_outcome: ColorConvertOutcome,
+    /// 64-bit difference hash (`dHash`) computed on the oriented sRGB thumbnail.
+    pub dhash: u64,
     /// Encoded sRGB JPEG bytes ready to append to a pack file.
     pub jpeg_bytes: Vec<u8>,
 }
@@ -160,6 +164,7 @@ pub fn build_thumbnail_from_rgba(
     let (out_w, out_h, mut oriented) =
         apply_orientation_rgba_owned(scaled_w, scaled_h, scaled, orientation)?;
     let color_outcome = to_srgb_rgba(&mut oriented, icc_profile, color_hint);
+    let dhash = compute_dhash_rgba(out_w, out_h, &oriented).unwrap_or(0);
     let jpeg_bytes = encode_for_tier(out_w, out_h, &oriented, tier)?;
 
     Ok(BuiltThumbnail {
@@ -167,6 +172,7 @@ pub fn build_thumbnail_from_rgba(
         width: out_w,
         height: out_h,
         color_outcome,
+        dhash,
         jpeg_bytes,
     })
 }
@@ -215,6 +221,10 @@ mod tests {
         assert_eq!(thumb.width, 32);
         assert_eq!(thumb.height, 64);
         assert_eq!(thumb.color_outcome, ColorConvertOutcome::Unchanged);
+        assert_ne!(
+            thumb.dhash, 0,
+            "gradient thumbnail should yield non-zero dHash"
+        );
         assert!(thumb.jpeg_bytes.starts_with(&[0xFF, 0xD8]));
         assert!(thumb.jpeg_bytes.ends_with(&[0xFF, 0xD9]));
     }
