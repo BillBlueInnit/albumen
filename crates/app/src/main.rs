@@ -4,6 +4,8 @@
 //! renderer (or software fallback), binds 100,000 synthetic items, and exits 0.
 #![deny(unsafe_code)]
 
+mod albums_controller;
+mod batch_time_controller;
 mod chrome;
 mod cloud_ui;
 mod diag_ui;
@@ -12,6 +14,7 @@ mod format;
 mod grid_controller;
 mod grid_layout;
 mod ipc_client;
+mod metadata_controller;
 mod settings_controller;
 mod thumb_cache;
 mod viewer_controller;
@@ -27,21 +30,30 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use albumen_core_api::appearance::ThemeMode;
+use albumen_core_api::batch_time::TimeShiftItem;
 use albumen_core_api::cloud::{CloudHydrationController, HydrationState};
 use albumen_core_api::diag_bundle::export_diagnostic_zip;
 use albumen_core_api::diagnostics;
 use albumen_core_api::library::LibraryQueryHandle;
+use albumen_core_api::metadata_api::{
+    MetadataFilterMode as ApiMetaFilter, RotationStep, TagLocale,
+};
+use albumen_core_api::model::{FileId, ImageFormat};
 use albumen_core_api::paths::AppPaths;
 use albumen_core_api::settings::{
     ThemeModeSetting, UpdateChannel, ViewerBackdropSetting, load_settings,
 };
 use albumen_core_api::updater;
-use albumen_core_api::{CoreEvent, CoreHandle, SyntheticConfig};
+use albumen_core_api::{CoreEvent, CoreHandle, SelfWriteSuppressor, SyntheticConfig};
 use slint::{
     ComponentHandle, Image, ModelRc, RenderingState, SetRenderingNotifierError, SharedString,
     Timer, TimerMode, VecModel,
 };
 
+use crate::albums_controller::{AlbumsController, AlbumsWorkerOutcome};
+use crate::batch_time_controller::{
+    BatchTimeController, TimeShiftEntry, run_apply_time_shift_job, run_undo_time_shift_job,
+};
 use crate::chrome::{AppChrome, CAPTION_BUTTON_WIDTH_PX, TITLEBAR_HEIGHT_PX, TitleBarClientRect};
 use crate::cloud_ui::{HydrationUiPhase, map_hydration_state};
 use crate::diag_ui::DiagnosticsController;
@@ -49,6 +61,9 @@ use crate::folders_controller::FoldersController;
 use crate::format::UiLocale;
 use crate::grid_controller::GridController;
 use crate::ipc_client::LaunchCommand;
+use crate::metadata_controller::{
+    ActiveMetaTarget, MetaWorkerOutcome, MetadataController, PendingMetaAction,
+};
 use crate::settings_controller::{SettingsController, SettingsSection, UpdateUiState};
 use crate::viewer_controller::{
     NavigateAction, SourceRect, ViewerController, WorkerResult, format_viewer_error,
@@ -165,6 +180,11 @@ struct AppShellState {
     chrome: Rc<AppChrome>,
     diag: RefCell<Option<DiagnosticsController>>,
     hydration: RefCell<CloudHydrationController>,
+    metadata: RefCell<MetadataController>,
+    albums: RefCell<AlbumsController>,
+    batch_time: RefCell<BatchTimeController>,
+    library_db_path: Option<PathBuf>,
+    backups_dir: Option<PathBuf>,
     bg_tasks: RefCell<Vec<JoinHandle<()>>>,
     restart_after_exit: Cell<bool>,
     exe_path: Option<PathBuf>,
@@ -194,7 +214,9 @@ impl AppShellState {
     /// Refreshes native `WM_NCHITTEST` client areas directly from the exact
     /// spans reported by `AppWindow` (`UX-01` / `arch C-01`).
     fn sync_client_areas(&self, ui: &AppWindow) {
-        let right_inset = if cfg!(windows) && !ui.window().is_fullscreen() {
+        let is_fs = ui.window().is_fullscreen();
+        ui.set_is_fullscreen(is_fs);
+        let right_inset = if cfg!(windows) && !is_fs {
             3.0 * CAPTION_BUTTON_WIDTH_PX
         } else {
             0.0
@@ -551,6 +573,274 @@ impl AppShellState {
         }));
         ui.set_viewer_open(true);
         self.sync_client_areas(&ui);
+        if let Ok(mut meta) = self.metadata.try_borrow_mut() {
+            meta.clear_target(match self.locale {
+                UiLocale::ZhCn => "合成预览项目 — 打开本地照片以编辑元数据。",
+                UiLocale::En => "Synthetic preview item — open a local photo to edit metadata.",
+            });
+        }
+        self.sync_metadata(&ui);
+    }
+
+    fn sync_metadata(&self, ui: &AppWindow) {
+        let snap = {
+            let Ok(meta) = self.metadata.try_borrow() else {
+                return;
+            };
+            meta.build_ui_snapshot()
+        };
+        let sections: Vec<MetadataSectionItem> = snap
+            .sections
+            .into_iter()
+            .map(|s| MetadataSectionItem {
+                key: SharedString::from(s.key),
+                label: SharedString::from(s.label),
+                count: s.count.min(i32::MAX as usize) as i32,
+                collapsed: s.collapsed,
+            })
+            .collect();
+        let fields: Vec<MetadataFieldItem> = snap
+            .fields
+            .into_iter()
+            .map(|f| MetadataFieldItem {
+                tag_id: SharedString::from(f.tag_id),
+                label: SharedString::from(f.label),
+                english_name: SharedString::from(f.english_name),
+                ifd_path: SharedString::from(f.ifd_path),
+                category: SharedString::from(f.category),
+                value: SharedString::from(f.value),
+                placeholder: SharedString::from(f.placeholder),
+                is_read_only: f.is_read_only,
+                is_dirty: f.is_dirty,
+                validation_error: SharedString::from(f.validation_error),
+                is_enum: f.is_enum,
+            })
+            .collect();
+        ui.set_meta_title_label(SharedString::from(snap.title_label));
+        ui.set_meta_is_format_read_only(snap.is_format_read_only);
+        ui.set_meta_xmp_sidecar_present(snap.xmp_sidecar_present);
+        ui.set_meta_write_xmp_sidecar(snap.write_xmp_sidecar);
+        ui.set_meta_unsaved_prompt_open(snap.unsaved_prompt_open);
+        ui.set_meta_search_query(SharedString::from(snap.search_query));
+        ui.set_meta_filter_mode(api_meta_filter_to_slint(snap.filter_mode));
+        ui.set_meta_sections(ModelRc::new(VecModel::from(sections)));
+        ui.set_meta_fields(ModelRc::new(VecModel::from(fields)));
+        ui.set_meta_dirty_count(snap.dirty_count.min(i32::MAX as usize) as i32);
+        ui.set_meta_has_validation_errors(snap.has_validation_errors);
+        ui.set_meta_saving(snap.saving);
+        ui.set_meta_status_message(SharedString::from(snap.status_message));
+        ui.set_meta_status_is_error(snap.status_is_error);
+    }
+
+    fn sync_albums(&self, ui: &AppWindow) {
+        let snap = {
+            let Ok(albums) = self.albums.try_borrow() else {
+                return;
+            };
+            albums.build_ui_snapshot()
+        };
+        let items: Vec<AlbumItem> = snap
+            .albums
+            .into_iter()
+            .map(|a| AlbumItem {
+                id: a.id,
+                name: SharedString::from(a.name),
+                item_count: a.item_count,
+                is_favorites: a.is_favorites,
+                has_cover: false,
+                cover_image: Image::default(),
+            })
+            .collect();
+        let tiles: Vec<AlbumPreviewTile> = snap
+            .preview_tiles
+            .into_iter()
+            .map(|t| AlbumPreviewTile {
+                index: t.index,
+                has_image: false,
+                image: Image::default(),
+                label: SharedString::from(t.label),
+                selected: t.selected,
+            })
+            .collect();
+        ui.set_album_items(ModelRc::new(VecModel::from(items)));
+        ui.set_album_selected_id(snap.selected_album_id);
+        ui.set_album_selected_name(SharedString::from(snap.selected_album_name));
+        ui.set_album_selected_count(snap.selected_album_count);
+        ui.set_album_selected_is_favorites(snap.selected_is_favorites);
+        ui.set_album_favorites_count(snap.favorites_count);
+        ui.set_album_selected_item_count(snap.selected_item_count);
+        ui.set_album_preview_tiles(ModelRc::new(VecModel::from(tiles)));
+        ui.set_album_confirm_target_label(SharedString::from(snap.confirm_target_label));
+        ui.set_album_status_message(SharedString::from(snap.status_message));
+        ui.set_album_status_is_error(snap.status_is_error);
+    }
+
+    fn sync_batch_time(&self, ui: &AppWindow) {
+        let snap = {
+            let Ok(bt) = self.batch_time.try_borrow() else {
+                return;
+            };
+            bt.build_ui_snapshot()
+        };
+        let rows: Vec<TimeShiftDiffItem> = snap
+            .preview_rows
+            .into_iter()
+            .map(|r| TimeShiftDiffItem {
+                file_id: r.file_id,
+                item_name: SharedString::from(r.item_name),
+                before_time: SharedString::from(r.before_time),
+                after_time: SharedString::from(r.after_time),
+                destination_badge: SharedString::from(r.destination_badge),
+                is_read_only: r.is_read_only,
+            })
+            .collect();
+        ui.set_batch_time_open(snap.is_open);
+        ui.set_batch_time_positive(snap.shift_positive);
+        ui.set_batch_time_hours(SharedString::from(snap.hours_text));
+        ui.set_batch_time_minutes(SharedString::from(snap.minutes_text));
+        ui.set_batch_time_reassign_tz(snap.reassign_tz);
+        ui.set_batch_time_tz_offset(SharedString::from(snap.tz_offset_text));
+        ui.set_batch_time_preview_rows(ModelRc::new(VecModel::from(rows)));
+        ui.set_batch_time_validation_error(SharedString::from(snap.validation_error));
+        ui.set_batch_time_can_undo(snap.can_undo);
+        ui.set_batch_time_applying(snap.applying);
+    }
+
+    fn request_metadata_for_path(&self, path: &Path) {
+        let format = infer_image_format(path);
+        if let Ok(mut meta) = self.metadata.try_borrow_mut() {
+            meta.request_load(ActiveMetaTarget {
+                path: path.to_path_buf(),
+                format,
+                content_hash: None,
+                is_cloud_placeholder: false,
+            });
+        }
+        if let Some(ui) = self.ui.upgrade() {
+            self.sync_metadata(&ui);
+        }
+    }
+
+    fn execute_pending_meta_action(&self, action: PendingMetaAction) {
+        match action {
+            PendingMetaAction::CloseViewer => self.close_viewer_unchecked(),
+            PendingMetaAction::NavigateViewer(delta) => self.navigate_viewer_unchecked(delta),
+            PendingMetaAction::CloseFullEditor => {
+                if let Some(ui) = self.ui.upgrade() {
+                    ui.set_metadata_editor_open(false);
+                    self.sync_client_areas(&ui);
+                }
+            }
+        }
+    }
+
+    fn handle_metadata_worker_outcome(&self, outcome: MetaWorkerOutcome) {
+        let follow = {
+            let Ok(mut meta) = self.metadata.try_borrow_mut() else {
+                return;
+            };
+            meta.apply_worker_outcome(outcome)
+        };
+        if let Some((old_hash, new_hash)) = follow.rekeyed
+            && let Ok(mut albums) = self.albums.try_borrow_mut()
+        {
+            albums.notify_rekeyed(old_hash, new_hash);
+            albums.request_refresh();
+        }
+        if let Some(ui) = self.ui.upgrade() {
+            self.sync_metadata(&ui);
+            if follow.rekeyed.is_some() {
+                self.sync_albums(&ui);
+            }
+            if let Some(path) = follow.rotated_path
+                && let Ok(mut vc) = self.viewer.try_borrow_mut()
+                && vc.current_path() == Some(path.as_path())
+            {
+                // Preserve zoom/pan without a blank flash after EXIF orientation write.
+                let _ = vc.reload_current_image_preserving_view();
+            }
+        }
+        if let Some(action) = follow.continue_pending {
+            self.execute_pending_meta_action(action);
+        }
+    }
+
+    fn handle_albums_worker_outcome(&self, outcome: AlbumsWorkerOutcome) {
+        let recycled = {
+            let Ok(mut albums) = self.albums.try_borrow_mut() else {
+                return;
+            };
+            albums.apply_worker_outcome(outcome)
+        };
+        if !recycled.is_empty() {
+            let removed_current = self
+                .viewer
+                .try_borrow_mut()
+                .ok()
+                .is_some_and(|mut vc| vc.evict_paths(&recycled));
+            if removed_current {
+                self.close_viewer_unchecked();
+            }
+            let cleared_meta = {
+                let Ok(mut meta) = self.metadata.try_borrow_mut() else {
+                    return;
+                };
+                let matches = meta
+                    .active_target()
+                    .is_some_and(|t| recycled.contains(&t.path));
+                if matches {
+                    meta.clear_target(match self.locale {
+                        UiLocale::ZhCn => "该照片已移至回收站。",
+                        UiLocale::En => "This photo was moved to the Recycle Bin.",
+                    });
+                }
+                matches
+            };
+            if cleared_meta && let Some(ui) = self.ui.upgrade() {
+                self.sync_metadata(&ui);
+            }
+        }
+        if let Some(ui) = self.ui.upgrade() {
+            self.sync_albums(&ui);
+        }
+    }
+
+    fn open_batch_time_for_active(&self) {
+        let missing_msg = match self.locale {
+            UiLocale::ZhCn => "请先等待照片元数据与哈希加载完成，再调整拍摄时间。",
+            UiLocale::En => {
+                "Wait for photo metadata and hash to finish loading before shifting time."
+            }
+        };
+        let entry = self.metadata.try_borrow().ok().and_then(|meta| {
+            let target = meta.active_target()?;
+            let hash = target.content_hash?;
+            let current_time = meta.active_dual_time()?;
+            let item_name = target
+                .path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            Some(TimeShiftEntry {
+                item_name,
+                item: TimeShiftItem {
+                    file_id: FileId(1),
+                    content_hash: hash,
+                    current_time,
+                    format: target.format,
+                },
+            })
+        });
+        if let Ok(mut bt) = self.batch_time.try_borrow_mut() {
+            if let Some(entry) = entry {
+                bt.open_with_items(vec![entry]);
+            } else {
+                bt.open_with_error(missing_msg.to_owned());
+            }
+        }
+        if let Some(ui) = self.ui.upgrade() {
+            self.sync_batch_time(&ui);
+        }
     }
 
     fn open_path_in_viewer_async(&self, path: PathBuf, source_rect: SourceRect) {
@@ -580,6 +870,7 @@ impl AppShellState {
         }));
         ui.set_viewer_open(true);
         self.sync_client_areas(&ui);
+        self.request_metadata_for_path(&path);
         ui.window().set_minimized(false);
         let _ = ui.show();
     }
@@ -598,26 +889,46 @@ impl AppShellState {
         let Some(ui) = self.ui.upgrade() else {
             return;
         };
-        apply_viewer_snapshot_result(&ui, &snap, img_res);
+        apply_viewer_snapshot_result(&ui, &snap, img_res, self.locale);
     }
 
     fn navigate_viewer(&self, delta: isize) {
+        if let Ok(mut meta) = self.metadata.try_borrow_mut()
+            && meta.intercept_if_dirty(PendingMetaAction::NavigateViewer(delta))
+        {
+            drop(meta);
+            if let Some(ui) = self.ui.upgrade() {
+                self.sync_metadata(&ui);
+            }
+            return;
+        }
+        self.navigate_viewer_unchecked(delta);
+    }
+
+    fn navigate_viewer_unchecked(&self, delta: isize) {
         let Some(ui) = self.ui.upgrade() else {
             return;
         };
-        let (action, snap) = {
+        let (action, snap, next_path) = {
             let Ok(mut vc) = self.viewer.try_borrow_mut() else {
                 return;
             };
             let action = vc.navigate_async(delta);
-            (action, viewer_snapshot(&vc, None))
+            (
+                action,
+                viewer_snapshot(&vc, None),
+                vc.current_path().map(Path::to_path_buf),
+            )
         };
 
         match action {
             NavigateAction::NoChange => {}
             NavigateAction::Ready(image) => {
                 self.trigger_nav_slide(&ui, delta);
-                apply_viewer_snapshot_result(&ui, &snap, Ok(image));
+                apply_viewer_snapshot_result(&ui, &snap, Ok(image), self.locale);
+                if let Some(p) = next_path {
+                    self.request_metadata_for_path(&p);
+                }
             }
             NavigateAction::Loading => {
                 self.trigger_nav_slide(&ui, delta);
@@ -626,11 +937,27 @@ impl AppShellState {
                     UiLocale::ZhCn => "正在加载…",
                     UiLocale::En => "Loading…",
                 }));
+                if let Some(p) = next_path {
+                    self.request_metadata_for_path(&p);
+                }
             }
         }
     }
 
     fn close_viewer(&self) {
+        if let Ok(mut meta) = self.metadata.try_borrow_mut()
+            && meta.intercept_if_dirty(PendingMetaAction::CloseViewer)
+        {
+            drop(meta);
+            if let Some(ui) = self.ui.upgrade() {
+                self.sync_metadata(&ui);
+            }
+            return;
+        }
+        self.close_viewer_unchecked();
+    }
+
+    fn close_viewer_unchecked(&self) {
         let Some(ui) = self.ui.upgrade() else {
             return;
         };
@@ -678,6 +1005,32 @@ impl AppShellState {
         if let Ok(mut slot) = self.viewer_clear_timer.try_borrow_mut() {
             *slot = Some(timer);
         }
+    }
+}
+
+fn infer_image_format(path: &Path) -> ImageFormat {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map_or(ImageFormat::Unknown, ImageFormat::from_extension)
+}
+
+const fn api_meta_filter_to_slint(mode: ApiMetaFilter) -> MetadataFilterMode {
+    match mode {
+        ApiMetaFilter::All => MetadataFilterMode::All,
+        ApiMetaFilter::Common => MetadataFilterMode::Common,
+        ApiMetaFilter::Populated => MetadataFilterMode::Populated,
+        ApiMetaFilter::Empty => MetadataFilterMode::Empty,
+        ApiMetaFilter::Modified => MetadataFilterMode::Modified,
+    }
+}
+
+const fn slint_meta_filter_to_api(mode: MetadataFilterMode) -> ApiMetaFilter {
+    match mode {
+        MetadataFilterMode::All => ApiMetaFilter::All,
+        MetadataFilterMode::Common => ApiMetaFilter::Common,
+        MetadataFilterMode::Populated => ApiMetaFilter::Populated,
+        MetadataFilterMode::Empty => ApiMetaFilter::Empty,
+        MetadataFilterMode::Modified => ApiMetaFilter::Modified,
     }
 }
 
@@ -757,6 +1110,7 @@ fn apply_viewer_snapshot_result(
     ui: &AppWindow,
     snap: &ViewerUiSnapshot,
     result: Result<Image, albumen_core_api::viewer::ViewerError>,
+    locale: UiLocale,
 ) {
     push_viewer_snapshot(ui, snap);
     match result {
@@ -768,7 +1122,7 @@ fn apply_viewer_snapshot_result(
         Err(err) => {
             ui.set_viewer_image(Image::default());
             ui.set_viewer_has_image(false);
-            ui.set_viewer_status_message(SharedString::from(format_viewer_error(&err)));
+            ui.set_viewer_status_message(SharedString::from(format_viewer_error(locale, &err)));
         }
     }
     ui.set_viewer_open(true);
@@ -1288,6 +1642,7 @@ fn main() -> ExitCode {
             with_shell(|sh| sh.handle_viewer_worker_result(res));
         });
     }));
+    let startup_file_path = opts.open_file.clone();
     let startup_viewer_open = opts.open_file.as_ref().map(|path| {
         let res = viewer_ctrl_init.open_fast(
             path.clone(),
@@ -1366,7 +1721,7 @@ fn main() -> ExitCode {
 
     if let Some((path, res)) = startup_viewer_open {
         let snap = viewer_snapshot(&viewer_ctrl_init, Some(&path));
-        apply_viewer_snapshot_result(&ui, &snap, res);
+        apply_viewer_snapshot_result(&ui, &snap, res, locale);
     }
 
     let config = SyntheticConfig {
@@ -1388,6 +1743,38 @@ fn main() -> ExitCode {
         )
     });
 
+    let library_db_path = app_paths.as_ref().map(AppPaths::library_db_path);
+    let backups_dir = app_paths.as_ref().map(AppPaths::backups_dir);
+    let index_db_path = app_paths.as_ref().map(AppPaths::index_db_path);
+    let tag_locale = match locale {
+        UiLocale::ZhCn => TagLocale::ZhCn,
+        UiLocale::En => TagLocale::En,
+    };
+    let suppressor = Arc::new(SelfWriteSuppressor::new());
+    let mut meta_ctrl_init = MetadataController::new(tag_locale);
+    meta_ctrl_init.configure_worker(
+        library_db_path.clone(),
+        backups_dir.clone(),
+        suppressor,
+        Arc::new(|outcome| {
+            let _ = slint::invoke_from_event_loop(move || {
+                with_shell(|sh| sh.handle_metadata_worker_outcome(outcome));
+            });
+        }),
+    );
+
+    let mut albums_ctrl_init = AlbumsController::new(
+        locale,
+        library_db_path.clone(),
+        backups_dir.clone(),
+        index_db_path,
+    );
+    albums_ctrl_init.configure_worker(Arc::new(|outcome| {
+        let _ = slint::invoke_from_event_loop(move || {
+            with_shell(|sh| sh.handle_albums_worker_outcome(outcome));
+        });
+    }));
+
     let shell = Rc::new(AppShellState {
         ui: ui.as_weak(),
         grid: controller.clone(),
@@ -1401,6 +1788,11 @@ fn main() -> ExitCode {
         chrome: app_chrome.clone(),
         diag: RefCell::new(diag_ctrl),
         hydration: RefCell::new(CloudHydrationController::new()),
+        metadata: RefCell::new(meta_ctrl_init),
+        albums: RefCell::new(albums_ctrl_init),
+        batch_time: RefCell::new(BatchTimeController::new(locale)),
+        library_db_path,
+        backups_dir,
         bg_tasks: RefCell::new(Vec::new()),
         restart_after_exit: Cell::new(false),
         exe_path,
@@ -1419,6 +1811,9 @@ fn main() -> ExitCode {
     shell.sync_settings(&ui);
     shell.sync_diag(&ui);
     shell.sync_hydration(&ui);
+    shell.sync_metadata(&ui);
+    shell.sync_albums(&ui);
+    shell.sync_batch_time(&ui);
     shell.sync_client_areas(&ui);
     app_chrome.sync_maximized_state(&ui);
     if is_normal_launch && app_paths.is_none() {
@@ -1442,6 +1837,12 @@ fn main() -> ExitCode {
 
     if let Err(err) = ui.show() {
         shell.join_bg_tasks();
+        if let Ok(mut albums) = shell.albums.try_borrow_mut() {
+            albums.shutdown();
+        }
+        if let Ok(mut meta) = shell.metadata.try_borrow_mut() {
+            meta.shutdown();
+        }
         if let Ok(mut vc) = shell.viewer.try_borrow_mut() {
             vc.shutdown();
         }
@@ -1467,6 +1868,9 @@ fn main() -> ExitCode {
     let _ = app_chrome.try_attach_native_theme(&ui);
     app_chrome.sync_maximized_state(&ui);
     shell.sync_client_areas(&ui);
+    if let Some(ref p) = startup_file_path {
+        shell.request_metadata_for_path(p);
+    }
 
     // Open SQLite index handle ONLY after window is shown (preserves <300ms viewer fast path).
     if is_normal_launch
@@ -1611,6 +2015,12 @@ fn main() -> ExitCode {
     }
     shell.join_bg_tasks();
     shell.cancel_exit_clear_timer();
+    if let Ok(mut albums) = shell.albums.try_borrow_mut() {
+        albums.shutdown();
+    }
+    if let Ok(mut meta) = shell.metadata.try_borrow_mut() {
+        meta.shutdown();
+    }
     if let Ok(mut vc) = shell.viewer.try_borrow_mut() {
         vc.shutdown();
     }
@@ -2495,6 +2905,448 @@ fn wire_callbacks(
             }
             if let Some(w) = sh.ui.upgrade() {
                 sh.sync_hydration(&w);
+            }
+        });
+    }
+
+    // M2 Albums view callbacks (`albums-view.slint`).
+    {
+        let sh = shell.clone();
+        ui.on_albums_view_selected(move |open| {
+            if open && let Ok(mut albums) = sh.albums.try_borrow_mut() {
+                albums.request_refresh();
+            }
+            if let Some(w) = sh.ui.upgrade() {
+                if open {
+                    sh.sync_albums(&w);
+                }
+                sh.sync_client_areas(&w);
+            }
+        });
+    }
+    {
+        let sh = shell.clone();
+        ui.on_album_select_favorites(move || {
+            if let Ok(mut albums) = sh.albums.try_borrow_mut() {
+                albums.select_favorites();
+            }
+            if let Some(w) = sh.ui.upgrade() {
+                sh.sync_albums(&w);
+            }
+        });
+    }
+    {
+        let sh = shell.clone();
+        ui.on_album_select(move |token| {
+            if let Ok(mut albums) = sh.albums.try_borrow_mut() {
+                albums.select_album_by_token(token);
+            }
+            if let Some(w) = sh.ui.upgrade() {
+                sh.sync_albums(&w);
+            }
+        });
+    }
+    {
+        let sh = shell.clone();
+        ui.on_album_create_submitted(move |name| {
+            if let Ok(mut albums) = sh.albums.try_borrow_mut() {
+                albums.create_album(name.as_str());
+            }
+            if let Some(w) = sh.ui.upgrade() {
+                sh.sync_albums(&w);
+            }
+        });
+    }
+    {
+        let sh = shell.clone();
+        ui.on_album_rename_submitted(move |token, new_name| {
+            if let Ok(mut albums) = sh.albums.try_borrow_mut() {
+                albums.rename_album_by_token(token, new_name.as_str());
+            }
+            if let Some(w) = sh.ui.upgrade() {
+                sh.sync_albums(&w);
+            }
+        });
+    }
+    {
+        let sh = shell.clone();
+        ui.on_album_delete_requested(move |token| {
+            if let Ok(mut albums) = sh.albums.try_borrow_mut() {
+                albums.delete_album_by_token(token);
+            }
+            if let Some(w) = sh.ui.upgrade() {
+                sh.sync_albums(&w);
+            }
+        });
+    }
+    {
+        let sh = shell.clone();
+        ui.on_album_preview_tile_clicked(move |idx| {
+            if let Ok(mut albums) = sh.albums.try_borrow_mut() {
+                albums.toggle_preview_tile(idx);
+            }
+            if let Some(w) = sh.ui.upgrade() {
+                sh.sync_albums(&w);
+            }
+        });
+    }
+    {
+        let sh = shell.clone();
+        ui.on_album_remove_selected(move || {
+            if let Ok(mut albums) = sh.albums.try_borrow_mut() {
+                albums.remove_selected_from_album();
+            }
+            if let Some(w) = sh.ui.upgrade() {
+                sh.sync_albums(&w);
+            }
+        });
+    }
+    {
+        let sh = shell.clone();
+        ui.on_album_move_selected_to_recycle_bin(move || {
+            if let Ok(mut albums) = sh.albums.try_borrow_mut() {
+                albums.move_selected_to_recycle_bin();
+            }
+            if let Some(w) = sh.ui.upgrade() {
+                sh.sync_albums(&w);
+            }
+        });
+    }
+
+    // M2 Metadata Editor callbacks (`metadata-editor.slint`, shared with viewer drawer).
+    {
+        let sh = shell.clone();
+        ui.on_metadata_editor_toggled(move |open| {
+            if !open
+                && let Ok(mut meta) = sh.metadata.try_borrow_mut()
+                && meta.intercept_if_dirty(PendingMetaAction::CloseFullEditor)
+            {
+                drop(meta);
+                if let Some(w) = sh.ui.upgrade() {
+                    w.set_metadata_editor_open(true);
+                    sh.sync_metadata(&w);
+                    sh.sync_client_areas(&w);
+                }
+                return;
+            }
+            if let Some(w) = sh.ui.upgrade() {
+                if open {
+                    sh.sync_metadata(&w);
+                }
+                sh.sync_client_areas(&w);
+            }
+        });
+    }
+    {
+        let sh = shell.clone();
+        ui.on_meta_search_changed(move |q| {
+            if let Ok(mut meta) = sh.metadata.try_borrow_mut() {
+                meta.set_search_query(q.to_string());
+            }
+            if let Some(w) = sh.ui.upgrade() {
+                sh.sync_metadata(&w);
+            }
+        });
+    }
+    {
+        let sh = shell.clone();
+        ui.on_meta_filter_changed(move |mode| {
+            if let Ok(mut meta) = sh.metadata.try_borrow_mut() {
+                meta.set_filter_mode(slint_meta_filter_to_api(mode));
+            }
+            if let Some(w) = sh.ui.upgrade() {
+                sh.sync_metadata(&w);
+            }
+        });
+    }
+    {
+        let sh = shell.clone();
+        ui.on_meta_toggle_section(move |key| {
+            if let Ok(mut meta) = sh.metadata.try_borrow_mut() {
+                meta.toggle_section(key.as_str());
+            }
+            if let Some(w) = sh.ui.upgrade() {
+                sh.sync_metadata(&w);
+            }
+        });
+    }
+    {
+        let sh = shell.clone();
+        ui.on_meta_field_edited(move |tag_id, value| {
+            if let Ok(mut meta) = sh.metadata.try_borrow_mut() {
+                meta.edit_field(tag_id.as_str(), value.to_string());
+            }
+            if let Some(w) = sh.ui.upgrade() {
+                sh.sync_metadata(&w);
+            }
+        });
+    }
+    {
+        let sh = shell.clone();
+        ui.on_meta_reset_field(move |tag_id| {
+            if let Ok(mut meta) = sh.metadata.try_borrow_mut() {
+                meta.reset_field(tag_id.as_str());
+            }
+            if let Some(w) = sh.ui.upgrade() {
+                sh.sync_metadata(&w);
+            }
+        });
+    }
+    {
+        let sh = shell.clone();
+        ui.on_meta_toggle_xmp_sidecar(move |enabled| {
+            if let Ok(mut meta) = sh.metadata.try_borrow_mut() {
+                meta.set_write_xmp_sidecar(enabled);
+            }
+            if let Some(w) = sh.ui.upgrade() {
+                sh.sync_metadata(&w);
+            }
+        });
+    }
+    {
+        let sh = shell.clone();
+        ui.on_meta_rotate_left(move || {
+            if let Ok(mut meta) = sh.metadata.try_borrow_mut() {
+                let _ = meta.request_rotate(RotationStep::Ccw90);
+            }
+            if let Some(w) = sh.ui.upgrade() {
+                sh.sync_metadata(&w);
+            }
+        });
+    }
+    {
+        let sh = shell.clone();
+        ui.on_meta_rotate_right(move || {
+            if let Ok(mut meta) = sh.metadata.try_borrow_mut() {
+                let _ = meta.request_rotate(RotationStep::Cw90);
+            }
+            if let Some(w) = sh.ui.upgrade() {
+                sh.sync_metadata(&w);
+            }
+        });
+    }
+    {
+        let sh = shell.clone();
+        ui.on_meta_batch_requested(move || {
+            sh.open_batch_time_for_active();
+        });
+    }
+    {
+        let sh = shell.clone();
+        ui.on_meta_time_shift_requested(move || {
+            sh.open_batch_time_for_active();
+        });
+    }
+    {
+        let sh = shell.clone();
+        ui.on_meta_save_requested(move || {
+            if let Ok(mut meta) = sh.metadata.try_borrow_mut() {
+                let _ = meta.request_save();
+            }
+            if let Some(w) = sh.ui.upgrade() {
+                sh.sync_metadata(&w);
+            }
+        });
+    }
+    {
+        let sh = shell.clone();
+        ui.on_meta_cancel_requested(move || {
+            if let Ok(mut meta) = sh.metadata.try_borrow_mut() {
+                meta.cancel_edits();
+            }
+            if let Some(w) = sh.ui.upgrade() {
+                sh.sync_metadata(&w);
+            }
+        });
+    }
+    {
+        let sh = shell.clone();
+        ui.on_meta_save_and_continue(move || {
+            if let Ok(mut meta) = sh.metadata.try_borrow_mut() {
+                let _ = meta.save_and_continue();
+            }
+            if let Some(w) = sh.ui.upgrade() {
+                sh.sync_metadata(&w);
+            }
+        });
+    }
+    {
+        let sh = shell.clone();
+        ui.on_meta_discard_and_continue(move || {
+            let action = sh
+                .metadata
+                .try_borrow_mut()
+                .ok()
+                .and_then(|mut meta| meta.discard_and_continue());
+            if let Some(w) = sh.ui.upgrade() {
+                sh.sync_metadata(&w);
+            }
+            if let Some(action) = action {
+                sh.execute_pending_meta_action(action);
+            }
+        });
+    }
+    {
+        let sh = shell.clone();
+        ui.on_meta_keep_editing(move || {
+            if let Ok(mut meta) = sh.metadata.try_borrow_mut() {
+                meta.keep_editing();
+            }
+            if let Some(w) = sh.ui.upgrade() {
+                sh.sync_metadata(&w);
+            }
+        });
+    }
+
+    // M2 Batch Time Shift dialog callbacks (`batch-time-dialog.slint`).
+    {
+        let sh = shell.clone();
+        ui.on_batch_time_params_changed(move |pos, hrs, mins, reassign_tz, tz| {
+            if let Ok(mut bt) = sh.batch_time.try_borrow_mut() {
+                bt.update_params(
+                    pos,
+                    hrs.to_string(),
+                    mins.to_string(),
+                    reassign_tz,
+                    tz.to_string(),
+                );
+            }
+            if let Some(w) = sh.ui.upgrade() {
+                sh.sync_batch_time(&w);
+            }
+        });
+    }
+    {
+        let sh = shell.clone();
+        ui.on_batch_time_cancel_requested(move || {
+            if let Ok(mut bt) = sh.batch_time.try_borrow_mut() {
+                bt.close();
+            }
+            if let Some(w) = sh.ui.upgrade() {
+                sh.sync_batch_time(&w);
+            }
+        });
+    }
+    {
+        let sh = shell.clone();
+        ui.on_batch_time_apply_requested(move || {
+            let (Some(db_path), Some(bk_dir)) =
+                (sh.library_db_path.clone(), sh.backups_dir.clone())
+            else {
+                let msg = match sh.locale {
+                    UiLocale::ZhCn => "图库数据库不可用。",
+                    UiLocale::En => "Library database is unavailable.",
+                };
+                let toast = sh
+                    .batch_time
+                    .try_borrow_mut()
+                    .ok()
+                    .map(|mut bt| bt.finish_apply(Err(msg.to_owned())));
+                if let Some(w) = sh.ui.upgrade() {
+                    sh.sync_batch_time(&w);
+                    if let Some(t) = toast {
+                        w.set_status_text(SharedString::from(t));
+                    }
+                }
+                return;
+            };
+            let req = sh
+                .batch_time
+                .try_borrow_mut()
+                .ok()
+                .and_then(|mut bt| bt.build_apply_request());
+            let Some(req) = req else {
+                return;
+            };
+            if let Some(w) = sh.ui.upgrade() {
+                sh.sync_batch_time(&w);
+            }
+            let locale = sh.locale;
+            if let Ok(handle) = thread::Builder::new()
+                .name("albumen-batch-time".to_string())
+                .spawn(move || {
+                    let result = run_apply_time_shift_job(locale, db_path, bk_dir, req);
+                    let ok = result.is_ok();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        with_shell(|s| {
+                            let toast = s
+                                .batch_time
+                                .try_borrow_mut()
+                                .ok()
+                                .map(|mut bt| bt.finish_apply(result));
+                            if let Some(w) = s.ui.upgrade() {
+                                s.sync_batch_time(&w);
+                                if let Some(t) = toast {
+                                    w.set_status_text(SharedString::from(t));
+                                }
+                            }
+                            if ok
+                                && let Ok(meta) = s.metadata.try_borrow()
+                                && !meta.has_dirty_edits()
+                                && let Some(target) = meta.active_target().cloned()
+                            {
+                                drop(meta);
+                                s.request_metadata_for_path(&target.path);
+                            }
+                        });
+                    });
+                })
+            {
+                sh.track_bg_task(handle);
+            }
+        });
+    }
+    {
+        let sh = shell.clone();
+        ui.on_batch_time_undo_requested(move || {
+            let (Some(db_path), Some(bk_dir)) =
+                (sh.library_db_path.clone(), sh.backups_dir.clone())
+            else {
+                return;
+            };
+            let hashes = sh
+                .batch_time
+                .try_borrow_mut()
+                .ok()
+                .and_then(|mut bt| bt.begin_undo());
+            let Some(hashes) = hashes else {
+                return;
+            };
+            if let Some(w) = sh.ui.upgrade() {
+                sh.sync_batch_time(&w);
+            }
+            let locale = sh.locale;
+            if let Ok(handle) = thread::Builder::new()
+                .name("albumen-batch-time-undo".to_string())
+                .spawn(move || {
+                    let result = run_undo_time_shift_job(locale, db_path, bk_dir, hashes);
+                    let ok = result.is_ok();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        with_shell(|s| {
+                            let toast = s
+                                .batch_time
+                                .try_borrow_mut()
+                                .ok()
+                                .map(|mut bt| bt.finish_undo(result));
+                            if let Some(w) = s.ui.upgrade() {
+                                s.sync_batch_time(&w);
+                                if let Some(t) = toast {
+                                    w.set_status_text(SharedString::from(t));
+                                }
+                            }
+                            if ok
+                                && let Ok(meta) = s.metadata.try_borrow()
+                                && !meta.has_dirty_edits()
+                                && let Some(target) = meta.active_target().cloned()
+                            {
+                                drop(meta);
+                                s.request_metadata_for_path(&target.path);
+                            }
+                        });
+                    });
+                })
+            {
+                sh.track_bg_task(handle);
             }
         });
     }

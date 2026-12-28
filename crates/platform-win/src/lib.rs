@@ -32,6 +32,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 pub mod crash;
+pub mod file_ops;
 pub mod fs;
 pub mod ipc;
 pub mod power;

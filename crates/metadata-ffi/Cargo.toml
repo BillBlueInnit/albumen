@@ -1,0 +1,16 @@
+[package]
+name = "albumen-metadata-ffi"
+description = "Optional C ABI and C++17 RAII wrapper over pure-Rust albumen-metadata."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[lints]
+workspace = true
+
+[dependencies]
+albumen-metadata.workspace = true

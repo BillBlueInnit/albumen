@@ -147,7 +147,11 @@ export global Theme {
 //   AdwHeaderBar, overlay auto-hide scrollbars.
 export global Metrics {
     // Typography (Win11 Fluent 2 epx; avoid overuse of bold, prefer semibold).
-    in-out property <string> font-family: "Segoe UI Variable";
+    // Slint 1.19's sharedparley passes `font-family` as a single family name without splitting
+    // comma fallbacks, and plain "Segoe UI Variable" is not an installed family name (causing
+    // Simplified Chinese tofu on `项`/`已`/`缓`). "Microsoft YaHei UI" is preinstalled on
+    // Windows 10/11 with crisp Latin + full GB18030 CJK coverage; platform presets swap cleanly.
+    in-out property <string> font-family: "Microsoft YaHei UI";
     in-out property <length> font-size-caption: 12px;
     in-out property <length> font-size-body: 14px;
     in-out property <length> font-size-subtitle: 20px;

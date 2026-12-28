@@ -8,8 +8,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-/// Crates allowed to contain `unsafe` (ADR 0022).
-const UNSAFE_ALLOWED: &[&str] = &["platform-win"];
+/// Crates allowed to contain `unsafe` (`platform-win` OS FFI, `metadata-ffi` C ABI; ADR 0022).
+const UNSAFE_ALLOWED: &[&str] = &["platform-win", "metadata-ffi"];
 
 /// The only internal crate `crates/app` may depend on (ADR 0005).
 const APP_ALLOWED_INTERNAL: &str = "albumen-core-api";

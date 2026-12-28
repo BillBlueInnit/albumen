@@ -93,6 +93,14 @@ impl LibraryDb {
         self.schema_version
     }
 
+    pub(crate) fn conn_ref(&self) -> &Connection {
+        &self.conn
+    }
+
+    pub(crate) fn conn_mut(&mut self) -> &mut Connection {
+        &mut self.conn
+    }
+
     /// Marks or unmarks a photo as a favorite by its stable [`ContentHash`].
     pub fn set_favorite(
         &mut self,

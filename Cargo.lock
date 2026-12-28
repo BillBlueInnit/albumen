@@ -242,9 +242,18 @@ name = "albumen-metadata"
 version = "0.0.1"
 dependencies = [
  "albumen-model",
+ "blake3",
  "img-parts",
  "jiff",
  "kamadak-exif",
+ "quick-xml",
+]
+
+[[package]]
+name = "albumen-metadata-ffi"
+version = "0.0.1"
+dependencies = [
+ "albumen-metadata",
 ]
 
 [[package]]

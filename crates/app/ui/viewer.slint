@@ -6,6 +6,12 @@
 // NO linear easing and NO infinite idle animations.
 
 import { Theme, Metrics, FocusRing } from "theme.slint";
+import {
+    MetadataEditor,
+    MetadataFilterMode,
+    MetadataSectionItem,
+    MetadataFieldItem,
+} from "metadata-editor.slint";
 
 component ViewerActionButton inherits FocusScope {
     in property <string> label;
@@ -87,6 +93,22 @@ export component PhotoViewer inherits FocusScope {
     in property <string> info-summary;
     in property <bool> filmstrip-visible: true;
 
+    // Embedded MetadataEditor drawer state (M2 WP-M2-6 / Wave 2c).
+    in-out property <string> meta-search-query;
+    in-out property <MetadataFilterMode> meta-filter-mode: MetadataFilterMode.common;
+    in property <string> meta-title-label;
+    in property <bool> meta-is-format-read-only: false;
+    in property <bool> meta-xmp-sidecar-present: false;
+    in-out property <bool> meta-write-xmp-sidecar: true;
+    in-out property <bool> meta-unsaved-prompt-open: false;
+    in property <[MetadataSectionItem]> meta-sections;
+    in property <[MetadataFieldItem]> meta-fields;
+    in property <int> meta-dirty-count: 0;
+    in property <bool> meta-has-validation-errors: false;
+    in property <bool> meta-saving: false;
+    in property <string> meta-status-message;
+    in property <bool> meta-status-is-error: false;
+
     // Exact source/target tile rect in viewport coordinates for Container Transform.
     in property <length> source-x: 0px;
     in property <length> source-y: 0px;
@@ -121,6 +143,31 @@ export component PhotoViewer inherits FocusScope {
     callback pan-by(length /* dx */, length /* dy */);
     callback viewport-resized(length, length);
 
+    // Embedded MetadataEditor drawer callbacks.
+    callback meta-search-changed(string);
+    callback meta-filter-changed(MetadataFilterMode);
+    callback meta-toggle-section(string);
+    callback meta-field-edited(string, string);
+    callback meta-reset-field(string);
+    callback meta-toggle-xmp-sidecar(bool);
+    callback meta-rotate-left();
+    callback meta-rotate-right();
+    callback meta-batch-requested();
+    callback meta-time-shift-requested();
+    callback meta-save-requested();
+    callback meta-cancel-requested();
+    callback meta-save-and-continue();
+    callback meta-discard-and-continue();
+    callback meta-keep-editing();
+
+    public function focus-drawer() {
+        if root.is-open && root.info-open {
+            meta-drawer.focus();
+        } else if root.is-open {
+            root.focus();
+        }
+    }
+
     private property <bool> dragging-pan: false;
     private property <length> last-drag-x: 0px;
     private property <length> last-drag-y: 0px;
@@ -135,7 +182,11 @@ export component PhotoViewer inherits FocusScope {
     private property <length> target-radius: (root.is-open || Metrics.reduced-motion)
         ? 0px
         : Metrics.radius-control;
-    private property <length> sidebar-width: min(280px, root.width * 0.85);
+    private property <length> sidebar-width: root.width < 420px
+        ? root.width
+        : min(380px, root.width * 0.85);
+    private property <bool> effective-filmstrip-visible: root.filmstrip-visible
+        && !(root.info-open && root.height < 360px);
 
     opacity: root.is-open ? 1.0 : 0.0;
     visible: self.opacity > 0.01 || root.is-open;
@@ -150,6 +201,13 @@ export component PhotoViewer inherits FocusScope {
 
     changed is-open => {
         if self.is-open {
+            self.focus();
+        }
+    }
+    changed info-open => {
+        if self.info-open && self.is-open {
+            meta-drawer.focus();
+        } else if self.is-open {
             self.focus();
         }
     }
@@ -173,7 +231,11 @@ export component PhotoViewer inherits FocusScope {
             return EventResult.reject;
         }
         if event.text == Key.Escape {
-            root.close-requested();
+            if root.info-open {
+                root.toggle-info();
+            } else {
+                root.close-requested();
+            }
             return EventResult.accept;
         }
         if event.text == Key.LeftArrow {
@@ -255,8 +317,9 @@ export component PhotoViewer inherits FocusScope {
             }
         }
 
-        // Container Transform stage (`spring(0)` spatial transition).
-        Rectangle {
+        // Container Transform stage (`spring(0)` spatial transition when motion is allowed;
+        // instant snap with zero spring physics under `Metrics.reduced-motion`).
+        if !Metrics.reduced-motion : Rectangle {
             private property <length> animated-nav-x: root.nav-offset-x;
 
             x: root.target-x + self.animated-nav-x;
@@ -271,9 +334,26 @@ export component PhotoViewer inherits FocusScope {
                 easing: spring(0);
             }
             animate animated-nav-x {
-                duration: Metrics.reduced-motion ? 0ms : Metrics.anim-fast;
+                duration: Metrics.anim-fast;
                 easing: cubic-bezier(0.05, 0.7, 0.1, 1);
             }
+
+            if root.has-image : Image {
+                source: root.current-image;
+                width: parent.width;
+                height: parent.height;
+                image-fit: contain;
+            }
+        }
+
+        if Metrics.reduced-motion : Rectangle {
+            x: root.target-x + root.nav-offset-x;
+            y: root.target-y;
+            width: root.target-w;
+            height: root.target-h;
+            border-radius: 0px;
+            clip: true;
+            background: transparent;
 
             if root.has-image : Image {
                 source: root.current-image;
@@ -334,6 +414,7 @@ export component PhotoViewer inherits FocusScope {
                     alignment: start;
 
                     back-btn := ViewerActionButton {
+                        y: (parent.height - self.height) / 2;
                         label: @tr("Back");
                         accessibility-name: @tr("Close viewer");
                         clicked => {
@@ -366,7 +447,8 @@ export component PhotoViewer inherits FocusScope {
                         vertical-alignment: center;
                     }
 
-                    ViewerActionButton {
+                    if root.width >= 380px && !(root.width < 420px && root.top-bar-right-inset > 0px) : ViewerActionButton {
+                        y: (parent.height - self.height) / 2;
                         label: @tr("Fit");
                         accessibility-name: @tr("Fit to window");
                         clicked => {
@@ -374,7 +456,8 @@ export component PhotoViewer inherits FocusScope {
                         }
                     }
 
-                    ViewerActionButton {
+                    if root.width >= 380px && !(root.width < 420px && root.top-bar-right-inset > 0px) : ViewerActionButton {
+                        y: (parent.height - self.height) / 2;
                         label: @tr("1:1");
                         accessibility-name: @tr("Actual size");
                         clicked => {
@@ -383,6 +466,7 @@ export component PhotoViewer inherits FocusScope {
                     }
 
                     ViewerActionButton {
+                        y: (parent.height - self.height) / 2;
                         label: @tr("Info");
                         accessibility-name: @tr("Toggle photo info sidebar");
                         active: root.info-open;
@@ -394,22 +478,110 @@ export component PhotoViewer inherits FocusScope {
             }
         }
 
-        // Info sidebar slot (slides via `spring(0)`; instant when reduced-motion is active).
+        // Right-side MetadataEditor inspector drawer (<= 380px; slides with non-linear
+        // easing and collapses instantaneously under reduced-motion).
         Rectangle {
             private property <bool> motion-enabled: !Metrics.reduced-motion;
 
             x: root.info-open ? parent.width - root.sidebar-width : parent.width;
             y: Metrics.toolbar-height;
             width: root.sidebar-width;
-            height: max(0px, parent.height - Metrics.toolbar-height - (root.filmstrip-visible ? 56px : 0px));
+            height: max(0px, parent.height - Metrics.toolbar-height - (root.effective-filmstrip-visible ? 56px : 0px));
             background: Theme.sidebar-background;
-            visible: self.x < parent.width;
-            accessible-role: complementary;
-            accessible-label: @tr("Info");
+            visible: self.x < parent.width || root.info-open;
+            clip: true;
 
             animate x {
                 duration: self.motion-enabled ? Metrics.anim-enter : 0ms;
                 easing: cubic-bezier(0.05, 0.7, 0.1, 1);
+            }
+
+            // Shield blocks pan/zoom click-through into PhotoViewer canvas.
+            TouchArea {
+                width: parent.width;
+                height: parent.height;
+                scroll-event(event) => {
+                    EventResult.accept
+                }
+            }
+
+            VerticalLayout {
+                x: Metrics.border-hairline;
+                y: 0px;
+                width: max(0px, parent.width - Metrics.border-hairline);
+                height: parent.height;
+                spacing: 0px;
+
+                if root.meta-fields.length == 0 && root.meta-sections.length == 0 && root.info-summary != "" : Rectangle {
+                    background: Theme.surface;
+                    height: summary-box.preferred-height;
+
+                    summary-box := VerticalLayout {
+                        width: parent.width;
+                        padding-left: Metrics.spacing-sm;
+                        padding-right: Metrics.spacing-sm;
+                        padding-top: Metrics.spacing-xs;
+                        padding-bottom: Metrics.spacing-xs;
+
+                        Text {
+                            text: root.info-summary;
+                            color: Theme.text-secondary;
+                            font-family: Metrics.font-family;
+                            font-size: Metrics.font-size-caption;
+                            wrap: word-wrap;
+                        }
+                    }
+
+                    Rectangle {
+                        x: 0px;
+                        y: parent.height - Metrics.border-hairline;
+                        width: parent.width;
+                        height: Metrics.border-hairline;
+                        background: Theme.divider;
+                    }
+                }
+
+                meta-drawer := MetadataEditor {
+                    vertical-stretch: 1;
+                    width: parent.width;
+                    enabled: root.is-open && root.info-open;
+                    search-query <=> root.meta-search-query;
+                    filter-mode <=> root.meta-filter-mode;
+                    title-label: root.meta-title-label != "" ? root.meta-title-label : root.filename;
+                    is-format-read-only: root.meta-is-format-read-only;
+                    xmp-sidecar-present: root.meta-xmp-sidecar-present;
+                    write-xmp-sidecar <=> root.meta-write-xmp-sidecar;
+                    show-close-button: true;
+                    compact-height: root.height < 360px;
+                    unsaved-prompt-open <=> root.meta-unsaved-prompt-open;
+                    sections: root.meta-sections;
+                    fields: root.meta-fields;
+                    dirty-count: root.meta-dirty-count;
+                    has-validation-errors: root.meta-has-validation-errors;
+                    saving: root.meta-saving;
+                    status-message: root.meta-status-message;
+                    status-is-error: root.meta-status-is-error;
+
+                    search-changed(q) => { root.meta-search-changed(q); }
+                    filter-changed(m) => { root.meta-filter-changed(m); }
+                    toggle-section(k) => { root.meta-toggle-section(k); }
+                    field-edited(id, val) => { root.meta-field-edited(id, val); }
+                    reset-field(id) => { root.meta-reset-field(id); }
+                    toggle-xmp-sidecar(on) => { root.meta-toggle-xmp-sidecar(on); }
+                    rotate-left() => { root.meta-rotate-left(); }
+                    rotate-right() => { root.meta-rotate-right(); }
+                    batch-requested() => { root.meta-batch-requested(); }
+                    time-shift-requested() => { root.meta-time-shift-requested(); }
+                    save-requested() => { root.meta-save-requested(); }
+                    cancel-requested() => { root.meta-cancel-requested(); }
+                    save-and-continue() => { root.meta-save-and-continue(); }
+                    discard-and-continue() => { root.meta-discard-and-continue(); }
+                    keep-editing() => { root.meta-keep-editing(); }
+                    close-requested() => {
+                        root.toggle-info();
+                        root.focus();
+                    }
+                }
             }
 
             Rectangle {
@@ -419,32 +591,10 @@ export component PhotoViewer inherits FocusScope {
                 height: parent.height;
                 background: Theme.divider;
             }
-
-            VerticalLayout {
-                padding: Metrics.spacing-lg;
-                spacing: Metrics.spacing-sm;
-                alignment: start;
-
-                Text {
-                    text: @tr("Info");
-                    color: Theme.text-primary;
-                    font-family: Metrics.font-family;
-                    font-size: Metrics.font-size-subtitle;
-                    font-weight: Metrics.font-weight-semibold;
-                }
-
-                Text {
-                    text: root.info-summary != "" ? root.info-summary : @tr("Metadata inspector arrives in M2");
-                    color: Theme.text-secondary;
-                    font-family: Metrics.font-family;
-                    font-size: Metrics.font-size-caption;
-                    wrap: word-wrap;
-                }
-            }
         }
 
         // Filmstrip slot stub (populated in later M1 pass; passive shield blocks click-through).
-        if root.filmstrip-visible : Rectangle {
+        if root.effective-filmstrip-visible : Rectangle {
             x: 0px;
             y: parent.height - 56px;
             width: parent.width;
@@ -471,6 +621,7 @@ export component PhotoViewer inherits FocusScope {
                 alignment: space-between;
 
                 ViewerActionButton {
+                    y: (parent.height - self.height) / 2;
                     label: @tr("Prev");
                     accessibility-name: @tr("Previous photo");
                     clicked => {
@@ -481,6 +632,7 @@ export component PhotoViewer inherits FocusScope {
                 Rectangle { horizontal-stretch: 1; }
 
                 ViewerActionButton {
+                    y: (parent.height - self.height) / 2;
                     label: @tr("Next");
                     accessibility-name: @tr("Next photo");
                     clicked => {

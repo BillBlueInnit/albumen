@@ -18,6 +18,7 @@ use std::io;
 
 use thiserror::Error;
 
+pub mod albums;
 mod backup;
 mod index;
 mod library;

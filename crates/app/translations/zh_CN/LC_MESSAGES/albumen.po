@@ -8,8 +8,8 @@ msgstr ""
 "Language: zh_CN\n"
 "Plural-Forms: nplurals=1; plural=0;\n"
 
-msgid "{}% downloaded"
-msgstr "已下载 {}%"
+msgid "+ New Album"
+msgstr "+ 新建相册"
 
 msgid "1:1"
 msgstr "1:1"
@@ -23,14 +23,35 @@ msgstr "实际大小"
 msgid "Add Folder"
 msgstr "添加文件夹"
 
+msgid "Album name"
+msgstr "相册名称"
+
 msgid "Albumen"
 msgstr "Albumen"
+
+msgid "Albums"
+msgstr "相册"
+
+msgid "All"
+msgstr "全部"
 
 msgid "Appearance"
 msgstr "外观"
 
+msgid "Apply"
+msgstr "应用"
+
+msgid "Applying..."
+msgstr "正在应用..."
+
 msgid "Back"
 msgstr "返回"
+
+msgid "Batch Time Shift"
+msgstr "批量时间偏移"
+
+msgid "Batch time shift"
+msgstr "批量时间偏移"
 
 msgid "Beta"
 msgstr "测试版"
@@ -52,6 +73,9 @@ msgstr "关闭"
 
 msgid "Close diagnostics"
 msgstr "关闭诊断面板"
+
+msgid "Close metadata inspector"
+msgstr "关闭元数据检查器"
 
 msgid "Close viewer"
 msgstr "关闭查看器"
@@ -77,6 +101,9 @@ msgstr "云端文件已就绪"
 msgid "Cloud file status"
 msgstr "云端文件状态"
 
+msgid "Common"
+msgstr "常用"
+
 msgid "Could not download file"
 msgstr "无法下载文件"
 
@@ -89,8 +116,17 @@ msgstr "深色"
 msgid "Default Apps"
 msgstr "默认应用"
 
+msgid "Delete Album"
+msgstr "删除相册"
+
+msgid "Delete Album?"
+msgstr "删除相册？"
+
 msgid "Diagnostics"
 msgstr "诊断"
+
+msgid "Discard"
+msgstr "放弃更改"
 
 msgid "Download"
 msgstr "下载"
@@ -110,6 +146,12 @@ msgstr "正在下载原图..."
 msgid "Drive is offline — cached thumbnails remain available"
 msgstr "驱动器已离线 — 仍可浏览缓存的缩略图"
 
+msgid "Empty"
+msgstr "未填写"
+
+msgid "Enum value — enter a standard code or label"
+msgstr "枚举值 — 请输入标准代码或名称"
+
 msgid "Error"
 msgstr "错误"
 
@@ -119,6 +161,9 @@ msgstr "导出诊断压缩包"
 msgid "Exporting..."
 msgstr "正在导出..."
 
+msgid "Favorites"
+msgstr "收藏"
+
 msgid "Filmstrip"
 msgstr "胶片条"
 
@@ -127,6 +172,9 @@ msgstr "适应"
 
 msgid "Fit to window"
 msgstr "适应窗口"
+
+msgid "Fix invalid fields before saving"
+msgstr "保存前请先修正无效字段"
 
 msgid "Folders"
 msgstr "文件夹"
@@ -146,11 +194,20 @@ msgstr "中性灰"
 msgid "HC"
 msgstr "高对比度"
 
+msgid "Hours"
+msgstr "小时"
+
 msgid "Include latest crash minidump"
 msgstr "包含最新崩溃转储文件"
 
 msgid "Info"
 msgstr "信息"
+
+msgid "Keep Editing"
+msgstr "继续编辑"
+
+msgid "LIVE"
+msgstr "实况"
 
 msgid "Larger thumbnails"
 msgstr "放大缩略图"
@@ -161,20 +218,41 @@ msgstr "稍后"
 msgid "Light"
 msgstr "浅色"
 
-msgid "LIVE"
-msgstr "实况"
-
 msgid "Made with Slint"
 msgstr "Made with Slint"
 
 msgid "Maximize"
 msgstr "最大化"
 
-msgid "Metadata inspector arrives in M2"
-msgstr "元数据检查器将于 M2 提供"
+msgid "Metadata"
+msgstr "元数据"
+
+msgid "Metadata filter"
+msgstr "元数据筛选"
+
+msgid "Metadata inspector"
+msgstr "元数据检查器"
 
 msgid "Minimize"
 msgstr "最小化"
+
+msgid "Minutes"
+msgstr "分钟"
+
+msgid "Modified"
+msgstr "已修改"
+
+msgid "Move to Recycle Bin"
+msgstr "移至回收站"
+
+msgid "Move to Recycle Bin?"
+msgstr "移至回收站？"
+
+msgid "New album"
+msgstr "新建相册"
+
+msgid "New name"
+msgstr "新名称"
 
 msgid "Next"
 msgstr "下一张"
@@ -182,17 +260,29 @@ msgstr "下一张"
 msgid "Next photo"
 msgstr "下一张照片"
 
+msgid "No favorite photos yet. Mark photos with a star to keep them here."
+msgstr "暂无收藏照片。为照片加星标即可在此集中查看。"
+
 msgid "No folders configured yet"
 msgstr "尚未配置文件夹"
 
+msgid "No items selected for time shift."
+msgstr "未选择要调整时间的项目。"
+
 msgid "No library folders configured yet. Add folders in Settings."
 msgstr "尚未配置图库文件夹，请在设置中添加。"
+
+msgid "No metadata fields match the current filter."
+msgstr "没有符合当前筛选条件的元数据字段。"
 
 msgid "No photos yet"
 msgstr "暂无照片"
 
 msgid "No subfolders"
 msgstr "暂无子文件夹"
+
+msgid "No unsaved changes"
+msgstr "无未保存的更改"
 
 msgid "Offline"
 msgstr "离线"
@@ -206,14 +296,26 @@ msgstr "照片网格控件"
 msgid "Photo viewer"
 msgstr "照片查看器"
 
+msgid "Populated"
+msgstr "已有值"
+
 msgid "Portable mode detected: HKCU registry integration is disabled by default to avoid leaving stale entries."
 msgstr "检测到便携模式：默认禁用 HKCU 注册表集成，以避免留下失效条目。"
 
 msgid "Prev"
 msgstr "上一张"
 
+msgid "Preview changes"
+msgstr "预览更改"
+
 msgid "Previous photo"
 msgstr "上一张照片"
+
+msgid "Read-only"
+msgstr "只读"
+
+msgid "Read-only format: original file is never modified. Edits save safely to library.db and optional .xmp sidecar."
+msgstr "只读格式：绝不修改原始文件。更改将安全保存到 library.db 及可选的 .xmp 附属文件。"
 
 msgid "Ready"
 msgstr "就绪"
@@ -221,14 +323,29 @@ msgstr "就绪"
 msgid "Ready to view"
 msgstr "已就绪，可以查看"
 
+msgid "Recycle Bin"
+msgstr "回收站"
+
 msgid "Register Open With"
 msgstr "注册打开方式"
 
 msgid "Remove"
 msgstr "移除"
 
+msgid "Remove Selected"
+msgstr "移除所选"
+
 msgid "Remove System Integration"
 msgstr "移除系统集成"
+
+msgid "Rename"
+msgstr "重命名"
+
+msgid "Reset"
+msgstr "重置"
+
+msgid "Reset field"
+msgstr "重置字段"
 
 msgid "Restart to finish"
 msgstr "重启以完成更新"
@@ -239,8 +356,41 @@ msgstr "还原"
 msgid "Root"
 msgstr "根目录"
 
+msgid "Rotate left 90°"
+msgstr "向左旋转 90°"
+
+msgid "Rotate right 90°"
+msgstr "向右旋转 90°"
+
+msgid "Save"
+msgstr "保存"
+
+msgid "Save & Continue"
+msgstr "保存并继续"
+
+msgid "Saving..."
+msgstr "正在保存..."
+
+msgid "Search metadata tags"
+msgstr "搜索元数据标签"
+
+msgid "Search tags, IFD, or value"
+msgstr "搜索标签、IFD 或值"
+
+msgid "Select an album"
+msgstr "选择一个相册"
+
+msgid "Selected files will be moved to the OS Recycle Bin. They are recoverable and never permanently deleted."
+msgstr "所选文件将被移至系统回收站，可随时恢复，绝不会永久删除。"
+
 msgid "Settings"
 msgstr "设置"
+
+msgid "Shift backward"
+msgstr "减少时间偏移"
+
+msgid "Shift forward"
+msgstr "增加时间偏移"
 
 msgid "Smaller thumbnails"
 msgstr "缩小缩略图"
@@ -278,11 +428,20 @@ msgstr "云盘服务未能完成本次下载。"
 msgid "The file remains online only and was not downloaded."
 msgstr "该文件仍仅保存在云端，尚未下载。"
 
+msgid "This album is empty. Add photos from the Timeline to organize them."
+msgstr "此相册为空。从时间轴添加照片即可整理。"
+
 msgid "This item is stored online only ({}). Download it to view the original?"
 msgstr "此项目仅保存在云端（{}）。是否下载以查看原图？"
 
 msgid "This item is stored online only. Download it to view the original?"
 msgstr "此项目仅保存在云端。是否下载以查看原图？"
+
+msgid "This removes the album record only. Photo files on disk remain untouched."
+msgstr "此操作仅移除相册记录，磁盘上的照片文件不会被修改或删除。"
+
+msgid "Time Shift"
+msgstr "时间偏移"
 
 msgid "Timeline"
 msgstr "时间轴"
@@ -293,17 +452,35 @@ msgstr "时间轴网格"
 msgid "Timeline scroll"
 msgstr "时间轴滚动条"
 
+msgid "Timezone: Keep"
+msgstr "时区：保持"
+
+msgid "Timezone: Override"
+msgstr "时区：覆盖"
+
 msgid "Toggle high contrast"
 msgstr "切换高对比度"
 
+msgid "Toggle metadata editor (Ctrl+I)"
+msgstr "切换元数据编辑器 (Ctrl+I)"
+
 msgid "Toggle photo info sidebar"
 msgstr "切换照片信息侧栏"
+
+msgid "UTC offset"
+msgstr "UTC 偏移"
+
+msgid "Undo Last"
+msgstr "撤销上次"
 
 msgid "Update Now"
 msgstr "立即更新"
 
 msgid "Updates"
 msgstr "更新"
+
+msgid "Uses a fixed UTC offset (no automatic DST adjustment)."
+msgstr "使用固定 UTC 偏移量（不自动调整夏令时）。"
 
 msgid "Viewer Backdrop"
 msgstr "查看器背景"
@@ -317,5 +494,23 @@ msgstr "正在等待云盘服务..."
 msgid "Window title bar"
 msgstr "窗口标题栏"
 
+msgid "XMP sidecar: Off"
+msgstr "XMP 附属文件：关"
+
+msgid "XMP sidecar: On"
+msgstr "XMP 附属文件：开"
+
+msgid "You have unsaved changes."
+msgstr "您有未保存的更改。"
+
 msgid "Zero telemetry. Logs redact paths and exclude GPS."
 msgstr "零遥测。日志自动脱敏路径并排除 GPS 信息。"
+
+msgid "{} selected item(s)"
+msgstr "已选择 {} 项"
+
+msgid "{} unsaved change(s)"
+msgstr "{} 项未保存的更改"
+
+msgid "{}% downloaded"
+msgstr "已下载 {}%"

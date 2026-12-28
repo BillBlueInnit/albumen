@@ -234,100 +234,116 @@ export component FoldersView inherits Rectangle {
                 background: Theme.divider;
             }
 
-            if root.folders.length == 0 : Rectangle {
+            // Permanent stretch host so hiding/uninstantiating conditional children never
+            // collapses `FoldersView.layoutinfo_v.max` to toolbar+divider (29px) in AppWindow.
+            Rectangle {
                 vertical-stretch: 1;
+                min-height: 0px;
+                max-height: 1000000px;
+                clip: true;
 
-                Text {
-                    width: max(0px, parent.width - Metrics.spacing-lg * 2);
-                    x: Metrics.spacing-lg;
-                    text: root.roots.length == 0
-                        ? @tr("No library folders configured yet. Add folders in Settings.")
-                        : root.current-root-offline
-                            ? @tr("Drive is offline — cached thumbnails remain available")
-                            : @tr("No subfolders");
-                    color: Theme.text-secondary;
-                    font-family: Metrics.font-family;
-                    font-size: Metrics.font-size-body;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                    wrap: word-wrap;
-                }
-            }
-
-            if root.folders.length > 0 : Flickable {
-                vertical-stretch: 1;
-                content-height: folder-list.preferred-height;
-
-                folder-list := VerticalLayout {
+                if root.folders.length == 0 : Rectangle {
+                    x: 0px;
+                    y: 0px;
                     width: parent.width;
-                    padding: Metrics.spacing-lg;
-                    spacing: Metrics.spacing-xs;
+                    height: parent.height;
 
-                    for entry in root.folders : FocusScope {
-                        height: 40px;
-                        accessible-role: list-item;
-                        accessible-label: entry.is-offline
-                            ? entry.name + " — " + @tr("Offline")
-                            : entry.name;
-                        accessible-action-default => {
-                            root.open-folder(entry.rel-dir);
-                        }
+                    Text {
+                        width: max(0px, parent.width - Metrics.spacing-lg * 2);
+                        x: Metrics.spacing-lg;
+                        height: parent.height;
+                        text: root.roots.length == 0
+                            ? @tr("No library folders configured yet. Add folders in Settings.")
+                            : root.current-root-offline
+                                ? @tr("Drive is offline — cached thumbnails remain available")
+                                : @tr("No subfolders");
+                        color: Theme.text-secondary;
+                        font-family: Metrics.font-family;
+                        font-size: Metrics.font-size-body;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        wrap: word-wrap;
+                    }
+                }
 
-                        key-pressed(event) => {
-                            if event.text == Key.Return || event.text == Key.Space {
+                if root.folders.length > 0 : Flickable {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width;
+                    height: parent.height;
+                    content-height: folder-list.preferred-height;
+
+                    folder-list := VerticalLayout {
+                        width: parent.width;
+                        padding: Metrics.spacing-lg;
+                        spacing: Metrics.spacing-xs;
+
+                        for entry in root.folders : FocusScope {
+                            height: 40px;
+                            accessible-role: list-item;
+                            accessible-label: entry.is-offline
+                                ? entry.name + " — " + @tr("Offline")
+                                : entry.name;
+                            accessible-action-default => {
                                 root.open-folder(entry.rel-dir);
-                                return EventResult.accept;
-                            }
-                            EventResult.reject
-                        }
-
-                        Rectangle {
-                            border-radius: Metrics.radius-control;
-                            background: row-touch.has-hover ? Theme.surface-hover : Theme.surface;
-                            border-width: Metrics.border-hairline;
-                            border-color: Theme.divider;
-
-                            animate background {
-                                duration: Metrics.anim-faster;
-                                easing: cubic-bezier(0, 0, 0, 1);
                             }
 
-                            HorizontalLayout {
-                                padding-left: Metrics.spacing-md;
-                                padding-right: Metrics.spacing-md;
-                                spacing: Metrics.spacing-sm;
+                            key-pressed(event) => {
+                                if event.text == Key.Return || event.text == Key.Space {
+                                    root.open-folder(entry.rel-dir);
+                                    return EventResult.accept;
+                                }
+                                EventResult.reject
+                            }
 
-                                Text {
-                                    text: entry.name;
-                                    color: row-touch.has-hover ? Theme.text-on-hover : Theme.text-primary;
-                                    font-family: Metrics.font-family;
-                                    font-size: Metrics.font-size-body;
-                                    font-weight: Metrics.font-weight-semibold;
-                                    vertical-alignment: center;
-                                    overflow: elide;
-                                    horizontal-stretch: 1;
-                                    min-width: 0px;
+                            Rectangle {
+                                border-radius: Metrics.radius-control;
+                                background: row-touch.has-hover ? Theme.surface-hover : Theme.surface;
+                                border-width: Metrics.border-hairline;
+                                border-color: Theme.divider;
+
+                                animate background {
+                                    duration: Metrics.anim-faster;
+                                    easing: cubic-bezier(0, 0, 0, 1);
                                 }
 
-                                if entry.is-offline : OfflineBadge {
-                                    y: (parent.height - self.height) / 2;
-                                }
+                                HorizontalLayout {
+                                    padding-left: Metrics.spacing-md;
+                                    padding-right: Metrics.spacing-md;
+                                    spacing: Metrics.spacing-sm;
 
-                                Text {
-                                    text: entry.file-count;
-                                    color: row-touch.has-hover ? Theme.text-on-hover : Theme.text-secondary;
-                                    font-family: Metrics.font-family;
-                                    font-size: Metrics.font-size-caption;
-                                    vertical-alignment: center;
+                                    Text {
+                                        text: entry.name;
+                                        color: row-touch.has-hover ? Theme.text-on-hover : Theme.text-primary;
+                                        font-family: Metrics.font-family;
+                                        font-size: Metrics.font-size-body;
+                                        font-weight: Metrics.font-weight-semibold;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                        horizontal-stretch: 1;
+                                        min-width: 0px;
+                                    }
+
+                                    if entry.is-offline : OfflineBadge {
+                                        y: (parent.height - self.height) / 2;
+                                    }
+
+                                    Text {
+                                        text: entry.file-count;
+                                        color: row-touch.has-hover ? Theme.text-on-hover : Theme.text-secondary;
+                                        font-family: Metrics.font-family;
+                                        font-size: Metrics.font-size-caption;
+                                        vertical-alignment: center;
+                                    }
                                 }
                             }
-                        }
 
-                        if self.has-focus : FocusRing {}
+                            if self.has-focus : FocusRing {}
 
-                        row-touch := TouchArea {
-                            clicked => {
-                                root.open-folder(entry.rel-dir);
+                            row-touch := TouchArea {
+                                clicked => {
+                                    root.open-folder(entry.rel-dir);
+                                }
                             }
                         }
                     }

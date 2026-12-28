@@ -12,6 +12,14 @@ import { SettingsView } from "settings-view.slint";
 import { DiagnosticsPanel } from "diagnostics-panel.slint";
 import { PhotoViewer } from "viewer.slint";
 import { HydrationOverlay, HydrationOverlayPhase } from "hydration-overlay.slint";
+import {
+    MetadataEditor,
+    MetadataFilterMode,
+    MetadataSectionItem,
+    MetadataFieldItem,
+} from "metadata-editor.slint";
+import { AlbumsView, AlbumItem, AlbumPreviewTile } from "albums-view.slint";
+import { BatchTimeDialog, TimeShiftDiffItem } from "batch-time-dialog.slint";
 
 export {
     Theme,
@@ -24,6 +32,12 @@ export {
     FolderCrumbItem,
     FolderRowItem,
     HydrationOverlayPhase,
+    MetadataFilterMode,
+    MetadataSectionItem,
+    MetadataFieldItem,
+    AlbumItem,
+    AlbumPreviewTile,
+    TimeShiftDiffItem,
 }
 
 export enum AppView {
@@ -202,6 +216,7 @@ export component AppWindow inherits Window {
     // Borderless frame state (`slint-borderless` / `AppChrome`).
     in property <int> caption-hover: 0;
     in property <bool> is-maximized: false;
+    in property <bool> is-fullscreen: false;
     in property <length> titlebar-leading-inset: 0px;
     in property <length> viewer-top-bar-right-inset: 0px;
 
@@ -214,23 +229,29 @@ export component AppWindow inherits Window {
     out property <length> titlebar-client-left-w: root.viewer-open
         ? viewer.back-client-w
         : tabs-group-width;
+    out property <length> titlebar-tabs-width: tabs-group-width;
     out property <length> titlebar-client-right-w: root.viewer-open
         ? viewer.right-client-w
-        : (root.width >= 480px ? right-controls-width : 0px);
+        : (root.width >= 540px ? right-controls-width : 0px);
     out property <length> titlebar-client-right-x: root.viewer-open
         ? viewer.right-client-x
-        : max(0px, root.width - 138px - Metrics.spacing-sm - root.titlebar-client-right-w);
+        : max(0px, root.width - title-bar.caption-area-width - Metrics.spacing-sm - root.titlebar-client-right-w);
     callback titlebar-client-rects-changed(length, length, length, length);
 
+    private property <bool> tabs-compact: root.width < 440px;
+    private property <length> tabs-gap: root.tabs-compact ? 2px : Metrics.spacing-xs;
     private property <length> tabs-group-width: timeline-tab-slot.width
         + folders-tab-slot.width
+        + albums-tab-slot.width
         + settings-tab-slot.width
-        + Metrics.spacing-xs * 2;
+        + root.tabs-gap * 3;
     private property <length> right-controls-width: (
-        (root.active-view == AppView.timeline && root.width >= 620px)
+        (root.timeline-active && root.width >= 720px)
             ? (32px * 2 + Metrics.spacing-xs * 2)
             : 0px
-    ) + theme-btn-width + hc-btn-width + Metrics.spacing-xs;
+    ) + (root.width >= 780px ? (info-btn-width + Metrics.spacing-xs) : 0px)
+      + theme-btn-width + hc-btn-width + Metrics.spacing-xs;
+    private property <length> info-btn-width: 44px;
     private property <length> theme-btn-width: 52px;
     private property <length> hc-btn-width: 40px;
 
@@ -277,26 +298,73 @@ export component AppWindow inherits Window {
     }
 
     // Active top-level view (default: Timeline).
+    // `AppView` intentionally keeps its M1 variants so `src/main.rs` continues to compile
+    // without edits; `albums-open` and `metadata-editor-open` switch to the M2 views.
     in-out property <AppView> active-view: AppView.timeline;
+    in-out property <bool> albums-open: false;
+    in-out property <bool> metadata-editor-open: false;
     callback view-selected(AppView);
+    callback albums-view-selected(bool);
+    callback metadata-editor-toggled(bool);
+
+    private property <bool> timeline-active: !root.albums-open
+        && !root.metadata-editor-open
+        && root.active-view == AppView.timeline;
+    private property <bool> folders-active: !root.albums-open
+        && !root.metadata-editor-open
+        && root.active-view == AppView.folders;
+    private property <bool> albums-active: root.albums-open && !root.metadata-editor-open;
+    private property <bool> settings-active: !root.albums-open
+        && !root.metadata-editor-open
+        && root.active-view == AppView.settings;
 
     private property <bool> modal-active: root.viewer-open
         || (root.hydration-shown && root.hydration-phase != HydrationOverlayPhase.hidden)
-        || root.diag-panel-open;
+        || root.diag-panel-open
+        || root.batch-time-open;
 
     changed viewer-open => {
-        if !self.viewer-open && !self.modal-active && self.active-view == AppView.timeline {
-            grid.focus();
+        if !self.viewer-open && !self.modal-active {
+            if self.metadata-editor-open {
+                meta-full.focus();
+            } else if self.timeline-active {
+                grid.focus();
+            }
         }
     }
     changed hydration-shown => {
-        if !self.hydration-shown && !self.modal-active && self.active-view == AppView.timeline {
-            grid.focus();
+        if !self.hydration-shown && !self.modal-active {
+            if self.metadata-editor-open {
+                meta-full.focus();
+            } else if self.timeline-active {
+                grid.focus();
+            }
         }
     }
     changed diag-panel-open => {
-        if !self.diag-panel-open && !self.modal-active && self.active-view == AppView.timeline {
-            grid.focus();
+        if !self.diag-panel-open && !self.modal-active {
+            if self.metadata-editor-open {
+                meta-full.focus();
+            } else if self.timeline-active {
+                grid.focus();
+            }
+        }
+    }
+    changed batch-time-open => {
+        if !self.batch-time-open && self.viewer-open {
+            viewer.focus-drawer();
+        } else if !self.batch-time-open && !self.modal-active {
+            if self.metadata-editor-open {
+                meta-full.focus();
+            } else if self.timeline-active {
+                grid.focus();
+            } else if self.folders-active {
+                folders-scope.focus();
+            } else if self.albums-active {
+                albums-scope.focus();
+            } else if self.settings-active {
+                settings-scope.focus();
+            }
         }
     }
 
@@ -425,7 +493,7 @@ export component AppWindow inherits Window {
     callback viewer-pan-by(length, length);
     callback viewer-viewport-resized(length, length);
 
-    // Cloud hydration overlay state and callbacks (M1 WP2).
+    // Explicit cloud-placeholder hydration confirmation overlay state and callbacks (M1 WP2).
     in property <bool> hydration-shown: false;
     in property <HydrationOverlayPhase> hydration-phase: HydrationOverlayPhase.hidden;
     in property <string> hydration-size-label;
@@ -436,6 +504,79 @@ export component AppWindow inherits Window {
     callback hydration-cancel-download();
     callback hydration-dismiss();
 
+    // Albums & Favorites state and callbacks (M2 WP-M2-6 / Wave 2c).
+    in property <[AlbumItem]> album-items;
+    in property <int> album-selected-id: -1;
+    in property <string> album-selected-name;
+    in property <int> album-selected-count: 0;
+    in property <bool> album-selected-is-favorites: false;
+    in property <int> album-favorites-count: 0;
+    in property <int> album-selected-item-count: 0;
+    in property <[AlbumPreviewTile]> album-preview-tiles;
+    in property <string> album-status-message;
+    in property <bool> album-status-is-error: false;
+    in-out property <bool> album-name-prompt-open: false;
+    in-out property <bool> album-name-prompt-is-rename: false;
+    in-out property <string> album-name-prompt-text;
+    in-out property <bool> album-confirm-open: false;
+    in-out property <bool> album-confirm-is-recycle-bin: false;
+    in property <string> album-confirm-target-label;
+    callback album-select-favorites();
+    callback album-select(int);
+    callback album-create-submitted(string);
+    callback album-rename-submitted(int, string);
+    callback album-delete-requested(int);
+    callback album-remove-selected();
+    callback album-move-selected-to-recycle-bin();
+    callback album-preview-tile-clicked(int);
+
+    // Metadata inspector & full-view editor state and callbacks (M2 WP-M2-6 / Wave 2c).
+    in-out property <string> meta-search-query;
+    in-out property <MetadataFilterMode> meta-filter-mode: MetadataFilterMode.common;
+    in property <string> meta-title-label;
+    in property <bool> meta-is-format-read-only: false;
+    in property <bool> meta-xmp-sidecar-present: false;
+    in-out property <bool> meta-write-xmp-sidecar: true;
+    in-out property <bool> meta-unsaved-prompt-open: false;
+    in property <[MetadataSectionItem]> meta-sections;
+    in property <[MetadataFieldItem]> meta-fields;
+    in property <int> meta-dirty-count: 0;
+    in property <bool> meta-has-validation-errors: false;
+    in property <bool> meta-saving: false;
+    in property <string> meta-status-message;
+    in property <bool> meta-status-is-error: false;
+    callback meta-search-changed(string);
+    callback meta-filter-changed(MetadataFilterMode);
+    callback meta-toggle-section(string);
+    callback meta-field-edited(string, string);
+    callback meta-reset-field(string);
+    callback meta-toggle-xmp-sidecar(bool);
+    callback meta-rotate-left();
+    callback meta-rotate-right();
+    callback meta-batch-requested();
+    callback meta-time-shift-requested();
+    callback meta-save-requested();
+    callback meta-cancel-requested();
+    callback meta-save-and-continue();
+    callback meta-discard-and-continue();
+    callback meta-keep-editing();
+
+    // Batch Time Shift modal state and callbacks (M2 WP-M2-6 / Wave 2c).
+    in-out property <bool> batch-time-open: false;
+    in-out property <bool> batch-time-positive: true;
+    in-out property <string> batch-time-hours: "0";
+    in-out property <string> batch-time-minutes: "0";
+    in-out property <bool> batch-time-reassign-tz: false;
+    in-out property <string> batch-time-tz-offset: "+00:00";
+    in property <[TimeShiftDiffItem]> batch-time-preview-rows;
+    in property <string> batch-time-validation-error;
+    in property <bool> batch-time-can-undo: false;
+    in property <bool> batch-time-applying: false;
+    callback batch-time-params-changed(bool, string, string, bool, string);
+    callback batch-time-undo-requested();
+    callback batch-time-cancel-requested();
+    callback batch-time-apply-requested();
+
     // Main chrome + views stack (tab stops disabled while any modal overlay is open).
     shell-scope := FocusScope {
         x: 0px;
@@ -443,6 +584,27 @@ export component AppWindow inherits Window {
         width: parent.width;
         height: parent.height;
         enabled: !root.modal-active;
+
+        key-pressed(event) => {
+            if !root.modal-active && (event.text == Key.F2
+                || (event.modifiers.control && (event.text == "i" || event.text == "I"))) {
+                root.metadata-editor-open = !root.metadata-editor-open;
+                root.metadata-editor-toggled(root.metadata-editor-open);
+                if root.metadata-editor-open {
+                    meta-full.focus();
+                } else if root.timeline-active {
+                    grid.focus();
+                } else if root.folders-active {
+                    folders-scope.focus();
+                } else if root.albums-active {
+                    albums-scope.focus();
+                } else if root.settings-active {
+                    settings-scope.focus();
+                }
+                return EventResult.accept;
+            }
+            EventResult.reject
+        }
 
     VerticalLayout {
         width: parent.width;
@@ -453,21 +615,22 @@ export component AppWindow inherits Window {
         title-bar := TitleBar {
             caption-hover: root.caption-hover;
             is-maximized: root.is-maximized;
+            show-caption-buttons: !root.is-fullscreen;
             leading-inset: root.titlebar-leading-inset;
-            window-title: root.width >= 540px ? @tr("Albumen") : "";
+            window-title: root.width >= 680px ? @tr("Albumen") : "";
 
             HorizontalLayout {
-                width: parent.width;
-                height: parent.height;
-                padding-right: Metrics.spacing-sm;
-                spacing: Metrics.spacing-sm;
+                horizontal-stretch: 1;
+                min-width: 0px;
+                padding-right: root.tabs-compact ? Metrics.spacing-xs : Metrics.spacing-sm;
+                spacing: root.tabs-compact ? Metrics.spacing-xs : Metrics.spacing-sm;
                 alignment: space-between;
 
                 // Left group: view switch tabs + contextual counts on wide windows.
                 HorizontalLayout {
                     horizontal-stretch: 1;
                     min-width: 0px;
-                    spacing: Metrics.spacing-xs;
+                    spacing: root.tabs-gap;
                     alignment: start;
                     accessible-role: tab-list;
                     accessible-label: @tr("Views");
@@ -479,21 +642,31 @@ export component AppWindow inherits Window {
                         timeline-tab := ViewTabButton {
                             y: (parent.height - self.height) / 2;
                             label: @tr("Timeline");
-                            compact: root.width < 420px;
-                            selected: root.active-view == AppView.timeline;
+                            compact: root.tabs-compact;
+                            selected: root.timeline-active;
                             clicked => {
+                                root.albums-open = false;
+                                root.metadata-editor-open = false;
                                 root.active-view = AppView.timeline;
                                 root.diag-panel-open = false;
+                                root.albums-view-selected(false);
+                                root.metadata-editor-toggled(false);
                                 root.view-selected(AppView.timeline);
                                 grid.focus();
                             }
                             arrow-nav(dir) => {
+                                root.metadata-editor-open = false;
+                                root.metadata-editor-toggled(false);
                                 if dir > 0 {
+                                    root.albums-open = false;
                                     root.active-view = AppView.folders;
+                                    root.albums-view-selected(false);
                                     root.view-selected(AppView.folders);
                                     folders-tab.focus();
                                 } else {
+                                    root.albums-open = false;
                                     root.active-view = AppView.settings;
+                                    root.albums-view-selected(false);
                                     root.view-selected(AppView.settings);
                                     settings-tab.focus();
                                 }
@@ -508,22 +681,67 @@ export component AppWindow inherits Window {
                         folders-tab := ViewTabButton {
                             y: (parent.height - self.height) / 2;
                             label: @tr("Folders");
-                            compact: root.width < 420px;
-                            selected: root.active-view == AppView.folders;
+                            compact: root.tabs-compact;
+                            selected: root.folders-active;
                             clicked => {
+                                root.albums-open = false;
+                                root.metadata-editor-open = false;
                                 root.active-view = AppView.folders;
                                 root.diag-panel-open = false;
+                                root.albums-view-selected(false);
+                                root.metadata-editor-toggled(false);
                                 root.view-selected(AppView.folders);
                             }
                             arrow-nav(dir) => {
+                                root.metadata-editor-open = false;
+                                root.metadata-editor-toggled(false);
                                 if dir > 0 {
+                                    root.albums-open = true;
+                                    root.diag-panel-open = false;
+                                    root.albums-view-selected(true);
+                                    albums-tab.focus();
+                                } else {
+                                    root.albums-open = false;
+                                    root.active-view = AppView.timeline;
+                                    root.albums-view-selected(false);
+                                    root.view-selected(AppView.timeline);
+                                    timeline-tab.focus();
+                                }
+                            }
+                        }
+                    }
+
+                    albums-tab-slot := Rectangle {
+                        vertical-stretch: 1;
+                        width: albums-tab.width;
+                        background: transparent;
+                        albums-tab := ViewTabButton {
+                            y: (parent.height - self.height) / 2;
+                            label: @tr("Albums");
+                            compact: root.tabs-compact;
+                            selected: root.albums-active;
+                            clicked => {
+                                root.albums-open = true;
+                                root.metadata-editor-open = false;
+                                root.diag-panel-open = false;
+                                root.metadata-editor-toggled(false);
+                                root.albums-view-selected(true);
+                            }
+                            arrow-nav(dir) => {
+                                root.metadata-editor-open = false;
+                                root.metadata-editor-toggled(false);
+                                if dir > 0 {
+                                    root.albums-open = false;
                                     root.active-view = AppView.settings;
+                                    root.albums-view-selected(false);
                                     root.view-selected(AppView.settings);
                                     settings-tab.focus();
                                 } else {
-                                    root.active-view = AppView.timeline;
-                                    root.view-selected(AppView.timeline);
-                                    timeline-tab.focus();
+                                    root.albums-open = false;
+                                    root.active-view = AppView.folders;
+                                    root.albums-view-selected(false);
+                                    root.view-selected(AppView.folders);
+                                    folders-tab.focus();
                                 }
                             }
                         }
@@ -536,27 +754,36 @@ export component AppWindow inherits Window {
                         settings-tab := ViewTabButton {
                             y: (parent.height - self.height) / 2;
                             label: @tr("Settings");
-                            compact: root.width < 420px;
-                            selected: root.active-view == AppView.settings;
+                            compact: root.tabs-compact;
+                            selected: root.settings-active;
                             clicked => {
+                                root.albums-open = false;
+                                root.metadata-editor-open = false;
                                 root.active-view = AppView.settings;
+                                root.albums-view-selected(false);
+                                root.metadata-editor-toggled(false);
                                 root.view-selected(AppView.settings);
                             }
                             arrow-nav(dir) => {
+                                root.metadata-editor-open = false;
+                                root.metadata-editor-toggled(false);
                                 if dir > 0 {
+                                    root.albums-open = false;
                                     root.active-view = AppView.timeline;
+                                    root.albums-view-selected(false);
                                     root.view-selected(AppView.timeline);
                                     timeline-tab.focus();
                                 } else {
-                                    root.active-view = AppView.folders;
-                                    root.view-selected(AppView.folders);
-                                    folders-tab.focus();
+                                    root.albums-open = true;
+                                    root.diag-panel-open = false;
+                                    root.albums-view-selected(true);
+                                    albums-tab.focus();
                                 }
                             }
                         }
                     }
 
-                    if root.active-view == AppView.timeline && root.item-count-label != "" && root.width >= 780px : Text {
+                    if root.timeline-active && root.item-count-label != "" && root.width >= 980px : Text {
                         text: root.item-count-label;
                         color: Theme.text-secondary;
                         font-family: Metrics.font-family;
@@ -567,7 +794,7 @@ export component AppWindow inherits Window {
                         min-width: 0px;
                     }
 
-                    if root.active-view == AppView.timeline && root.selection-count-label != "" && root.width >= 660px : Text {
+                    if root.timeline-active && root.selection-count-label != "" && root.width >= 860px : Text {
                         text: root.selection-count-label;
                         color: Theme.accent-text;
                         font-family: Metrics.font-family;
@@ -579,14 +806,14 @@ export component AppWindow inherits Window {
                     }
                 }
 
-                // Right group: density +/- (wide Timeline) + quick Light/Dark + HC toggles.
-                if root.width >= 480px : HorizontalLayout {
+                // Right group: density +/- (wide Timeline) + metadata editor + quick Light/Dark + HC toggles.
+                if root.width >= 540px : HorizontalLayout {
                     spacing: Metrics.spacing-xs;
                     alignment: end;
                     accessible-role: region;
                     accessible-label: @tr("Photo grid controls");
 
-                    if root.active-view == AppView.timeline && root.width >= 620px : Rectangle {
+                    if root.timeline-active && root.width >= 720px : Rectangle {
                         vertical-stretch: 1;
                         width: dec-btn.width;
                         background: transparent;
@@ -600,7 +827,7 @@ export component AppWindow inherits Window {
                         }
                     }
 
-                    if root.active-view == AppView.timeline && root.width >= 620px : Rectangle {
+                    if root.timeline-active && root.width >= 720px : Rectangle {
                         vertical-stretch: 1;
                         width: inc-btn.width;
                         background: transparent;
@@ -611,6 +838,41 @@ export component AppWindow inherits Window {
                             clicked => {
                                 root.zoom-density(1);
                             }
+                        }
+                    }
+
+                    if root.width >= 780px : Rectangle {
+                        vertical-stretch: 1;
+                        width: info-btn.width;
+                        background: transparent;
+                        info-btn := ToolbarButton {
+                            y: (parent.height - self.height) / 2;
+                            label: @tr("Info");
+                            accessibility-name: @tr("Toggle metadata editor (Ctrl+I)");
+                            active: root.metadata-editor-open;
+                            checkable: true;
+                            min-button-width: 44px;
+                            clicked => {
+                                root.metadata-editor-open = !root.metadata-editor-open;
+                                root.metadata-editor-toggled(root.metadata-editor-open);
+                                if root.metadata-editor-open {
+                                    meta-full.focus();
+                                } else if root.timeline-active {
+                                    grid.focus();
+                                } else if root.folders-active {
+                                    folders-scope.focus();
+                                } else if root.albums-active {
+                                    albums-scope.focus();
+                                } else if root.settings-active {
+                                    settings-scope.focus();
+                                }
+                            }
+                        }
+                        changed width => {
+                            root.info-btn-width = self.width;
+                        }
+                        init => {
+                            root.info-btn-width = self.width;
                         }
                     }
 
@@ -663,9 +925,11 @@ export component AppWindow inherits Window {
             }
         }
 
-        // Main content area: M3 Fade Through between Timeline, Folders, and Settings.
+        // Main content area: M3 Fade Through between Timeline, Folders, Albums, Metadata, and Settings.
         Rectangle {
             vertical-stretch: 1;
+            min-height: 0px;
+            max-height: 1000000px;
             clip: true;
             background: Theme.window-background;
 
@@ -673,9 +937,9 @@ export component AppWindow inherits Window {
             grid := TimelineGrid {
                 width: parent.width;
                 height: parent.height;
-                enabled: root.active-view == AppView.timeline && !root.modal-active;
+                enabled: root.timeline-active && !root.modal-active;
                 opacity: 0.0;
-                visible: self.opacity > 0.01 || root.active-view == AppView.timeline;
+                visible: self.opacity > 0.01 || root.timeline-active;
                 visible-tiles: root.visible-tiles;
                 visible-headers: root.visible-headers;
                 sticky-header: root.sticky-header;
@@ -691,7 +955,7 @@ export component AppWindow inherits Window {
                 empty-message: root.empty-message;
 
                 states [
-                    active when root.active-view == AppView.timeline : {
+                    active when root.timeline-active : {
                         opacity: 1.0;
                         in {
                             animate opacity {
@@ -725,15 +989,15 @@ export component AppWindow inherits Window {
             }
 
             // Folders tree view (M1 WP4).
-            FocusScope {
+            folders-scope := FocusScope {
                 width: parent.width;
                 height: parent.height;
-                enabled: root.active-view == AppView.folders && !root.modal-active;
+                enabled: root.folders-active && !root.modal-active;
                 opacity: 0.0;
-                visible: self.opacity > 0.01 || root.active-view == AppView.folders;
+                visible: self.opacity > 0.01 || root.folders-active;
 
                 states [
-                    active when root.active-view == AppView.folders : {
+                    active when root.folders-active : {
                         opacity: 1.0;
                         in {
                             animate opacity {
@@ -764,16 +1028,153 @@ export component AppWindow inherits Window {
                 }
             }
 
-            // Settings view (M1 WP5).
-            FocusScope {
+            // Albums & Favorites view (M2 WP-M2-6 / Wave 2c).
+            albums-scope := FocusScope {
                 width: parent.width;
                 height: parent.height;
-                enabled: root.active-view == AppView.settings && !root.modal-active;
+                enabled: root.albums-active && !root.modal-active;
                 opacity: 0.0;
-                visible: self.opacity > 0.01 || root.active-view == AppView.settings;
+                visible: self.opacity > 0.01 || root.albums-active;
 
                 states [
-                    active when root.active-view == AppView.settings : {
+                    active when root.albums-active : {
+                        opacity: 1.0;
+                        in {
+                            animate opacity {
+                                duration: Metrics.anim-fast;
+                                easing: cubic-bezier(0, 0, 0, 1);
+                            }
+                        }
+                        out {
+                            animate opacity {
+                                duration: Metrics.anim-faster;
+                                easing: cubic-bezier(0.3, 0, 1, 1);
+                            }
+                        }
+                    }
+                ]
+
+                AlbumsView {
+                    width: parent.width;
+                    height: parent.height;
+                    albums: root.album-items;
+                    selected-album-id: root.album-selected-id;
+                    selected-album-name: root.album-selected-name;
+                    selected-album-count: root.album-selected-count;
+                    selected-is-favorites: root.album-selected-is-favorites;
+                    favorites-count: root.album-favorites-count;
+                    selected-item-count: root.album-selected-item-count;
+                    preview-tiles: root.album-preview-tiles;
+                    status-message: root.album-status-message;
+                    status-is-error: root.album-status-is-error;
+                    name-prompt-open <=> root.album-name-prompt-open;
+                    name-prompt-is-rename <=> root.album-name-prompt-is-rename;
+                    name-prompt-text <=> root.album-name-prompt-text;
+                    confirm-dialog-open <=> root.album-confirm-open;
+                    confirm-is-recycle-bin <=> root.album-confirm-is-recycle-bin;
+                    confirm-target-label: root.album-confirm-target-label;
+
+                    select-favorites() => { root.album-select-favorites(); }
+                    select-album(id) => { root.album-select(id); }
+                    create-album-submitted(name) => { root.album-create-submitted(name); }
+                    rename-album-submitted(id, name) => { root.album-rename-submitted(id, name); }
+                    delete-album-requested(id) => { root.album-delete-requested(id); }
+                    remove-selected-from-album() => { root.album-remove-selected(); }
+                    move-selected-to-recycle-bin() => { root.album-move-selected-to-recycle-bin(); }
+                    preview-tile-clicked(idx) => { root.album-preview-tile-clicked(idx); }
+                }
+            }
+
+            // Full-view MetadataEditor (toggled via Info button, Ctrl+I, or F2).
+            meta-full-wrap := FocusScope {
+                width: parent.width;
+                height: parent.height;
+                enabled: root.metadata-editor-open && !root.modal-active;
+                opacity: 0.0;
+                visible: self.opacity > 0.01 || root.metadata-editor-open;
+
+                states [
+                    active when root.metadata-editor-open : {
+                        opacity: 1.0;
+                        in {
+                            animate opacity {
+                                duration: Metrics.anim-fast;
+                                easing: cubic-bezier(0, 0, 0, 1);
+                            }
+                        }
+                        out {
+                            animate opacity {
+                                duration: Metrics.anim-faster;
+                                easing: cubic-bezier(0.3, 0, 1, 1);
+                            }
+                        }
+                    }
+                ]
+
+                meta-full := MetadataEditor {
+                    width: parent.width;
+                    height: parent.height;
+                    search-query <=> root.meta-search-query;
+                    filter-mode <=> root.meta-filter-mode;
+                    title-label: root.meta-title-label;
+                    is-format-read-only: root.meta-is-format-read-only;
+                    xmp-sidecar-present: root.meta-xmp-sidecar-present;
+                    write-xmp-sidecar <=> root.meta-write-xmp-sidecar;
+                    show-close-button: true;
+                    compact-height: root.height < 360px;
+                    unsaved-prompt-open <=> root.meta-unsaved-prompt-open;
+                    sections: root.meta-sections;
+                    fields: root.meta-fields;
+                    dirty-count: root.meta-dirty-count;
+                    has-validation-errors: root.meta-has-validation-errors;
+                    saving: root.meta-saving;
+                    status-message: root.meta-status-message;
+                    status-is-error: root.meta-status-is-error;
+
+                    search-changed(q) => { root.meta-search-changed(q); }
+                    filter-changed(m) => { root.meta-filter-changed(m); }
+                    toggle-section(k) => { root.meta-toggle-section(k); }
+                    field-edited(id, val) => { root.meta-field-edited(id, val); }
+                    reset-field(id) => { root.meta-reset-field(id); }
+                    toggle-xmp-sidecar(on) => { root.meta-toggle-xmp-sidecar(on); }
+                    rotate-left() => { root.meta-rotate-left(); }
+                    rotate-right() => { root.meta-rotate-right(); }
+                    batch-requested() => { root.meta-batch-requested(); }
+                    time-shift-requested() => {
+                        root.batch-time-open = true;
+                        root.meta-time-shift-requested();
+                    }
+                    save-requested() => { root.meta-save-requested(); }
+                    cancel-requested() => { root.meta-cancel-requested(); }
+                    save-and-continue() => { root.meta-save-and-continue(); }
+                    discard-and-continue() => { root.meta-discard-and-continue(); }
+                    keep-editing() => { root.meta-keep-editing(); }
+                    close-requested() => {
+                        root.metadata-editor-open = false;
+                        root.metadata-editor-toggled(false);
+                        if root.timeline-active {
+                            grid.focus();
+                        } else if root.folders-active {
+                            folders-scope.focus();
+                        } else if root.albums-active {
+                            albums-scope.focus();
+                        } else if root.settings-active {
+                            settings-scope.focus();
+                        }
+                    }
+                }
+            }
+
+            // Settings view (M1 WP5).
+            settings-scope := FocusScope {
+                width: parent.width;
+                height: parent.height;
+                enabled: root.settings-active && !root.modal-active;
+                opacity: 0.0;
+                visible: self.opacity > 0.01 || root.settings-active;
+
+                states [
+                    active when root.settings-active : {
                         opacity: 1.0;
                         in {
                             animate opacity {
@@ -896,6 +1297,8 @@ export component AppWindow inherits Window {
         y: 0px;
         width: parent.width;
         height: parent.height;
+        accessible-role: region;
+        accessible-label: @tr("Diagnostics");
 
         init => {
             self.focus();
@@ -960,6 +1363,10 @@ export component AppWindow inherits Window {
         y: 0px;
         width: parent.width;
         height: parent.height;
+        enabled: root.viewer-open
+            && !root.batch-time-open
+            && !(root.hydration-shown && root.hydration-phase != HydrationOverlayPhase.hidden)
+            && !root.diag-panel-open;
         top-bar-right-inset: root.viewer-top-bar-right-inset;
         is-open: root.viewer-open;
         has-image: root.viewer-has-image;
@@ -970,6 +1377,20 @@ export component AppWindow inherits Window {
         info-open: root.viewer-info-open;
         info-summary: root.viewer-info-summary;
         filmstrip-visible: root.viewer-filmstrip-visible;
+        meta-search-query <=> root.meta-search-query;
+        meta-filter-mode <=> root.meta-filter-mode;
+        meta-title-label: root.meta-title-label;
+        meta-is-format-read-only: root.meta-is-format-read-only;
+        meta-xmp-sidecar-present: root.meta-xmp-sidecar-present;
+        meta-write-xmp-sidecar <=> root.meta-write-xmp-sidecar;
+        meta-unsaved-prompt-open <=> root.meta-unsaved-prompt-open;
+        meta-sections: root.meta-sections;
+        meta-fields: root.meta-fields;
+        meta-dirty-count: root.meta-dirty-count;
+        meta-has-validation-errors: root.meta-has-validation-errors;
+        meta-saving: root.meta-saving;
+        meta-status-message: root.meta-status-message;
+        meta-status-is-error: root.meta-status-is-error;
         source-x: root.viewer-source-x;
         source-y: root.viewer-source-y;
         source-w: root.viewer-source-w;
@@ -990,6 +1411,53 @@ export component AppWindow inherits Window {
         zoom-by(factor, cx, cy) => { root.viewer-zoom-by(factor, cx, cy); }
         pan-by(dx, dy) => { root.viewer-pan-by(dx, dy); }
         viewport-resized(w, h) => { root.viewer-viewport-resized(w, h); }
+        meta-search-changed(q) => { root.meta-search-changed(q); }
+        meta-filter-changed(m) => { root.meta-filter-changed(m); }
+        meta-toggle-section(k) => { root.meta-toggle-section(k); }
+        meta-field-edited(id, val) => { root.meta-field-edited(id, val); }
+        meta-reset-field(id) => { root.meta-reset-field(id); }
+        meta-toggle-xmp-sidecar(on) => { root.meta-toggle-xmp-sidecar(on); }
+        meta-rotate-left() => { root.meta-rotate-left(); }
+        meta-rotate-right() => { root.meta-rotate-right(); }
+        meta-batch-requested() => { root.meta-batch-requested(); }
+        meta-time-shift-requested() => {
+            root.batch-time-open = true;
+            root.meta-time-shift-requested();
+        }
+        meta-save-requested() => { root.meta-save-requested(); }
+        meta-cancel-requested() => { root.meta-cancel-requested(); }
+        meta-save-and-continue() => { root.meta-save-and-continue(); }
+        meta-discard-and-continue() => { root.meta-discard-and-continue(); }
+        meta-keep-editing() => { root.meta-keep-editing(); }
+    }
+
+    // Modal Batch Time Shift & Timezone Reassignment overlay (M2 WP-M2-6 / Wave 2c).
+    // Positioned above PhotoViewer so Time Shift works from both full editor and viewer drawer.
+    BatchTimeDialog {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        is-open: root.batch-time-open;
+        shift-positive <=> root.batch-time-positive;
+        hours-text <=> root.batch-time-hours;
+        minutes-text <=> root.batch-time-minutes;
+        reassign-tz <=> root.batch-time-reassign-tz;
+        tz-offset-text <=> root.batch-time-tz-offset;
+        preview-rows: root.batch-time-preview-rows;
+        validation-error: root.batch-time-validation-error;
+        can-undo: root.batch-time-can-undo;
+        applying: root.batch-time-applying;
+
+        params-changed(pos, h, m, tz-on, tz) => {
+            root.batch-time-params-changed(pos, h, m, tz-on, tz);
+        }
+        undo-requested() => { root.batch-time-undo-requested(); }
+        cancel-requested() => {
+            root.batch-time-open = false;
+            root.batch-time-cancel-requested();
+        }
+        apply-requested() => { root.batch-time-apply-requested(); }
     }
 
     // Explicit cloud-placeholder hydration confirmation overlay (M1 WP2, ADR 0007).

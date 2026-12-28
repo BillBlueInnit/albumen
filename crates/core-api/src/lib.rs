@@ -13,7 +13,9 @@
 //! Must also be usable from a headless CLI / tests (M0 builds a CLI on it).
 #![forbid(unsafe_code)]
 
+pub mod albums;
 pub mod appearance;
+pub mod batch_time;
 pub mod cloud;
 pub mod diag_bundle;
 pub mod diagnostics;
@@ -21,13 +23,16 @@ pub mod engine;
 pub mod grid;
 pub mod ipc;
 pub mod library;
+pub mod metadata_api;
 pub mod paths;
 pub mod settings;
 pub mod shell_integration;
 pub mod updater;
 pub mod viewer;
 
+pub use albumen_db::LibraryDb;
 pub use albumen_model as model;
+pub use albumen_scan::SelfWriteSuppressor;
 pub use engine::{
     EngineConfig, EngineError, EnginePaths, EngineStats, HeadlessEngine, ScanSummary,
 };
@@ -37,7 +42,6 @@ pub use grid::{
 };
 
 use albumen_media as _;
-use albumen_metadata as _;
 
 /// Application version, from the workspace `Cargo.toml`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

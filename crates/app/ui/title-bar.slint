@@ -22,6 +22,9 @@ export component TitleBar inherits Rectangle {
     in property <length> leading-inset: 0px;
     in property <length> caption-button-width: 46px;
     in property <length> icon-size: 10px;
+    out property <length> caption-area-width: root.show-caption-buttons
+        ? (root.caption-button-width * 3)
+        : 0px;
     out property <length> title-area-width: root.window-title != ""
         ? (title-label.preferred-width + Metrics.grid-padding-x + Metrics.spacing-sm)
         : 0px;
@@ -67,7 +70,7 @@ export component TitleBar inherits Rectangle {
         HorizontalLayout {
             horizontal-stretch: 1;
             min-width: 0px;
-            alignment: start;
+            alignment: stretch;
             @children
         }
 

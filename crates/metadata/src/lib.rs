@@ -15,15 +15,24 @@
 //!   update). Never call `std::fs::write` on user files.
 #![forbid(unsafe_code)]
 
+pub mod reader;
+pub mod rotate;
 pub mod tags;
 pub mod time;
 pub mod validate;
+pub mod writer;
+pub mod xmp;
 
 use std::fmt;
 use std::path::Path;
 
-use albumen_model::ImageFormat;
+pub use albumen_model::ImageFormat;
 
+pub use reader::{
+    MetadataSnapshot, extract_bitstream_digest, read_bytes_metadata, read_file_metadata,
+    read_metadata,
+};
+pub use rotate::{RotationStep, compose_orientation, invert_orientation, rotate_orientation};
 pub use tags::{
     DefinedTag, Editability, EnumOption, FormatMask, FormatWritability, TAG_CATALOG, TagCategory,
     TagDef, TagEditState, TagLocale, TagPartition, TagValue, ValueKind, find_tag_by_id,
@@ -38,6 +47,13 @@ pub use validate::{
     parse_gps_altitude, parse_gps_coord, parse_iso, parse_iso_extended, parse_orientation,
     parse_orientation_model, parse_rating, parse_tz_offset, temp_file_name_for,
     validate_same_directory, validate_tag_value, verify_pixel_digest,
+};
+pub use writer::{
+    MetadataEditRequest, MetadataWriteRequest, apply_metadata_edits, apply_metadata_edits_to_bytes,
+    bitstream_blake3, write_metadata_changes,
+};
+pub use xmp::{
+    XmpDocument, parse_xmp_packet, read_sidecar, sidecar_path_for, write_sidecar_atomic,
 };
 
 /// Stable numeric error code suitable for crossing a C ABI boundary.
@@ -70,6 +86,8 @@ pub enum MetadataErrorCode {
     InvalidFileName = 11,
     /// Underlying I/O error reported by caller or container reader.
     Io = 12,
+    /// Operation refused to avoid opening or hydrating a cloud placeholder (ADR 0007).
+    CloudPlaceholderBlocked = 13,
 }
 
 impl MetadataErrorCode {
@@ -154,6 +172,21 @@ pub const fn supports_in_place_write(format: ImageFormat) -> bool {
     FormatMask::from_image_format(format).intersects(FormatMask::V1_WRITABLE)
 }
 
+/// Numeric-discriminant wrapper over [`supports_in_place_write`] for C ABI shims
+/// (`0 = Unknown, 1 = Jpeg, 2 = Png, 3 = WebP, 4 = Gif, 5 = Heif, 6 = Avif`).
+pub const fn supports_in_place_write_code(format_code: u32) -> bool {
+    let format = match format_code {
+        1 => ImageFormat::Jpeg,
+        2 => ImageFormat::Png,
+        3 => ImageFormat::WebP,
+        4 => ImageFormat::Gif,
+        5 => ImageFormat::Heif,
+        6 => ImageFormat::Avif,
+        _ => ImageFormat::Unknown,
+    };
+    supports_in_place_write(format)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -173,6 +206,7 @@ mod tests {
             MetadataErrorCode::HookFailed,
             MetadataErrorCode::InvalidFileName,
             MetadataErrorCode::Io,
+            MetadataErrorCode::CloudPlaceholderBlocked,
         ];
         assert_eq!(MetadataErrorCode::Ok.as_i32(), 0);
         for (i, a) in codes.iter().enumerate() {

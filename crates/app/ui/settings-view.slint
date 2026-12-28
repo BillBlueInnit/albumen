@@ -317,6 +317,8 @@ export component SettingsView inherits Rectangle {
         Flickable {
             horizontal-stretch: 1;
             min-width: 0px;
+            min-height: 0px;
+            max-height: 1000000px;
             content-height: content-layout.preferred-height;
 
         content-layout := VerticalLayout {

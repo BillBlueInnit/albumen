@@ -8,8 +8,8 @@ msgstr ""
 "Language: en\n"
 "Plural-Forms: nplurals=2; plural=(n != 1);\n"
 
-msgid "{}% downloaded"
-msgstr "{}% downloaded"
+msgid "+ New Album"
+msgstr "+ New Album"
 
 msgid "1:1"
 msgstr "1:1"
@@ -23,14 +23,35 @@ msgstr "Actual size"
 msgid "Add Folder"
 msgstr "Add Folder"
 
+msgid "Album name"
+msgstr "Album name"
+
 msgid "Albumen"
 msgstr "Albumen"
+
+msgid "Albums"
+msgstr "Albums"
+
+msgid "All"
+msgstr "All"
 
 msgid "Appearance"
 msgstr "Appearance"
 
+msgid "Apply"
+msgstr "Apply"
+
+msgid "Applying..."
+msgstr "Applying..."
+
 msgid "Back"
 msgstr "Back"
+
+msgid "Batch Time Shift"
+msgstr "Batch Time Shift"
+
+msgid "Batch time shift"
+msgstr "Batch time shift"
 
 msgid "Beta"
 msgstr "Beta"
@@ -52,6 +73,9 @@ msgstr "Close"
 
 msgid "Close diagnostics"
 msgstr "Close diagnostics"
+
+msgid "Close metadata inspector"
+msgstr "Close metadata inspector"
 
 msgid "Close viewer"
 msgstr "Close viewer"
@@ -77,6 +101,9 @@ msgstr "Cloud file ready"
 msgid "Cloud file status"
 msgstr "Cloud file status"
 
+msgid "Common"
+msgstr "Common"
+
 msgid "Could not download file"
 msgstr "Could not download file"
 
@@ -89,8 +116,17 @@ msgstr "Dark"
 msgid "Default Apps"
 msgstr "Default Apps"
 
+msgid "Delete Album"
+msgstr "Delete Album"
+
+msgid "Delete Album?"
+msgstr "Delete Album?"
+
 msgid "Diagnostics"
 msgstr "Diagnostics"
+
+msgid "Discard"
+msgstr "Discard"
 
 msgid "Download"
 msgstr "Download"
@@ -110,6 +146,12 @@ msgstr "Downloading original..."
 msgid "Drive is offline — cached thumbnails remain available"
 msgstr "Drive is offline — cached thumbnails remain available"
 
+msgid "Empty"
+msgstr "Empty"
+
+msgid "Enum value — enter a standard code or label"
+msgstr "Enum value — enter a standard code or label"
+
 msgid "Error"
 msgstr "Error"
 
@@ -119,6 +161,9 @@ msgstr "Export Diagnostic Zip"
 msgid "Exporting..."
 msgstr "Exporting..."
 
+msgid "Favorites"
+msgstr "Favorites"
+
 msgid "Filmstrip"
 msgstr "Filmstrip"
 
@@ -127,6 +172,9 @@ msgstr "Fit"
 
 msgid "Fit to window"
 msgstr "Fit to window"
+
+msgid "Fix invalid fields before saving"
+msgstr "Fix invalid fields before saving"
 
 msgid "Folders"
 msgstr "Folders"
@@ -146,11 +194,20 @@ msgstr "Grey"
 msgid "HC"
 msgstr "HC"
 
+msgid "Hours"
+msgstr "Hours"
+
 msgid "Include latest crash minidump"
 msgstr "Include latest crash minidump"
 
 msgid "Info"
 msgstr "Info"
+
+msgid "Keep Editing"
+msgstr "Keep Editing"
+
+msgid "LIVE"
+msgstr "LIVE"
 
 msgid "Larger thumbnails"
 msgstr "Larger thumbnails"
@@ -161,20 +218,41 @@ msgstr "Later"
 msgid "Light"
 msgstr "Light"
 
-msgid "LIVE"
-msgstr "LIVE"
-
 msgid "Made with Slint"
 msgstr "Made with Slint"
 
 msgid "Maximize"
 msgstr "Maximize"
 
-msgid "Metadata inspector arrives in M2"
-msgstr "Metadata inspector arrives in M2"
+msgid "Metadata"
+msgstr "Metadata"
+
+msgid "Metadata filter"
+msgstr "Metadata filter"
+
+msgid "Metadata inspector"
+msgstr "Metadata inspector"
 
 msgid "Minimize"
 msgstr "Minimize"
+
+msgid "Minutes"
+msgstr "Minutes"
+
+msgid "Modified"
+msgstr "Modified"
+
+msgid "Move to Recycle Bin"
+msgstr "Move to Recycle Bin"
+
+msgid "Move to Recycle Bin?"
+msgstr "Move to Recycle Bin?"
+
+msgid "New album"
+msgstr "New album"
+
+msgid "New name"
+msgstr "New name"
 
 msgid "Next"
 msgstr "Next"
@@ -182,17 +260,29 @@ msgstr "Next"
 msgid "Next photo"
 msgstr "Next photo"
 
+msgid "No favorite photos yet. Mark photos with a star to keep them here."
+msgstr "No favorite photos yet. Mark photos with a star to keep them here."
+
 msgid "No folders configured yet"
 msgstr "No folders configured yet"
 
+msgid "No items selected for time shift."
+msgstr "No items selected for time shift."
+
 msgid "No library folders configured yet. Add folders in Settings."
 msgstr "No library folders configured yet. Add folders in Settings."
+
+msgid "No metadata fields match the current filter."
+msgstr "No metadata fields match the current filter."
 
 msgid "No photos yet"
 msgstr "No photos yet"
 
 msgid "No subfolders"
 msgstr "No subfolders"
+
+msgid "No unsaved changes"
+msgstr "No unsaved changes"
 
 msgid "Offline"
 msgstr "Offline"
@@ -206,14 +296,26 @@ msgstr "Photo grid controls"
 msgid "Photo viewer"
 msgstr "Photo viewer"
 
+msgid "Populated"
+msgstr "Populated"
+
 msgid "Portable mode detected: HKCU registry integration is disabled by default to avoid leaving stale entries."
 msgstr "Portable mode detected: HKCU registry integration is disabled by default to avoid leaving stale entries."
 
 msgid "Prev"
 msgstr "Prev"
 
+msgid "Preview changes"
+msgstr "Preview changes"
+
 msgid "Previous photo"
 msgstr "Previous photo"
+
+msgid "Read-only"
+msgstr "Read-only"
+
+msgid "Read-only format: original file is never modified. Edits save safely to library.db and optional .xmp sidecar."
+msgstr "Read-only format: original file is never modified. Edits save safely to library.db and optional .xmp sidecar."
 
 msgid "Ready"
 msgstr "Ready"
@@ -221,14 +323,29 @@ msgstr "Ready"
 msgid "Ready to view"
 msgstr "Ready to view"
 
+msgid "Recycle Bin"
+msgstr "Recycle Bin"
+
 msgid "Register Open With"
 msgstr "Register Open With"
 
 msgid "Remove"
 msgstr "Remove"
 
+msgid "Remove Selected"
+msgstr "Remove Selected"
+
 msgid "Remove System Integration"
 msgstr "Remove System Integration"
+
+msgid "Rename"
+msgstr "Rename"
+
+msgid "Reset"
+msgstr "Reset"
+
+msgid "Reset field"
+msgstr "Reset field"
 
 msgid "Restart to finish"
 msgstr "Restart to finish"
@@ -239,8 +356,41 @@ msgstr "Restore"
 msgid "Root"
 msgstr "Root"
 
+msgid "Rotate left 90°"
+msgstr "Rotate left 90°"
+
+msgid "Rotate right 90°"
+msgstr "Rotate right 90°"
+
+msgid "Save"
+msgstr "Save"
+
+msgid "Save & Continue"
+msgstr "Save & Continue"
+
+msgid "Saving..."
+msgstr "Saving..."
+
+msgid "Search metadata tags"
+msgstr "Search metadata tags"
+
+msgid "Search tags, IFD, or value"
+msgstr "Search tags, IFD, or value"
+
+msgid "Select an album"
+msgstr "Select an album"
+
+msgid "Selected files will be moved to the OS Recycle Bin. They are recoverable and never permanently deleted."
+msgstr "Selected files will be moved to the OS Recycle Bin. They are recoverable and never permanently deleted."
+
 msgid "Settings"
 msgstr "Settings"
+
+msgid "Shift backward"
+msgstr "Shift backward"
+
+msgid "Shift forward"
+msgstr "Shift forward"
 
 msgid "Smaller thumbnails"
 msgstr "Smaller thumbnails"
@@ -278,11 +428,20 @@ msgstr "The cloud provider could not complete this download."
 msgid "The file remains online only and was not downloaded."
 msgstr "The file remains online only and was not downloaded."
 
+msgid "This album is empty. Add photos from the Timeline to organize them."
+msgstr "This album is empty. Add photos from the Timeline to organize them."
+
 msgid "This item is stored online only ({}). Download it to view the original?"
 msgstr "This item is stored online only ({}). Download it to view the original?"
 
 msgid "This item is stored online only. Download it to view the original?"
 msgstr "This item is stored online only. Download it to view the original?"
+
+msgid "This removes the album record only. Photo files on disk remain untouched."
+msgstr "This removes the album record only. Photo files on disk remain untouched."
+
+msgid "Time Shift"
+msgstr "Time Shift"
 
 msgid "Timeline"
 msgstr "Timeline"
@@ -293,17 +452,35 @@ msgstr "Timeline grid"
 msgid "Timeline scroll"
 msgstr "Timeline scroll"
 
+msgid "Timezone: Keep"
+msgstr "Timezone: Keep"
+
+msgid "Timezone: Override"
+msgstr "Timezone: Override"
+
 msgid "Toggle high contrast"
 msgstr "Toggle high contrast"
 
+msgid "Toggle metadata editor (Ctrl+I)"
+msgstr "Toggle metadata editor (Ctrl+I)"
+
 msgid "Toggle photo info sidebar"
 msgstr "Toggle photo info sidebar"
+
+msgid "UTC offset"
+msgstr "UTC offset"
+
+msgid "Undo Last"
+msgstr "Undo Last"
 
 msgid "Update Now"
 msgstr "Update Now"
 
 msgid "Updates"
 msgstr "Updates"
+
+msgid "Uses a fixed UTC offset (no automatic DST adjustment)."
+msgstr "Uses a fixed UTC offset (no automatic DST adjustment)."
 
 msgid "Viewer Backdrop"
 msgstr "Viewer Backdrop"
@@ -317,5 +494,23 @@ msgstr "Waiting for cloud provider..."
 msgid "Window title bar"
 msgstr "Window title bar"
 
+msgid "XMP sidecar: Off"
+msgstr "XMP sidecar: Off"
+
+msgid "XMP sidecar: On"
+msgstr "XMP sidecar: On"
+
+msgid "You have unsaved changes."
+msgstr "You have unsaved changes."
+
 msgid "Zero telemetry. Logs redact paths and exclude GPS."
 msgstr "Zero telemetry. Logs redact paths and exclude GPS."
+
+msgid "{} selected item(s)"
+msgstr "{} selected item(s)"
+
+msgid "{} unsaved change(s)"
+msgstr "{} unsaved change(s)"
+
+msgid "{}% downloaded"
+msgstr "{}% downloaded"

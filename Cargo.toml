@@ -7,6 +7,7 @@ members = [
     "crates/scan",
     "crates/decode",
     "crates/metadata",
+    "crates/metadata-ffi",
     "crates/thumb",
     "crates/media",
     "crates/core-api",
@@ -116,6 +117,8 @@ tracing-subscriber = { version = "0.3.24", default-features = false, features = 
 ] }
 kamadak-exif = "0.6.2"
 img-parts = "0.4.2"
+# Pure-Rust XMP parser/writer (no tokio / encoding_rs defaults).
+quick-xml = { version = "0.41.0", default-features = false }
 
 [workspace.lints.rust]
 # `unsafe_code` is forbidden per crate with `#![forbid(unsafe_code)]` so that

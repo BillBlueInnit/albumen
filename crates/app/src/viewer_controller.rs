@@ -1,5 +1,6 @@
 //! Quick viewer state controller: viewport pan/zoom, persistent single-worker
-//! decode/prefetch pipeline, and Container Transform rect handoff (M1 WP3).
+//! decode/prefetch pipeline, cloud-placeholder guards, and Container Transform
+//! rect handoff (M1 WP3, M2 Wave 3b).
 #![forbid(unsafe_code)]
 
 use std::collections::{HashMap, VecDeque};
@@ -8,11 +9,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 
+use albumen_core_api::metadata_api::probe_is_cloud_placeholder;
 use albumen_core_api::viewer::{
     DEFAULT_VIEWER_MAX_PIXELS, ViewerError, ViewerFrame, ViewerViewport, enumerate_siblings,
     fast_open_image,
 };
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
+
+use crate::format::UiLocale;
 
 /// Source/target rect in window logical coordinates for the Container Transform
 /// zoom animation (`spring(0)`).
@@ -37,11 +41,11 @@ pub(crate) struct CachedViewerFrame {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum WorkerJobKind {
     Active,
+    ActivePreserveView,
     Prefetch,
 }
 
 /// Completed background decode delivered back to the UI thread.
-#[derive(Debug)]
 pub(crate) struct WorkerResult {
     pub generation: u64,
     pub kind: WorkerJobKind,
@@ -49,16 +53,26 @@ pub(crate) struct WorkerResult {
     pub result: Result<ViewerFrame, ViewerError>,
 }
 
+impl std::fmt::Debug for WorkerResult {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WorkerResult")
+            .field("generation", &self.generation)
+            .field("kind", &self.kind)
+            .field("ok", &self.result.is_ok())
+            .finish_non_exhaustive()
+    }
+}
+
 /// Callback invoked on the worker thread when a decode finishes.
 pub(crate) type WorkerDoneCallback = Arc<dyn Fn(WorkerResult) + Send + Sync + 'static>;
 
-#[derive(Debug)]
 struct ActiveRequest {
     generation: u64,
+    kind: WorkerJobKind,
     path: PathBuf,
 }
 
-#[derive(Debug, Default)]
+#[derive(Default)]
 struct WorkerQueue {
     stop: bool,
     active: Option<ActiveRequest>,
@@ -106,7 +120,7 @@ impl WorkerHandle {
                             break;
                         }
                         if let Some(req) = q.active.take() {
-                            (WorkerJobKind::Active, req.generation, req.path)
+                            (req.kind, req.generation, req.path)
                         } else if let Some((g, p)) = q.prefetch.pop_front() {
                             (WorkerJobKind::Prefetch, g, p)
                         } else {
@@ -114,18 +128,21 @@ impl WorkerHandle {
                         }
                     };
 
-                    // Skip stale work cancelled before decode begins.
                     if job_gen < gen_bg.load(Ordering::Acquire) {
                         continue;
                     }
 
-                    let result = fast_open_image(
-                        &path,
-                        DEFAULT_VIEWER_MAX_PIXELS,
-                        poison_journal.as_deref(),
-                    );
+                    // Probe cloud placeholder attributes BEFORE opening or hydrating (ADR 0007).
+                    let result = match probe_is_cloud_placeholder(&path) {
+                        Ok(true) => Err(ViewerError::CloudPlaceholderBlocked),
+                        Ok(false) => fast_open_image(
+                            &path,
+                            DEFAULT_VIEWER_MAX_PIXELS,
+                            poison_journal.as_deref(),
+                        ),
+                        Err(_) => Err(ViewerError::CloudPlaceholderBlocked),
+                    };
 
-                    // Skip delivering stale work completed after superseding navigation.
                     if job_gen < gen_bg.load(Ordering::Acquire) {
                         continue;
                     }
@@ -155,11 +172,15 @@ impl WorkerHandle {
         self.latest_gen.load(Ordering::Acquire)
     }
 
-    fn submit_active(&self, generation: u64, path: PathBuf) {
+    fn submit_active(&self, generation: u64, kind: WorkerJobKind, path: PathBuf) {
         let (lock, cvar) = &*self.state;
         if let Ok(mut q) = lock.lock() {
             q.prefetch.clear();
-            q.active = Some(ActiveRequest { generation, path });
+            q.active = Some(ActiveRequest {
+                generation,
+                kind,
+                path,
+            });
             cvar.notify_one();
         }
     }
@@ -209,16 +230,28 @@ impl Drop for WorkerHandle {
 }
 
 /// Formats a viewer error for local UI status without leaking raw directory paths (`SAF-L9`).
-pub(crate) fn format_viewer_error(err: &ViewerError) -> &'static str {
-    match err {
-        ViewerError::UnsupportedFormat => "Unsupported image format",
-        ViewerError::CodecMissing => "Required system codec is missing",
-        ViewerError::CloudPlaceholderBlocked => "Cloud file must be downloaded before viewing",
-        ViewerError::Poisoned => "File skipped because a previous decode crashed",
-        ViewerError::PixelLimitExceeded => "Image exceeds maximum decode dimensions",
-        ViewerError::CorruptData => "Image file appears corrupt or unreadable",
-        ViewerError::Io(_) => "Could not read image file",
-        ViewerError::Decode(_) => "Could not decode image",
+pub(crate) fn format_viewer_error(locale: UiLocale, err: &ViewerError) -> &'static str {
+    match (locale, err) {
+        (UiLocale::ZhCn, ViewerError::UnsupportedFormat) => "不支持的图像格式",
+        (UiLocale::En, ViewerError::UnsupportedFormat) => "Unsupported image format",
+        (UiLocale::ZhCn, ViewerError::CodecMissing) => "缺少所需的系统解码器",
+        (UiLocale::En, ViewerError::CodecMissing) => "Required system codec is missing",
+        (UiLocale::ZhCn, ViewerError::CloudPlaceholderBlocked) => "仅云端文件需先确认下载后再查看",
+        (UiLocale::En, ViewerError::CloudPlaceholderBlocked) => {
+            "Cloud file must be downloaded before viewing"
+        }
+        (UiLocale::ZhCn, ViewerError::Poisoned) => "该文件曾导致解码崩溃，已跳过",
+        (UiLocale::En, ViewerError::Poisoned) => "File skipped because a previous decode crashed",
+        (UiLocale::ZhCn, ViewerError::PixelLimitExceeded) => "图像尺寸超出最大解码限制",
+        (UiLocale::En, ViewerError::PixelLimitExceeded) => {
+            "Image exceeds maximum decode dimensions"
+        }
+        (UiLocale::ZhCn, ViewerError::CorruptData) => "图像文件可能已损坏或无法读取",
+        (UiLocale::En, ViewerError::CorruptData) => "Image file appears corrupt or unreadable",
+        (UiLocale::ZhCn, ViewerError::Io(_)) => "无法读取图像文件",
+        (UiLocale::En, ViewerError::Io(_)) => "Could not read image file",
+        (UiLocale::ZhCn, ViewerError::Decode(_)) => "无法解码图像",
+        (UiLocale::En, ViewerError::Decode(_)) => "Could not decode image",
     }
 }
 
@@ -234,7 +267,6 @@ pub(crate) enum NavigateAction {
 }
 
 /// Coordinates the full-screen / quick viewer state independently of SQLite.
-#[derive(Debug)]
 pub(crate) struct ViewerController {
     is_open: bool,
     current_path: Option<PathBuf>,
@@ -247,6 +279,18 @@ pub(crate) struct ViewerController {
     poison_journal: Option<PathBuf>,
     worker: Option<WorkerHandle>,
     active_gen: u64,
+}
+
+impl std::fmt::Debug for ViewerController {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ViewerController")
+            .field("is_open", &self.is_open)
+            .field("sibling_count", &self.siblings.len())
+            .field("current_index", &self.current_index)
+            .field("info_open", &self.info_open)
+            .field("cache_len", &self.frame_cache.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl ViewerController {
@@ -311,7 +355,7 @@ impl ViewerController {
     }
 
     /// Fast-opens `path` synchronously strictly for startup CLI launch (`< 300 ms`)
-    /// before SQLite initialization.
+    /// before SQLite initialization, refusing cloud placeholders before opening disk.
     pub(crate) fn open_fast(
         &mut self,
         path: PathBuf,
@@ -323,6 +367,15 @@ impl ViewerController {
         self.is_open = true;
         self.current_path = Some(path.clone());
         self.set_siblings_with_current(&path);
+
+        match probe_is_cloud_placeholder(&path) {
+            Ok(true) | Err(_) => {
+                self.reset_viewport_empty(viewport_w, viewport_h);
+                self.frame_cache.clear();
+                return Err(ViewerError::CloudPlaceholderBlocked);
+            }
+            Ok(false) => {}
+        }
 
         match fast_open_image(
             &path,
@@ -376,8 +429,53 @@ impl ViewerController {
         if let Some(worker) = self.worker.as_ref() {
             let next_gen = worker.bump_generation();
             self.active_gen = next_gen;
-            worker.submit_active(next_gen, path);
+            worker.submit_active(next_gen, WorkerJobKind::Active, path);
         }
+    }
+
+    /// Reloads the active photo in place after lossless rotation without clearing
+    /// the displayed image, resetting `source_rect`, or discarding pan/zoom (`arch H-07`).
+    pub(crate) fn reload_current_image_preserving_view(&mut self) -> bool {
+        let Some(path) = self.current_path.clone() else {
+            return false;
+        };
+        if !self.is_open {
+            return false;
+        }
+        self.frame_cache.remove(&path);
+        if let Some(worker) = self.worker.as_ref() {
+            let next_gen = worker.bump_generation();
+            self.active_gen = next_gen;
+            worker.submit_active(next_gen, WorkerJobKind::ActivePreserveView, path);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Evicts recycled or deleted paths from `frame_cache` and `siblings`.
+    /// Returns `true` when the currently displayed photo was removed so the
+    /// caller closes the viewer and clears any active metadata target.
+    pub(crate) fn evict_paths(&mut self, paths: &[PathBuf]) -> bool {
+        if paths.is_empty() {
+            return false;
+        }
+        let mut removed_current = false;
+        let current_ref = self.current_path.as_deref();
+        for p in paths {
+            self.frame_cache.remove(p);
+            if current_ref == Some(p.as_path()) {
+                removed_current = true;
+            }
+        }
+        self.siblings.retain(|sib| !paths.iter().any(|r| r == sib));
+        if removed_current {
+            self.current_path = None;
+            self.current_index = 0;
+        } else if let Some(curr) = self.current_path.as_ref() {
+            self.current_index = self.siblings.iter().position(|p| p == curr).unwrap_or(0);
+        }
+        removed_current
     }
 
     /// Closes the viewer, cancels pending decodes, and returns the target tile
@@ -437,7 +535,6 @@ impl ViewerController {
         self.current_path = Some(path.clone());
 
         if let Some(cached) = self.frame_cache.get(&path).cloned() {
-            // Rebuild viewport with the cached frame's real pixel dimensions (`arch H-02`).
             self.viewport = ViewerViewport::new(
                 cached.width,
                 cached.height,
@@ -456,7 +553,7 @@ impl ViewerController {
         if let Some(worker) = self.worker.as_ref() {
             let next_gen = worker.bump_generation();
             self.active_gen = next_gen;
-            worker.submit_active(next_gen, path);
+            worker.submit_active(next_gen, WorkerJobKind::Active, path);
             NavigateAction::Loading
         } else {
             NavigateAction::NoChange
@@ -485,19 +582,38 @@ impl ViewerController {
                 }
                 None
             }
-            WorkerJobKind::Active => {
+            WorkerJobKind::Active | WorkerJobKind::ActivePreserveView => {
                 if self.current_path.as_ref() != Some(&res.path) {
                     return None;
                 }
                 match res.result {
                     Ok(frame) => {
                         let image = frame_to_slint_image(&frame);
-                        self.viewport = ViewerViewport::new(
-                            frame.width,
-                            frame.height,
-                            self.viewport.viewport_width,
-                            self.viewport.viewport_height,
-                        );
+                        let preserve = res.kind == WorkerJobKind::ActivePreserveView;
+                        if preserve && !self.viewport.fitted {
+                            // Preserve zoom/pan ratio after in-place rotation (swapping W/H).
+                            let prev_zoom = self.viewport.zoom;
+                            let prev_pan_x = self.viewport.pan_x;
+                            let prev_pan_y = self.viewport.pan_y;
+                            self.viewport = ViewerViewport::new(
+                                frame.width,
+                                frame.height,
+                                self.viewport.viewport_width,
+                                self.viewport.viewport_height,
+                            );
+                            self.viewport.fitted = false;
+                            self.viewport.zoom = prev_zoom;
+                            self.viewport.pan_x = prev_pan_x;
+                            self.viewport.pan_y = prev_pan_y;
+                            self.viewport.clamp_pan();
+                        } else {
+                            self.viewport = ViewerViewport::new(
+                                frame.width,
+                                frame.height,
+                                self.viewport.viewport_width,
+                                self.viewport.viewport_height,
+                            );
+                        }
                         self.keep_window_cache(
                             res.path,
                             CachedViewerFrame {
@@ -525,8 +641,6 @@ impl ViewerController {
         self.viewport = ViewerViewport::new(0, 0, viewport_w, viewport_h);
     }
 
-    /// Ensures `self.siblings[self.current_index] == path` even when
-    /// `enumerate_siblings` omits `path` (e.g. symlink or race, `arch M-05`).
     fn set_siblings_with_current(&mut self, path: &Path) {
         let mut siblings = enumerate_siblings(path);
         if let Some(pos) = siblings.iter().position(|p| p == path) {
@@ -550,7 +664,6 @@ impl ViewerController {
     }
 
     fn keep_window_cache(&mut self, path: PathBuf, entry: CachedViewerFrame) {
-        // Keep only current ± 1 neighbor cached to stay well inside the 200 MB budget.
         let prev = self
             .current_index
             .checked_sub(1)
@@ -632,9 +745,10 @@ mod tests {
 
     #[test]
     fn format_viewer_error_omits_raw_paths() {
-        let msg = format_viewer_error(&ViewerError::Io(
-            r"C:\Users\Alice\secret.jpg: denied".to_string(),
-        ));
+        let msg = format_viewer_error(
+            UiLocale::En,
+            &ViewerError::Io(r"C:\Users\Alice\secret.jpg: denied".to_string()),
+        );
         assert!(!msg.contains("Alice"));
         assert!(!msg.contains("secret"));
     }
@@ -662,5 +776,39 @@ mod tests {
         assert!(matches!(action, NavigateAction::Ready(_)));
         assert_eq!(vc.viewport().image_width, 1000.0);
         assert_eq!(vc.viewport().image_height, 3000.0);
+    }
+
+    #[test]
+    fn evict_paths_clears_cache_and_flags_active_removal() {
+        let mut vc = ViewerController::new(None);
+        vc.is_open = true;
+        let p0 = PathBuf::from("a.jpg");
+        let p1 = PathBuf::from("b.jpg");
+        vc.siblings = vec![p0.clone(), p1.clone()];
+        vc.current_index = 1;
+        vc.current_path = Some(p1.clone());
+        vc.frame_cache.insert(
+            p0.clone(),
+            CachedViewerFrame {
+                image: Image::default(),
+                width: 10,
+                height: 10,
+            },
+        );
+        vc.frame_cache.insert(
+            p1.clone(),
+            CachedViewerFrame {
+                image: Image::default(),
+                width: 10,
+                height: 10,
+            },
+        );
+
+        assert!(!vc.evict_paths(&[p0]));
+        assert_eq!(vc.siblings.len(), 1);
+        assert_eq!(vc.current_index, 0);
+        assert!(vc.evict_paths(&[p1]));
+        assert!(vc.siblings.is_empty());
+        assert!(vc.current_path.is_none());
     }
 }

@@ -544,7 +544,7 @@ pub fn is_safe_editable_user_comment(value: &str) -> bool {
     {
         return false;
     }
-    let trimmed = value.trim();
+    let trimmed = value.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
     let looks_like_json = (trimmed.starts_with('{') && trimmed.ends_with('}'))
         || (trimmed.starts_with('[') && trimmed.ends_with(']'));
     !looks_like_json
@@ -713,14 +713,25 @@ pub fn temp_file_name_for(original_name: &str, nonce: u64) -> Result<String, Met
 /// Verifies `target` and `staged` reside in the same parent directory and are
 /// distinct paths (preventing cross-volume atomic-replace failures).
 pub fn validate_same_directory(target: &Path, staged: &Path) -> Result<(), MetadataError> {
-    let target_parent = target.parent().filter(|p| !p.as_os_str().is_empty());
-    let staged_parent = staged.parent().filter(|p| !p.as_os_str().is_empty());
-    match (target_parent, staged_parent) {
-        (Some(tp), Some(sp)) if tp == sp && target.file_name() != staged.file_name() => Ok(()),
-        _ => Err(MetadataError::new(
+    fn normalize_parent(p: &Path) -> &Path {
+        match p.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => parent,
+            _ => Path::new("."),
+        }
+    }
+    let target_name = target.file_name();
+    let staged_name = staged.file_name();
+    if target_name.is_some()
+        && staged_name.is_some()
+        && normalize_parent(target) == normalize_parent(staged)
+        && target_name != staged_name
+    {
+        Ok(())
+    } else {
+        Err(MetadataError::new(
             MetadataErrorCode::InvalidStagingPath,
             "staging file must be a distinct sibling in the target directory",
-        )),
+        ))
     }
 }
 
@@ -1264,6 +1275,10 @@ mod tests {
             )
             .is_err()
         );
+        assert!(
+            validate_same_directory(Path::new("a.jpg"), Path::new(".a.jpg.albumen-tmp-1")).is_ok()
+        );
+        assert!(validate_same_directory(Path::new("a.jpg"), Path::new("a.jpg")).is_err());
 
         assert!(verify_pixel_digest([1; 32], [1; 32]).is_ok());
         assert_eq!(
@@ -1280,6 +1295,18 @@ mod tests {
         assert!(validate_tag_value(comment, "Morning light").is_ok());
         assert_eq!(
             validate_tag_value(comment, r#"{"generator":"test"}"#)
+                .unwrap_err()
+                .code(),
+            MetadataErrorCode::UnsafePayload
+        );
+        assert_eq!(
+            validate_tag_value(comment, "\u{feff}{\"generator\":\"test\"}")
+                .unwrap_err()
+                .code(),
+            MetadataErrorCode::UnsafePayload
+        );
+        assert_eq!(
+            validate_tag_value(comment, " \u{feff}[1,2,3]")
                 .unwrap_err()
                 .code(),
             MetadataErrorCode::UnsafePayload

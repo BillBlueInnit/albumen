@@ -11,6 +11,8 @@ workspace = true
 
 [dependencies]
 albumen-model.workspace = true
+blake3.workspace = true
 img-parts.workspace = true
 jiff.workspace = true
 kamadak-exif.workspace = true
+quick-xml.workspace = true
