@@ -1,6 +1,6 @@
 use albumen_model::{
-    DualTime, FileId, FileStatus, ImageFormat, ItemRecord, MediaEntry, MediaKind, Orientation,
-    TimeSource, VolumeId,
+    DualTime, FileId, FileStatus, ImageFormat, ItemRecord, MediaEntry, Orientation, TimeSource,
+    VolumeId,
 };
 
 /// `FILE_ATTRIBUTE_OFFLINE` (`0x0000_1000`).
@@ -43,7 +43,7 @@ pub fn cloud_guard_item(
             id: FileId(0),
             content_hash: None,
             volume_id,
-            kind: MediaKind::Image,
+            kind: crate::walk::media_kind(&rel_path),
             time: DualTime {
                 local_wall_ms: mtime_ms,
                 utc_sort_ms: mtime_ms,

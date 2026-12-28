@@ -44,8 +44,6 @@ pub use grid::{
     TimelineItem, TimelineSection,
 };
 
-use albumen_media as _;
-
 /// Application version, from the workspace `Cargo.toml`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 

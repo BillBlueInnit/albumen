@@ -1,0 +1,110 @@
+"""Package and measure the exact Windows Release assets. Uses only Python's stdlib."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import struct
+import zipfile
+
+TARGETS = {"x64": ("x86_64", 0x8664), "arm64": ("aarch64", 0xAA64)}
+LIMITS = {"exe": 20_000_000, "zip": 10_000_000}
+
+
+def inspect_pe(image, expected):
+    """Check the machine, section sizes and native imports of a PE32+ binary."""
+    def u32(offset):
+        return struct.unpack_from("<I", image, offset)[0]
+
+    pe = u32(60)
+    machine, count = struct.unpack_from("<HH", image, pe + 4)
+    header = pe + 24
+    if (image[pe:pe + 4] != b"PE\0\0" or machine != expected
+            or image[header:header + 2] != b"\x0b\x02"):
+        raise ValueError("Unexpected PE architecture or format")
+    table = header + struct.unpack_from("<H", image, pe + 20)[0]
+    sections = {}
+    ranges = []
+    for i in range(count):
+        name, _, start, size, raw = struct.unpack_from("<8sIIII", image, table + i * 40)
+        sections[name.rstrip(b"\0").decode("ascii")] = size
+        ranges.append((start, start + size, raw))
+
+    def offset(rva):
+        for start, end, raw in ranges:
+            if start <= rva < end:
+                return raw + rva - start
+        raise ValueError("Invalid PE import directory")
+
+    imports = set()
+    for index, stride, name_offset in [(1, 20, 12), (13, 32, 4)]:
+        rva = u32(header + 112 + index * 8)
+        if not rva:
+            continue
+        pos = offset(rva)
+        while (name_rva := u32(pos + name_offset)):
+            start = offset(name_rva)
+            imports.add(image[start:image.index(b"\0", start)].decode("ascii").lower())
+            pos += stride
+    runtime = [dll for dll in imports if re.match(r"(vcruntime|msvcp\d|msvcr\d|concrt\d|vcomp\d)", dll)]
+    if runtime:
+        raise ValueError(f"External VC runtime dependency {runtime}")
+    return sections, sorted(imports)
+
+
+def archive(path, files):
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as package:
+        for file in files:
+            if not file.stat().st_size:
+                raise ValueError(f"Empty file {file.name}")
+            package.write(file, file.name)
+    with zipfile.ZipFile(path) as package:
+        if package.namelist() != [f.name for f in files] or package.testzip():
+            raise ValueError(f"Invalid archive {path.name}")
+
+
+def package(arch, version, out):
+    cpu, machine = TARGETS[arch]
+    base = f"albumen-{version}-windows-{arch}"
+    folder = Path("target") / f"{cpu}-pc-windows-msvc" / "release"
+    exe = folder / "albumen.exe"
+    image = exe.read_bytes()
+    sections, imports = inspect_pe(image, machine)
+    out.mkdir(exist_ok=True, parents=True)
+    portable = out / f"{base}.zip"
+    archive(portable, [exe, Path("LICENSE"), Path("README.md")])
+    archive(out / f"{base}-pdb.zip", [folder / "albumen.pdb"])
+    sizes = {"exe": len(image), "zip": portable.stat().st_size}
+    excess = {k: max(0, v - LIMITS[k]) for k, v in sizes.items()}
+    report = dict(arch=arch, version=version, profile="release", bytes=sizes,
+                  targets=LIMITS, excess_bytes=excess, pe_sections=sections, imports=imports,
+                  exe_sha256=hashlib.sha256(image).hexdigest(),
+                  zip_sha256=hashlib.sha256(portable.read_bytes()).hexdigest())
+    (out / f"{base}-sizes.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    lines = [f"### Windows {arch} · {version}", "", "| Asset | Bytes | Target (bytes) | Excess (bytes) |",
+             "|---|---:|---:|---:|"]
+    for key, size in sizes.items():
+        lines.append(f"| {key.upper()} | {size:,} | {LIMITS[key]:,} | {excess[key]:,} |")
+    lines += ["", "Largest PE sections by raw bytes", ""]
+    for name, size in sorted(sections.items(), key=lambda x: -x[1])[:3]:
+        lines.append(f"- {name}  {size:,}")
+    if any(excess.values()):
+        lines += ["", "**Over target.** Investigate the dependency graph and resources before sign-off."]
+        print(f"::warning::Windows {arch} exceeds the size target. EXE {sizes['exe']} bytes, ZIP {sizes['zip']} bytes.")
+    summary = "\n".join(lines) + "\n"
+    print(summary)
+    if "GITHUB_STEP_SUMMARY" in os.environ:
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as output:
+            output.write(summary)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("arch", choices=TARGETS)
+    parser.add_argument("version", type=str)
+    parser.add_argument("--out", type=Path, default=Path("target/packages"))
+    args = parser.parse_args()
+    if not re.fullmatch(r"[0-9][a-zA-Z0-9.+-]*", args.version):
+        parser.error("Invalid version")
+    package(args.arch, args.version, args.out)

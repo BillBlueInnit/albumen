@@ -38,6 +38,8 @@ pub mod ipc;
 pub mod power;
 pub mod shell_reg;
 pub mod shell_thumb;
+#[cfg(windows)]
+pub mod video;
 pub mod watch;
 pub mod wic;
 pub mod window;

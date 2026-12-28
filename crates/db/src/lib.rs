@@ -123,6 +123,60 @@ mod tests {
     }
 
     #[test]
+    fn video_index_preserves_container_time_until_file_changes() {
+        let tmp = TempDir::new().unwrap();
+        let mut db = IndexDb::open(&tmp.path().join("index.db")).unwrap().db;
+        let volume = db.upsert_volume("test", "test", None, 0, true).unwrap();
+        let mut item = sample_item(volume, "film.mov", 123, 1);
+        item.entry.kind = MediaKind::Video;
+        item.entry.width = None;
+        item.entry.height = None;
+        item.entry.time.source = TimeSource::FileMtime;
+        item.entry.time.tz_offset_min = None;
+        item.format = ImageFormat::Unknown;
+        let id = db.upsert_items(std::slice::from_ref(&item)).unwrap()[0];
+        let reader = db.open_reader().unwrap();
+        let writer = DbWriterHandle::spawn(db).unwrap();
+        writer
+            .send(DbWriteCmd::UpdateVideo {
+                id,
+                width: 320,
+                height: 180,
+                duration_ms: Some(2000),
+                codec: "H264".into(),
+                created_ms: Some(456),
+            })
+            .unwrap();
+        writer
+            .send(DbWriteCmd::UpsertItems {
+                items: vec![item.clone()],
+            })
+            .unwrap();
+        writer.flush().unwrap();
+        let row = reader.get_item_by_id(id).unwrap().unwrap();
+        assert_eq!(row.entry.time.utc_sort_ms, 456);
+        assert_eq!(row.entry.time.source, TimeSource::Container);
+        assert_eq!(row.entry.width, Some(320));
+        assert_eq!(reader.video_durations(volume).unwrap()[&id], 2000);
+        item.mtime_ns += 1;
+        writer
+            .send(DbWriteCmd::UpsertItems { items: vec![item] })
+            .unwrap();
+        writer.shutdown().unwrap();
+        assert!(reader.video_durations(volume).unwrap().is_empty());
+        assert_eq!(
+            reader
+                .get_item_by_id(id)
+                .unwrap()
+                .unwrap()
+                .entry
+                .time
+                .utc_sort_ms,
+            123
+        );
+    }
+
+    #[test]
     fn library_round_trip_favorites_deterministic_order() {
         let tmp = TempDir::new().unwrap();
         let db_path = tmp.path().join("data/library.db");

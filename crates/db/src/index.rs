@@ -12,7 +12,7 @@ use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, Row, params}
 use crate::library::sidecar_path;
 use crate::schema::{
     INDEX_SCHEMA_VERSION, apply_common_pragmas, file_status_from_i64, file_status_to_i64,
-    image_format_from_i64, image_format_to_i64, init_index_v2, media_kind_from_i64,
+    image_format_from_i64, image_format_to_i64, init_index_v3, media_kind_from_i64,
     media_kind_to_i64, read_user_version, time_source_from_i64, time_source_to_i64,
 };
 use crate::{DbError, map_sqlite};
@@ -123,7 +123,7 @@ impl IndexDb {
 
         let version = read_user_version(&conn)?;
         if version == 0 {
-            init_index_v2(&mut conn)?;
+            init_index_v3(&mut conn)?;
         } else if version != INDEX_SCHEMA_VERSION {
             drop(conn);
             remove_db_files(db_path)?;
@@ -133,7 +133,7 @@ impl IndexDb {
             )
             .map_err(map_sqlite)?;
             apply_common_pragmas(&recreated)?;
-            init_index_v2(&mut recreated)?;
+            init_index_v3(&mut recreated)?;
             return Ok(IndexOpenOutcome {
                 db: Self {
                     conn: recreated,
@@ -397,6 +397,22 @@ pub fn open_index_reader(db_path: &Path) -> Result<IndexReader, DbError> {
 }
 
 impl IndexReader {
+    /// Fetch durations once per volume instead of querying SQLite per tile.
+    pub fn video_durations(
+        &self,
+        volume: VolumeId,
+    ) -> Result<std::collections::HashMap<FileId, i64>, DbError> {
+        let mut stmt = self
+            .conn
+            .prepare_cached(
+                "SELECT id,duration_ms FROM files WHERE volume_id=?1 AND duration_ms>=0",
+            )
+            .map_err(map_sqlite)?;
+        stmt.query_map([volume.0], |r| Ok((FileId(r.get(0)?), r.get(1)?)))
+            .map_err(map_sqlite)?
+            .collect::<Result<_, _>>()
+            .map_err(map_sqlite)
+    }
     /// Keyset pagination for assembling an indexed timeline without repeated OFFSET scans.
     pub fn timeline_batch(
         &self,
@@ -667,10 +683,13 @@ pub(crate) fn upsert_items_conn(
                     ELSE excluded.height
                 END,
                 orientation = excluded.orientation,
-                local_wall_ms = excluded.local_wall_ms,
-                utc_sort_ms = excluded.utc_sort_ms,
+                duration_ms = CASE WHEN files.file_size=excluded.file_size AND files.mtime_ns=excluded.mtime_ns THEN files.duration_ms END,
+                video_codec = CASE WHEN files.file_size=excluded.file_size AND files.mtime_ns=excluded.mtime_ns THEN files.video_codec END,
+                video_created_ms = CASE WHEN files.file_size=excluded.file_size AND files.mtime_ns=excluded.mtime_ns THEN files.video_created_ms END,
+                local_wall_ms = CASE WHEN files.video_created_ms IS NOT NULL AND files.file_size=excluded.file_size AND files.mtime_ns=excluded.mtime_ns THEN files.video_created_ms ELSE excluded.local_wall_ms END,
+                utc_sort_ms = CASE WHEN files.video_created_ms IS NOT NULL AND files.file_size=excluded.file_size AND files.mtime_ns=excluded.mtime_ns THEN files.video_created_ms ELSE excluded.utc_sort_ms END,
                 tz_offset_min = excluded.tz_offset_min,
-                time_source = excluded.time_source,
+                time_source = CASE WHEN files.video_created_ms IS NOT NULL AND files.file_size=excluded.file_size AND files.mtime_ns=excluded.mtime_ns THEN files.time_source ELSE excluded.time_source END,
                 status = CASE
                     WHEN files.status IN (4, 5)
                         AND files.file_size = excluded.file_size

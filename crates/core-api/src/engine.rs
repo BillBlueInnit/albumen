@@ -173,13 +173,20 @@ enum ThumbJobOutcome {
     Built {
         file_id: FileId,
         location: ThumbLocation,
-        dhash: u64,
-        meta: Box<albumen_db::ItemSearchMeta>,
+        metadata: Box<ThumbMetadata>,
+    },
+    VideoOnly {
+        metadata: Box<DbWriteCmd>,
     },
     FailedPermanent {
         file_id: FileId,
     },
     FailedTransient,
+}
+
+enum ThumbMetadata {
+    Image(u64, albumen_db::ItemSearchMeta),
+    Video(DbWriteCmd),
 }
 
 struct PanicOutcomeGuard {
@@ -691,7 +698,10 @@ impl HeadlessEngine {
                 {
                     continue;
                 }
-                if item.entry.status != FileStatus::Online || item.format == ImageFormat::Unknown {
+                let video = item.entry.kind == albumen_model::MediaKind::Video;
+                if item.entry.status != FileStatus::Online
+                    || (!video && item.format == ImageFormat::Unknown)
+                {
                     continue;
                 }
                 let Some(safe_rel) = validate_rel_path(&item.rel_path) else {
@@ -733,6 +743,7 @@ impl HeadlessEngine {
                         file_size,
                         mtime_ns,
                         format,
+                        video,
                         content_hash,
                         max_pixels,
                     );
@@ -749,10 +760,13 @@ impl HeadlessEngine {
                     Ok(ThumbJobOutcome::Built {
                         file_id,
                         location,
-                        dhash,
-                        meta,
+                        metadata,
                     }) => {
-                        pending_thumb_updates.push((file_id, location, dhash, meta));
+                        pending_thumb_updates.push((file_id, location, metadata));
+                    }
+                    Ok(ThumbJobOutcome::VideoOnly { metadata }) => {
+                        writer.send(*metadata)?;
+                        failed += 1;
                     }
                     Ok(ThumbJobOutcome::FailedPermanent { file_id }) => {
                         pending_unsupported.push(file_id);
@@ -774,17 +788,19 @@ impl HeadlessEngine {
                     .lock()
                     .map_err(|_| EngineError::LockPoisoned)?
                     .sync_data()?;
-                for (file_id, location, dhash, meta) in pending_thumb_updates {
-                    writer.send(DbWriteCmd::UpdateItemSearchMeta {
-                        id: file_id,
-                        meta: *meta,
-                    })?;
+                for (file_id, location, metadata) in pending_thumb_updates {
+                    match *metadata {
+                        ThumbMetadata::Image(dhash, meta) => {
+                            writer.send(DbWriteCmd::UpdateItemSearchMeta { id: file_id, meta })?;
+                            writer.send(DbWriteCmd::UpdateItemDhash { id: file_id, dhash })?;
+                        }
+                        ThumbMetadata::Video(cmd) => writer.send(cmd)?,
+                    }
                     writer.send(DbWriteCmd::UpdateThumbLocation {
                         file_id,
                         tier: ThumbTier::Grid,
                         location,
                     })?;
-                    writer.send(DbWriteCmd::UpdateItemDhash { id: file_id, dhash })?;
                     built += 1;
                 }
             }
@@ -972,6 +988,7 @@ fn run_single_thumb_job(
     file_size: u64,
     mtime_ns: i64,
     format: ImageFormat,
+    video: bool,
     content_hash: Option<ContentHash>,
     max_pixels: u64,
 ) -> ThumbJobOutcome {
@@ -987,30 +1004,65 @@ fn run_single_thumb_job(
         let _ = guard.finish();
         return ThumbJobOutcome::FailedTransient;
     }
-    let mut req = DecodeRequest::from_path(full_path.to_path_buf(), format, max_pixels);
-    req.max_edge = Some(ThumbTier::Grid.max_edge());
-    let decode_res = decode_and_build_thumbnail(decoders, &req, ThumbTier::Grid);
-    let meta = decode_res
-        .as_ref()
-        .ok()
-        .map(|_| crate::metadata_api::search_metadata(full_path, file_size));
-    let _ = guard.finish();
+    let (built, metadata) = if video {
+        let info = albumen_media::probe_video(full_path);
+        let _ = guard.finish();
+        let Some(info) = info else {
+            return ThumbJobOutcome::FailedTransient;
+        };
+        let cmd = DbWriteCmd::UpdateVideo {
+            id: file_id,
+            width: info.width,
+            height: info.height,
+            codec: info.codec,
+            duration_ms: info.duration_ms.and_then(|ms| i64::try_from(ms).ok()),
+            created_ms: info.created_ms,
+        };
+        let Some(built) = info.poster.and_then(|rgba| {
+            albumen_thumb::build_thumbnail_from_rgba(
+                info.width,
+                info.height,
+                rgba,
+                None,
+                albumen_model::ColorSpaceHint::Srgb,
+                albumen_model::Orientation::IDENTITY,
+                ThumbTier::Grid,
+            )
+            .ok()
+        }) else {
+            return ThumbJobOutcome::VideoOnly {
+                metadata: Box::new(cmd),
+            };
+        };
+        (built, ThumbMetadata::Video(cmd))
+    } else {
+        let mut req = DecodeRequest::from_path(full_path.to_path_buf(), format, max_pixels);
+        req.max_edge = Some(ThumbTier::Grid.max_edge());
+        let decode_res = decode_and_build_thumbnail(decoders, &req, ThumbTier::Grid);
+        let meta = decode_res
+            .as_ref()
+            .ok()
+            .map(|_| crate::metadata_api::search_metadata(full_path, file_size));
+        let _ = guard.finish();
 
-    let built = match decode_res {
-        Ok(b) => b,
-        Err(ThumbError::Decode(err))
-            if matches!(
-                err.kind(),
-                DecodeErrorKind::CorruptData
-                    | DecodeErrorKind::PixelLimitExceeded
-                    | DecodeErrorKind::UnsupportedFormat
-            ) =>
-        {
-            return ThumbJobOutcome::FailedPermanent { file_id };
-        }
-        Err(_) => return ThumbJobOutcome::FailedTransient,
+        let built = match decode_res {
+            Ok(b) => b,
+            Err(ThumbError::Decode(err))
+                if matches!(
+                    err.kind(),
+                    DecodeErrorKind::CorruptData
+                        | DecodeErrorKind::PixelLimitExceeded
+                        | DecodeErrorKind::UnsupportedFormat
+                ) =>
+            {
+                return ThumbJobOutcome::FailedPermanent { file_id };
+            }
+            Err(_) => return ThumbJobOutcome::FailedTransient,
+        };
+
+        let metadata = ThumbMetadata::Image(built.dhash, meta.unwrap_or_default());
+        (built, metadata)
     };
-
     // Compute CRC-32 and frame bytes OUTSIDE `grid_writer.lock()` (PERF-09).
     let pack_hash = content_hash.unwrap_or(ContentHash(key.rel_path_hash));
     let Ok(frame) = encode_frame_bytes(ThumbTier::Grid, pack_hash, &built.jpeg_bytes) else {
@@ -1030,8 +1082,7 @@ fn run_single_thumb_job(
     ThumbJobOutcome::Built {
         file_id,
         location,
-        dhash: built.dhash,
-        meta: Box::new(meta.unwrap_or_default()),
+        metadata: Box::new(metadata),
     }
 }
 

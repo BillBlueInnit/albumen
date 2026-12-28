@@ -1121,6 +1121,24 @@ impl AppShellState {
         let Some(ui) = self.ui.upgrade() else {
             return;
         };
+        if path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| {
+                ["mp4", "mov", "m4v"]
+                    .iter()
+                    .any(|format| ext.eq_ignore_ascii_case(format))
+            })
+        {
+            ui.set_status_text(
+                match self.locale {
+                    UiLocale::ZhCn => "已索引视频，当前版本暂不支持播放。",
+                    UiLocale::En => "Video indexed. Playback is not available yet.",
+                }
+                .into(),
+            );
+            return;
+        }
         self.cancel_exit_clear_timer();
         let size = ui.window().size().to_logical(ui.window().scale_factor());
         let vw = f64::from(size.width).max(1.0);

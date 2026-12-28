@@ -347,7 +347,8 @@ fn process_dir(
         let format = ext_from_name(&name_str)
             .map(ImageFormat::from_extension)
             .unwrap_or(ImageFormat::Unknown);
-        if format == ImageFormat::Unknown {
+        let kind = media_kind(&name_str);
+        if format == ImageFormat::Unknown && kind != MediaKind::Video {
             stats.unsupported_skipped += 1;
             continue;
         }
@@ -400,7 +401,7 @@ fn process_dir(
                 id: FileId(0),
                 content_hash,
                 volume_id,
-                kind: MediaKind::Image,
+                kind,
                 time: DualTime {
                     local_wall_ms: mtime_ms,
                     utc_sort_ms: mtime_ms,
@@ -453,6 +454,18 @@ pub(crate) fn join_rel(parent: &str, name: &str) -> Option<String> {
         Some(name.to_owned())
     } else {
         Some(format!("{parent}/{name}"))
+    }
+}
+
+pub(crate) fn media_kind(name: &str) -> MediaKind {
+    if ext_from_name(name).is_some_and(|ext| {
+        ["mp4", "mov", "m4v"]
+            .iter()
+            .any(|candidate| ext.eq_ignore_ascii_case(candidate))
+    }) {
+        MediaKind::Video
+    } else {
+        MediaKind::Image
     }
 }
 

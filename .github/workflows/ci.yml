@@ -23,8 +23,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: Windows x64, os: windows-latest }
-          - { name: Windows arm64, os: windows-11-arm }
+          - { name: Windows x64, os: windows-latest, target: x86_64-pc-windows-msvc, arch: x64 }
+          - { name: Windows arm64, os: windows-11-arm, target: aarch64-pc-windows-msvc, arch: arm64 }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -49,10 +49,24 @@ jobs:
         run: cargo test --workspace --locked
 
       - name: Build release
-        run: cargo build --release --locked -p albumen
+        env:
+          RUSTFLAGS: "-C target-feature=+crt-static -C link-arg=/OPT:REF,ICF"
+        run: cargo build --release --locked --target ${{ matrix.target }} -p albumen
+
+      - name: Check portable package sizes
+        run: python scripts/package_windows.py ${{ matrix.arch }} 0.0.0-ci
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sizes-${{ matrix.arch }}
+          path: target/packages/*-sizes.json
+          if-no-files-found: error
 
       - name: App starts
-        run: ./target/release/albumen.exe --smoke-test
+        run: |
+          ./target/${{ matrix.target }}/release/albumen.exe --smoke-test
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./target/${{ matrix.target }}/release/albumen.exe --smoke-test --renderer software
 
   deny:
     name: Licenses and advisories

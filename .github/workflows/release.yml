@@ -126,44 +126,26 @@ jobs:
       - name: Tests
         run: cargo test --workspace --locked
 
-      - name: Build release
+      - name: Build release with the static CRT
+        env:
+          RUSTFLAGS: "-C target-feature=+crt-static -C link-arg=/OPT:REF,ICF"
         run: cargo build --release --locked --target ${{ matrix.target }} -p albumen
 
-      - name: App starts
-        run: ./target/${{ matrix.target }}/release/albumen.exe --smoke-test
+      - name: Package, check runtime imports and measure final assets
+        run: python scripts/package_windows.py ${{ matrix.arch }} ${{ needs.verify-tag.outputs.version }} --out out
 
-      - name: Package portable zip and PDB archive
+      - name: Verify portable executable and record performance
         shell: pwsh
-        env:
-          VERSION: ${{ needs.verify-tag.outputs.version }}
-          TARGET: ${{ matrix.target }}
-          ARCH: ${{ matrix.arch }}
         run: |
-          $ErrorActionPreference = 'Stop'
-          $baseName = "albumen-$env:VERSION-windows-$env:ARCH"
-          $relDir = "target/$env:TARGET/release"
-          $exePath = "$relDir/albumen.exe"
-          $pdbPath = "$relDir/albumen.pdb"
-
-          if (-not (Test-Path -LiteralPath $exePath)) {
-            throw "Missing release binary: $exePath"
-          }
-          if (-not (Test-Path -LiteralPath $pdbPath)) {
-            throw "Missing release PDB symbols (ADR 0020): $pdbPath"
-          }
-
-          New-Item -ItemType Directory -Force -Path pkg, pdb_pkg, out | Out-Null
-          Copy-Item -LiteralPath $exePath, 'LICENSE', 'README.md' -Destination pkg/
-          # Guard against accidentally shipping debug symbols inside the user zip.
-          if (Get-ChildItem -LiteralPath pkg -Filter '*.pdb' -Recurse) {
-            throw 'Refusing to package .pdb files inside the user portable archive'
-          }
-          Compress-Archive -Path pkg/* -DestinationPath "out/$baseName.zip" -CompressionLevel Optimal -Force
-
-          Copy-Item -LiteralPath $pdbPath -Destination pdb_pkg/
-          Compress-Archive -Path pdb_pkg/* -DestinationPath "out/$baseName-pdb.zip" -CompressionLevel Optimal -Force
-
-          Get-ChildItem -LiteralPath out | Select-Object Name, Length
+          Expand-Archive -LiteralPath "out/albumen-${{ needs.verify-tag.outputs.version }}-windows-${{ matrix.arch }}.zip" -DestinationPath portable
+          ./portable/albumen.exe --smoke-test
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./portable/albumen.exe --smoke-test --renderer software
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $bench = ./portable/albumen.exe --bench-grid 2>&1
+          if ($LASTEXITCODE) { throw "Grid benchmark failed. $bench" }
+          $bench | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          $bench | Write-Output
 
       - uses: actions/upload-artifact@v7
         with:
@@ -200,6 +182,8 @@ jobs:
             "albumen-${VERSION}-windows-arm64.zip"
             "albumen-${VERSION}-windows-x64-pdb.zip"
             "albumen-${VERSION}-windows-arm64-pdb.zip"
+            "albumen-${VERSION}-windows-x64-sizes.json"
+            "albumen-${VERSION}-windows-arm64-sizes.json"
           )
           for asset in "${assets[@]}"; do
             test -s "dist/$asset" || { echo "::error::Missing or empty release asset: $asset"; exit 1; }
@@ -219,6 +203,20 @@ jobs:
         env:
           OUTPUT: RELEASE_NOTES.md
 
+      - name: Include exact download sizes in release notes
+        run: |
+          python3 - <<'PY'
+          import glob, json
+          with open("RELEASE_NOTES.md", "a", encoding="utf-8") as notes:
+              print("\n## Windows package sizes\n", file=notes)
+              for name in sorted(glob.glob("dist/*-sizes.json")):
+                  with open(name) as f:
+                      report = json.load(f)
+                  sizes = report["bytes"]
+                  result = "over target" if any(report["excess_bytes"].values()) else "within target"
+                  print(f"- {report['arch']} — EXE {sizes['exe']:,} bytes, portable ZIP {sizes['zip']:,} bytes ({result})", file=notes)
+          PY
+
       - name: Create or update GitHub Release
         uses: softprops/action-gh-release@v3
         with:
@@ -235,3 +233,5 @@ jobs:
             dist/albumen-${{ needs.verify-tag.outputs.version }}-windows-x64-pdb.zip
             dist/albumen-${{ needs.verify-tag.outputs.version }}-windows-arm64-pdb.zip
             dist/SHA256SUMS.txt
+            dist/albumen-${{ needs.verify-tag.outputs.version }}-windows-x64-sizes.json
+            dist/albumen-${{ needs.verify-tag.outputs.version }}-windows-arm64-sizes.json

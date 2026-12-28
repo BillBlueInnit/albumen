@@ -1,5 +1,7 @@
 # Contributing to Albumen
 
+Every official Windows release follows the [release requirements and checklist](docs/RELEASE.md).
+
 Thanks for your interest in contributing to **Albumen**! Because photo libraries hold irreplaceable personal memories, Albumen enforces strict automated rules around **file safety, privacy, performance, and compile times**.
 
 ---

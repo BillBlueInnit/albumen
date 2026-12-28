@@ -3,15 +3,6 @@
 **/*.rs.bk
 *.pdb
 
-# Local-only planning and AI-agent docs (kept out of the public repo on purpose).
-# Back them up separately (private repo or synced folder).
-/AGENTS.md
-/CLAUDE.md
-/GEMINI.md
-/ARCHITECTURE.md
-/docs/adr/
-/docs/ROADMAP.md
-
 # Local data from running the app in portable mode
 /portable.txt
 /data/

@@ -614,6 +614,34 @@ mod tests {
     }
 
     #[test]
+    fn video_extensions_survive_placeholder_and_local_scans() {
+        let dir = TempDir::new().unwrap();
+        for name in ["a.MP4", "b.Mov", "c.m4v", "d.mp4.txt"] {
+            File::create_new(dir.path().join(name))
+                .unwrap()
+                .write_all(b"fixture")
+                .unwrap();
+        }
+        let batch = scan_root_default(
+            dir.path(),
+            VolumeId(1),
+            &HashMap::new(),
+            &ScanOptions::default(),
+        );
+        assert_eq!(batch.upserts.len(), 3);
+        assert!(
+            batch
+                .upserts
+                .iter()
+                .all(|r| r.entry.kind == albumen_model::MediaKind::Video)
+        );
+        let cloud = cloud_guard_item(VolumeId(1), "clip.MOV".into(), 40, 1, ImageFormat::Unknown);
+        assert_eq!(cloud.entry.kind, albumen_model::MediaKind::Video);
+        assert!(cloud.entry.content_hash.is_none());
+        assert!(cloud.entry.is_cloud_placeholder);
+    }
+
+    #[test]
     fn cloud_guard_item_floors_pre_1970_mtime() {
         let neg = cloud_guard_item(VolumeId(1), "old.jpg".to_owned(), 10, -1, ImageFormat::Jpeg);
         assert_eq!(neg.entry.time.utc_sort_ms, -1);

@@ -7,7 +7,7 @@ use crate::{DbError, map_sqlite};
 pub const LIBRARY_SCHEMA_VERSION: u32 = 1;
 
 /// Current schema version for rebuildable cache database `cache/index.db`.
-pub const INDEX_SCHEMA_VERSION: u32 = 2;
+pub const INDEX_SCHEMA_VERSION: u32 = 3;
 
 pub(crate) const LIBRARY_V1_DDL: &str = r#"
 CREATE TABLE IF NOT EXISTS roots (
@@ -63,7 +63,7 @@ CREATE TABLE IF NOT EXISTS user_overrides (
 );
 "#;
 
-pub(crate) const INDEX_V2_DDL: &str = r#"
+pub(crate) const INDEX_V3_DDL: &str = r#"
 CREATE TABLE IF NOT EXISTS volumes (
     id INTEGER PRIMARY KEY,
     volume_key TEXT NOT NULL UNIQUE,
@@ -114,6 +114,9 @@ CREATE TABLE IF NOT EXISTS files (
     description TEXT,
     rating INTEGER,
     dhash INTEGER,
+    duration_ms INTEGER,
+    video_codec TEXT,
+    video_created_ms INTEGER,
     UNIQUE(volume_id, rel_path)
 );
 
@@ -212,11 +215,11 @@ pub(crate) fn read_user_version(conn: &Connection) -> Result<u32, DbError> {
         .map_err(map_sqlite)
 }
 
-pub(crate) fn init_index_v2(conn: &mut Connection) -> Result<(), DbError> {
+pub(crate) fn init_index_v3(conn: &mut Connection) -> Result<(), DbError> {
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Exclusive)
         .map_err(map_sqlite)?;
-    tx.execute_batch(INDEX_V2_DDL).map_err(map_sqlite)?;
+    tx.execute_batch(INDEX_V3_DDL).map_err(map_sqlite)?;
     tx.pragma_update(None, "user_version", INDEX_SCHEMA_VERSION)
         .map_err(map_sqlite)?;
     tx.commit().map_err(map_sqlite)

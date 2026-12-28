@@ -62,6 +62,14 @@ pub enum DbWriteCmd {
         id: FileId,
         dhash: u64,
     },
+    UpdateVideo {
+        id: FileId,
+        width: u32,
+        height: u32,
+        duration_ms: Option<i64>,
+        codec: String,
+        created_ms: Option<i64>,
+    },
     UpdateItemSearchMeta {
         id: FileId,
         meta: ItemSearchMeta,
@@ -333,6 +341,20 @@ fn execute_non_reply_cmd(conn: &Connection, cmd: &DbWriteCmd) -> Result<(), DbEr
         } => update_thumb_location_conn(conn, *file_id, *tier, *location),
         DbWriteCmd::UpdateItemStatus { file_id, status } => {
             update_item_status_conn(conn, *file_id, *status)
+        }
+        DbWriteCmd::UpdateVideo {
+            id,
+            width,
+            height,
+            duration_ms,
+            codec,
+            created_ms,
+        } => {
+            conn.execute("UPDATE files SET width=?2,height=?3,duration_ms=?4,video_codec=?5,video_created_ms=?6,
+                local_wall_ms=COALESCE(?6,local_wall_ms),utc_sort_ms=COALESCE(?6,utc_sort_ms),
+                time_source=CASE WHEN ?6 IS NULL THEN time_source ELSE ?7 END WHERE id=?1",
+                rusqlite::params![id.0,width,height,duration_ms,codec,created_ms,crate::schema::time_source_to_i64(albumen_model::TimeSource::Container)]).map_err(crate::map_sqlite)?;
+            Ok(())
         }
         DbWriteCmd::UpdateItemDhash { id, dhash } => {
             update_item_dhash_conn(conn, *id, Some(*dhash))

@@ -15,6 +15,7 @@ pub(super) struct Library {
     pub(super) items: Vec<TimelineItem>,
     paths: Vec<Option<PathBuf>>,
     locations: HashMap<FileId, ThumbLocation>,
+    shell_paths: HashMap<FileId, PathBuf>,
     reader: PackReader,
     decoders: DecoderRegistry,
 }
@@ -29,6 +30,8 @@ impl Library {
         let favorites = engine.favorites()?;
         let reader = albumen_db::open_index_reader(&paths.index_db_path())?;
         let mut online = HashSet::new();
+        let mut durations = HashMap::new();
+        let mut shell_paths = HashMap::new();
         let configured: HashSet<_> = roots.iter().cloned().collect();
         let mut rows = Vec::new();
         let mut incomplete = false;
@@ -63,6 +66,7 @@ impl Library {
                     continue;
                 }
             }
+            durations.extend(reader.video_durations(volume.id)?);
             let mut after = FileId(0);
             while !stop.load(Ordering::Acquire) {
                 let batch = reader.timeline_batch(volume.id, after)?;
@@ -82,6 +86,13 @@ impl Library {
                         e.status = FileStatus::Offline;
                     }
                     let local = e.status == FileStatus::Online && !e.is_cloud_placeholder;
+                    if !offline
+                        && row.grid_thumb.is_none()
+                        && (e.is_cloud_placeholder || e.kind == albumen_model::MediaKind::Video)
+                        && !matches!(e.status, FileStatus::Poisoned | FileStatus::Unsupported)
+                    {
+                        shell_paths.insert(e.id, root.join(&rel));
+                    }
                     rows.push((
                         e,
                         name.to_owned(),
@@ -104,6 +115,7 @@ impl Library {
             sections: Vec::new(),
             paths: Vec::with_capacity(rows.len()),
             locations: HashMap::new(),
+            shell_paths,
             reader: PackReader::new(paths.thumbs_dir(), ThumbTier::Grid),
             decoders: DecoderRegistry::default_registry(),
         };
@@ -144,7 +156,7 @@ impl Library {
                 is_favorite: e.content_hash.is_some_and(|h| favorites.contains(&h)),
                 is_offline: e.status == FileStatus::Offline,
                 is_cloud_placeholder: e.is_cloud_placeholder,
-                duration_ms: None,
+                duration_ms: durations.get(&e.id).and_then(|&ms| u32::try_from(ms).ok()),
             });
             data.paths.push(path);
             if let Some(location) = thumb {
@@ -159,6 +171,23 @@ impl Library {
     }
 
     pub(super) fn thumbnail(&self, job: ThumbJob) -> Option<ThumbnailPixels> {
+        if let Some(path) = self.shell_paths.get(&job.item_id) {
+            let crate::cloud::CloudThumbOutcome::Cached {
+                width,
+                height,
+                rgba8,
+            } = crate::cloud::fetch_cached_cloud_thumbnail(path, ThumbTier::Grid.max_edge())
+            else {
+                return None;
+            };
+            return Some(ThumbnailPixels {
+                item_id: job.item_id,
+                generation: job.generation,
+                width,
+                height,
+                rgba8,
+            });
+        }
         let bytes = self.reader.read(*self.locations.get(&job.item_id)?).ok()?;
         let edge = u64::from(ThumbTier::Grid.max_edge());
         let req = DecodeRequest::from_bytes(bytes, ImageFormat::Jpeg, edge * edge);
