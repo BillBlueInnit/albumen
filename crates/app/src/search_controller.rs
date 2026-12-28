@@ -386,6 +386,12 @@ impl SearchController {
         self.dispatch_search(true);
     }
 
+    pub(crate) fn refresh(&mut self) {
+        if self.has_any_criteria() {
+            self.dispatch_search(false);
+        }
+    }
+
     pub(crate) fn on_view_opened(&mut self) {
         if self.hits.is_empty() && !self.searching && self.has_any_criteria() {
             self.dispatch_search(false);

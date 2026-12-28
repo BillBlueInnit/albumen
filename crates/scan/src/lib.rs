@@ -35,7 +35,7 @@ pub use suppress::SelfWriteSuppressor;
 pub use volume::{ResolvedRoot, VolumeTracker, mark_volume_items_offline};
 pub use walk::{
     DirDeletionSet, DirReader, PlatformDirReader, RawDirEntry, ScanBatch, ScanOptions, ScanStats,
-    scan_root, scan_root_default,
+    scan_root, scan_root_default, scan_root_with_stop,
 };
 pub use watch::{DirectoryWatcher, DirtyNotification};
 

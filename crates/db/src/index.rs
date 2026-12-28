@@ -397,6 +397,25 @@ pub fn open_index_reader(db_path: &Path) -> Result<IndexReader, DbError> {
 }
 
 impl IndexReader {
+    /// Keyset pagination for assembling an indexed timeline without repeated OFFSET scans.
+    pub fn timeline_batch(
+        &self,
+        volume: VolumeId,
+        after: FileId,
+    ) -> Result<Vec<ItemRecord>, DbError> {
+        let sql = format!(
+            "SELECT {ITEM_SELECT_COLS} FROM files f WHERE f.volume_id=?1 AND f.id>?2 AND f.status != ?3 ORDER BY f.id LIMIT 1024"
+        );
+        let mut stmt = self.conn.prepare_cached(&sql).map_err(map_sqlite)?;
+        stmt.query_map(
+            params![volume.0, after.0, file_status_to_i64(FileStatus::Missing)],
+            row_to_item,
+        )
+        .map_err(map_sqlite)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(map_sqlite)
+    }
+
     /// Looks up the cached directory `mtime_ns` for incremental scan pruning.
     pub fn get_dir_mtime(
         &self,
@@ -1120,7 +1139,7 @@ fn stats_conn(conn: &Connection) -> Result<IndexStats, DbError> {
 fn list_volumes_conn(conn: &Connection) -> Result<Vec<VolumeInfo>, DbError> {
     let mut stmt = conn
         .prepare_cached(
-            "SELECT id, volume_key, mount_point, fs_type, is_online FROM volumes ORDER BY id;",
+            "SELECT id, volume_key, mount_point, fs_type, is_online FROM volumes WHERE mount_point != '' ORDER BY id;",
         )
         .map_err(map_sqlite)?;
     let rows = stmt

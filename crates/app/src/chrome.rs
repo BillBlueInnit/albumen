@@ -289,7 +289,7 @@ const fn rgba_to_slint(rgba: [u8; 4]) -> Color {
 }
 
 #[cfg(windows)]
-fn extract_win32_hwnd(window: &slint::Window) -> Option<isize> {
+pub(crate) fn extract_win32_hwnd(window: &slint::Window) -> Option<isize> {
     let handle = window.window_handle();
     let raw = handle.window_handle().ok()?;
     match raw.as_raw() {
@@ -299,6 +299,6 @@ fn extract_win32_hwnd(window: &slint::Window) -> Option<isize> {
 }
 
 #[cfg(not(windows))]
-fn extract_win32_hwnd(_window: &slint::Window) -> Option<isize> {
+pub(crate) fn extract_win32_hwnd(_window: &slint::Window) -> Option<isize> {
     None
 }

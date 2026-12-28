@@ -225,7 +225,6 @@ impl SettingsController {
         Ok(())
     }
 
-    #[expect(dead_code, reason = "wired when native folder picker is added")]
     pub(crate) fn add_library_root(&mut self, root: PathBuf) -> Result<(), SettingsError> {
         self.ensure_writable()?;
         if !self.settings.library_roots.contains(&root) {

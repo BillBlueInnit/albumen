@@ -430,6 +430,44 @@ fn check_sidecar_safe(media_path: &Path) -> Result<bool, MetadataApiError> {
     Ok(true)
 }
 
+/// Extract only indexable fields, without constructing the editor's localized catalog.
+/// Sidecar and embedded parsing failures are independent, and never block thumbnails.
+pub(crate) fn search_metadata(path: &Path, size: u64) -> albumen_db::ItemSearchMeta {
+    // The editor reads the whole file. Bound extra memory per background worker.
+    let embedded = (size <= 32 * 1024 * 1024)
+        .then(|| read_file_metadata(path, false).ok())
+        .flatten();
+    let sidecar = check_sidecar_safe(path)
+        .ok()
+        .filter(|ok| *ok)
+        .and_then(|_| read_sidecar(path, false).ok().flatten());
+    let field = |id: &str| {
+        let key = xmp_key_for_tag_id(id).or_else(|| sidecar_mirror_xmp_key(id));
+        key.and_then(|k| sidecar.as_ref()?.property(k))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                embedded
+                    .as_ref()?
+                    .get(id)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })
+            .map(|s| s[..s.floor_char_boundary(4096)].to_owned())
+    };
+    albumen_db::ItemSearchMeta {
+        camera_make: field("ifd0.make"),
+        camera_model: field("ifd0.model"),
+        lens_model: field("exif.lens_model"),
+        title: field("xmp.dc.title").or_else(|| field("iptc.headline")),
+        description: field("xmp.dc.description").or_else(|| field("ifd0.image_description")),
+        keywords: field("xmp.dc.subject"),
+        rating: field("xmp.xmp.rating")
+            .and_then(|v| v.parse().ok())
+            .filter(|n| (0..=5).contains(n)),
+    }
+}
+
 /// Metadata facade exposed to `crates/app`.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct MetadataService;

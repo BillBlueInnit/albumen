@@ -288,6 +288,9 @@ fn normalize_shell_parsing_wide(raw: &[u16]) -> Result<Vec<u16>, FileOpError> {
 }
 
 #[cfg(windows)]
+pub use win::pick_library_folder;
+
+#[cfg(windows)]
 mod win {
     use std::ffi::c_void;
     use std::fs;
@@ -340,6 +343,49 @@ mod win {
     enum StaInit {
         Ready(StaComGuard),
         WrongApartment,
+    }
+
+    /// Display the system folder chooser on the window's STA thread.
+    pub fn pick_library_folder(owner: isize) -> Result<Option<std::path::PathBuf>, FileOpError> {
+        use std::os::windows::ffi::OsStringExt;
+        use windows::Win32::Foundation::{ERROR_CANCELLED, HWND};
+        use windows::Win32::System::Com::CoTaskMemFree;
+        use windows::Win32::UI::Shell::{
+            FOS_DONTADDTORECENT, FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS,
+            FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH,
+        };
+        let StaInit::Ready(_guard) = StaComGuard::try_new_sta()? else {
+            return Err(FileOpError::Shell(RPC_E_CHANGED_MODE.0 as u32));
+        };
+        let map = |e: windows::core::Error| hresult_to_io_or_shell(e.code());
+        // SAFETY: The COM guard outlives the dialog and result. Show borrows the
+        // owner HWND for the modal call. GetDisplayName returns a NUL-terminated
+        // COM allocation which is copied into an owned OsString before freeing.
+        unsafe {
+            let dialog: IFileOpenDialog =
+                CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL).map_err(map)?;
+            let flags = dialog.GetOptions().map_err(map)?;
+            dialog
+                .SetOptions(
+                    flags
+                        | FOS_PICKFOLDERS
+                        | FOS_FORCEFILESYSTEM
+                        | FOS_PATHMUSTEXIST
+                        | FOS_DONTADDTORECENT,
+                )
+                .map_err(map)?;
+            if let Err(e) = dialog.Show(Some(HWND(owner as *mut c_void))) {
+                if e.code() == HRESULT::from_components(1, 7, ERROR_CANCELLED.0) {
+                    return Ok(None);
+                }
+                return Err(map(e));
+            }
+            let result = dialog.GetResult().map_err(map)?;
+            let name = result.GetDisplayName(SIGDN_FILESYSPATH).map_err(map)?;
+            let path = std::ffi::OsString::from_wide(name.as_wide());
+            CoTaskMemFree(Some(name.0.cast()));
+            Ok(Some(path.into()))
+        }
     }
 
     impl StaComGuard {

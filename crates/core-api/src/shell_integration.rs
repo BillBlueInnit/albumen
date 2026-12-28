@@ -25,6 +25,20 @@ pub enum ShellIntegrationError {
     Io(#[from] io::Error),
 }
 
+/// Return a selected directory, or None if the dialog was dismissed.
+pub fn pick_library_folder(owner: isize) -> Result<Option<PathBuf>, ShellIntegrationError> {
+    #[cfg(windows)]
+    {
+        albumen_platform_win::file_ops::pick_library_folder(owner)
+            .map_err(|_| io::Error::other("folder dialog unavailable").into())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = owner;
+        Err(ShellIntegrationError::UnsupportedPlatform)
+    }
+}
+
 /// Current shell integration status reported to Settings UI.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShellIntegrationStatus {

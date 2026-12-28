@@ -28,30 +28,36 @@ impl VolumeTracker {
         Self::default()
     }
 
-    /// Resolves `path` to its stable OS volume identity.
+    /// Index paths are relative to the scanned folder, not the drive. Include
+    /// its volume-relative suffix so sibling roots cannot overwrite each other.
     pub fn resolve_root(path: &Path) -> Result<ResolvedRoot, ScanError> {
+        let abs = std::path::absolute(path)?;
+        let mount_point = abs
+            .to_str()
+            .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::InvalidInput))?
+            .to_owned();
         #[cfg(windows)]
         {
-            let vol = albumen_platform_win::fs::resolve_volume(path)?;
+            let vol = albumen_platform_win::fs::resolve_volume(&abs)?;
+            let suffix = abs.strip_prefix(&vol.mount_point).unwrap_or(&abs);
+            let digest = blake3::hash(suffix.as_os_str().as_encoded_bytes());
             Ok(ResolvedRoot {
-                volume_key: vol.volume_key,
-                mount_point: vol.mount_point,
+                volume_key: format!("{}:root:{}", vol.volume_key, digest.to_hex()),
+                mount_point,
                 fs_type: vol.fs_type,
                 is_network: vol.is_network,
-                root_path: path.to_path_buf(),
+                root_path: abs,
             })
         }
         #[cfg(not(windows))]
         {
-            let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
-            let mount_point = "/".to_owned();
             let volume_key = format!("path:{}", abs.display());
             Ok(ResolvedRoot {
                 volume_key,
                 mount_point,
                 fs_type: None,
                 is_network: false,
-                root_path: path.to_path_buf(),
+                root_path: abs,
             })
         }
     }

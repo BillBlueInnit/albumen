@@ -18,6 +18,8 @@ const WRITER_CHANNEL_CAPACITY: usize = 1024;
 /// Write command sent to the dedicated single-writer thread for `index.db`.
 #[derive(Debug)]
 pub enum DbWriteCmd {
+    /// Retain row IDs so an outstanding selection can never refer to a new file.
+    RetireRoot(VolumeId),
     UpsertVolume {
         volume_key: String,
         mount_point: String,
@@ -281,6 +283,24 @@ fn apply_single_isolated(db: &mut IndexDb, cmd: DbWriteCmd, draining_after_shutd
 
 fn execute_non_reply_cmd(conn: &Connection, cmd: &DbWriteCmd) -> Result<(), DbError> {
     match cmd {
+        DbWriteCmd::RetireRoot(volume) => {
+            conn.execute(
+                "UPDATE files SET status=?1 WHERE volume_id=?2",
+                rusqlite::params![
+                    crate::schema::file_status_to_i64(FileStatus::Missing),
+                    volume.0
+                ],
+            )
+            .map_err(crate::map_sqlite)?;
+            conn.execute("DELETE FROM dirs WHERE volume_id=?1", [volume.0])
+                .map_err(crate::map_sqlite)?;
+            conn.execute(
+                "UPDATE volumes SET is_online=0,mount_point='' WHERE id=?1",
+                [volume.0],
+            )
+            .map_err(crate::map_sqlite)?;
+            Ok(())
+        }
         DbWriteCmd::MarkVolumeOnline {
             volume_id,
             is_online,

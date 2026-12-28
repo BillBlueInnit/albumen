@@ -4,7 +4,15 @@
 
 **Albumen** 是一款追求低占用、高性能、非侵入式的桌面本地相册与快速看图工具（纯 Rust + Slint 构建，优先支持 Windows 10 22H2+ / Windows 11 `x64` 与 `ARM64`，核心架构跨平台）。
 
-> **Status:** Early active development (`v0.0.1` — Milestone M0 Gate 1 & Gate 2 prototypes implemented; hardening & CI sign-off in progress).
+> **Status** — Early development (`v0.0.1`). The Windows build supports local library indexing, search, duplicate review, albums and metadata editing.
+
+## Try a local library
+
+Open **Settings → Folders → Add Folder** and choose a local photo folder. The timeline appears after the background scan finishes. Double-click a photo to open it. Removing a folder from Settings leaves the originals in place.
+
+在 Windows 上打开 **设置 → 文件夹 → 添加文件夹**，选择本地照片目录。后台扫描完成后，时间线会显示照片，双击即可查看。从设置中移除文件夹会保留原始文件。
+
+Search metadata is populated when thumbnails are built. Embedded metadata reads are limited to 32 MiB per image. Large files use sampled hashes for duplicate candidates. Exact mode compares the complete files before recycling. Similar mode allows different images, so review each selection.
 
 ---
 

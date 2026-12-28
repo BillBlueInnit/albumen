@@ -334,6 +334,60 @@ impl GridController {
         self.item_for_index(idx).map(|item| item.filename)
     }
 
+    pub(crate) fn is_library(&self) -> bool {
+        self.core.as_ref().is_some_and(CoreHandle::is_library)
+    }
+
+    pub(crate) fn local_path(&self, idx: usize) -> Option<std::path::PathBuf> {
+        self.core.as_ref()?.local_path(idx)
+    }
+
+    pub(crate) fn replace_library(&mut self, core: CoreHandle) {
+        self.invalidate_slots_for_relayout(true);
+        self.core = Some(core);
+        self.thumb_cache.clear();
+        self.page_cache.clear();
+        self.selected.clear();
+        self.selection_anchor = None;
+        self.focused_index = 0;
+        self.scroll_y = 0.;
+        self.origin_y = 0.;
+        self.update_selection_label();
+        self.set_status_override(Some(
+            match self.locale {
+                UiLocale::ZhCn => "正在索引图库…",
+                UiLocale::En => "Indexing library…",
+            }
+            .into(),
+        ));
+        self.bind_sections();
+    }
+
+    fn bind_sections(&mut self) {
+        let Some(core) = self.core.as_ref() else {
+            return;
+        };
+        self.section_spans = core
+            .sections()
+            .iter()
+            .map(|s| SectionSpan {
+                section_index: s.section_index,
+                first_item_index: s.first_item_index,
+                item_count: s.item_count,
+            })
+            .collect();
+        if let Some(ui) = self.ui.upgrade() {
+            ui.set_total_items(core.item_count().min(i32::MAX as usize) as i32);
+            ui.set_item_count_label(SharedString::from(format_item_count(
+                self.locale,
+                core.item_count().min(u32::MAX as usize) as u32,
+            )));
+        }
+        let width = std::mem::take(&mut self.viewport_width);
+        self.on_viewport_resized(width, self.viewport_height);
+        self.update_status_bar();
+    }
+
     /// Scrolls the grid so `idx` is fully visible beneath the sticky header.
     pub(crate) fn ensure_item_visible(&mut self, idx: usize) {
         if idx >= self.layout.item_count() || self.viewport_height <= 0.0 {
@@ -656,6 +710,26 @@ impl GridController {
         let mut uploaded_in_batch = 0_usize;
         for event in events {
             match event {
+                CoreEvent::LibraryLoaded { incomplete } => {
+                    self.set_status_override(incomplete.then(|| {
+                        match self.locale {
+                            UiLocale::ZhCn => "部分图库文件夹无法读取。",
+                            UiLocale::En => "Some library folders could not be read.",
+                        }
+                        .into()
+                    }));
+                    self.bind_sections();
+                }
+                CoreEvent::LibraryFailed => {
+                    self.set_status_override(Some(
+                        match self.locale {
+                            UiLocale::ZhCn => "图库索引失败，请检查缓存目录。",
+                            UiLocale::En => "Indexing failed. Check the cache folder.",
+                        }
+                        .into(),
+                    ));
+                    self.update_status_bar();
+                }
                 CoreEvent::ThumbnailReady(px) => {
                     if self.apply_thumbnail(px) {
                         uploaded_in_batch += 1;
@@ -687,7 +761,12 @@ impl GridController {
             self.stale_ui_dropped += 1;
             return false;
         }
-        let incoming_px = px.width.max(px.height).min(u16::MAX as u32) as u16;
+        // A packed thumbnail is already the highest available grid resolution.
+        let incoming_px = if self.is_library() {
+            u16::MAX
+        } else {
+            px.width.max(px.height).min(u16::MAX as u32) as u16
+        };
         if let Some(&inflight_px) = self.in_flight.get(&px.item_id)
             && incoming_px >= inflight_px
         {

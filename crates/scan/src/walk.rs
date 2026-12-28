@@ -194,6 +194,27 @@ pub fn scan_root(
     opts: &ScanOptions,
     reader: &dyn DirReader,
 ) -> ScanBatch {
+    scan_root_with_stop(
+        root,
+        volume_id,
+        cached_dir_mtimes,
+        opts,
+        reader,
+        &std::sync::atomic::AtomicBool::new(false),
+    )
+    .unwrap_or_else(|| ScanBatch::new(volume_id))
+}
+
+/// Discard a cancelled walk as a whole. Partial directory listings must
+/// never be committed as evidence that files disappeared.
+pub fn scan_root_with_stop(
+    root: &Path,
+    volume_id: VolumeId,
+    cached_dir_mtimes: &HashMap<String, i64>,
+    opts: &ScanOptions,
+    reader: &dyn DirReader,
+    stop: &std::sync::atomic::AtomicBool,
+) -> Option<ScanBatch> {
     let mut batch = ScanBatch::new(volume_id);
 
     let mut frontier = vec![(root.to_path_buf(), String::new(), None)];
@@ -201,17 +222,23 @@ pub fn scan_root(
         let outcomes: Vec<DirOutcome> = frontier
             .par_iter()
             .map(|(dir_path, rel_dir, known_mtime_ns)| {
-                process_dir(
+                if stop.load(std::sync::atomic::Ordering::Acquire) {
+                    return None;
+                }
+                Some(process_dir(
                     dir_path,
                     rel_dir,
                     *known_mtime_ns,
                     volume_id,
                     cached_dir_mtimes,
-                    opts,
+                    (opts, stop),
                     reader,
-                )
+                ))
             })
-            .collect();
+            .collect::<Option<Vec<_>>>()?;
+        if stop.load(std::sync::atomic::Ordering::Acquire) {
+            return None;
+        }
 
         let mut next_frontier = Vec::new();
         for outcome in outcomes {
@@ -231,7 +258,7 @@ pub fn scan_root(
         frontier = next_frontier;
     }
 
-    batch
+    Some(batch)
 }
 
 fn process_dir(
@@ -240,7 +267,7 @@ fn process_dir(
     known_mtime_ns: Option<i64>,
     volume_id: VolumeId,
     cached_dir_mtimes: &HashMap<String, i64>,
-    opts: &ScanOptions,
+    (opts, stop): (&ScanOptions, &std::sync::atomic::AtomicBool),
     reader: &dyn DirReader,
 ) -> DirOutcome {
     let mut stats = ScanStats {
@@ -281,6 +308,9 @@ fn process_dir(
     }
 
     for entry in entries {
+        if stop.load(std::sync::atomic::Ordering::Acquire) {
+            break;
+        }
         // Reject ALL symlinks and junctions (both directory and file) before
         // branching or opening anything to avoid cloud hydration, loops, and
         // arbitrary path traversal (SAFE-01).

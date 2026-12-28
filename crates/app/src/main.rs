@@ -172,6 +172,10 @@ struct ViewerUiSnapshot {
 }
 
 struct AppShellState {
+    bridge: Arc<BridgeQueue>,
+    indexing: Cell<bool>,
+    reload_pending: Cell<bool>,
+    library_bridge: RefCell<Option<JoinHandle<()>>>,
     ui: slint::Weak<AppWindow>,
     grid: Rc<RefCell<GridController>>,
     viewer: RefCell<ViewerController>,
@@ -199,6 +203,91 @@ struct AppShellState {
 }
 
 impl AppShellState {
+    fn reload_library(&self) {
+        if self.indexing.get() {
+            self.reload_pending.set(true);
+            return;
+        }
+        let Some((paths, roots)) = self.settings.borrow().as_ref().map(|ctrl| {
+            let paths = ctrl.paths();
+            (
+                albumen_core_api::EnginePaths::new(paths.data_dir.clone(), paths.cache_dir.clone()),
+                ctrl.settings().library_roots.clone(),
+            )
+        }) else {
+            return;
+        };
+        let (core, rx) = CoreHandle::start_library(paths, roots);
+        self.indexing.set(true);
+        if let Some(ui) = self.ui.upgrade() {
+            ui.set_empty_message(
+                match self.locale {
+                    UiLocale::ZhCn => "正在索引图库…",
+                    UiLocale::En => "Indexing library…",
+                }
+                .into(),
+            );
+        }
+        self.grid.borrow_mut().replace_library(core);
+        if let Some(old) = self.library_bridge.borrow_mut().take() {
+            let _ = old.join();
+        }
+        let queue = self.bridge.clone();
+        let result = thread::Builder::new()
+            .name("albumen-library-bridge".into())
+            .spawn(move || {
+                while let Ok(event) = rx.recv() {
+                    if !queue.push_and_maybe_schedule(event) {
+                        break;
+                    }
+                }
+            });
+        match result {
+            Ok(handle) => *self.library_bridge.borrow_mut() = Some(handle),
+            Err(_) => {
+                self.bridge
+                    .push_and_maybe_schedule(CoreEvent::LibraryFailed);
+            }
+        }
+    }
+
+    fn library_finished(&self) {
+        self.indexing.set(false);
+        if self.reload_pending.replace(false) {
+            self.reload_library();
+            return;
+        }
+        let Some(ui) = self.ui.upgrade() else {
+            return;
+        };
+        ui.set_empty_message(
+            match self.locale {
+                UiLocale::ZhCn => "暂无照片。请在设置中添加图库文件夹。",
+                UiLocale::En => "No photos yet. Add a library folder in Settings.",
+            }
+            .into(),
+        );
+        let Some(index) = self
+            .settings
+            .borrow()
+            .as_ref()
+            .map(|c| c.paths().index_db_path())
+        else {
+            return;
+        };
+        if let Ok(lib) = LibraryQueryHandle::open_index(&index) {
+            let _ = self.folders.borrow_mut().refresh(&lib);
+            *self.library.borrow_mut() = Some(lib);
+            self.sync_folders(&ui);
+        }
+        self.search.borrow_mut().refresh();
+        self.sync_search(&ui, false);
+        if ui.get_dedupe_open() {
+            self.dedupe.borrow_mut().request_scan();
+            self.sync_dedupe(&ui);
+        }
+    }
+
     fn track_bg_task(&self, handle: JoinHandle<()>) {
         if let Ok(mut tasks) = self.bg_tasks.try_borrow_mut() {
             tasks.retain(|h| !h.is_finished());
@@ -546,7 +635,7 @@ impl AppShellState {
             return;
         };
         let toolbar_h = ui.global::<Metrics>().get_toolbar_height();
-        let (rect, filename) = if let Ok(grid) = self.grid.try_borrow() {
+        let (rect, filename, live, path) = if let Ok(grid) = self.grid.try_borrow() {
             let r = grid.item_screen_rect(idx).map_or_else(
                 SourceRect::default,
                 |(x, y, width, height)| SourceRect {
@@ -556,13 +645,33 @@ impl AppShellState {
                     height,
                 },
             );
-            (r, grid.item_filename(idx))
+            (
+                r,
+                grid.item_filename(idx),
+                grid.is_library(),
+                grid.local_path(idx),
+            )
         } else {
             return;
         };
         let Some(filename) = filename else {
             return;
         };
+        if live {
+            if let Some(path) = path {
+                self.open_path_in_viewer_async(path, rect);
+                self.active_viewer_grid_index.set(Some(idx));
+            } else {
+                ui.set_status_text(
+                    match self.locale {
+                        UiLocale::ZhCn => "该项目当前无法在本地打开。",
+                        UiLocale::En => "This item is unavailable locally.",
+                    }
+                    .into(),
+                );
+            }
+            return;
+        }
         self.cancel_exit_clear_timer();
         self.active_viewer_grid_index.set(Some(idx));
         ui.set_viewer_source_x(rect.x);
@@ -789,6 +898,9 @@ impl AppShellState {
     fn evict_recycled_paths(&self, recycled: &[PathBuf]) {
         if recycled.is_empty() {
             return;
+        }
+        if self.grid.borrow().is_library() {
+            self.reload_library();
         }
         if let Ok(mut search) = self.search.try_borrow_mut() {
             search.evict_paths(recycled);
@@ -1409,6 +1521,7 @@ impl BridgeQueue {
 
     fn event_generation(ev: &CoreEvent) -> u64 {
         match ev {
+            CoreEvent::LibraryLoaded { .. } | CoreEvent::LibraryFailed => u64::MAX,
             CoreEvent::ThumbnailReady(px) => px.generation,
             CoreEvent::ThumbnailFailed { generation, .. } => *generation,
         }
@@ -1465,7 +1578,16 @@ impl BridgeQueue {
         };
 
         if !batch.is_empty() {
+            let loaded = batch.iter().any(|ev| {
+                matches!(
+                    ev,
+                    CoreEvent::LibraryLoaded { .. } | CoreEvent::LibraryFailed
+                )
+            });
             with_controller(|c| c.apply_events(batch));
+            if loaded {
+                with_shell(AppShellState::library_finished);
+            }
         }
 
         if has_more {
@@ -1525,6 +1647,7 @@ enum ThemePreset {
 struct CliOptions {
     help: bool,
     smoke_test: bool,
+    smoke_library: bool,
     bench_grid: bool,
     renderer: Option<RendererChoice>,
     fallback_attempted: bool,
@@ -1544,6 +1667,7 @@ impl CliOptions {
         let mut opts = Self {
             help: false,
             smoke_test: false,
+            smoke_library: false,
             bench_grid: false,
             renderer: None,
             fallback_attempted: false,
@@ -1564,6 +1688,10 @@ impl CliOptions {
             match arg {
                 "-h" | "--help" => opts.help = true,
                 "--smoke-test" => opts.smoke_test = true,
+                "--smoke-library" => {
+                    opts.smoke_test = true;
+                    opts.smoke_library = true;
+                }
                 "--bench-grid" => opts.bench_grid = true,
                 "--fallback-attempted" => opts.fallback_attempted = true,
                 "--high-contrast" => {
@@ -1654,6 +1782,7 @@ fn print_usage() {
          Options:\n\
            -h, --help                     Show this help message and exit\n\
                --smoke-test               Open window, render synthetic grid, exit 0\n\
+               --smoke-library            Verify a portable test library renders cached photos\n\
                --bench-grid               Run scripted 100k scroll/scrub/idle benchmark\n\
                --renderer <femtovg|software>  Force Slint renderer backend\n\
                --items <N>                Synthetic item count (max {MAX_CLI_ITEMS})\n\
@@ -1728,7 +1857,7 @@ fn main() -> ExitCode {
 
     let is_normal_launch = !opts.smoke_test && !opts.bench_grid;
     let exe_path = std::env::current_exe().ok();
-    let mut app_paths = if is_normal_launch {
+    let mut app_paths = if is_normal_launch || opts.smoke_library {
         match AppPaths::resolve_from_env(None) {
             Ok(paths) => Some(paths),
             Err(err) => {
@@ -1740,6 +1869,18 @@ fn main() -> ExitCode {
         None
     };
 
+    if opts.smoke_library
+        && (opts.bench_grid
+            || opts.raw_args.iter().any(|a| a == "--items")
+            || !app_paths
+                .as_ref()
+                .is_some_and(|paths| paths.is_portable && paths.config_path().is_file()))
+    {
+        eprintln!(
+            "albumen: --smoke-library requires a portable fixture with data/config.toml and no synthetic options"
+        );
+        return ExitCode::FAILURE;
+    }
     if is_normal_launch {
         if let Some(exe) = exe_path.as_deref()
             && let Err(err) = updater::cleanup_old_exe(exe)
@@ -1834,7 +1975,11 @@ fn main() -> ExitCode {
         );
     }
 
-    let settings_ctrl = match (is_normal_launch, exe_path.clone(), app_paths.clone()) {
+    let settings_ctrl = match (
+        is_normal_launch || opts.smoke_library,
+        exe_path.clone(),
+        app_paths.clone(),
+    ) {
         (true, Some(exe), Some(paths)) => Some(SettingsController::load(exe, paths)),
         _ => None,
     };
@@ -1886,8 +2031,19 @@ fn main() -> ExitCode {
         apply_viewer_snapshot_result(&ui, &snap, res, locale);
     }
 
+    let live_mode = opts.smoke_library
+        || (is_normal_launch && !opts.raw_args.iter().any(|arg| arg == "--items"));
+    if live_mode {
+        ui.set_empty_message(
+            match locale {
+                UiLocale::ZhCn => "暂无照片。请在设置中添加图库文件夹。",
+                UiLocale::En => "No photos yet. Add a library folder in Settings.",
+            }
+            .into(),
+        );
+    }
     let config = SyntheticConfig {
-        item_count: opts.items,
+        item_count: if live_mode { 0 } else { opts.items },
         simulated_decode_ms: opts.simulate_decode_ms,
         ..SyntheticConfig::default()
     };
@@ -1955,6 +2111,10 @@ fn main() -> ExitCode {
     }));
 
     let shell = Rc::new(AppShellState {
+        bridge: bridge_queue.clone(),
+        indexing: Cell::new(false),
+        reload_pending: Cell::new(false),
+        library_bridge: RefCell::new(None),
         ui: ui.as_weak(),
         grid: controller.clone(),
         viewer: RefCell::new(viewer_ctrl_init),
@@ -2061,8 +2221,16 @@ fn main() -> ExitCode {
         shell.request_metadata_for_path(p);
     }
 
-    // Open SQLite index handle ONLY after window is shown (preserves <300ms viewer fast path).
-    if is_normal_launch
+    // Defer all library IO until the window is visible.
+    if live_mode
+        && shell
+            .settings
+            .borrow()
+            .as_ref()
+            .is_some_and(|ctrl| !ctrl.settings().library_roots.is_empty())
+    {
+        shell.reload_library();
+    } else if is_normal_launch
         && let Some(paths) = app_paths.as_ref()
         && paths.index_db_path().is_file()
     {
@@ -2155,7 +2323,18 @@ fn main() -> ExitCode {
         false
     };
 
-    let _smoke_timer = if opts.smoke_test {
+    let _smoke_timer = if opts.smoke_library {
+        let t = Timer::default();
+        let grid = controller.clone();
+        t.start(TimerMode::Repeated, Duration::from_millis(100), move || {
+            if grid.borrow().metrics_snapshot().thumbnails_uploaded > 0
+                || start_instant.elapsed() >= Duration::from_secs(20)
+            {
+                let _ = slint::quit_event_loop();
+            }
+        });
+        Some(t)
+    } else if opts.smoke_test {
         let t = Timer::default();
         t.start(
             TimerMode::SingleShot,
@@ -2183,6 +2362,7 @@ fn main() -> ExitCode {
     let run_res = slint::run_event_loop();
 
     let stats = controller.borrow().metrics_snapshot();
+    let displayed_items = controller.borrow().item_count();
     let cold_instant = first_rendered_instant
         .borrow()
         .or_else(|| controller.borrow().first_viewport_instant());
@@ -2246,11 +2426,15 @@ fn main() -> ExitCode {
     }
 
     if opts.smoke_test {
+        if opts.smoke_library && (displayed_items == 0 || stats.thumbnails_uploaded == 0) {
+            eprintln!("albumen: no indexed photo rendered within the smoke test interval");
+            return ExitCode::FAILURE;
+        }
         eprintln!(
             "albumen {} smoke test: ok (renderer={}, items={}, uploaded={})",
             albumen_core_api::VERSION,
             active_renderer.as_str(),
-            opts.items,
+            displayed_items,
             stats.thumbnails_uploaded
         );
     }
@@ -2641,21 +2825,32 @@ fn wire_callbacks(
     {
         let sh = shell.clone();
         ui.on_settings_add_folder(move || {
-            let msg = match sh.locale {
-                UiLocale::ZhCn => "当前版本请在 config.toml 的 library_roots 中添加图库文件夹。",
-                UiLocale::En => {
-                    "Add library folders via library_roots in config.toml in this milestone."
-                }
+            let Some(w) = sh.ui.upgrade() else {
+                return;
             };
-            if let Ok(mut guard) = sh.settings.try_borrow_mut()
-                && let Some(ctrl) = guard.as_mut()
-            {
-                ctrl.set_status_message(Some(msg.to_string()));
+            let hwnd = chrome::extract_win32_hwnd(w.window()).unwrap_or_default();
+            let result = albumen_core_api::shell_integration::pick_library_folder(hwnd);
+            let added = match result {
+                Ok(None) => return,
+                Ok(Some(root)) => sh
+                    .settings
+                    .borrow_mut()
+                    .as_mut()
+                    .is_some_and(|ctrl| ctrl.add_library_root(root).is_ok()),
+                Err(_) => false,
+            };
+            if added {
+                sh.reload_library();
+            } else if let Some(ctrl) = sh.settings.borrow_mut().as_mut() {
+                ctrl.set_status_message(Some(
+                    match sh.locale {
+                        UiLocale::ZhCn => "无法添加图库文件夹。",
+                        UiLocale::En => "Could not add the library folder.",
+                    }
+                    .into(),
+                ));
             }
-            if let Some(w) = sh.ui.upgrade() {
-                sh.sync_settings(&w);
-                w.set_status_text(SharedString::from(msg));
-            }
+            sh.sync_settings(&w);
         });
     }
     {
@@ -2666,7 +2861,11 @@ fn wire_callbacks(
                 && let Some(ctrl) = guard.as_mut()
                 && let Some(root) = ctrl.settings().library_roots.get(idx as usize).cloned()
             {
-                let _ = ctrl.remove_library_root(&root);
+                let removed = ctrl.remove_library_root(&root).is_ok();
+                drop(guard);
+                if removed {
+                    sh.reload_library();
+                }
             }
             if let Some(w) = sh.ui.upgrade() {
                 sh.sync_settings(&w);

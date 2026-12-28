@@ -75,6 +75,38 @@ pub struct ResolvedDuplicatePath {
 #[derive(Debug, Default, Clone, Copy)]
 pub struct DedupeService;
 
+// Scan hashes for large files cover only sampled ranges. Never use a sample
+// match alone to authorize recycling an exact duplicate.
+fn same_bytes(a: &Path, b: &Path) -> std::io::Result<bool> {
+    #[cfg(windows)]
+    use albumen_platform_win::fs::open_local_readonly_no_recall as open;
+    use std::io::Read;
+    #[cfg(not(windows))]
+    let open = |p: &Path| std::fs::File::open(p);
+    let (mut first, mut second) = (open(a)?, open(b)?);
+    let (left, right) = (first.metadata()?, second.metadata()?);
+    let mut remaining = left.len();
+    if remaining == 0 || remaining != right.len() {
+        return Ok(false);
+    }
+    let mut x = vec![0; 65536];
+    let mut y = vec![0; 65536];
+    while remaining > 0 {
+        let n = remaining.min(x.len() as u64) as usize;
+        first.read_exact(&mut x[..n])?;
+        second.read_exact(&mut y[..n])?;
+        if x[..n] != y[..n] {
+            return Ok(false);
+        }
+        remaining -= n as u64;
+    }
+    let (end_a, end_b) = (first.metadata()?, second.metadata()?);
+    Ok(end_a.len() == left.len()
+        && end_b.len() == right.len()
+        && end_a.modified()? == left.modified()?
+        && end_b.modified()? == right.modified()?)
+}
+
 impl DedupeService {
     /// Lists exact duplicate groups from `cache/index.db` at `index_db_path`,
     /// ordered by reclaimable bytes descending then `content_hash` ascending.
@@ -173,6 +205,7 @@ impl DedupeService {
     pub fn resolve_recycle_pairs(
         index: &Path,
         pairs: &[(FileId, FileId)],
+        require_exact: bool,
     ) -> Result<Vec<(FileId, PathBuf)>, EngineError> {
         let ids: Vec<_> = pairs
             .iter()
@@ -196,7 +229,11 @@ impl DedupeService {
             .iter()
             .filter_map(|(target, keep)| {
                 let path = local.get(target)?;
-                if !local.contains_key(keep) || protected.contains(path) || !seen.insert(path) {
+                let keeper = local.get(keep)?;
+                if protected.contains(path)
+                    || !seen.insert(path)
+                    || (require_exact && !same_bytes(path, keeper).unwrap_or(false))
+                {
                     return None;
                 }
                 Some((*target, path.clone()))
@@ -535,17 +572,24 @@ mod tests {
         assert!(ok[0].is_online);
 
         let target = ids[0];
-        std::fs::File::create_new(&ok[0].path).unwrap();
+        use std::io::Write;
+        std::fs::File::create_new(&ok[0].path)
+            .unwrap()
+            .write_all(b"image")
+            .unwrap();
         let resolve = |pairs: &[(FileId, FileId)]| {
-            DedupeService::resolve_recycle_pairs(&db_path, pairs).unwrap()
+            DedupeService::resolve_recycle_pairs(&db_path, pairs, true).unwrap()
         };
         assert!(resolve(&[(target, keeper)]).is_empty());
-        std::fs::File::create_new(tmp.path().join("2026/keeper.jpg")).unwrap();
+        let mut kept = std::fs::File::create_new(tmp.path().join("2026/keeper.jpg")).unwrap();
+        kept.write_all(b"image").unwrap();
         assert_eq!(
             resolve(&[(target, keeper), (target, keeper)]),
             vec![(target, ok[0].path.clone())]
         );
         assert!(resolve(&[(target, keeper), (keeper, target)]).is_empty());
+        kept.write_all(b"changed").unwrap();
+        assert!(resolve(&[(target, keeper)]).is_empty());
 
         let err = DedupeService::resolve_member_paths(&db_path, &[ids[1]]).unwrap_err();
         assert!(matches!(err, EngineError::InvalidArgument(_)));

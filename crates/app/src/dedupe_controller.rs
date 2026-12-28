@@ -189,6 +189,7 @@ enum DedupeJob {
     },
     Recycle {
         pairs: Vec<(FileId, FileId)>,
+        mode: DedupeTabMode,
     },
 }
 
@@ -288,8 +289,9 @@ impl DedupeWorkerHandle {
                             };
                             on_done(DedupeWorkerOutcome::ResolvedPreview { result: res });
                         }
-                        DedupeJob::Recycle { pairs } => {
-                            let outcome = run_recycle_job(index_db_path.as_deref(), &pairs, locale);
+                        DedupeJob::Recycle { pairs, mode } => {
+                            let outcome =
+                                run_recycle_job(index_db_path.as_deref(), &pairs, mode, locale);
                             on_done(outcome);
                         }
                     }
@@ -423,6 +425,7 @@ fn build_similar_group_states(
 fn run_recycle_job(
     index_db_path: Option<&std::path::Path>,
     pairs: &[(FileId, FileId)],
+    mode: DedupeTabMode,
     locale: UiLocale,
 ) -> DedupeWorkerOutcome {
     let Some(p) = index_db_path else {
@@ -442,17 +445,18 @@ fn run_recycle_job(
         };
     }
 
-    let resolved = match DedupeService::resolve_recycle_pairs(p, pairs) {
-        Ok(list) => list,
-        Err(_) => {
-            return DedupeWorkerOutcome::Recycled {
-                recycled_paths: Vec::new(),
-                status_message: resolve_failed_msg(locale).to_owned(),
-                status_is_error: true,
-                should_rescan: false,
-            };
-        }
-    };
+    let resolved =
+        match DedupeService::resolve_recycle_pairs(p, pairs, mode == DedupeTabMode::Exact) {
+            Ok(list) => list,
+            Err(_) => {
+                return DedupeWorkerOutcome::Recycled {
+                    recycled_paths: Vec::new(),
+                    status_message: resolve_failed_msg(locale).to_owned(),
+                    status_is_error: true,
+                    should_rescan: false,
+                };
+            }
+        };
 
     let (safe_ids, safe_paths): (Vec<_>, Vec<_>) = resolved.into_iter().unzip();
     if safe_paths.is_empty() {
@@ -777,7 +781,10 @@ impl DedupeController {
             && let Some(worker) = self.worker.as_ref()
         {
             self.scanning = true;
-            worker.submit(DedupeJob::Recycle { pairs });
+            worker.submit(DedupeJob::Recycle {
+                pairs,
+                mode: self.mode,
+            });
         }
     }
 

@@ -23,7 +23,7 @@ use albumen_model::{
     ContentHash, DecodeErrorKind, FileId, FileStatus, ImageFormat, ThumbLocation, ThumbTier,
     VolumeId,
 };
-use albumen_scan::{ScanError, ScanOptions, VolumeTracker, scan_root_default};
+use albumen_scan::{PlatformDirReader, ScanError, ScanOptions, VolumeTracker, scan_root_with_stop};
 use albumen_thumb::{
     DEFAULT_MAX_PACK_BYTES, PackReader, PackWriter, ThumbError, decode_and_build_thumbnail,
     encode_frame_bytes,
@@ -174,6 +174,7 @@ enum ThumbJobOutcome {
         file_id: FileId,
         location: ThumbLocation,
         dhash: u64,
+        meta: Box<albumen_db::ItemSearchMeta>,
     },
     FailedPermanent {
         file_id: FileId,
@@ -313,6 +314,31 @@ impl HeadlessEngine {
         full_rescan: bool,
         build_thumbs: bool,
     ) -> Result<ScanSummary, EngineError> {
+        self.scan_with_stop(
+            root,
+            full_rescan,
+            build_thumbs,
+            &std::sync::atomic::AtomicBool::new(false),
+        )
+    }
+
+    pub(crate) fn favorites(&self) -> Result<HashSet<ContentHash>, EngineError> {
+        Ok(self
+            ._library
+            .lock()
+            .map_err(|_| EngineError::LockPoisoned)?
+            .list_favorites()?
+            .into_iter()
+            .collect())
+    }
+
+    pub(crate) fn scan_with_stop(
+        &self,
+        root: &Path,
+        full_rescan: bool,
+        build_thumbs: bool,
+        stop: &std::sync::atomic::AtomicBool,
+    ) -> Result<ScanSummary, EngineError> {
         let writer = self
             .writer
             .as_ref()
@@ -355,7 +381,7 @@ impl HeadlessEngine {
                 .collect()
         };
 
-        let mut batch = scan_root_default(
+        let mut batch = scan_root_with_stop(
             root,
             volume_id,
             &cached_for_vol,
@@ -363,7 +389,10 @@ impl HeadlessEngine {
                 full_rescan,
                 compute_hashes: true,
             },
-        );
+            &PlatformDirReader,
+            stop,
+        )
+        .ok_or_else(|| io::Error::from(io::ErrorKind::Interrupted))?;
 
         // Apply any deferred poison keys (e.g., after an `index.db` rebuild) so
         // known crashers are marked `Poisoned` before thumbnailing starts.
@@ -483,7 +512,7 @@ impl HeadlessEngine {
 
         if build_thumbs {
             let (built, skipped_poisoned, skipped_cloud, failed) =
-                self.build_missing_grid_thumbs(root, volume_id, &volume_key, writer)?;
+                self.build_missing_grid_thumbs(root, volume_id, &volume_key, writer, stop)?;
             thumbs_built = built;
             thumbs_skipped_poisoned = skipped_poisoned;
             thumbs_skipped_cloud = skipped_cloud;
@@ -554,6 +583,23 @@ impl HeadlessEngine {
         Ok(())
     }
 
+    /// Disconnected roots retain their cached rows and poison flags. Removed
+    /// roots leave the visible index without changing user files or albums.
+    pub(crate) fn deactivate_root(&self, id: VolumeId, removed: bool) -> Result<(), EngineError> {
+        let writer = self.writer.as_ref().ok_or(DbError::WriterStopped)?;
+        writer.send(if removed {
+            DbWriteCmd::RetireRoot(id)
+        } else {
+            DbWriteCmd::MarkVolumeOnline {
+                volume_id: id,
+                is_online: false,
+                last_seen_ms: current_unix_ms(),
+            }
+        })?;
+        writer.flush()?;
+        Ok(())
+    }
+
     fn hydrate_dir_mtimes_if_needed(&self, volume_id: VolumeId) -> Result<(), EngineError> {
         {
             let hydrated = self
@@ -597,6 +643,7 @@ impl HeadlessEngine {
         volume_id: VolumeId,
         volume_key: &str,
         writer: &DbWriterHandle,
+        stop: &std::sync::atomic::AtomicBool,
     ) -> Result<(usize, usize, usize, usize), EngineError> {
         let scheduler = self
             .scheduler
@@ -620,7 +667,7 @@ impl HeadlessEngine {
         let mut built = 0usize;
         let mut failed = 0usize;
 
-        loop {
+        while !stop.load(std::sync::atomic::Ordering::Acquire) {
             let page = {
                 let reader = self
                     .reader
@@ -703,8 +750,9 @@ impl HeadlessEngine {
                         file_id,
                         location,
                         dhash,
+                        meta,
                     }) => {
-                        pending_thumb_updates.push((file_id, location, dhash));
+                        pending_thumb_updates.push((file_id, location, dhash, meta));
                     }
                     Ok(ThumbJobOutcome::FailedPermanent { file_id }) => {
                         pending_unsupported.push(file_id);
@@ -726,7 +774,11 @@ impl HeadlessEngine {
                     .lock()
                     .map_err(|_| EngineError::LockPoisoned)?
                     .sync_data()?;
-                for (file_id, location, dhash) in pending_thumb_updates {
+                for (file_id, location, dhash, meta) in pending_thumb_updates {
+                    writer.send(DbWriteCmd::UpdateItemSearchMeta {
+                        id: file_id,
+                        meta: *meta,
+                    })?;
                     writer.send(DbWriteCmd::UpdateThumbLocation {
                         file_id,
                         tier: ThumbTier::Grid,
@@ -928,9 +980,20 @@ fn run_single_thumb_job(
         return ThumbJobOutcome::FailedTransient;
     };
 
+    if !matches!(
+        crate::metadata_api::probe_is_cloud_placeholder(full_path),
+        Ok(false)
+    ) {
+        let _ = guard.finish();
+        return ThumbJobOutcome::FailedTransient;
+    }
     let mut req = DecodeRequest::from_path(full_path.to_path_buf(), format, max_pixels);
     req.max_edge = Some(ThumbTier::Grid.max_edge());
     let decode_res = decode_and_build_thumbnail(decoders, &req, ThumbTier::Grid);
+    let meta = decode_res
+        .as_ref()
+        .ok()
+        .map(|_| crate::metadata_api::search_metadata(full_path, file_size));
     let _ = guard.finish();
 
     let built = match decode_res {
@@ -968,6 +1031,7 @@ fn run_single_thumb_job(
         file_id,
         location,
         dhash: built.dhash,
+        meta: Box::new(meta.unwrap_or_default()),
     }
 }
 
@@ -1146,6 +1210,108 @@ mod tests {
         out.extend_from_slice(&(vp8l.len() as u32).to_le_bytes());
         out.extend_from_slice(&vp8l);
         out
+    }
+
+    #[test]
+    fn live_timeline_isolates_roots_indexes_sidecars_and_serves_cached_pixels() {
+        use crate::{CoreCommand, CoreEvent, CoreHandle};
+        use std::time::Duration;
+        let tmp = TempDir::new().unwrap();
+        let a = tmp.path().join("a");
+        let b = tmp.path().join("b");
+        let paths = EnginePaths::new(tmp.path().join("data"), tmp.path().join("cache"));
+        let jpg = make_jpeg(32, 24);
+        for folder in [&a, &b] {
+            fs::create_dir_all(folder).unwrap();
+            write_bytes(&folder.join("same.jpg"), &jpg);
+        }
+        let mut doc = albumen_metadata::xmp::XmpDocument::default();
+        doc.set_property("dc:title", "Orchard");
+        doc.set_property("xmp:Rating", "4");
+        write_bytes(&a.join("same.jpg.xmp"), &doc.serialize_packet().unwrap());
+        let (handle, rx) = CoreHandle::start_library(paths.clone(), vec![a.clone(), b.clone()]);
+        let timeout = Duration::from_secs(15);
+        assert_eq!(
+            rx.recv_timeout(timeout).unwrap(),
+            CoreEvent::LibraryLoaded { incomplete: false }
+        );
+        assert_eq!(handle.item_count(), 2);
+        let ids = handle.query_item_ids(0, 2);
+        assert_ne!(ids[0], ids[1]);
+        assert_eq!(
+            handle.sections().iter().map(|s| s.item_count).sum::<u32>(),
+            2
+        );
+        let resolved =
+            crate::dedupe::DedupeService::resolve_member_paths(&paths.index_db_path(), &ids)
+                .unwrap();
+        for (i, r) in resolved.iter().enumerate() {
+            assert_eq!(handle.local_path(i).as_ref(), Some(&r.path));
+            assert!(r.path.is_file());
+        }
+        assert_ne!(resolved[0].path, resolved[1].path);
+        let reader = albumen_db::open_index_reader(&paths.index_db_path()).unwrap();
+        let hits = albumen_db::search_items(
+            &reader,
+            &albumen_db::SearchFilter {
+                text: Some("Orchard".into()),
+                min_rating: Some(4),
+                ..Default::default()
+            },
+            0,
+            10,
+        )
+        .unwrap();
+        assert_eq!(hits.total_count, 1);
+        assert_eq!(
+            albumen_db::find_exact_duplicates(&reader, false, 2)
+                .unwrap()
+                .len(),
+            1
+        );
+        handle.send(CoreCommand::RequestThumbnails {
+            generation: 1,
+            tier: ThumbTier::Grid,
+            target_px: 160,
+            visible: ids,
+            prefetch: Vec::new(),
+        });
+        for _ in 0..2 {
+            let CoreEvent::ThumbnailReady(image) = rx.recv_timeout(timeout).unwrap() else {
+                panic!("expected cached pixels");
+            };
+            assert_eq!(image.rgba8.len(), (image.width * image.height * 4) as usize);
+            assert_ne!(image.width, image.height);
+        }
+        handle.shutdown();
+        // Simulate an unplugged folder by moving only the temporary test fixture.
+        let unplugged = tmp.path().join("unplugged");
+        fs::rename(&a, &unplugged).unwrap();
+        let (offline, events) = CoreHandle::start_library(paths.clone(), vec![a.clone()]);
+        assert_eq!(
+            events.recv_timeout(timeout).unwrap(),
+            CoreEvent::LibraryLoaded { incomplete: true }
+        );
+        assert_eq!(offline.item_count(), 1);
+        assert!(offline.item_by_index(0).unwrap().is_offline);
+        assert!(offline.local_path(0).is_none());
+        assert!(b.join("same.jpg").is_file());
+        assert_eq!(reader.list_volumes().unwrap().len(), 1);
+        assert!(
+            albumen_db::find_exact_duplicates(&reader, true, 2)
+                .unwrap()
+                .is_empty()
+        );
+        offline.shutdown();
+        fs::rename(&unplugged, &a).unwrap();
+        let (restored, events) = CoreHandle::start_library(paths, vec![a.clone(), b]);
+        assert_eq!(
+            events.recv_timeout(timeout).unwrap(),
+            CoreEvent::LibraryLoaded { incomplete: false }
+        );
+        assert_eq!(restored.item_count(), 2);
+        assert!(restored.local_path(0).is_some());
+        restored.shutdown();
     }
 
     #[test]

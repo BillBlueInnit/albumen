@@ -1,4 +1,4 @@
-//! Synthetic 100k-item timeline and thumbnail worker pipeline for M0 Gate 1.
+//! Indexed timeline and synthetic benchmark sharing bounded thumbnail workers.
 //!
 //! All public types are concrete, non-generic, `Debug`, and free of UI/OS/async types.
 
@@ -11,6 +11,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use albumen_model as model;
+mod live;
 
 /// Anchor civil date (`2026-12-27`) for synthetic newest-first timelines.
 const ANCHOR_DAY_INDEX: i64 = days_from_civil(2026, 12, 27);
@@ -103,6 +104,10 @@ pub enum CoreCommand {
 /// Events emitted by the core worker pipeline back to the UI.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CoreEvent {
+    LibraryLoaded {
+        incomplete: bool,
+    },
+    LibraryFailed,
     ThumbnailReady(ThumbnailPixels),
     ThumbnailFailed {
         item_id: model::FileId,
@@ -242,6 +247,7 @@ struct QueueState {
 }
 
 struct SharedState {
+    library: std::sync::OnceLock<live::Library>,
     latest_generation: AtomicU64,
     stale_dropped_count: AtomicU64,
     shutdown_flag: AtomicBool,
@@ -302,6 +308,28 @@ impl CoreHandle {
     ///
     /// `config.item_count` must fit in `u32`; `config.worker_threads` is clamped to `1..=16`.
     pub fn start_synthetic(config: SyntheticConfig) -> (Self, Receiver<CoreEvent>) {
+        Self::start(config, None)
+    }
+
+    /// Scan configured folders off the UI thread and publish an immutable timeline.
+    pub fn start_library(
+        paths: crate::EnginePaths,
+        roots: Vec<std::path::PathBuf>,
+    ) -> (Self, Receiver<CoreEvent>) {
+        Self::start(
+            SyntheticConfig {
+                item_count: 0,
+                simulated_decode_ms: 0,
+                ..Default::default()
+            },
+            Some((paths, roots)),
+        )
+    }
+
+    fn start(
+        config: SyntheticConfig,
+        library: Option<(crate::EnginePaths, Vec<std::path::PathBuf>)>,
+    ) -> (Self, Receiver<CoreEvent>) {
         assert!(
             u32::try_from(config.item_count).is_ok(),
             "SyntheticConfig::item_count must fit in u32"
@@ -309,6 +337,7 @@ impl CoreHandle {
         let (sections, items) = generate_timeline(config.item_count, config.seed, config.days_span);
 
         let shared = Arc::new(SharedState {
+            library: std::sync::OnceLock::new(),
             latest_generation: AtomicU64::new(0),
             stale_dropped_count: AtomicU64::new(0),
             shutdown_flag: AtomicBool::new(false),
@@ -328,17 +357,38 @@ impl CoreHandle {
             let shared_ref = Arc::clone(&shared);
             let tx_clone = tx.clone();
             let spawn_res = thread::Builder::new()
-                .name(format!("albumen-synth-thumb-{worker_idx}"))
+                .name(format!("albumen-thumb-{worker_idx}"))
                 .spawn(move || worker_loop(shared_ref, tx_clone));
             if let Ok(handle) = spawn_res {
                 workers.push(handle);
             }
         }
-        drop(tx);
         assert!(
             !workers.is_empty(),
-            "failed to spawn any synthetic thumbnail worker thread"
+            "failed to spawn any thumbnail worker thread"
         );
+        if let Some((paths, roots)) = library {
+            let state = Arc::clone(&shared);
+            let events = tx.clone();
+            match thread::Builder::new()
+                .name("albumen-library".into())
+                .spawn(move || {
+                    let event = match live::Library::scan(paths, roots, &state.shutdown_flag) {
+                        Ok((data, incomplete)) => {
+                            let _ = state.library.set(data);
+                            CoreEvent::LibraryLoaded { incomplete }
+                        }
+                        Err(_) => CoreEvent::LibraryFailed,
+                    };
+                    let _ = events.try_send(event);
+                }) {
+                Ok(worker) => workers.push(worker),
+                Err(_) => {
+                    let _ = tx.try_send(CoreEvent::LibraryFailed);
+                }
+            }
+        }
+        drop(tx);
 
         let handle = Self {
             sections,
@@ -349,18 +399,34 @@ impl CoreHandle {
         (handle, rx)
     }
 
-    /// Total number of items in the synthetic timeline.
+    /// Total number of items in the current timeline.
     pub fn item_count(&self) -> usize {
-        self.items.len()
+        self.shared
+            .library
+            .get()
+            .map_or(self.items.len(), |lib| lib.items.len())
     }
 
     /// All Year/Month/Day sections ordered newest-first.
     pub fn sections(&self) -> &[TimelineSection] {
-        &self.sections
+        self.shared
+            .library
+            .get()
+            .map_or(&self.sections, |lib| &lib.sections)
     }
 
     /// Returns a paged slice of timeline items starting at `start_index`.
     pub fn query_items(&self, start_index: usize, count: usize) -> Vec<TimelineItem> {
+        if let Some(lib) = self.shared.library.get() {
+            return lib
+                .items
+                .get(start_index..)
+                .unwrap_or_default()
+                .iter()
+                .take(count)
+                .cloned()
+                .collect();
+        }
         if start_index >= self.items.len() || count == 0 {
             return Vec::new();
         }
@@ -377,6 +443,16 @@ impl CoreHandle {
 
     /// Returns only the [`model::FileId`]s for a slice without formatting filenames.
     pub fn query_item_ids(&self, start_index: usize, count: usize) -> Vec<model::FileId> {
+        if let Some(lib) = self.shared.library.get() {
+            return lib
+                .items
+                .get(start_index..)
+                .unwrap_or_default()
+                .iter()
+                .take(count)
+                .map(|item| item.id)
+                .collect();
+        }
         if start_index >= self.items.len() || count == 0 {
             return Vec::new();
         }
@@ -388,9 +464,21 @@ impl CoreHandle {
 
     /// Returns the timeline item at `index`, if in bounds.
     pub fn item_by_index(&self, index: usize) -> Option<TimelineItem> {
+        if let Some(lib) = self.shared.library.get() {
+            return lib.items.get(index).cloned();
+        }
         let meta = self.items.get(index)?;
         let section = self.sections.get(meta.section_index as usize)?;
         Some(meta.materialize(index, section))
+    }
+
+    /// Only local items from the current scan can be opened by the viewer.
+    pub fn local_path(&self, index: usize) -> Option<std::path::PathBuf> {
+        self.shared.library.get()?.path(index)
+    }
+
+    pub fn is_library(&self) -> bool {
+        self.shared.library.get().is_some()
     }
 
     /// Enqueues a command, synchronously advancing `latest_generation` on the caller thread
@@ -578,7 +666,22 @@ fn worker_loop(shared: Arc<SharedState>, tx: SyncSender<CoreEvent>) {
             continue;
         }
 
-        let pixels = generate_synthetic_thumbnail(job.item_id, job.target_px, job.generation);
+        let mut event = if let Some(lib) = shared.library.get() {
+            lib.thumbnail(job).map_or(
+                CoreEvent::ThumbnailFailed {
+                    item_id: job.item_id,
+                    generation: job.generation,
+                    reason: ThumbnailErrorKind::IoError,
+                },
+                CoreEvent::ThumbnailReady,
+            )
+        } else {
+            CoreEvent::ThumbnailReady(generate_synthetic_thumbnail(
+                job.item_id,
+                job.target_px,
+                job.generation,
+            ))
+        };
 
         if shared.shutdown_flag.load(Ordering::Acquire) {
             return;
@@ -588,7 +691,6 @@ fn worker_loop(shared: Arc<SharedState>, tx: SyncSender<CoreEvent>) {
             continue;
         }
 
-        let mut event = CoreEvent::ThumbnailReady(pixels);
         loop {
             if shared.shutdown_flag.load(Ordering::Acquire) {
                 return;
@@ -1109,6 +1211,9 @@ mod tests {
                     received_fresh.push(px.item_id);
                 }
                 Ok(CoreEvent::ThumbnailFailed { .. }) => {}
+                Ok(CoreEvent::LibraryLoaded { .. } | CoreEvent::LibraryFailed) => {
+                    panic!("unexpected library event")
+                }
                 Err(err) => panic!("timed out waiting for fresh thumbnails: {err}"),
             }
         }
