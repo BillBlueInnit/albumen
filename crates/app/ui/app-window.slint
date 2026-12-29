@@ -1626,7 +1626,6 @@ export component AppWindow inherits Window {
             }
         }
 
-        // Subtle footer status bar with required "Made with Slint" attribution (ADR 0003).
         Rectangle {
             height: Metrics.status-bar-height;
             background: Theme.surface;
@@ -1641,31 +1640,17 @@ export component AppWindow inherits Window {
                 background: Theme.divider;
             }
 
-            HorizontalLayout {
-                padding-left: Metrics.grid-padding-x;
-                padding-right: Metrics.grid-padding-x;
-                alignment: space-between;
-
-                Text {
-                    horizontal-stretch: 1;
-                    min-width: 0px;
-                    text: root.status-text;
-                    color: Theme.text-secondary;
-                    font-family: Metrics.font-family;
-                    font-size: Metrics.font-size-caption;
-                    font-weight: Metrics.font-weight-regular;
-                    vertical-alignment: center;
-                    overflow: elide;
-                }
-
-                Text {
-                    text: @tr("Made with Slint");
-                    color: Theme.text-secondary;
-                    font-family: Metrics.font-family;
-                    font-size: Metrics.font-size-caption;
-                    font-weight: Metrics.font-weight-regular;
-                    vertical-alignment: center;
-                }
+            Text {
+                x: Metrics.grid-padding-x;
+                width: max(0px, parent.width - 2 * Metrics.grid-padding-x);
+                height: parent.height;
+                text: root.status-text;
+                color: Theme.text-secondary;
+                font-family: Metrics.font-family;
+                font-size: Metrics.font-size-caption;
+                font-weight: Metrics.font-weight-regular;
+                vertical-alignment: center;
+                overflow: elide;
             }
         }
     }
