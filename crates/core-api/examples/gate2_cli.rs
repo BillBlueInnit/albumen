@@ -24,6 +24,10 @@ fn run(args: Vec<String>) -> Result<(), String> {
     let rest = &args[1..];
 
     match cmd {
+        "-h" | "--help" if rest.is_empty() => {
+            eprintln!("{}", usage());
+            Ok(())
+        }
         "scan" => {
             let mut root: Option<PathBuf> = None;
             let mut data: Option<PathBuf> = None;
