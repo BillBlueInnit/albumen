@@ -4,13 +4,13 @@
 
 M1–M3 have landed on the main branch. The normal Windows launch indexes configured folders. The synthetic timeline remains available through `--items`, `--smoke-test` and `--bench-grid`. See the [build instructions](../README.md) and [release checklist](RELEASE.md).
 
-M4 starts with MP4, MOV and M4V discovery, Windows Media Foundation indexing and cached video posters. Playback controls, Apple pairing and embedded motion clips are still pending. Use a disposable portable directory with `portable.txt`, a `data/config.toml` listing test folders, and `albumen.exe --smoke-library` for local integration tests. Keep test assets and personal paths outside Git.
+M4 supports MP4, MOV and M4V discovery, Media Foundation indexing, cached video posters and local playback on Windows. Apple pairing and embedded motion clips are pending. Use a disposable portable directory with `portable.txt`, a `data/config.toml` listing test folders, and `albumen.exe --smoke-library` for local integration tests. Keep test assets and personal paths outside Git.
 
 The milestone lists below describe planned scope. Check the source and tests before treating an unchecked item as missing.
 
 ### Resume M4
 
-- Start in [the media crate](../crates/media/src/lib.rs) and [Windows video reader](../crates/platform-win/src/video.rs). The current reader produces metadata and a single poster. Next implement the playback backend described by [ADR 0013](adr/0013-video-and-live-photo-os-media-backend.md).
+- Next implement Live Photo pairing and Motion Photo detection in [the media crate](../crates/media/src/lib.rs) following [ADR 0013](adr/0013-video-and-live-photo-os-media-backend.md). The [playback worker](../crates/core-api/src/playback.rs) opens one local movie at a time. Extend the [read-only stream](../crates/platform-win/src/playback/stream.rs) with checked byte ranges for embedded clips.
 - [The indexing worker](../crates/core-api/src/engine.rs) protects video probing with the poison journal. [The timeline](../crates/core-api/src/grid/live.rs) reads durations and cached thumbnails. Version 3 of the rebuildable index adds video fields. Keep the precious library database independent.
 - For a new machine, install the pinned Rust toolchain and MSVC build tools, run the checks in [CONTRIBUTING.md](../CONTRIBUTING.md), then add a disposable folder through Settings. Run the optional local video fixture test in [RELEASE.md](RELEASE.md).
 
@@ -106,7 +106,7 @@ flowchart LR
 
 ### Deliverables
 - [ ] **Video indexing & thumbnails:** Extract container duration, UTC creation time, dimensions, codec, and poster frame via Media Foundation (`IMFSourceReader` / `IShellItemImageFactory` fallback for placeholders), protected by `poison.journal`.
-- [ ] **In-app Video Playback (`albumen-media`):** `VideoBackend` on Windows `IMFMediaEngine` (hardware decode to D3D11 texture -> CPU RGBA upload to Slint in v1; play/pause, scrub, volume/mute, loop).
+- [x] **In-app Video Playback (`albumen-media`):** `VideoBackend` on Windows `IMFMediaEngine` (D3D11 texture -> CPU RGBA upload to Slint, play/pause, scrub, volume/mute, loop).
 - [ ] **Live Photo & Motion Photo support:**
   - Auto-pair Apple `.heic` + `.mov` (`ContentIdentifier`) into a single timeline card with a Live badge.
   - Detect Google/Samsung Motion Photos (XMP `Container` / `MicroVideoOffset`) and play the embedded MP4 slice via a custom byte-range `IMFByteStream` without temp files.

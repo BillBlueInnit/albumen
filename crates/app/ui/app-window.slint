@@ -504,6 +504,20 @@ export component AppWindow inherits Window {
     in property <bool> viewer-open: false;
     in property <bool> viewer-has-image: false;
     in property <image> viewer-image;
+    in property <bool> viewer-video;
+    in property <bool> video-playing;
+    in property <float> video-progress;
+    in property <string> video-time;
+    in property <bool> video-seekable;
+    in property <bool> video-muted;
+    in property <float> video-volume: 1.0;
+    in property <bool> video-looping;
+    in property <bool> video-failed;
+    callback video-toggle-play();
+    callback video-seek(float);
+    callback video-toggle-mute();
+    callback video-set-volume(float);
+    callback video-toggle-loop();
     in property <string> viewer-filename;
     in property <string> viewer-position-label;
     in property <string> viewer-status-message;
@@ -1738,10 +1752,24 @@ export component AppWindow inherits Window {
         is-open: root.viewer-open;
         has-image: root.viewer-has-image;
         current-image: root.viewer-image;
+        is-video: root.viewer-video;
+        video-playing: root.video-playing;
+        video-progress: root.video-progress;
+        video-time: root.video-time;
+        video-seekable: root.video-seekable;
+        video-muted: root.video-muted;
+        video-volume: root.video-volume;
+        video-looping: root.video-looping;
+        video-failed: root.video-failed;
+        video-toggle-play => { root.video-toggle-play(); }
+        video-seek(progress) => { root.video-seek(progress); }
+        video-toggle-mute => { root.video-toggle-mute(); }
+        video-set-volume(volume) => { root.video-set-volume(volume); }
+        video-toggle-loop => { root.video-toggle-loop(); }
         filename: root.viewer-filename;
         position-label: root.viewer-position-label;
         status-message: root.viewer-status-message;
-        info-open: root.viewer-info-open;
+        info-open: root.viewer-info-open && !root.viewer-video;
         info-summary: root.viewer-info-summary;
         filmstrip-visible: root.viewer-filmstrip-visible;
         meta-search-query <=> root.meta-search-query;

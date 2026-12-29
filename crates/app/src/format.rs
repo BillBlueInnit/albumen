@@ -116,6 +116,10 @@ pub(crate) fn format_item_count(locale: UiLocale, count: u32) -> String {
 
 /// Formats a video duration badge (`"0:15"`, `"3:04"`, `"1:02:05"`).
 pub(crate) fn format_duration(duration_ms: u32) -> String {
+    format_playback_time(duration_ms.into())
+}
+
+pub(crate) fn format_playback_time(duration_ms: u64) -> String {
     let total_sec = duration_ms / 1000;
     let sec = total_sec % 60;
     let min = (total_sec / 60) % 60;

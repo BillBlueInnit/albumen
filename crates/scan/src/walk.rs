@@ -458,11 +458,7 @@ pub(crate) fn join_rel(parent: &str, name: &str) -> Option<String> {
 }
 
 pub(crate) fn media_kind(name: &str) -> MediaKind {
-    if ext_from_name(name).is_some_and(|ext| {
-        ["mp4", "mov", "m4v"]
-            .iter()
-            .any(|candidate| ext.eq_ignore_ascii_case(candidate))
-    }) {
+    if ext_from_name(name).is_some_and(MediaKind::is_video_extension) {
         MediaKind::Video
     } else {
         MediaKind::Image

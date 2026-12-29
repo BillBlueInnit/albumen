@@ -1,4 +1,4 @@
-// Quick / full-screen photo viewer with spatial Container Transform (`spring(0)`),
+// Quick / full-screen photo and video viewer with spatial Container Transform (`spring(0)`),
 // Shared Axis X prev/next transitions, independent `Theme.viewer` backdrop,
 // info sidebar slot, and filmstrip stub (M1 WP3, ADR 0014, 0015, 0021, 0023).
 // Every color comes from Theme; zero color literals here.
@@ -81,11 +81,116 @@ component ViewerActionButton inherits FocusScope {
     }
 }
 
+// Keep the thumb under the pointer while the media clock continues to update.
+// Volume changes are live, but dragging the playhead issues just one seek.
+component PlaybackSlider inherits FocusScope {
+    in property <string> label;
+    in property <float> value;
+    in property <bool> live: false;
+    callback adjust(float);
+
+    height: Metrics.control-height;
+    private property <bool> dragging: false;
+    private property <length> thumb-size: 12px;
+    private property <float> pointer-value: clamp((touch.mouse-x - track.x) / max(1px, track.width), 0, 1);
+    private property <float> displayed: root.dragging ? root.pointer-value : clamp(root.value, 0, 1);
+
+    accessible-role: slider;
+    accessible-label: root.label;
+    accessible-value-minimum: 0;
+    accessible-value-maximum: 100;
+    accessible-value-step: 5;
+    accessible-value: Math.round(root.displayed * 100);
+    accessible-action-increment => { root.adjust(min(1, root.value + 0.05)); }
+    accessible-action-decrement => { root.adjust(max(0, root.value - 0.05)); }
+    accessible-action-set-value(val) => {
+        if val.is-float() {
+            root.adjust(clamp(val.to-float() / 100, 0, 1));
+        }
+    }
+
+    key-pressed(event) => {
+        if event.text == Key.LeftArrow || event.text == Key.DownArrow {
+            root.adjust(max(0, root.value - 0.05));
+        } else if event.text == Key.RightArrow || event.text == Key.UpArrow {
+            root.adjust(min(1, root.value + 0.05));
+        } else if event.text == Key.Home {
+            root.adjust(0);
+        } else if event.text == Key.End {
+            root.adjust(1);
+        } else {
+            return EventResult.reject;
+        }
+        EventResult.accept
+    }
+
+    track := Rectangle {
+        x: root.thumb-size / 2;
+        y: (root.height - self.height) / 2;
+        width: max(0px, root.width - root.thumb-size);
+        height: 4px;
+        border-radius: Metrics.radius-pill;
+        background: Theme.control-border;
+
+        Rectangle {
+            x: 0px;
+            width: root.displayed * parent.width;
+            height: parent.height;
+            border-radius: Metrics.radius-pill;
+            background: Theme.accent;
+        }
+    }
+    if root.enabled : Rectangle {
+        x: root.displayed * track.width;
+        y: (root.height - self.height) / 2;
+        width: root.thumb-size;
+        height: root.thumb-size;
+        border-radius: Metrics.radius-pill;
+        background: Theme.badge-foreground;
+        border-width: touch.has-hover || root.dragging ? 2px : 1px;
+        border-color: Theme.accent;
+    }
+    if root.has-focus : FocusRing {}
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                root.focus();
+                root.dragging = true;
+                if root.live { root.adjust(root.pointer-value); }
+            } else if event.kind == PointerEventKind.up && event.button == PointerEventButton.left && root.dragging {
+                root.dragging = false;
+                root.adjust(root.pointer-value);
+            } else if event.kind == PointerEventKind.cancel {
+                root.dragging = false;
+            }
+        }
+        moved => {
+            if root.dragging && root.live { root.adjust(root.pointer-value); }
+        }
+    }
+}
+
 export component PhotoViewer inherits FocusScope {
     // Open/close state drives Container Transform (`spring(0)`) or reduced-motion fade.
     in property <bool> is-open: false;
     in property <bool> has-image: false;
     in property <image> current-image;
+    in property <bool> is-video;
+    in property <bool> video-playing;
+    in property <float> video-progress;
+    in property <string> video-time;
+    in property <bool> video-seekable;
+    in property <bool> video-muted;
+    in property <float> video-volume;
+    in property <bool> video-looping;
+    in property <bool> video-failed;
+    callback video-toggle-play();
+    callback video-seek(float);
+    callback video-toggle-mute();
+    callback video-set-volume(float);
+    callback video-toggle-loop();
     in property <string> filename;
     in property <string> position-label;
     in property <string> status-message;
@@ -185,8 +290,11 @@ export component PhotoViewer inherits FocusScope {
     private property <length> sidebar-width: root.width < 420px
         ? root.width
         : min(380px, root.width * 0.85);
-    private property <bool> effective-filmstrip-visible: root.filmstrip-visible
+    private property <bool> effective-filmstrip-visible: !root.is-video && root.filmstrip-visible
         && !(root.info-open && root.height < 360px);
+    private property <bool> compact-video: root.width < 640px;
+    private property <length> playback-height: root.video-failed ? 0px
+        : Metrics.toolbar-height + (root.compact-video ? Metrics.control-height : 0px);
 
     opacity: root.is-open ? 1.0 : 0.0;
     visible: self.opacity > 0.01 || root.is-open;
@@ -197,12 +305,19 @@ export component PhotoViewer inherits FocusScope {
     }
 
     accessible-role: region;
-    accessible-label: root.filename != "" ? root.filename : @tr("Photo viewer");
+    accessible-label: root.filename != "" ? root.filename : root.is-video ? @tr("Video") : @tr("Photo viewer");
 
     changed is-open => {
         if self.is-open {
             self.focus();
         }
+    }
+    // Navigation can remove the focused button or slider from the item tree.
+    changed is-video => {
+        if self.is-open && !self.info-open { self.focus(); }
+    }
+    changed video-failed => {
+        if self.is-open && self.is-video && self.video-failed { self.focus(); }
     }
     changed info-open => {
         if self.info-open && self.is-open {
@@ -250,6 +365,23 @@ export component PhotoViewer inherits FocusScope {
             root.toggle-fullscreen();
             return EventResult.accept;
         }
+        if root.is-video {
+            if root.video-failed {
+                return EventResult.reject;
+            }
+            if event.text == Key.Space {
+                root.video-toggle-play();
+            } else if event.text == "m" || event.text == "M" {
+                root.video-toggle-mute();
+            } else if event.text == Key.UpArrow {
+                root.video-set-volume(min(1, root.video-volume + 0.05));
+            } else if event.text == Key.DownArrow {
+                root.video-set-volume(max(0, root.video-volume - 0.05));
+            } else {
+                return EventResult.reject;
+            }
+            return EventResult.accept;
+        }
         if event.text == "0" {
             root.fit-to-window();
             return EventResult.accept;
@@ -282,6 +414,7 @@ export component PhotoViewer inherits FocusScope {
 
         // Pan & cursor-anchored wheel zoom surface.
         pan-touch := TouchArea {
+            enabled: !root.is-video;
             width: parent.width;
             height: parent.height;
             scroll-event(event) => {
@@ -319,7 +452,7 @@ export component PhotoViewer inherits FocusScope {
 
         // Container Transform stage (`spring(0)` spatial transition when motion is allowed;
         // instant snap with zero spring physics under `Metrics.reduced-motion`).
-        if !Metrics.reduced-motion : Rectangle {
+        if !root.is-video && !Metrics.reduced-motion : Rectangle {
             private property <length> animated-nav-x: root.nav-offset-x;
 
             x: root.target-x + self.animated-nav-x;
@@ -346,7 +479,7 @@ export component PhotoViewer inherits FocusScope {
             }
         }
 
-        if Metrics.reduced-motion : Rectangle {
+        if !root.is-video && Metrics.reduced-motion : Rectangle {
             x: root.target-x + root.nav-offset-x;
             y: root.target-y;
             width: root.target-w;
@@ -363,7 +496,26 @@ export component PhotoViewer inherits FocusScope {
             }
         }
 
-        if root.status-message != "" : Rectangle {
+        if root.is-video && !root.video-failed : Rectangle {
+            x: 0px;
+            y: Metrics.toolbar-height;
+            width: parent.width;
+            height: max(0px, parent.height - Metrics.toolbar-height - root.playback-height);
+            if root.has-image : Image {
+                source: root.current-image;
+                width: parent.width;
+                height: parent.height;
+                image-fit: contain;
+            }
+            TouchArea {
+                clicked => {
+                    root.focus();
+                    root.video-toggle-play();
+                }
+            }
+        }
+
+        if root.status-message != "" || (root.is-video && root.video-failed) : Rectangle {
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
             width: status-lbl.preferred-width + Metrics.spacing-lg * 2;
@@ -372,7 +524,7 @@ export component PhotoViewer inherits FocusScope {
             border-radius: Metrics.radius-overlay;
 
             status-lbl := Text {
-                text: root.status-message;
+                text: root.is-video && root.video-failed ? @tr("Unable to play this video.") : root.status-message;
                 color: Theme.badge-foreground;
                 font-family: Metrics.font-family;
                 font-size: Metrics.font-size-body;
@@ -447,7 +599,21 @@ export component PhotoViewer inherits FocusScope {
                         vertical-alignment: center;
                     }
 
-                    if root.width >= 380px && !(root.width < 420px && root.top-bar-right-inset > 0px) : ViewerActionButton {
+                    if root.is-video : ViewerActionButton {
+                        y: (parent.height - self.height) / 2;
+                        label: @tr("Prev");
+                        accessibility-name: @tr("Previous item");
+                        clicked => { root.navigate-prev(); }
+                    }
+
+                    if root.is-video : ViewerActionButton {
+                        y: (parent.height - self.height) / 2;
+                        label: @tr("Next");
+                        accessibility-name: @tr("Next item");
+                        clicked => { root.navigate-next(); }
+                    }
+
+                    if !root.is-video && root.width >= 380px && !(root.width < 420px && root.top-bar-right-inset > 0px) : ViewerActionButton {
                         y: (parent.height - self.height) / 2;
                         label: @tr("Fit");
                         accessibility-name: @tr("Fit to window");
@@ -456,7 +622,7 @@ export component PhotoViewer inherits FocusScope {
                         }
                     }
 
-                    if root.width >= 380px && !(root.width < 420px && root.top-bar-right-inset > 0px) : ViewerActionButton {
+                    if !root.is-video && root.width >= 380px && !(root.width < 420px && root.top-bar-right-inset > 0px) : ViewerActionButton {
                         y: (parent.height - self.height) / 2;
                         label: @tr("1:1");
                         accessibility-name: @tr("Actual size");
@@ -465,7 +631,7 @@ export component PhotoViewer inherits FocusScope {
                         }
                     }
 
-                    ViewerActionButton {
+                    if !root.is-video : ViewerActionButton {
                         y: (parent.height - self.height) / 2;
                         label: @tr("Info");
                         accessibility-name: @tr("Toggle photo info sidebar");
@@ -488,7 +654,7 @@ export component PhotoViewer inherits FocusScope {
             width: root.sidebar-width;
             height: max(0px, parent.height - Metrics.toolbar-height - (root.effective-filmstrip-visible ? 56px : 0px));
             background: Theme.sidebar-background;
-            visible: self.x < parent.width || root.info-open;
+            visible: !root.is-video && (self.x < parent.width || root.info-open);
             clip: true;
 
             animate x {
@@ -590,6 +756,76 @@ export component PhotoViewer inherits FocusScope {
                 width: Metrics.border-hairline;
                 height: parent.height;
                 background: Theme.divider;
+            }
+        }
+
+        // Move the seek row above the transport controls on narrow windows.
+        if root.is-video && !root.video-failed : Rectangle {
+            x: 0px;
+            y: parent.height - self.height;
+            width: parent.width;
+            height: root.playback-height;
+            background: Theme.viewer-chrome-scrim;
+            accessible-role: region;
+            accessible-label: @tr("Playback controls");
+
+            play := ViewerActionButton {
+                x: Metrics.grid-padding-x;
+                y: parent.height - self.height - Metrics.spacing-sm;
+                width: 72px;
+                label: root.video-playing ? @tr("Pause") : @tr("Play");
+                clicked => { root.video-toggle-play(); }
+            }
+
+            HorizontalLayout {
+                x: root.compact-video ? Metrics.grid-padding-x : play.x + play.width + Metrics.spacing-md;
+                y: Metrics.spacing-sm;
+                width: (root.compact-video ? parent.width - Metrics.grid-padding-x : audio.x - Metrics.spacing-md) - self.x;
+                height: Metrics.control-height;
+                spacing: Metrics.spacing-sm;
+
+                PlaybackSlider {
+                    label: @tr("Playback position");
+                    horizontal-stretch: 1;
+                    enabled: root.video-seekable;
+                    value: root.video-progress;
+                    adjust(progress) => { root.video-seek(progress); }
+                }
+                Text {
+                    text: root.video-time;
+                    color: Theme.badge-foreground;
+                    font-family: Metrics.font-family;
+                    font-size: Metrics.font-size-caption;
+                    vertical-alignment: center;
+                }
+            }
+
+            audio := HorizontalLayout {
+                x: parent.width - self.width - Metrics.grid-padding-x;
+                y: play.y;
+                width: self.preferred-width;
+                height: Metrics.control-height;
+                spacing: Metrics.spacing-sm;
+
+                ViewerActionButton {
+                    width: 84px;
+                    label: root.video-muted ? @tr("Unmute") : @tr("Mute");
+                    active: root.video-muted;
+                    clicked => { root.video-toggle-mute(); }
+                }
+                PlaybackSlider {
+                    label: @tr("Volume");
+                    width: root.compact-video ? 76px : 100px;
+                    value: root.video-volume;
+                    live: true;
+                    adjust(volume) => { root.video-set-volume(volume); }
+                }
+                ViewerActionButton {
+                    label: @tr("Loop");
+                    accessibility-name: root.video-looping ? @tr("Disable loop") : @tr("Enable loop");
+                    active: root.video-looping;
+                    clicked => { root.video-toggle-loop(); }
+                }
             }
         }
 

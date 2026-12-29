@@ -12,7 +12,7 @@ use std::thread::{self, JoinHandle};
 use albumen_core_api::metadata_api::probe_is_cloud_placeholder;
 use albumen_core_api::viewer::{
     DEFAULT_VIEWER_MAX_PIXELS, ViewerError, ViewerFrame, ViewerViewport, enumerate_siblings,
-    fast_open_image,
+    fast_open_image, is_video,
 };
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 
@@ -426,6 +426,10 @@ impl ViewerController {
         self.reset_viewport_empty(viewport_w, viewport_h);
         self.frame_cache.clear();
 
+        if is_video(&path) {
+            self.cancel_image_jobs();
+            return;
+        }
         if let Some(worker) = self.worker.as_ref() {
             let next_gen = worker.bump_generation();
             self.active_gen = next_gen;
@@ -439,7 +443,7 @@ impl ViewerController {
         let Some(path) = self.current_path.clone() else {
             return false;
         };
-        if !self.is_open {
+        if !self.is_open || is_video(&path) {
             return false;
         }
         self.frame_cache.remove(&path);
@@ -534,6 +538,11 @@ impl ViewerController {
         let path = self.siblings[next].clone();
         self.current_path = Some(path.clone());
 
+        if is_video(&path) {
+            self.reset_viewport_empty(self.viewport.viewport_width, self.viewport.viewport_height);
+            self.cancel_image_jobs();
+            return NavigateAction::Loading;
+        }
         if let Some(cached) = self.frame_cache.get(&path).cloned() {
             self.viewport = ViewerViewport::new(
                 cached.width,
@@ -637,6 +646,13 @@ impl ViewerController {
         }
     }
 
+    fn cancel_image_jobs(&mut self) {
+        if let Some(worker) = &self.worker {
+            worker.cancel_pending();
+            self.active_gen = worker.current_generation();
+        }
+    }
+
     fn reset_viewport_empty(&mut self, viewport_w: f64, viewport_h: f64) {
         self.viewport = ViewerViewport::new(0, 0, viewport_w, viewport_h);
     }
@@ -684,11 +700,13 @@ impl ViewerController {
             .current_index
             .checked_sub(1)
             .and_then(|i| self.siblings.get(i))
+            && !is_video(prev)
             && !self.frame_cache.contains_key(prev)
         {
             targets.push(prev.clone());
         }
         if let Some(next) = self.siblings.get(self.current_index + 1)
+            && !is_video(next)
             && !self.frame_cache.contains_key(next)
         {
             targets.push(next.clone());
@@ -712,6 +730,29 @@ fn frame_to_slint_image(frame: &ViewerFrame) -> Image {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mixed_navigation_skips_image_decoder_for_videos() {
+        let mut vc = ViewerController::new(None);
+        let photo = PathBuf::from("one.jpg");
+        let movie = PathBuf::from("two.MOV");
+        vc.is_open = true;
+        vc.siblings = vec![photo.clone(), movie.clone()];
+        vc.current_path = Some(photo.clone());
+        vc.frame_cache.insert(
+            photo,
+            CachedViewerFrame {
+                image: Image::default(),
+                width: 640,
+                height: 480,
+            },
+        );
+        assert!(matches!(vc.navigate_async(1), NavigateAction::Loading));
+        assert_eq!(vc.current_path(), Some(movie.as_path()));
+        assert!(!vc.reload_current_image_preserving_view());
+        assert!(matches!(vc.navigate_async(-1), NavigateAction::Ready(_)));
+        assert_eq!(vc.viewport().image_width, 640.);
+    }
 
     #[test]
     fn viewer_controller_close_updates_target_rect_and_clears_cache() {

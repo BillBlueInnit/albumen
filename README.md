@@ -14,6 +14,12 @@ Open **Settings → Folders → Add Folder** and choose a local photo folder. Th
 
 Search metadata is populated when thumbnails are built. Embedded metadata reads are limited to 32 MiB per image. Large files use sampled hashes for duplicate candidates. Exact mode compares the complete files before recycling. Similar mode allows different images, so review each selection.
 
+### Watch a local video / 播放本地视频
+
+Double-click an MP4, MOV or M4V in the timeline, or pass the file to `albumen.exe`. Windows Media Foundation supplies the codecs. Click the video or press **Space** to pause or resume. Use the seek bar to jump, **M** to mute, **↑/↓** for volume, and **Loop** to repeat. **←/→** move between photos and videos when a slider is not focused. Minimizing pauses playback.
+
+双击时间线里的 MP4、MOV 或 M4V，或用 `albumen.exe` 打开本地视频。可播放的编码取决于 Windows 已安装的解码器。点击画面或按**空格**暂停和继续，拖动进度条跳转，按 **M** 静音，按 **↑/↓** 调节音量，点击**循环**重复播放。滑块未获得焦点时，按 **←/→** 可在照片和视频之间切换。窗口最小化时会暂停播放。
+
 ---
 
 ## Core Goals

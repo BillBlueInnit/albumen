@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use albumen_decode::{DecodeRequest, DecoderRegistry};
 use albumen_jobs::{PoisonJournal, PoisonKey, read_unmatched_begins};
-use albumen_model::{DecodeErrorKind, ImageFormat};
+use albumen_model::{DecodeErrorKind, ImageFormat, MediaKind};
 use albumen_thumb::color::{ColorConvertOutcome, to_srgb_rgba};
 use albumen_thumb::orient::apply_orientation_rgba_owned;
 use thiserror::Error;
@@ -109,20 +109,7 @@ pub fn fast_open_image_checked(
         return Err(ViewerError::UnsupportedFormat);
     }
 
-    let meta_key = fs::symlink_metadata(path).ok().map(|meta| {
-        let mtime_ns = meta
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .and_then(|d| i64::try_from(d.as_nanos()).ok())
-            .unwrap_or(0);
-        PoisonKey::from_volume_and_path(
-            "viewer-fast-open",
-            &path.to_string_lossy(),
-            meta.len(),
-            mtime_ns,
-        )
-    });
+    let meta_key = viewer_poison_key(path);
 
     if let Some(key) = meta_key
         && poisoned.contains(&key)
@@ -165,7 +152,30 @@ pub fn fast_open_image_checked(
     })
 }
 
-/// Enumerates sibling image files in `path`'s parent directory in deterministic
+pub(crate) fn viewer_poison_key(path: &Path) -> Option<PoisonKey> {
+    fs::symlink_metadata(path).ok().map(|meta| {
+        let mtime_ns = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .and_then(|d| i64::try_from(d.as_nanos()).ok())
+            .unwrap_or(0);
+        PoisonKey::from_volume_and_path(
+            "viewer-fast-open",
+            &path.to_string_lossy(),
+            meta.len(),
+            mtime_ns,
+        )
+    })
+}
+
+pub fn is_video(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(MediaKind::is_video_extension)
+}
+
+/// Enumerates sibling images and videos in `path`'s parent directory in deterministic
 /// case-insensitive filename order **without opening any file contents**.
 pub fn enumerate_siblings(path: &Path) -> Vec<PathBuf> {
     let Some(parent) = path.parent() else {
@@ -184,7 +194,9 @@ pub fn enumerate_siblings(path: &Path) -> Vec<PathBuf> {
         }
         let candidate = entry.path();
         let ext = candidate.extension().and_then(|e| e.to_str()).unwrap_or("");
-        if ImageFormat::from_extension(ext) != ImageFormat::Unknown {
+        if ImageFormat::from_extension(ext) != ImageFormat::Unknown
+            || MediaKind::is_video_extension(ext)
+        {
             out.push(candidate);
         }
     }
@@ -452,9 +464,13 @@ mod tests {
         fs::File::create(&a).unwrap();
         fs::File::create(&b).unwrap();
         fs::File::create(&c).unwrap();
+        for name in ["c.MOV", "d.mP4", "e.M4V", "f.mp4.bak"] {
+            fs::File::create(dir.path().join(name)).unwrap();
+        }
 
         let siblings = enumerate_siblings(&a);
-        assert_eq!(siblings.len(), 2);
+        assert_eq!(siblings.len(), 5);
+        assert!(siblings[2..].iter().all(|p| is_video(p)));
         assert_eq!(siblings[0].file_name().unwrap(), "A_img.jpg");
         assert_eq!(siblings[1].file_name().unwrap(), "b_img.PNG");
     }

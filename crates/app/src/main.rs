@@ -19,6 +19,7 @@ mod metadata_controller;
 mod search_controller;
 mod settings_controller;
 mod thumb_cache;
+mod video_controller;
 mod viewer_controller;
 
 use std::cell::{Cell, RefCell};
@@ -46,6 +47,7 @@ use albumen_core_api::settings::{
     ThemeModeSetting, UpdateChannel, ViewerBackdropSetting, load_settings,
 };
 use albumen_core_api::updater;
+use albumen_core_api::viewer::is_video;
 use albumen_core_api::{CoreEvent, CoreHandle, SelfWriteSuppressor, SyntheticConfig};
 use slint::{
     ComponentHandle, Image, ModelRc, RenderingState, SetRenderingNotifierError, SharedString,
@@ -179,6 +181,7 @@ struct AppShellState {
     ui: slint::Weak<AppWindow>,
     grid: Rc<RefCell<GridController>>,
     viewer: RefCell<ViewerController>,
+    video: video_controller::VideoController,
     active_viewer_grid_index: Cell<Option<usize>>,
     viewer_clear_timer: RefCell<Option<Timer>>,
     viewer_nav_timer: RefCell<Option<Timer>>,
@@ -673,6 +676,7 @@ impl AppShellState {
             return;
         }
         self.cancel_exit_clear_timer();
+        self.video.close(&ui);
         self.active_viewer_grid_index.set(Some(idx));
         ui.set_viewer_source_x(rect.x);
         ui.set_viewer_source_y(rect.y);
@@ -1121,24 +1125,6 @@ impl AppShellState {
         let Some(ui) = self.ui.upgrade() else {
             return;
         };
-        if path
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .is_some_and(|ext| {
-                ["mp4", "mov", "m4v"]
-                    .iter()
-                    .any(|format| ext.eq_ignore_ascii_case(format))
-            })
-        {
-            ui.set_status_text(
-                match self.locale {
-                    UiLocale::ZhCn => "已索引视频，当前版本暂不支持播放。",
-                    UiLocale::En => "Video indexed. Playback is not available yet.",
-                }
-                .into(),
-            );
-            return;
-        }
         self.cancel_exit_clear_timer();
         let size = ui.window().size().to_logical(ui.window().scale_factor());
         let vw = f64::from(size.width).max(1.0);
@@ -1162,9 +1148,22 @@ impl AppShellState {
         }));
         ui.set_viewer_open(true);
         self.sync_client_areas(&ui);
-        self.request_metadata_for_path(&path);
+        self.activate_viewer_path(&ui, &path);
         ui.window().set_minimized(false);
         let _ = ui.show();
+    }
+
+    fn activate_viewer_path(&self, ui: &AppWindow, path: &Path) {
+        if is_video(path) {
+            if let Ok(mut meta) = self.metadata.try_borrow_mut() {
+                meta.clear_target("");
+            }
+            self.sync_metadata(ui);
+            self.video.open(ui, path);
+        } else {
+            self.video.close(ui);
+            self.request_metadata_for_path(path);
+        }
     }
 
     fn handle_viewer_worker_result(&self, res: WorkerResult) {
@@ -1219,18 +1218,22 @@ impl AppShellState {
                 self.trigger_nav_slide(&ui, delta);
                 apply_viewer_snapshot_result(&ui, &snap, Ok(image), self.locale);
                 if let Some(p) = next_path {
-                    self.request_metadata_for_path(&p);
+                    self.activate_viewer_path(&ui, &p);
                 }
             }
             NavigateAction::Loading => {
                 self.trigger_nav_slide(&ui, delta);
+                if ui.get_viewer_video() || next_path.as_deref().is_some_and(is_video) {
+                    ui.set_viewer_has_image(false);
+                    ui.set_viewer_image(Image::default());
+                }
                 push_viewer_snapshot(&ui, &snap);
                 ui.set_viewer_status_message(SharedString::from(match self.locale {
                     UiLocale::ZhCn => "正在加载…",
                     UiLocale::En => "Loading…",
                 }));
                 if let Some(p) = next_path {
-                    self.request_metadata_for_path(&p);
+                    self.activate_viewer_path(&ui, &p);
                 }
             }
         }
@@ -1276,6 +1279,7 @@ impl AppShellState {
         ui.set_viewer_source_w(target.width);
         ui.set_viewer_source_h(target.height);
         ui.set_viewer_open(false);
+        self.video.close(&ui);
         ui.set_viewer_status_message(SharedString::default());
         self.sync_client_areas(&ui);
 
@@ -1765,7 +1769,14 @@ impl CliOptions {
                 }
                 other if !other.starts_with('-') => {
                     if opts.open_file.is_none() {
-                        opts.open_file = Some(PathBuf::from(other));
+                        // Resolve relative videos before IPC, while the caller's
+                        // working directory is still available.
+                        let path = PathBuf::from(other);
+                        opts.open_file = Some(if is_video(&path) && path.is_relative() {
+                            std::path::absolute(path).map_err(|_| "invalid video path")?
+                        } else {
+                            path
+                        });
                     } else {
                         return Err(format!("unexpected extra argument `{other}`"));
                     }
@@ -1799,7 +1810,7 @@ fn print_usage() {
          \n\
          Options:\n\
            -h, --help                     Show this help message and exit\n\
-               --smoke-test               Open window, render synthetic grid, exit 0\n\
+               --smoke-test               Check synthetic grid or playback of a supplied video\n\
                --smoke-library            Verify a portable test library renders cached photos\n\
                --bench-grid               Run scripted 100k scroll/scrub/idle benchmark\n\
                --renderer <femtovg|software>  Force Slint renderer backend\n\
@@ -1957,22 +1968,26 @@ fn main() -> ExitCode {
 
     // Fast-path single-image open BEFORE touching SQLite (`< 300 ms` viewer cold start).
     let poison_journal = app_paths.as_ref().map(AppPaths::poison_journal_path);
-    let mut viewer_ctrl_init = ViewerController::new(poison_journal);
+    let mut viewer_ctrl_init = ViewerController::new(poison_journal.clone());
     viewer_ctrl_init.attach_worker(Arc::new(|res| {
         let _ = slint::invoke_from_event_loop(move || {
             with_shell(|sh| sh.handle_viewer_worker_result(res));
         });
     }));
     let startup_file_path = opts.open_file.clone();
-    let startup_viewer_open = opts.open_file.as_ref().map(|path| {
-        let res = viewer_ctrl_init.open_fast(
-            path.clone(),
-            SourceRect::default(),
-            DEFAULT_WINDOW_WIDTH_PX,
-            DEFAULT_WINDOW_HEIGHT_PX,
-        );
-        (path.clone(), res)
-    });
+    let startup_viewer_open = opts
+        .open_file
+        .as_ref()
+        .filter(|p| !is_video(p))
+        .map(|path| {
+            let res = viewer_ctrl_init.open_fast(
+                path.clone(),
+                SourceRect::default(),
+                DEFAULT_WINDOW_WIDTH_PX,
+                DEFAULT_WINDOW_HEIGHT_PX,
+            );
+            (path.clone(), res)
+        });
 
     let ui = match AppWindow::new() {
         Ok(w) => w,
@@ -2136,6 +2151,7 @@ fn main() -> ExitCode {
         ui: ui.as_weak(),
         grid: controller.clone(),
         viewer: RefCell::new(viewer_ctrl_init),
+        video: video_controller::VideoController::new(poison_journal),
         active_viewer_grid_index: Cell::new(None),
         viewer_clear_timer: RefCell::new(None),
         viewer_nav_timer: RefCell::new(None),
@@ -2236,7 +2252,11 @@ fn main() -> ExitCode {
     app_chrome.sync_maximized_state(&ui);
     shell.sync_client_areas(&ui);
     if let Some(ref p) = startup_file_path {
-        shell.request_metadata_for_path(p);
+        if is_video(p) {
+            shell.open_path_in_viewer_async(p.clone(), SourceRect::default());
+        } else {
+            shell.request_metadata_for_path(p);
+        }
     }
 
     // Defer all library IO until the window is visible.
@@ -2341,7 +2361,20 @@ fn main() -> ExitCode {
         false
     };
 
-    let _smoke_timer = if opts.smoke_library {
+    let smoke_video = opts.smoke_test && startup_file_path.as_deref().is_some_and(is_video);
+    let _smoke_timer = if smoke_video {
+        let t = Timer::default();
+        let window = ui.as_weak();
+        t.start(TimerMode::Repeated, Duration::from_millis(100), move || {
+            if window.upgrade().is_none_or(|w| {
+                w.get_video_failed() || (w.get_viewer_has_image() && w.get_video_progress() > 0.)
+            }) || start_instant.elapsed() >= Duration::from_secs(20)
+            {
+                let _ = slint::quit_event_loop();
+            }
+        });
+        Some(t)
+    } else if opts.smoke_library {
         let t = Timer::default();
         let grid = controller.clone();
         t.start(TimerMode::Repeated, Duration::from_millis(100), move || {
@@ -2417,6 +2450,7 @@ fn main() -> ExitCode {
     if let Ok(mut vc) = shell.viewer.try_borrow_mut() {
         vc.shutdown();
     }
+    shell.video.shutdown();
     app_chrome.detach();
     drop(shell);
     ACTIVE_SHELL.with(|slot| {
@@ -2444,6 +2478,14 @@ fn main() -> ExitCode {
     }
 
     if opts.smoke_test {
+        if smoke_video
+            && (ui.get_video_failed()
+                || !ui.get_viewer_has_image()
+                || ui.get_video_progress() <= 0.)
+        {
+            eprintln!("albumen: video playback did not deliver a frame and advance");
+            return ExitCode::FAILURE;
+        }
         if opts.smoke_library && (displayed_items == 0 || stats.thumbnails_uploaded == 0) {
             eprintln!("albumen: no indexed photo rendered within the smoke test interval");
             return ExitCode::FAILURE;
@@ -3170,6 +3212,7 @@ fn wire_callbacks(
     }
 
     // Quick Viewer callbacks.
+    video_controller::wire_callbacks(ui);
     {
         let sh = shell.clone();
         ui.on_viewer_close_requested(move || {
@@ -4137,6 +4180,12 @@ mod tests {
             Some(PathBuf::from(r"C:\Photos\shot.jpg"))
         );
         assert!(CliOptions::parse_from(args(&["a.jpg", "b.jpg"])).is_err());
+        let movie = CliOptions::parse_from(args(&["--smoke-test", "clip.MP4"])).unwrap();
+        assert!(
+            movie
+                .open_file
+                .is_some_and(|p| p.is_absolute() && is_video(&p))
+        );
 
         assert!(CliOptions::parse_from(args(&["--renderer", "--items", "10"])).is_err());
         assert!(CliOptions::parse_from(args(&["--items", "99999999"])).is_err());

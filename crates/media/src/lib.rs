@@ -22,6 +22,9 @@ use albumen_model as _;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
+mod playback;
+pub use playback::{PlaybackError, VideoBackend, VideoFrame, VideoSnapshot, open_video};
+
 /// Metadata survives a missing video decoder. The poster is optional RGB32 converted to RGBA.
 #[derive(Debug)]
 pub struct VideoProbe {

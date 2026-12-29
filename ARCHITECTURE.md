@@ -172,8 +172,9 @@ Supported direct write-back in v1: **JPEG, PNG, WebP** (plus lossless Orientatio
 ### 5.5 Video & Live / Motion Photos (ADR 0013 — Milestone M4)
 - Encapsulated behind `VideoBackend` in `crates/media`.
 - Windows backend wraps Media Foundation `IMFMediaEngine` in frame-server mode (`TransferVideoFrame` -> D3D11 texture -> v1 CPU RGBA staging upload to `slint::Image`; later optional `WGL_NV_DX_interop2` zero-copy with FemtoVG OpenGL).
-- **Live Photo:** Pair `.heic` + `.mov` sharing Apple `ContentIdentifier` during indexing.
-- **Motion Photo:** Parse XMP `Container:Directory` / `GCamera:MicroVideoOffset` in `.jpg` and wrap the trailing MP4 `[offset..len]` slice in a custom `IMFByteStream` without extracting temp files.
+- The viewer starts one playback worker on demand. It guards the active session with the poison journal and feeds the engine a read-only stream from a checked no-recall handle. The worker coalesces commands and retains only the latest pending frame (maximum long edge 1920 px). It sleeps when paused or finished after allowing asynchronous seeks to settle. Switching items invalidates pending updates and releases the previous engine.
+- **Live Photo (planned):** Pair `.heic` + `.mov` sharing Apple `ContentIdentifier` during indexing.
+- **Motion Photo (planned):** Parse XMP `Container:Directory` / `GCamera:MicroVideoOffset` in `.jpg` and wrap the trailing MP4 `[offset..len]` slice in a custom `IMFByteStream` without extracting temp files.
 
 ---
 

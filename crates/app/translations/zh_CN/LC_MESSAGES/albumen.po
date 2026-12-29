@@ -158,6 +158,9 @@ msgstr "删除相册？"
 msgid "Diagnostics"
 msgstr "诊断"
 
+msgid "Disable loop"
+msgstr "关闭循环播放"
+
 msgid "Discard"
 msgstr "放弃更改"
 
@@ -193,6 +196,9 @@ msgstr "EXIF 及以上"
 
 msgid "Empty"
 msgstr "未填写"
+
+msgid "Enable loop"
+msgstr "开启循环播放"
 
 msgid "Enum value — enter a standard code or label"
 msgstr "枚举值 — 请输入标准代码或名称"
@@ -305,6 +311,9 @@ msgstr "实况"
 msgid "Load More"
 msgstr "加载更多"
 
+msgid "Loop"
+msgstr "循环"
+
 msgid "Made with Slint"
 msgstr "Made with Slint"
 
@@ -350,6 +359,9 @@ msgstr "移至回收站"
 msgid "Move to Recycle Bin?"
 msgstr "移至回收站？"
 
+msgid "Mute"
+msgstr "静音"
+
 msgid "New album"
 msgstr "新建相册"
 
@@ -358,6 +370,9 @@ msgstr "新名称"
 
 msgid "Next"
 msgstr "下一张"
+
+msgid "Next item"
+msgstr "下一项"
 
 msgid "Next photo"
 msgstr "下一张照片"
@@ -401,11 +416,23 @@ msgstr "离线"
 msgid "Open Logs Folder"
 msgstr "打开日志文件夹"
 
+msgid "Pause"
+msgstr "暂停"
+
 msgid "Photo grid controls"
 msgstr "照片网格控件"
 
 msgid "Photo viewer"
 msgstr "照片查看器"
+
+msgid "Play"
+msgstr "播放"
+
+msgid "Playback controls"
+msgstr "播放控件"
+
+msgid "Playback position"
+msgstr "播放进度"
 
 msgid "Populated"
 msgstr "已有值"
@@ -418,6 +445,9 @@ msgstr "上一张"
 
 msgid "Preview changes"
 msgstr "预览更改"
+
+msgid "Previous item"
+msgstr "上一项"
 
 msgid "Previous photo"
 msgstr "上一张照片"
@@ -623,8 +653,14 @@ msgstr "输入关键词或展开“筛选”以搜索图库。"
 msgid "UTC offset"
 msgstr "UTC 偏移"
 
+msgid "Unable to play this video."
+msgstr "无法播放此视频。"
+
 msgid "Undo Last"
 msgstr "撤销上次"
+
+msgid "Unmute"
+msgstr "取消静音"
 
 msgid "Update Now"
 msgstr "立即更新"
@@ -643,6 +679,9 @@ msgstr "查看器背景"
 
 msgid "Views"
 msgstr "视图"
+
+msgid "Volume"
+msgstr "音量"
 
 msgid "Waiting for cloud provider..."
 msgstr "正在等待云盘服务..."

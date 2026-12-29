@@ -86,6 +86,15 @@ pub enum MediaKind {
     LivePhoto,
 }
 
+impl MediaKind {
+    /// Containers shared by discovery and the quick viewer.
+    pub fn is_video_extension(ext: &str) -> bool {
+        ["mp4", "mov", "m4v"]
+            .iter()
+            .any(|candidate| ext.eq_ignore_ascii_case(candidate))
+    }
+}
+
 /// Thumbnail tier stored in append-only pack files (ADR 0010).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ThumbTier {

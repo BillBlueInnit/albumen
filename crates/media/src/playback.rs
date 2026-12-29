@@ -1,0 +1,85 @@
+//! Thread-affine OS playback. Keep the engine and all native surfaces on the caller's worker.
+#![forbid(unsafe_code)]
+
+use std::path::Path;
+
+/// Deliberately opaque. Native errors can include the user's path.
+#[derive(Debug, Clone, Copy)]
+pub struct PlaybackError;
+
+#[derive(Debug)]
+pub struct VideoFrame {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+#[derive(Debug, Default)]
+pub struct VideoSnapshot {
+    pub position_ms: u64,
+    pub duration_ms: Option<u64>,
+    pub playing: bool,
+    pub ended: bool,
+    /// None means the last displayed frame remains current.
+    pub frame: Option<VideoFrame>,
+}
+
+pub trait VideoBackend {
+    /// Start or resume playback. Replay from the beginning after end of stream.
+    fn play(&mut self) -> Result<(), PlaybackError>;
+    fn pause(&mut self) -> Result<(), PlaybackError>;
+    fn seek(&mut self, ms: u64) -> Result<(), PlaybackError>;
+    fn set_volume(&mut self, volume: f64) -> Result<(), PlaybackError>;
+    fn set_muted(&mut self, muted: bool) -> Result<(), PlaybackError>;
+    fn set_looping(&mut self, looping: bool) -> Result<(), PlaybackError>;
+    fn poll(&mut self) -> Result<VideoSnapshot, PlaybackError>;
+}
+
+#[cfg(windows)]
+use albumen_platform_win::playback::Player;
+
+#[cfg(windows)]
+pub fn open_video(path: &Path) -> Result<Box<dyn VideoBackend>, PlaybackError> {
+    Ok(Box::new(Player::open(path).map_err(|_| PlaybackError)?))
+}
+
+#[cfg(not(windows))]
+pub fn open_video(_: &Path) -> Result<Box<dyn VideoBackend>, PlaybackError> {
+    Err(PlaybackError)
+}
+
+#[cfg(windows)]
+impl VideoBackend for Player {
+    fn play(&mut self) -> Result<(), PlaybackError> {
+        Player::play(self).map_err(|_| PlaybackError)
+    }
+    fn pause(&mut self) -> Result<(), PlaybackError> {
+        Player::pause(self).map_err(|_| PlaybackError)
+    }
+    fn seek(&mut self, ms: u64) -> Result<(), PlaybackError> {
+        Player::seek(self, ms).map_err(|_| PlaybackError)
+    }
+    fn set_volume(&mut self, volume: f64) -> Result<(), PlaybackError> {
+        Player::set_volume(self, volume).map_err(|_| PlaybackError)
+    }
+    fn set_muted(&mut self, muted: bool) -> Result<(), PlaybackError> {
+        Player::set_muted(self, muted).map_err(|_| PlaybackError)
+    }
+    fn set_looping(&mut self, looping: bool) -> Result<(), PlaybackError> {
+        Player::set_looping(self, looping).map_err(|_| PlaybackError)
+    }
+    fn poll(&mut self) -> Result<VideoSnapshot, PlaybackError> {
+        let state = Player::poll(self).map_err(|_| PlaybackError)?;
+        Ok(VideoSnapshot {
+            position_ms: state.position_ms,
+            duration_ms: state.duration_ms,
+            playing: state.playing,
+            ended: state.ended,
+            frame: state.frame.map(|f| VideoFrame {
+                width: f.width,
+                height: f.height,
+                rgba: f.rgba,
+            }),
+        })
+    }
+}

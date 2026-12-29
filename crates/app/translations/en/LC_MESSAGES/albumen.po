@@ -158,6 +158,9 @@ msgstr "Delete Album?"
 msgid "Diagnostics"
 msgstr "Diagnostics"
 
+msgid "Disable loop"
+msgstr "Disable loop"
+
 msgid "Discard"
 msgstr "Discard"
 
@@ -193,6 +196,9 @@ msgstr "EXIF+"
 
 msgid "Empty"
 msgstr "Empty"
+
+msgid "Enable loop"
+msgstr "Enable loop"
 
 msgid "Enum value — enter a standard code or label"
 msgstr "Enum value — enter a standard code or label"
@@ -305,6 +311,9 @@ msgstr "Live"
 msgid "Load More"
 msgstr "Load More"
 
+msgid "Loop"
+msgstr "Loop"
+
 msgid "Made with Slint"
 msgstr "Made with Slint"
 
@@ -350,6 +359,9 @@ msgstr "Move to Recycle Bin"
 msgid "Move to Recycle Bin?"
 msgstr "Move to Recycle Bin?"
 
+msgid "Mute"
+msgstr "Mute"
+
 msgid "New album"
 msgstr "New album"
 
@@ -358,6 +370,9 @@ msgstr "New name"
 
 msgid "Next"
 msgstr "Next"
+
+msgid "Next item"
+msgstr "Next item"
 
 msgid "Next photo"
 msgstr "Next photo"
@@ -401,11 +416,23 @@ msgstr "Offline"
 msgid "Open Logs Folder"
 msgstr "Open Logs Folder"
 
+msgid "Pause"
+msgstr "Pause"
+
 msgid "Photo grid controls"
 msgstr "Photo grid controls"
 
 msgid "Photo viewer"
 msgstr "Photo viewer"
+
+msgid "Play"
+msgstr "Play"
+
+msgid "Playback controls"
+msgstr "Playback controls"
+
+msgid "Playback position"
+msgstr "Playback position"
 
 msgid "Populated"
 msgstr "Populated"
@@ -418,6 +445,9 @@ msgstr "Prev"
 
 msgid "Preview changes"
 msgstr "Preview changes"
+
+msgid "Previous item"
+msgstr "Previous item"
 
 msgid "Previous photo"
 msgstr "Previous photo"
@@ -623,8 +653,14 @@ msgstr "Type keywords or open Filters to search your library."
 msgid "UTC offset"
 msgstr "UTC offset"
 
+msgid "Unable to play this video."
+msgstr "Unable to play this video."
+
 msgid "Undo Last"
 msgstr "Undo Last"
+
+msgid "Unmute"
+msgstr "Unmute"
 
 msgid "Update Now"
 msgstr "Update Now"
@@ -643,6 +679,9 @@ msgstr "Viewer Backdrop"
 
 msgid "Views"
 msgstr "Views"
+
+msgid "Volume"
+msgstr "Volume"
 
 msgid "Waiting for cloud provider..."
 msgstr "Waiting for cloud provider..."
