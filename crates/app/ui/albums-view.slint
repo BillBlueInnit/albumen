@@ -5,6 +5,7 @@
 // Non-linear easing respecting Metrics.reduced-motion; zero infinite animations.
 
 import { Theme, Metrics, FocusRing } from "theme.slint";
+import { LibraryButton, LibraryEmpty } from "library-controls.slint";
 
 export struct AlbumItem {
     id: int,
@@ -23,87 +24,6 @@ export struct AlbumPreviewTile {
     selected: bool,
 }
 
-component AlbumActionButton inherits FocusScope {
-    in property <string> label;
-    in property <string> accessibility-name;
-    in property <bool> primary: false;
-    in property <bool> danger: false;
-    in property <bool> is-enabled: true;
-    in property <bool> compact: false;
-
-    callback clicked();
-
-    height: root.compact ? 28px : Metrics.control-height;
-    width: max(root.compact ? 36px : 48px, btn-text.preferred-width + (root.compact ? Metrics.spacing-xs : Metrics.spacing-md) * 2);
-    enabled: root.is-enabled;
-
-    accessible-role: button;
-    accessible-label: root.accessibility-name != "" ? root.accessibility-name : root.label;
-    accessible-enabled: root.is-enabled;
-    accessible-action-default => {
-        if root.is-enabled {
-            root.clicked();
-        }
-    }
-
-    key-pressed(event) => {
-        if root.is-enabled && (event.text == Key.Return || event.text == Key.Space) {
-            root.clicked();
-            return EventResult.accept;
-        }
-        EventResult.reject
-    }
-
-    Rectangle {
-        width: parent.width;
-        height: parent.height;
-        border-radius: Metrics.radius-control;
-        background: !root.is-enabled ? Theme.surface
-            : root.primary ? Theme.accent
-            : touch.has-hover ? Theme.surface-hover
-            : Theme.control-fill;
-        border-width: Metrics.border-hairline;
-        border-color: !root.is-enabled ? Theme.divider
-            : root.primary ? Theme.selection-border
-            : root.danger ? Theme.status-error
-            : Theme.control-border;
-
-        animate background, border-color {
-            duration: Metrics.anim-faster;
-            easing: cubic-bezier(0, 0, 0, 1);
-        }
-
-        btn-text := Text {
-            text: root.label;
-            color: !root.is-enabled ? Theme.text-disabled
-                : root.primary ? Theme.text-on-accent
-                : touch.has-hover ? Theme.text-on-hover
-                : root.danger ? Theme.status-error
-                : Theme.text-primary;
-            font-family: Metrics.font-family;
-            font-size: Metrics.font-size-caption;
-            font-weight: Metrics.font-weight-semibold;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-            overflow: elide;
-
-            animate color {
-                duration: Metrics.anim-faster;
-                easing: cubic-bezier(0, 0, 0, 1);
-            }
-        }
-    }
-
-    if root.has-focus && root.is-enabled : FocusRing {}
-
-    touch := TouchArea {
-        width: parent.width;
-        height: parent.height;
-        enabled: root.is-enabled;
-        clicked => { root.clicked(); }
-    }
-}
-
 component AlbumNameInput inherits Rectangle {
     in-out property <string> text;
     in property <string> placeholder;
@@ -116,7 +36,7 @@ component AlbumNameInput inherits Rectangle {
     border-radius: Metrics.radius-control;
     background: Theme.control-fill;
     border-width: Metrics.border-hairline;
-    border-color: input.has-focus ? Theme.selection-border : Theme.control-border;
+    border-color: input.has-focus ? Theme.nav-active : Theme.subtle-border;
 
     if root.text == "" && root.placeholder != "" : Text {
         x: Metrics.spacing-sm;
@@ -153,6 +73,7 @@ component AlbumNameInput inherits Rectangle {
 }
 
 export component AlbumsView inherits Rectangle {
+    in property <bool> inline-navigation: true;
     in property <[AlbumItem]> albums;
     in property <int> selected-album-id: -1;
     in property <string> selected-album-name;
@@ -183,319 +104,137 @@ export component AlbumsView inherits Rectangle {
     callback move-selected-to-recycle-bin();
     callback preview-tile-clicked(int /* index */);
 
-    private property <bool> compact-layout: root.width < 640px;
     private property <bool> narrow-layout: root.width < 480px;
 
-    background: Theme.window-background;
+    background: Theme.canvas;
     accessible-role: region;
     accessible-label: @tr("Albums");
 
-    HorizontalLayout {
+    VerticalLayout {
         spacing: 0px;
-
-        // Left sidebar (responsive width below 640px / 480px).
-        Rectangle {
-            width: root.narrow-layout ? 128px : root.compact-layout ? 148px : 232px;
-            background: Theme.sidebar-background;
-
-            VerticalLayout {
-                padding: Metrics.spacing-sm;
-                spacing: Metrics.spacing-xs;
-
-                // Pinned Favorites entry.
-                FocusScope {
-                    height: 36px;
-                    accessible-role: list-item;
-                    accessible-label: @tr("Favorites") + " (" + root.favorites-count + ")";
-                    accessible-item-selectable: true;
-                    accessible-item-selected: root.selected-is-favorites;
-                    accessible-action-default => {
-                        root.select-favorites();
-                    }
-
-                    key-pressed(event) => {
-                        if event.text == Key.Return || event.text == Key.Space {
-                            root.select-favorites();
-                            return EventResult.accept;
-                        }
-                        EventResult.reject
-                    }
-
-                    Rectangle {
-                        border-radius: Metrics.radius-control;
-                        background: root.selected-is-favorites ? Theme.selection
-                            : fav-touch.has-hover ? Theme.surface-hover
-                            : transparent;
-                        border-width: root.selected-is-favorites ? Metrics.selection-border-width : 0px;
-                        border-color: Theme.selection-border;
-
-                        animate background {
-                            duration: Metrics.anim-faster;
-                            easing: cubic-bezier(0, 0, 0, 1);
-                        }
-
-                        HorizontalLayout {
-                            padding-left: Metrics.spacing-sm;
-                            padding-right: Metrics.spacing-sm;
-                            spacing: Metrics.spacing-xs;
-
-                            Text {
-                                text: "★";
-                                color: fav-touch.has-hover ? Theme.text-on-hover : Theme.accent-text;
-                                font-family: Metrics.font-family;
-                                font-size: Metrics.font-size-body;
-                                vertical-alignment: center;
-                            }
-
-                            Text {
-                                horizontal-stretch: 1;
-                                min-width: 0px;
-                                text: @tr("Favorites");
-                                color: fav-touch.has-hover ? Theme.text-on-hover : Theme.text-primary;
-                                font-family: Metrics.font-family;
-                                font-size: Metrics.font-size-body;
-                                font-weight: root.selected-is-favorites ? Metrics.font-weight-semibold : Metrics.font-weight-regular;
-                                vertical-alignment: center;
-                                overflow: elide;
-                            }
-
-                            Text {
-                                text: root.favorites-count;
-                                color: fav-touch.has-hover ? Theme.text-on-hover
-                                    : root.selected-is-favorites ? Theme.text-primary
-                                    : Theme.text-secondary;
-                                font-family: Metrics.font-family;
-                                font-size: Metrics.font-size-caption;
-                                vertical-alignment: center;
-                            }
-                        }
-                    }
-
-                    if self.has-focus : FocusRing {}
-
-                    fav-touch := TouchArea {
+        HorizontalLayout {
+            padding-left: 16px;
+            padding-right: 16px;
+            padding-bottom: 8px;
+            spacing: Metrics.spacing-sm;
+            if root.inline-navigation : Flickable {
+                min-width: 0px;
+                horizontal-stretch: 1;
+                height: Metrics.control-height;
+                content-width: max(self.width, album-list.preferred-width);
+                content-height: self.height;
+                album-list := HorizontalLayout {
+                    x: 0px;
+                    y: 0px;
+                    width: self.preferred-width;
+                    spacing: Metrics.spacing-xs;
+                    LibraryButton {
+                        label: @tr("Favorites");
+                        accessibility-name: @tr("Favorites") + " (" + root.favorites-count + ")";
+                        checkable: true;
+                        active: root.selected-is-favorites;
                         clicked => { root.select-favorites(); }
                     }
+                    for album in root.albums : LibraryButton {
+                        label: album.name;
+                        checkable: true;
+                        active: !root.selected-is-favorites && album.id == root.selected-album-id;
+                        clicked => { root.select-album(album.id); }
+                    }
                 }
+            }
+            if !root.inline-navigation : Rectangle { horizontal-stretch: 1; }
+            new-album-btn := LibraryButton {
+                label: @tr("+ New Album");
+                accessibility-name: @tr("New album");
+                primary: true;
+                clicked => {
+                    root.name-prompt-is-rename = false;
+                    root.name-prompt-text = "";
+                    root.name-prompt-open = true;
+                }
+            }
+        }
 
-                Rectangle {
-                    height: Metrics.border-hairline;
-                    background: Theme.divider;
+        if root.name-prompt-open : FocusScope {
+            height: prompt-layout.preferred-height;
+
+            init => {
+                prompt-input.focus();
+            }
+
+            key-pressed(event) => {
+                if event.text == Key.Escape {
+                    root.name-prompt-open = false;
+                    new-album-btn.focus();
+                    return EventResult.accept;
+                }
+                EventResult.reject
+            }
+
+            prompt-layout := HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                padding-bottom: 8px;
+                spacing: Metrics.spacing-xs;
+
+                prompt-input := AlbumNameInput {
+                    text <=> root.name-prompt-text;
+                    placeholder: root.name-prompt-is-rename
+                        ? @tr("New name")
+                        : @tr("Album name");
+                    accepted(name) => {
+                        if name != "" {
+                            if root.name-prompt-is-rename {
+                                root.rename-album-submitted(root.selected-album-id, name);
+                            } else {
+                                root.create-album-submitted(name);
+                            }
+                            root.name-prompt-open = false;
+                            new-album-btn.focus();
+                        }
+                    }
                 }
 
                 HorizontalLayout {
                     spacing: Metrics.spacing-xs;
-                    alignment: space-between;
+                    alignment: end;
 
-                    Text {
-                        text: @tr("Albums");
-                        color: Theme.text-secondary;
-                        font-family: Metrics.font-family;
-                        font-size: Metrics.font-size-caption;
-                        font-weight: Metrics.font-weight-semibold;
-                        vertical-alignment: center;
-                    }
-
-                    new-album-btn := AlbumActionButton {
-                        label: root.compact-layout ? "+" : @tr("+ New Album");
-                        accessibility-name: @tr("New album");
+                    LibraryButton {
+                        label: @tr("Cancel");
                         compact: root.narrow-layout;
                         clicked => {
-                            root.name-prompt-is-rename = false;
-                            root.name-prompt-text = "";
-                            root.name-prompt-open = true;
-                        }
-                    }
-                }
-
-                if root.name-prompt-open : FocusScope {
-                    height: prompt-layout.preferred-height;
-
-                    init => {
-                        prompt-input.focus();
-                    }
-
-                    key-pressed(event) => {
-                        if event.text == Key.Escape {
                             root.name-prompt-open = false;
                             new-album-btn.focus();
-                            return EventResult.accept;
-                        }
-                        EventResult.reject
-                    }
-
-                    prompt-layout := VerticalLayout {
-                        spacing: Metrics.spacing-xs;
-
-                        prompt-input := AlbumNameInput {
-                            text <=> root.name-prompt-text;
-                            placeholder: root.name-prompt-is-rename
-                                ? @tr("New name")
-                                : @tr("Album name");
-                            accepted(name) => {
-                                if name != "" {
-                                    if root.name-prompt-is-rename {
-                                        root.rename-album-submitted(root.selected-album-id, name);
-                                    } else {
-                                        root.create-album-submitted(name);
-                                    }
-                                    root.name-prompt-open = false;
-                                    new-album-btn.focus();
-                                }
-                            }
-                        }
-
-                        HorizontalLayout {
-                            spacing: Metrics.spacing-xs;
-                            alignment: end;
-
-                            AlbumActionButton {
-                                label: @tr("Cancel");
-                                compact: root.narrow-layout;
-                                clicked => {
-                                    root.name-prompt-open = false;
-                                    new-album-btn.focus();
-                                }
-                            }
-                            AlbumActionButton {
-                                label: @tr("Save");
-                                primary: true;
-                                compact: root.narrow-layout;
-                                is-enabled: root.name-prompt-text != "";
-                                clicked => {
-                                    if root.name-prompt-is-rename {
-                                        root.rename-album-submitted(root.selected-album-id, root.name-prompt-text);
-                                    } else {
-                                        root.create-album-submitted(root.name-prompt-text);
-                                    }
-                                    root.name-prompt-open = false;
-                                    new-album-btn.focus();
-                                }
-                            }
                         }
                     }
-                }
-
-                Flickable {
-                    vertical-stretch: 1;
-                    min-height: 0px;
-                    max-height: 1000000px;
-                    content-height: album-list.preferred-height;
-
-                    album-list := VerticalLayout {
-                        width: parent.width;
-                        spacing: Metrics.spacing-xs;
-                        alignment: start;
-
-                        for album in root.albums : FocusScope {
-                            height: 44px;
-                            accessible-role: list-item;
-                            accessible-label: album.name + " (" + album.item-count + ")";
-                            accessible-item-selectable: true;
-                            accessible-item-selected: !root.selected-is-favorites && album.id == root.selected-album-id;
-                            accessible-action-default => {
-                                root.select-album(album.id);
+                    LibraryButton {
+                        label: @tr("Save");
+                        primary: true;
+                        compact: root.narrow-layout;
+                        is-enabled: root.name-prompt-text != "";
+                        clicked => {
+                            if root.name-prompt-is-rename {
+                                root.rename-album-submitted(root.selected-album-id, root.name-prompt-text);
+                            } else {
+                                root.create-album-submitted(root.name-prompt-text);
                             }
-
-                            key-pressed(event) => {
-                                if event.text == Key.Return || event.text == Key.Space {
-                                    root.select-album(album.id);
-                                    return EventResult.accept;
-                                }
-                                EventResult.reject
-                            }
-
-                            Rectangle {
-                                border-radius: Metrics.radius-control;
-                                background: (!root.selected-is-favorites && album.id == root.selected-album-id)
-                                    ? Theme.selection
-                                    : item-touch.has-hover ? Theme.surface-hover
-                                    : transparent;
-                                border-width: (!root.selected-is-favorites && album.id == root.selected-album-id)
-                                    ? Metrics.selection-border-width
-                                    : 0px;
-                                border-color: Theme.selection-border;
-
-                                animate background {
-                                    duration: Metrics.anim-faster;
-                                    easing: cubic-bezier(0, 0, 0, 1);
-                                }
-
-                                HorizontalLayout {
-                                    padding-left: Metrics.spacing-xs;
-                                    padding-right: Metrics.spacing-sm;
-                                    spacing: Metrics.spacing-sm;
-
-                                    // Cover placeholder / image.
-                                    Rectangle {
-                                        y: (parent.height - self.height) / 2;
-                                        width: 32px;
-                                        height: 32px;
-                                        border-radius: Metrics.radius-control;
-                                        clip: true;
-                                        background: Theme.placeholder;
-                                        border-width: Theme.high-contrast ? Metrics.border-hairline : 0px;
-                                        border-color: Theme.divider;
-
-                                        if album.has-cover : Image {
-                                            source: album.cover-image;
-                                            width: parent.width;
-                                            height: parent.height;
-                                            image-fit: cover;
-                                        }
-                                    }
-
-                                    Text {
-                                        horizontal-stretch: 1;
-                                        min-width: 0px;
-                                        text: album.name;
-                                        color: item-touch.has-hover ? Theme.text-on-hover : Theme.text-primary;
-                                        font-family: Metrics.font-family;
-                                        font-size: Metrics.font-size-body;
-                                        font-weight: (!root.selected-is-favorites && album.id == root.selected-album-id)
-                                            ? Metrics.font-weight-semibold
-                                            : Metrics.font-weight-regular;
-                                        vertical-alignment: center;
-                                        overflow: elide;
-                                    }
-
-                                    Text {
-                                        text: album.item-count;
-                                        color: item-touch.has-hover ? Theme.text-on-hover
-                                            : (!root.selected-is-favorites && album.id == root.selected-album-id)
-                                                ? Theme.text-primary
-                                                : Theme.text-secondary;
-                                        font-family: Metrics.font-family;
-                                        font-size: Metrics.font-size-caption;
-                                        vertical-alignment: center;
-                                    }
-                                }
-                            }
-
-                            if self.has-focus : FocusRing {}
-
-                            item-touch := TouchArea {
-                                clicked => { root.select-album(album.id); }
-                            }
+                            root.name-prompt-open = false;
+                            new-album-btn.focus();
                         }
                     }
                 }
             }
         }
 
-        Rectangle {
-            width: Metrics.border-hairline;
-            background: Theme.divider;
-        }
-
-        // Right pane: selected album header + actions + slot preview grid (ready for TimelineGrid reuse).
+        // Content: selected album header + actions + slot preview grid (ready for TimelineGrid reuse).
         VerticalLayout {
-            horizontal-stretch: 1;
-            min-width: 0px;
+            vertical-stretch: 1;
+            min-height: 0px;
             spacing: 0px;
 
-            Rectangle {
-                background: Theme.header-background;
+            if root.status-message != "" || root.selected-album-id >= 0 || root.selected-album-count > 0 : Rectangle {
+                background: Theme.canvas;
                 height: hdr-layout.preferred-height;
 
                 hdr-layout := VerticalLayout {
@@ -503,7 +242,7 @@ export component AlbumsView inherits Rectangle {
                     padding: root.narrow-layout ? Metrics.spacing-sm : Metrics.spacing-md;
                     spacing: root.narrow-layout ? Metrics.spacing-xs : Metrics.spacing-sm;
 
-                    HorizontalLayout {
+                    if root.selected-album-id >= 0 || root.selected-album-count > 0 : HorizontalLayout {
                         spacing: Metrics.spacing-sm;
                         alignment: space-between;
 
@@ -536,128 +275,46 @@ export component AlbumsView inherits Rectangle {
                         }
                     }
 
-                    if root.width >= 640px : HorizontalLayout {
-                        spacing: Metrics.spacing-xs;
-                        alignment: start;
-
-                        if !root.selected-is-favorites && root.selected-album-id >= 0 : AlbumActionButton {
-                            label: @tr("Rename");
-                            clicked => {
-                                root.name-prompt-is-rename = true;
-                                root.name-prompt-text = root.selected-album-name;
-                                root.name-prompt-open = true;
-                            }
-                        }
-                        if !root.selected-is-favorites && root.selected-album-id >= 0 : AlbumActionButton {
-                            label: @tr("Delete Album");
-                            danger: true;
-                            clicked => {
-                                root.confirm-is-recycle-bin = false;
-                                root.confirm-dialog-open = true;
-                            }
-                        }
-                        AlbumActionButton {
-                            label: @tr("Remove Selected");
-                            is-enabled: root.selected-item-count > 0;
-                            clicked => { root.remove-selected-from-album(); }
-                        }
-                        AlbumActionButton {
-                            label: @tr("Recycle Bin");
-                            danger: true;
-                            is-enabled: root.selected-item-count > 0;
-                            clicked => {
-                                root.confirm-is-recycle-bin = true;
-                                root.confirm-dialog-open = true;
-                            }
-                        }
-                    }
-
-                    if root.width < 640px && !root.narrow-layout : VerticalLayout {
-                        spacing: Metrics.spacing-xs;
-                        alignment: start;
-
-                        if !root.selected-is-favorites && root.selected-album-id >= 0 : HorizontalLayout {
-                            spacing: Metrics.spacing-xs;
+                    if (!root.selected-is-favorites && root.selected-album-id >= 0) || root.selected-item-count > 0 : Flickable {
+                        height: Metrics.control-height;
+                        content-width: max(self.width, album-actions.preferred-width);
+                        content-height: self.height;
+                        album-actions := HorizontalLayout {
+                            x: 0px;
+                            y: 0px;
+                            width: self.preferred-width;
+                            height: Metrics.control-height;
+                            spacing: Metrics.spacing-sm;
                             alignment: start;
-
-                            AlbumActionButton {
+                            if !root.selected-is-favorites && root.selected-album-id >= 0 : LibraryButton {
                                 label: @tr("Rename");
-                                compact: true;
                                 clicked => {
                                     root.name-prompt-is-rename = true;
                                     root.name-prompt-text = root.selected-album-name;
                                     root.name-prompt-open = true;
                                 }
                             }
-                            AlbumActionButton {
+                            if !root.selected-is-favorites && root.selected-album-id >= 0 : LibraryButton {
                                 label: @tr("Delete Album");
                                 danger: true;
-                                compact: true;
                                 clicked => {
                                     root.confirm-is-recycle-bin = false;
                                     root.confirm-dialog-open = true;
                                 }
                             }
-                        }
-                        HorizontalLayout {
-                            spacing: Metrics.spacing-xs;
-                            alignment: start;
-
-                            AlbumActionButton {
+                            if root.selected-item-count > 0 : LibraryButton {
                                 label: @tr("Remove Selected");
-                                compact: true;
                                 is-enabled: root.selected-item-count > 0;
                                 clicked => { root.remove-selected-from-album(); }
                             }
-                            AlbumActionButton {
+                            if root.selected-item-count > 0 : LibraryButton {
                                 label: @tr("Recycle Bin");
                                 danger: true;
-                                compact: true;
                                 is-enabled: root.selected-item-count > 0;
                                 clicked => {
                                     root.confirm-is-recycle-bin = true;
                                     root.confirm-dialog-open = true;
                                 }
-                            }
-                        }
-                    }
-
-                    if root.narrow-layout : VerticalLayout {
-                        spacing: Metrics.spacing-xs;
-                        alignment: start;
-
-                        if !root.selected-is-favorites && root.selected-album-id >= 0 : AlbumActionButton {
-                            label: @tr("Rename");
-                            compact: true;
-                            clicked => {
-                                root.name-prompt-is-rename = true;
-                                root.name-prompt-text = root.selected-album-name;
-                                root.name-prompt-open = true;
-                            }
-                        }
-                        if !root.selected-is-favorites && root.selected-album-id >= 0 : AlbumActionButton {
-                            label: @tr("Delete Album");
-                            danger: true;
-                            compact: true;
-                            clicked => {
-                                root.confirm-is-recycle-bin = false;
-                                root.confirm-dialog-open = true;
-                            }
-                        }
-                        AlbumActionButton {
-                            label: @tr("Remove Selected");
-                            compact: true;
-                            is-enabled: root.selected-item-count > 0;
-                            clicked => { root.remove-selected-from-album(); }
-                        }
-                        AlbumActionButton {
-                            label: @tr("Recycle Bin");
-                            danger: true;
-                            compact: true;
-                            is-enabled: root.selected-item-count > 0;
-                            clicked => {
-                                root.confirm-is-recycle-bin = true;
-                                root.confirm-dialog-open = true;
                             }
                         }
                     }
@@ -685,7 +342,7 @@ export component AlbumsView inherits Rectangle {
                     y: parent.height - Metrics.border-hairline;
                     width: parent.width;
                     height: Metrics.border-hairline;
-                    background: Theme.divider;
+                    background: Theme.subtle-border;
                 }
             }
 
@@ -697,26 +354,11 @@ export component AlbumsView inherits Rectangle {
                 max-height: 1000000px;
                 clip: true;
 
-                if root.selected-album-count == 0 : Rectangle {
-                    x: 0px;
-                    y: 0px;
-                    width: parent.width;
-                    height: parent.height;
-
-                    Text {
-                        width: max(0px, parent.width - Metrics.spacing-lg * 2);
-                        x: Metrics.spacing-lg;
-                        height: parent.height;
-                        text: root.selected-is-favorites
-                            ? @tr("No favorite photos yet. Mark photos with a star to keep them here.")
-                            : @tr("This album is empty. Add photos from the Timeline to organize them.");
-                        color: Theme.text-secondary;
-                        font-family: Metrics.font-family;
-                        font-size: Metrics.font-size-body;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                        wrap: word-wrap;
-                    }
+                if root.selected-album-count == 0 : LibraryEmpty {
+                    icon: "albums";
+                    message: root.selected-is-favorites ? @tr("No favorites yet")
+                        : root.selected-album-id < 0 ? @tr("Select an album")
+                        : @tr("This album is empty");
                 }
 
                 // Placeholder/slot preview strip ready for Wave 2 TimelineGrid reuse.
@@ -757,7 +399,7 @@ export component AlbumsView inherits Rectangle {
                                     : pt-touch.has-hover ? Theme.surface-hover
                                     : Theme.surface;
                                 border-width: tile.selected ? Metrics.selection-border-width : Metrics.border-hairline;
-                                border-color: tile.selected ? Theme.selection-border : Theme.divider;
+                                border-color: tile.selected ? Theme.selection-border : Theme.subtle-border;
 
                                 animate background {
                                     duration: Metrics.anim-faster;
@@ -850,7 +492,7 @@ export component AlbumsView inherits Rectangle {
             background: Theme.surface;
             border-radius: Metrics.radius-overlay;
             border-width: Metrics.border-hairline;
-            border-color: Theme.divider;
+            border-color: Theme.subtle-border;
             clip: true;
 
             accessible-role: region;
@@ -908,12 +550,12 @@ export component AlbumsView inherits Rectangle {
                     spacing: Metrics.spacing-xs;
                     alignment: end;
 
-                    confirm-cancel-btn := AlbumActionButton {
+                    confirm-cancel-btn := LibraryButton {
                         label: @tr("Cancel");
                         clicked => { root.confirm-dialog-open = false; }
                     }
 
-                    AlbumActionButton {
+                    LibraryButton {
                         label: root.confirm-is-recycle-bin
                             ? @tr("Move to Recycle Bin")
                             : @tr("Delete Album");

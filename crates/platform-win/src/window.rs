@@ -91,6 +91,40 @@ pub fn is_theme_setting_param(name: &str) -> bool {
         || name.eq_ignore_ascii_case("WindowsThemeElement")
 }
 
+/// Windows display language, independent of the user's regional date format.
+#[cfg(windows)]
+pub fn user_ui_language() -> Option<String> {
+    windows_core::link!("kernel32.dll" "system" fn GetUserDefaultUILanguage() -> u16);
+    // SAFETY: The system function has no arguments or thread prerequisites.
+    locale_name(unsafe { GetUserDefaultUILanguage() })
+}
+
+#[cfg(windows)]
+fn locale_name(language: u16) -> Option<String> {
+    use windows::core::PWSTR;
+
+    windows_core::link!("kernel32.dll" "system" fn LCIDToLocaleName(
+        locale: u32, name: PWSTR, capacity: i32, flags: u32
+    ) -> i32);
+    const LOCALE_NAME_MAX_LENGTH: usize = 85;
+    let mut name = [0u16; LOCALE_NAME_MAX_LENGTH];
+    // SAFETY: Zero-extending a LANGID gives the default-sort LCID. The
+    // writable UTF-16 buffer remains valid for the entire synchronous call.
+    let count = unsafe {
+        LCIDToLocaleName(
+            u32::from(language),
+            PWSTR(name.as_mut_ptr()),
+            name.len() as i32,
+            0,
+        )
+    };
+    // The returned character count includes the terminating NUL.
+    if count <= 1 {
+        return None;
+    }
+    String::from_utf16(name.get(..count as usize - 1)?).ok()
+}
+
 /// Queries the live OS appearance settings.
 #[cfg(windows)]
 pub fn query_os_appearance() -> OsAppearance {
@@ -236,6 +270,20 @@ pub fn apply_window_chrome(
         mica_active,
         build_number,
     }
+}
+
+/// Actual drawable client extent in physical pixels for the calling UI thread.
+/// A minimized window has no drawable area.
+#[cfg(windows)]
+pub fn client_size(hwnd: isize) -> Option<(u32, u32)> {
+    use windows::Win32::Foundation::{HWND, RECT};
+    use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
+
+    let mut rect = RECT::default();
+    // SAFETY: GetClientRect validates the opaque HWND and writes only the
+    // caller-owned RECT. The pointer remains valid until the call returns.
+    unsafe { GetClientRect(HWND(hwnd as *mut _), &mut rect).ok()? };
+    (rect.right > 0 && rect.bottom > 0).then_some((rect.right as u32, rect.bottom as u32))
 }
 
 /// Returns `true` when `hwnd` is currently maximized (`IsZoomed`).
@@ -780,6 +828,14 @@ fn query_rtl_build_number() -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn converts_display_language_ids_to_locale_tags() {
+        assert_eq!(locale_name(0x0804).as_deref(), Some("zh-CN"));
+        assert_eq!(locale_name(0x1004).as_deref(), Some("zh-SG"));
+        assert_eq!(locale_name(0x0409).as_deref(), Some("en-US"));
+    }
 
     #[test]
     fn converts_win32_color_formats_to_rgba() {

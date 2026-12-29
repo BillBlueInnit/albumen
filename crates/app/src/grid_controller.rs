@@ -20,7 +20,7 @@ use crate::format::{
     TileLabelInput, UiLocale, format_count_number, format_duration, format_header_accessible_label,
     format_item_count, format_scrub_date, format_section_date, format_tile_accessible_label,
 };
-use crate::grid_layout::{GridLayout, LayoutMetrics, SectionSpan, VisibleSlice};
+use crate::grid_layout::{GridLayout, LayoutMetrics, ScrollAnchor, SectionSpan, VisibleSlice};
 use crate::thumb_cache::{ByteLruCache, DEFAULT_THUMB_CACHE_BYTES};
 use crate::{AppWindow, HeaderData, MediaBadgeKind, Metrics, TileData};
 
@@ -163,6 +163,7 @@ pub(crate) struct GridController {
     viewport_width: f64,
     viewport_height: f64,
     scroll_y: f64,
+    reflow_anchor: Option<ScrollAnchor>,
     origin_y: f64,
     scroll_forward: bool,
     is_scrubbing: bool,
@@ -198,8 +199,6 @@ pub(crate) struct GridController {
 
     // Cached UI property keys to skip redundant SharedString allocations/setters.
     last_sticky_key: Option<(u32, i32)>,
-    last_status_key: Option<(usize, usize, u64, u64)>,
-    status_override_rev: u64,
 
     // Diagnostics for `--bench-grid`.
     thumbnails_uploaded: u64,
@@ -270,6 +269,7 @@ impl GridController {
             viewport_width: 0.0,
             viewport_height: 0.0,
             scroll_y: 0.0,
+            reflow_anchor: None,
             origin_y: 0.0,
             scroll_forward: true,
             is_scrubbing: false,
@@ -295,8 +295,6 @@ impl GridController {
             min_generation,
             last_requested_px: 0,
             last_sticky_key: None,
-            last_status_key: None,
-            status_override_rev: 0,
             thumbnails_uploaded: 0,
             stale_ui_dropped: 0,
             max_upload_batch: 0,
@@ -353,13 +351,7 @@ impl GridController {
         self.scroll_y = 0.;
         self.origin_y = 0.;
         self.update_selection_label();
-        self.set_status_override(Some(
-            match self.locale {
-                UiLocale::ZhCn => "正在索引图库…",
-                UiLocale::En => "Indexing library…",
-            }
-            .into(),
-        ));
+        self.set_status_override(None);
         self.bind_sections();
     }
 
@@ -384,8 +376,8 @@ impl GridController {
             )));
         }
         let width = std::mem::take(&mut self.viewport_width);
+        self.reflow_anchor = None;
         self.on_viewport_resized(width, self.viewport_height);
-        self.update_status_bar();
     }
 
     /// Scrolls the grid so `idx` is fully visible beneath the sticky header.
@@ -399,6 +391,7 @@ impl GridController {
         if (next_scroll - self.scroll_y).abs() > 0.01 {
             self.scroll_forward = next_scroll >= self.scroll_y;
             self.scroll_y = next_scroll;
+            self.reflow_anchor = None;
             self.sync_viewport(false);
         }
     }
@@ -447,7 +440,6 @@ impl GridController {
             self.cancel_pending();
             self.clear_all_tile_images();
             self.thumb_cache.clear();
-            self.last_status_key = None;
             return;
         }
         let width_changed = (width - self.viewport_width).abs() > 0.5;
@@ -456,34 +448,34 @@ impl GridController {
             return;
         }
 
-        let anchor_ratio = {
-            let max_s = self.layout.max_scroll(self.viewport_height);
-            if max_s > 0.0 {
-                (self.scroll_y / max_s).clamp(0.0, 1.0)
-            } else {
-                0.0
-            }
-        };
-
         self.viewport_width = width;
         self.viewport_height = height;
 
         if width_changed || self.layout.columns() == 0 {
-            self.layout
-                .rebuild(width, &self.section_spans, self.metrics);
-            self.scroll_y = self
-                .layout
-                .clamp_scroll(anchor_ratio * self.layout.max_scroll(height), height);
-            self.origin_y = self.scroll_y;
-            let new_px = self.snapped_target_px();
-            let px_changed = new_px != self.last_target_px;
-            self.last_target_px = new_px;
-            self.invalidate_slots_for_relayout(px_changed);
+            self.reflow();
         } else {
             self.scroll_y = self.layout.clamp_scroll(self.scroll_y, height);
         }
 
         self.sync_viewport(true);
+    }
+
+    fn reflow(&mut self) {
+        // Capture once until the next intentional scroll. Recomputing the
+        // first index on every resize step would drift toward earlier rows.
+        if self.reflow_anchor.is_none() {
+            self.reflow_anchor = self.layout.anchor_at(self.scroll_y);
+        }
+        self.layout
+            .rebuild(self.viewport_width, &self.section_spans, self.metrics);
+        self.scroll_y = self
+            .reflow_anchor
+            .map_or(0., |a| self.layout.restore_anchor(a, self.viewport_height));
+        self.origin_y = self.scroll_y;
+        let new_px = self.snapped_target_px();
+        let px_changed = new_px != self.last_target_px;
+        self.last_target_px = new_px;
+        self.invalidate_slots_for_relayout(px_changed);
     }
 
     pub(crate) fn on_scroll_by(&mut self, delta_y: f64) {
@@ -497,6 +489,7 @@ impl GridController {
             return;
         }
         let jump = (next - self.scroll_y).abs();
+        self.reflow_anchor = None;
         self.scroll_forward = next >= self.scroll_y;
         self.scroll_y = next;
         // Cancel stale queued decodes only on large jumps (> 1.5 viewports);
@@ -516,6 +509,7 @@ impl GridController {
         };
         let max_s = self.layout.max_scroll(self.viewport_height);
         let next = clamped * max_s;
+        self.reflow_anchor = None;
         if (next - self.scroll_y).abs() < 0.01 && self.is_scrubbing {
             return;
         }
@@ -596,7 +590,6 @@ impl GridController {
         } else {
             self.refresh_item_states(prev_focus);
         }
-        self.update_status_bar();
     }
 
     pub(crate) fn on_tile_double_clicked(&mut self, item_index: i32) {
@@ -604,7 +597,7 @@ impl GridController {
             return;
         };
         self.focused_index = idx;
-        self.activate_index(idx);
+        self.set_status_override(None);
     }
 
     pub(crate) fn on_move_focus(&mut self, dx: i32, dy: i32, ctrl: bool, shift: bool) {
@@ -650,7 +643,6 @@ impl GridController {
         self.set_status_override(None);
         self.update_selection_label();
         self.refresh_item_states(idx);
-        self.update_status_bar();
     }
 
     pub(crate) fn on_clear_selection(&mut self) {
@@ -662,7 +654,6 @@ impl GridController {
         self.set_status_override(None);
         self.update_selection_label();
         self.refresh_all_active_slots();
-        self.update_status_bar();
     }
 
     pub(crate) fn on_zoom_density(&mut self, delta: i32) {
@@ -679,26 +670,8 @@ impl GridController {
         self.density_index = next;
         self.metrics.min_tile_px = DENSITY_STEPS_PX[next];
 
-        let anchor_ratio = {
-            let max_s = self.layout.max_scroll(self.viewport_height);
-            if max_s > 0.0 {
-                (self.scroll_y / max_s).clamp(0.0, 1.0)
-            } else {
-                0.0
-            }
-        };
         if self.viewport_width > 0.0 {
-            self.layout
-                .rebuild(self.viewport_width, &self.section_spans, self.metrics);
-            self.scroll_y = self.layout.clamp_scroll(
-                anchor_ratio * self.layout.max_scroll(self.viewport_height),
-                self.viewport_height,
-            );
-            self.origin_y = self.scroll_y;
-            let new_px = self.snapped_target_px();
-            let px_changed = new_px != self.last_target_px;
-            self.last_target_px = new_px;
-            self.invalidate_slots_for_relayout(px_changed);
+            self.reflow();
             self.sync_viewport(true);
         }
     }
@@ -728,7 +701,6 @@ impl GridController {
                         }
                         .into(),
                     ));
-                    self.update_status_bar();
                 }
                 CoreEvent::ThumbnailReady(px) => {
                     if self.apply_thumbnail(px) {
@@ -750,9 +722,6 @@ impl GridController {
         }
         if uploaded_in_batch > self.max_upload_batch {
             self.max_upload_batch = uploaded_in_batch;
-        }
-        if uploaded_in_batch > 0 {
-            self.update_status_bar();
         }
     }
 
@@ -841,25 +810,13 @@ impl GridController {
         } else {
             self.refresh_item_states(prev_focus);
         }
-        self.update_status_bar();
-    }
-
-    fn activate_index(&mut self, idx: usize) {
-        if let Some(item) = self.item_for_index(idx) {
-            let msg = match self.locale {
-                UiLocale::ZhCn => format!("预览占位：{}", item.filename),
-                UiLocale::En => format!("Preview stub: {}", item.filename),
-            };
-            self.set_status_override(Some(msg));
-            self.update_status_bar();
-        }
     }
 
     fn set_status_override(&mut self, msg: Option<String>) {
-        if self.status_override != msg {
-            self.status_override = msg;
-            self.status_override_rev = self.status_override_rev.wrapping_add(1);
+        if let Some(ui) = self.ui.upgrade() {
+            ui.set_status_text(msg.as_deref().unwrap_or_default().into());
         }
+        self.status_override = msg;
     }
 
     fn clamp_valid_index(&self, item_index: i32) -> Option<usize> {
@@ -907,7 +864,6 @@ impl GridController {
             );
         }
         self.last_sticky_key = None;
-        self.last_status_key = None;
         if cancel_requests {
             self.cancel_pending();
         }
@@ -1001,7 +957,6 @@ impl GridController {
         if !self.is_scrubbing {
             self.flush_thumbnail_requests(&slice, false);
         }
-        self.update_status_bar();
     }
 
     fn ensure_page_cache(&mut self, range: Option<(usize, usize)>) {
@@ -1450,32 +1405,6 @@ impl GridController {
             }
         };
         ui.set_selection_count_label(SharedString::from(label));
-    }
-
-    fn update_status_bar(&mut self) {
-        let cols = self.layout.columns();
-        let cache_len = self.thumb_cache.len();
-        let mib_tenths =
-            ((self.thumb_cache.used_bytes() as f64 / (1024.0 * 1024.0)) * 10.0).round() as u64;
-        let key = Some((cols, cache_len, mib_tenths, self.status_override_rev));
-        if key == self.last_status_key {
-            return;
-        }
-        self.last_status_key = key;
-
-        let Some(ui) = self.ui.upgrade() else {
-            return;
-        };
-        if let Some(msg) = &self.status_override {
-            ui.set_status_text(SharedString::from(msg.as_str()));
-            return;
-        }
-        let cache_mib = mib_tenths as f64 / 10.0;
-        let text = match self.locale {
-            UiLocale::ZhCn => format!("{cols} 列 · {cache_len} 项缓存 ({cache_mib:.1} MiB)"),
-            UiLocale::En => format!("{cols} cols · {cache_len} cached ({cache_mib:.1} MiB)"),
-        };
-        ui.set_status_text(SharedString::from(text));
     }
 }
 

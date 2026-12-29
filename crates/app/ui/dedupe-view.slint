@@ -7,6 +7,7 @@
 // Zero Unicode arrow/symbol glyphs that tofu in Microsoft YaHei UI — uses vector Path icons.
 
 import { Theme, Metrics, FocusRing } from "theme.slint";
+import { LibraryButton, LibraryEmpty, LibraryTab } from "library-controls.slint";
 
 export enum DedupeMode {
     exact,
@@ -38,162 +39,6 @@ export struct DedupeGroupItem {
     summary: string,
     reclaimable-label: string,
     members: [DedupeMemberItem],
-}
-
-component DedupeButton inherits FocusScope {
-    in property <string> label;
-    in property <string> accessibility-name;
-    in property <bool> primary: false;
-    in property <bool> danger: false;
-    in property <bool> active: false;
-    in property <bool> checkable: false;
-    in property <bool> is-enabled: true;
-    in property <bool> compact: false;
-    in property <length> min-button-width: 36px;
-
-    callback clicked();
-
-    height: root.compact ? 28px : Metrics.control-height;
-    width: max(
-        root.min-button-width,
-        btn-text.preferred-width + (root.compact ? Metrics.spacing-sm : Metrics.spacing-md) * 2
-    );
-    enabled: root.is-enabled;
-
-    accessible-role: button;
-    accessible-label: root.accessibility-name != "" ? root.accessibility-name : root.label;
-    accessible-enabled: root.is-enabled;
-    accessible-checkable: root.checkable;
-    accessible-checked: root.checkable && root.active;
-    accessible-action-default => {
-        if root.is-enabled {
-            root.clicked();
-        }
-    }
-
-    key-pressed(event) => {
-        if root.is-enabled && (event.text == Key.Return || event.text == Key.Space) {
-            root.clicked();
-            return EventResult.accept;
-        }
-        EventResult.reject
-    }
-
-    Rectangle {
-        width: parent.width;
-        height: parent.height;
-        border-radius: Metrics.radius-control;
-        background: !root.is-enabled ? Theme.surface
-            : root.primary ? Theme.accent
-            : root.active ? Theme.selection
-            : btn-touch.has-hover ? Theme.surface-hover
-            : Theme.control-fill;
-        border-width: Metrics.border-hairline;
-        border-color: !root.is-enabled ? Theme.divider
-            : (root.primary || root.active) ? Theme.selection-border
-            : root.danger ? Theme.status-error
-            : Theme.control-border;
-
-        animate background, border-color {
-            duration: Metrics.anim-faster;
-            easing: cubic-bezier(0, 0, 0, 1);
-        }
-
-        btn-text := Text {
-            text: root.label;
-            color: !root.is-enabled ? Theme.text-disabled
-                : root.primary ? Theme.text-on-accent
-                : btn-touch.has-hover ? Theme.text-on-hover
-                : root.danger ? Theme.status-error
-                : Theme.text-primary;
-            font-family: Metrics.font-family;
-            font-size: Metrics.font-size-caption;
-            font-weight: (root.primary || root.active || root.danger)
-                ? Metrics.font-weight-semibold
-                : Metrics.font-weight-regular;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-            overflow: elide;
-
-            animate color {
-                duration: Metrics.anim-faster;
-                easing: cubic-bezier(0, 0, 0, 1);
-            }
-        }
-    }
-
-    if root.has-focus && root.is-enabled : FocusRing {}
-
-    btn-touch := TouchArea {
-        width: parent.width;
-        height: parent.height;
-        enabled: root.is-enabled;
-        clicked => { root.clicked(); }
-    }
-}
-
-component DedupeModeTab inherits FocusScope {
-    in property <string> label;
-    in property <bool> selected: false;
-
-    callback clicked();
-
-    height: 28px;
-    width: max(56px, tab-text.preferred-width + Metrics.spacing-md * 2);
-
-    accessible-role: tab;
-    accessible-label: root.label;
-    accessible-item-selectable: true;
-    accessible-item-selected: root.selected;
-    accessible-action-default => { root.clicked(); }
-
-    key-pressed(event) => {
-        if event.text == Key.Return || event.text == Key.Space {
-            root.clicked();
-            return EventResult.accept;
-        }
-        EventResult.reject
-    }
-
-    Rectangle {
-        width: parent.width;
-        height: parent.height;
-        border-radius: Metrics.radius-control;
-        background: root.selected ? Theme.selection
-            : tab-touch.has-hover ? Theme.surface-hover
-            : Theme.control-fill;
-        border-width: Metrics.border-hairline;
-        border-color: root.selected ? Theme.selection-border : Theme.control-border;
-
-        animate background, border-color {
-            duration: Metrics.anim-faster;
-            easing: cubic-bezier(0, 0, 0, 1);
-        }
-
-        tab-text := Text {
-            text: root.label;
-            color: tab-touch.has-hover ? Theme.text-on-hover : Theme.text-primary;
-            font-family: Metrics.font-family;
-            font-size: Metrics.font-size-caption;
-            font-weight: root.selected ? Metrics.font-weight-semibold : Metrics.font-weight-regular;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-            overflow: elide;
-
-            animate color {
-                duration: Metrics.anim-faster;
-                easing: cubic-bezier(0, 0, 0, 1);
-            }
-        }
-    }
-
-    if root.has-focus : FocusRing {}
-
-    tab-touch := TouchArea {
-        width: parent.width;
-        height: parent.height;
-        clicked => { root.clicked(); }
-    }
 }
 
 component RecycleCheckBox inherits FocusScope {
@@ -251,7 +96,7 @@ component RecycleCheckBox inherits FocusScope {
                     : root.checked ? Theme.accent
                     : Theme.control-fill;
                 border-width: Metrics.border-hairline;
-                border-color: !root.is-enabled ? Theme.divider
+                border-color: !root.is-enabled ? Theme.subtle-border
                     : root.checked ? Theme.selection-border
                     : Theme.control-border;
 
@@ -322,6 +167,8 @@ export component DedupeView inherits FocusScope {
     callback member-preview-clicked(int /* group-index */, int /* member-index */);
 
     private property <bool> is-compact: root.width < 600px;
+    private property <bool> started: false;
+    changed scanning => { if self.scanning { self.started = true; } }
 
     accessible-role: region;
     accessible-label: @tr("Duplicates & Similar");
@@ -342,7 +189,7 @@ export component DedupeView inherits FocusScope {
         enabled: !root.confirm-open;
         width: parent.width;
         height: parent.height;
-        Rectangle { background: Theme.window-background; }
+        Rectangle { background: Theme.canvas; }
 
         VerticalLayout {
             width: parent.width;
@@ -351,130 +198,136 @@ export component DedupeView inherits FocusScope {
 
             // Fixed header toolbar: mode switcher, threshold stepper, scan & recycle actions.
             Rectangle {
-                background: Theme.header-background;
+                background: Theme.canvas;
                 height: hdr-stack.preferred-height;
 
                 hdr-stack := VerticalLayout {
                     width: parent.width;
-                    padding: root.compact-height ? Metrics.spacing-xs : Metrics.spacing-sm;
+                    padding: root.compact-height ? Metrics.spacing-sm : Metrics.spacing-lg;
                     spacing: root.compact-height ? Metrics.spacing-xs : Metrics.spacing-sm;
 
-                    // Scrollable mode + scan controls row.
-                    controls-flick := Flickable {
-                        height: 28px;
-                        content-width: max(self.width, controls-row.preferred-width);
-                        content-height: 28px;
+                    // Keep Scan visible even when advanced controls overflow.
+                    HorizontalLayout {
+                        spacing: Metrics.spacing-sm;
+                        controls-flick := Flickable {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            height: 28px;
+                            content-width: max(self.width, controls-row.preferred-width);
+                            content-height: 28px;
 
-                        controls-row := HorizontalLayout {
-                            x: 0px;
-                            y: 0px;
-                            width: self.preferred-width;
-                            height: controls-flick.height;
-                            spacing: Metrics.spacing-xs;
-                            alignment: start;
-
-                            HorizontalLayout {
-                                spacing: Metrics.spacing-xs;
-                                accessible-role: tab-list;
-                                accessible-label: @tr("Duplicate scan mode");
-
-                                DedupeModeTab {
-                                    label: @tr("Exact Duplicates");
-                                    selected: root.mode == DedupeMode.exact;
-                                    clicked => {
-                                        root.mode = DedupeMode.exact;
-                                        root.mode-changed(DedupeMode.exact);
-                                    }
-                                }
-                                DedupeModeTab {
-                                    label: @tr("Similar Photos");
-                                    selected: root.mode == DedupeMode.similar;
-                                    clicked => {
-                                        root.mode = DedupeMode.similar;
-                                        root.mode-changed(DedupeMode.similar);
-                                    }
-                                }
-                            }
-
-                            if root.mode == DedupeMode.similar : HorizontalLayout {
+                            controls-row := HorizontalLayout {
+                                x: 0px;
+                                y: 0px;
+                                width: self.preferred-width;
+                                height: controls-flick.height;
                                 spacing: Metrics.spacing-xs;
                                 alignment: start;
 
-                                Text {
-                                    text: @tr("Threshold");
-                                    color: Theme.text-secondary;
-                                    font-family: Metrics.font-family;
-                                    font-size: Metrics.font-size-caption;
-                                    vertical-alignment: center;
-                                }
+                                HorizontalLayout {
+                                    spacing: Metrics.spacing-xs;
+                                    accessible-role: tab-list;
+                                    accessible-label: @tr("Duplicate scan mode");
 
-                                DedupeButton {
-                                    label: "-";
-                                    accessibility-name: @tr("Decrease similarity threshold");
-                                    compact: true;
-                                    min-button-width: 28px;
-                                    is-enabled: root.threshold > 0 && !root.scanning;
-                                    clicked => {
-                                        if root.threshold > 0 {
-                                            root.threshold -= 1;
-                                            root.threshold-changed(root.threshold);
+                                    LibraryTab {
+                                        label: @tr("Exact Duplicates");
+                                        active: root.mode == DedupeMode.exact;
+                                        clicked => {
+                                            root.mode = DedupeMode.exact;
+                                            root.mode-changed(DedupeMode.exact);
+                                        }
+                                    }
+                                    LibraryTab {
+                                        label: @tr("Similar Photos");
+                                        active: root.mode == DedupeMode.similar;
+                                        clicked => {
+                                            root.mode = DedupeMode.similar;
+                                            root.mode-changed(DedupeMode.similar);
                                         }
                                     }
                                 }
 
-                                Text {
-                                    text: root.threshold;
-                                    color: Theme.text-primary;
-                                    font-family: Metrics.font-family;
-                                    font-size: Metrics.font-size-caption;
-                                    font-weight: Metrics.font-weight-semibold;
-                                    width: 22px;
-                                    horizontal-alignment: center;
-                                    vertical-alignment: center;
-                                }
+                                if root.mode == DedupeMode.similar : HorizontalLayout {
+                                    spacing: Metrics.spacing-xs;
+                                    alignment: start;
 
-                                DedupeButton {
-                                    label: "+";
-                                    accessibility-name: @tr("Increase similarity threshold");
-                                    compact: true;
-                                    min-button-width: 28px;
-                                    is-enabled: root.threshold < 16 && !root.scanning;
-                                    clicked => {
-                                        if root.threshold < 16 {
-                                            root.threshold += 1;
-                                            root.threshold-changed(root.threshold);
+                                    Text {
+                                        text: @tr("Threshold");
+                                        color: Theme.text-secondary;
+                                        font-family: Metrics.font-family;
+                                        font-size: Metrics.font-size-caption;
+                                        vertical-alignment: center;
+                                    }
+
+                                    LibraryButton {
+                                        label: "-";
+                                        accessibility-name: @tr("Decrease similarity threshold");
+                                        compact: true;
+                                        min-button-width: 28px;
+                                        is-enabled: root.threshold > 0 && !root.scanning;
+                                        clicked => {
+                                            if root.threshold > 0 {
+                                                root.threshold -= 1;
+                                                root.threshold-changed(root.threshold);
+                                            }
+                                        }
+                                    }
+
+                                    Text {
+                                        text: root.threshold;
+                                        color: Theme.text-primary;
+                                        font-family: Metrics.font-family;
+                                        font-size: Metrics.font-size-caption;
+                                        font-weight: Metrics.font-weight-semibold;
+                                        width: 22px;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+
+                                    LibraryButton {
+                                        label: "+";
+                                        accessibility-name: @tr("Increase similarity threshold");
+                                        compact: true;
+                                        min-button-width: 28px;
+                                        is-enabled: root.threshold < 16 && !root.scanning;
+                                        clicked => {
+                                            if root.threshold < 16 {
+                                                root.threshold += 1;
+                                                root.threshold-changed(root.threshold);
+                                            }
                                         }
                                     }
                                 }
-                            }
 
-                            DedupeButton {
-                                label: root.include-offline
-                                    ? @tr("Include Offline: On")
-                                    : @tr("Include Offline: Off");
-                                compact: true;
-                                checkable: true;
-                                active: root.include-offline;
-                                is-enabled: !root.scanning;
-                                clicked => {
-                                    root.include-offline = !root.include-offline;
-                                    root.include-offline-changed(root.include-offline);
+                                LibraryButton {
+                                    label: root.include-offline
+                                        ? @tr("Include Offline: On")
+                                        : @tr("Include Offline: Off");
+                                    compact: true;
+                                    checkable: true;
+                                    active: root.include-offline;
+                                    is-enabled: !root.scanning;
+                                    clicked => {
+                                        root.include-offline = !root.include-offline;
+                                        root.include-offline-changed(root.include-offline);
+                                    }
                                 }
                             }
-
-                            DedupeButton {
-                                label: root.scanning ? @tr("Scanning...") : @tr("Scan");
-                                primary: true;
-                                compact: true;
-                                is-enabled: !root.scanning;
-                                clicked => { root.scan-requested(); }
-                            }
+                        }
+                        LibraryButton {
+                            label: root.scanning ? @tr("Scanning...") : @tr("Scan");
+                            primary: true;
+                            compact: true;
+                            min-button-width: root.is-compact ? 56px : 80px;
+                            is-enabled: !root.scanning;
+                            clicked => { root.started = true; root.scan-requested(); }
                         }
                     }
 
                     // Summary + safe bulk selection & Recycle Bin bar.
                     actions-flick := Flickable {
-                        height: 28px;
+                        visible: root.total-groups > 0;
+                        height: root.total-groups > 0 ? 28px : 0px;
                         content-width: max(self.width, actions-row.preferred-width);
                         content-height: 28px;
 
@@ -508,20 +361,20 @@ export component DedupeView inherits FocusScope {
                                 }
                             }
 
-                            DedupeButton {
+                            LibraryButton {
                                 label: @tr("Auto-Select Extras");
                                 compact: true;
                                 is-enabled: root.total-groups > 0 && !root.scanning;
                                 clicked => { root.auto-select-duplicates(); }
                             }
 
-                            DedupeButton {
+                            LibraryButton {
                                 label: @tr("Clear Selection");
                                 compact: true;
                                 is-enabled: root.selected-recycle-count > 0 && !root.scanning;
                                 clicked => { root.clear-selection(); }
                             }
-                            recycle-button := DedupeButton {
+                            recycle-button := LibraryButton {
                                 label: root.selected-recycle-count > 0
                                     ? @tr("Move Selected to Recycle Bin ({})", root.selected-recycle-count)
                                     : @tr("Move Selected to Recycle Bin");
@@ -533,7 +386,7 @@ export component DedupeView inherits FocusScope {
                         }
                     }
 
-                    if root.status-message != "" : Rectangle {
+                    if root.status-message != "" && root.groups.length > 0 && (!root.scanning || root.status-is-error) : Rectangle {
                         background: transparent;
                         height: st-lbl.preferred-height;
                         accessible-role: text;
@@ -556,7 +409,7 @@ export component DedupeView inherits FocusScope {
                     y: parent.height - Metrics.border-hairline;
                     width: parent.width;
                     height: Metrics.border-hairline;
-                    background: Theme.divider;
+                    background: Theme.subtle-border;
                 }
             }
 
@@ -568,28 +421,14 @@ export component DedupeView inherits FocusScope {
                 max-height: 1000000px;
                 clip: true;
 
-                if root.groups.length == 0 : Rectangle {
-                    x: 0px;
-                    y: 0px;
-                    width: parent.width;
-                    height: parent.height;
-
-                    Text {
-                        width: max(0px, parent.width - Metrics.spacing-lg * 2);
-                        height: parent.height;
-                        x: Metrics.spacing-lg;
-                        text: root.scanning
-                            ? @tr("Scanning library...")
-                            : root.mode == DedupeMode.exact
-                                ? @tr("No exact duplicate groups found. Click Scan to check your library.")
-                                : @tr("No visually similar photo groups found at this threshold.");
-                        color: Theme.text-secondary;
-                        font-family: Metrics.font-family;
-                        font-size: Metrics.font-size-body;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                        wrap: word-wrap;
-                    }
+                if root.groups.length == 0 : LibraryEmpty {
+                    icon: "duplicates";
+                    is-error: root.status-is-error;
+                    message: root.scanning ? @tr("Scanning library...")
+                        : root.status-message != "" ? root.status-message
+                        : !root.started ? @tr("Scan for duplicates")
+                        : root.mode == DedupeMode.exact ? @tr("No duplicates found")
+                        : @tr("No similar photos found");
                 }
 
                 if root.groups.length > 0 : Flickable {
@@ -609,7 +448,7 @@ export component DedupeView inherits FocusScope {
                             border-radius: Metrics.radius-overlay;
                             background: Theme.surface;
                             border-width: Metrics.border-hairline;
-                            border-color: Theme.divider;
+                            border-color: Theme.subtle-border;
                             height: group-card-layout.preferred-height;
 
                             group-card-layout := VerticalLayout {
@@ -655,7 +494,7 @@ export component DedupeView inherits FocusScope {
                                         border-radius: Metrics.radius-control;
                                         background: Theme.placeholder;
                                         border-width: Metrics.border-hairline;
-                                        border-color: Theme.divider;
+                                        border-color: Theme.subtle-border;
 
                                         rec-lbl := Text {
                                             text: group.reclaimable-label;
@@ -680,7 +519,7 @@ export component DedupeView inherits FocusScope {
                                         : Metrics.border-hairline;
                                     border-color: member.is-kept
                                         ? Theme.selection-border
-                                        : Theme.divider;
+                                        : Theme.subtle-border;
                                     height: mem-layout.preferred-height;
 
                                     animate background, border-color {
@@ -710,7 +549,7 @@ export component DedupeView inherits FocusScope {
                                             clip: true;
                                             background: Theme.placeholder;
                                             border-width: Theme.high-contrast ? Metrics.border-hairline : 0px;
-                                            border-color: Theme.divider;
+                                            border-color: Theme.subtle-border;
 
                                             if member.has-thumb : Image {
                                                 source: member.thumb;
@@ -851,7 +690,7 @@ export component DedupeView inherits FocusScope {
                                             alignment: center;
                                             spacing: 2px;
 
-                                            if !member.is-kept : DedupeButton {
+                                            if !member.is-kept : LibraryButton {
                                                 label: @tr("Keep");
                                                 compact: true;
                                                 min-button-width: 52px;
@@ -921,7 +760,7 @@ export component DedupeView inherits FocusScope {
             background: Theme.surface;
             border-radius: Metrics.radius-overlay;
             border-width: Metrics.border-hairline;
-            border-color: Theme.divider;
+            border-color: Theme.subtle-border;
             clip: true;
 
             accessible-role: region;
@@ -964,12 +803,12 @@ export component DedupeView inherits FocusScope {
                     spacing: Metrics.spacing-xs;
                     alignment: end;
 
-                    confirm-cancel-btn := DedupeButton {
+                    confirm-cancel-btn := LibraryButton {
                         label: @tr("Cancel");
                         clicked => { root.confirm-open = false; }
                     }
 
-                    DedupeButton {
+                    LibraryButton {
                         label: @tr("Move to Recycle Bin");
                         danger: true;
                         clicked => {

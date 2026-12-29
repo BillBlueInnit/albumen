@@ -6,6 +6,8 @@
 // Zero Unicode arrow/symbol glyphs that tofu in Microsoft YaHei UI — uses vector Path icons.
 
 import { Theme, Metrics, FocusRing } from "theme.slint";
+import { Glyph } from "glyph.slint";
+import { LibraryButton, LibraryEmpty, LibraryTab } from "library-controls.slint";
 
 export struct SearchResultTile {
     index: int,
@@ -21,164 +23,14 @@ export struct SearchResultTile {
     thumb: image,
 }
 
-component SearchButton inherits FocusScope {
-    in property <string> label;
-    in property <string> accessibility-name;
-    in property <bool> primary: false;
-    in property <bool> active: false;
-    in property <bool> checkable: false;
-    in property <bool> is-enabled: true;
-    in property <bool> compact: false;
-    in property <length> min-button-width: 36px;
-
-    callback clicked();
-
-    height: root.compact ? 28px : Metrics.control-height;
-    width: max(
-        root.min-button-width,
-        btn-text.preferred-width + (root.compact ? Metrics.spacing-sm : Metrics.spacing-md) * 2
-    );
-    enabled: root.is-enabled;
-
-    accessible-role: button;
-    accessible-label: root.accessibility-name != "" ? root.accessibility-name : root.label;
-    accessible-enabled: root.is-enabled;
-    accessible-checkable: root.checkable;
-    accessible-checked: root.checkable && root.active;
-    accessible-action-default => {
-        if root.is-enabled {
-            root.clicked();
-        }
-    }
-
-    key-pressed(event) => {
-        if root.is-enabled && (event.text == Key.Return || event.text == Key.Space) {
-            root.clicked();
-            return EventResult.accept;
-        }
-        EventResult.reject
-    }
-
-    Rectangle {
-        width: parent.width;
-        height: parent.height;
-        border-radius: Metrics.radius-control;
-        background: !root.is-enabled ? Theme.surface
-            : root.primary ? Theme.accent
-            : root.active ? Theme.selection
-            : btn-touch.has-hover ? Theme.surface-hover
-            : Theme.control-fill;
-        border-width: Metrics.border-hairline;
-        border-color: !root.is-enabled ? Theme.divider
-            : (root.primary || root.active) ? Theme.selection-border
-            : Theme.control-border;
-
-        animate background, border-color {
-            duration: Metrics.anim-faster;
-            easing: cubic-bezier(0, 0, 0, 1);
-        }
-
-        btn-text := Text {
-            text: root.label;
-            color: !root.is-enabled ? Theme.text-disabled
-                : root.primary ? Theme.text-on-accent
-                : btn-touch.has-hover ? Theme.text-on-hover
-                : Theme.text-primary;
-            font-family: Metrics.font-family;
-            font-size: Metrics.font-size-caption;
-            font-weight: (root.primary || root.active)
-                ? Metrics.font-weight-semibold
-                : Metrics.font-weight-regular;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-            overflow: elide;
-
-            animate color {
-                duration: Metrics.anim-faster;
-                easing: cubic-bezier(0, 0, 0, 1);
-            }
-        }
-    }
-
-    if root.has-focus && root.is-enabled : FocusRing {}
-
-    btn-touch := TouchArea {
-        width: parent.width;
-        height: parent.height;
-        enabled: root.is-enabled;
-        clicked => { root.clicked(); }
-    }
-}
-
-component SearchPillTab inherits FocusScope {
-    in property <string> label;
-    in property <bool> active: false;
-
-    callback clicked();
-
-    height: 28px;
-    width: max(34px, pill-text.preferred-width + Metrics.spacing-sm * 2);
-
-    accessible-role: tab;
-    accessible-label: root.label;
-    accessible-item-selectable: true;
-    accessible-item-selected: root.active;
-    accessible-action-default => { root.clicked(); }
-
-    key-pressed(event) => {
-        if event.text == Key.Return || event.text == Key.Space {
-            root.clicked();
-            return EventResult.accept;
-        }
-        EventResult.reject
-    }
-
-    Rectangle {
-        width: parent.width;
-        height: parent.height;
-        border-radius: Metrics.radius-control;
-        background: root.active ? Theme.selection
-            : pill-touch.has-hover ? Theme.surface-hover
-            : Theme.control-fill;
-        border-width: Metrics.border-hairline;
-        border-color: root.active ? Theme.selection-border : Theme.control-border;
-
-        animate background, border-color {
-            duration: Metrics.anim-faster;
-            easing: cubic-bezier(0, 0, 0, 1);
-        }
-
-        pill-text := Text {
-            text: root.label;
-            color: pill-touch.has-hover ? Theme.text-on-hover : Theme.text-primary;
-            font-family: Metrics.font-family;
-            font-size: Metrics.font-size-caption;
-            font-weight: root.active ? Metrics.font-weight-semibold : Metrics.font-weight-regular;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-            overflow: elide;
-
-            animate color {
-                duration: Metrics.anim-faster;
-                easing: cubic-bezier(0, 0, 0, 1);
-            }
-        }
-    }
-
-    if root.has-focus : FocusRing {}
-
-    pill-touch := TouchArea {
-        width: parent.width;
-        height: parent.height;
-        clicked => { root.clicked(); }
-    }
-}
-
-component SearchTextField inherits Rectangle {
+export component SearchTextField inherits Rectangle {
+    in property <bool> enabled-field: true;
     in-out property <string> text;
     in property <string> placeholder;
     in property <string> accessibility-name;
     in property <bool> compact: false;
+    in property <bool> search: false;
+    private property <length> left-inset: root.search ? 36px : Metrics.spacing-sm;
 
     callback edited(string);
     callback accepted(string);
@@ -189,35 +41,45 @@ component SearchTextField inherits Rectangle {
     border-radius: Metrics.radius-control;
     background: Theme.control-fill;
     border-width: Metrics.border-hairline;
-    border-color: input.has-focus ? Theme.selection-border : Theme.control-border;
+    border-color: input.has-focus ? Theme.nav-active : Theme.subtle-border;
 
     animate border-color {
         duration: Metrics.anim-faster;
         easing: cubic-bezier(0, 0, 0, 1);
     }
 
+    if root.search : Glyph {
+        x: 11px;
+        y: (parent.height - self.height) / 2;
+        width: 16px;
+        height: 16px;
+        name: "search";
+        ink: Theme.text-secondary;
+    }
+
     if root.text == "" && root.placeholder != "" : Text {
-        x: Metrics.spacing-sm;
+        x: root.left-inset;
         y: 0px;
-        width: max(0px, parent.width - Metrics.spacing-sm * 2);
+        width: max(0px, parent.width - root.left-inset - Metrics.spacing-sm);
         height: parent.height;
         text: root.placeholder;
         color: Theme.text-secondary;
         font-family: Metrics.font-family;
-        font-size: Metrics.font-size-caption;
+        font-size: root.search ? Metrics.font-size-body : Metrics.font-size-caption;
         vertical-alignment: center;
         overflow: elide;
     }
 
     input := TextInput {
-        x: Metrics.spacing-sm;
+        enabled: root.enabled-field && root.visible;
+        x: root.left-inset;
         y: 0px;
-        width: max(0px, parent.width - Metrics.spacing-sm * 2);
+        width: max(0px, parent.width - root.left-inset - Metrics.spacing-sm);
         height: parent.height;
         text <=> root.text;
         color: Theme.text-primary;
         font-family: Metrics.font-family;
-        font-size: Metrics.font-size-caption;
+        font-size: root.search ? Metrics.font-size-body : Metrics.font-size-caption;
         vertical-alignment: center;
         single-line: true;
         accessible-role: text-input;
@@ -226,7 +88,14 @@ component SearchTextField inherits Rectangle {
         accepted => { root.accepted(self.text); }
     }
 
-    if input.has-focus : FocusRing {}
+    Rectangle {
+        x: 2px;
+        y: parent.height - self.height;
+        width: max(0px, parent.width - 4px);
+        height: input.has-focus ? 2px : 1px;
+        background: input.has-focus ? Theme.accent : Theme.control-border;
+    }
+    if input.has-focus && Theme.high-contrast : FocusRing {}
 }
 
 component FilterChevron inherits Rectangle {
@@ -290,6 +159,8 @@ component StarIcon inherits Rectangle {
 }
 
 export component SearchView inherits FocusScope {
+    in property <bool> external-search;
+    callback focus-title-search();
     // Search bar & filter drawer state.
     in-out property <string> query;
     in-out property <bool> filters-open: false;
@@ -321,23 +192,24 @@ export component SearchView inherits FocusScope {
     callback load-more();
 
     public function focus-search() {
-        search-input.focus();
+        if root.external-search { root.focus-title-search(); }
+        else { search-input.focus(); }
     }
 
     private property <bool> is-compact: root.width < 560px;
 
-    forward-focus: search-input;
+    forward-focus: filter-toggle;
     accessible-role: search;
     accessible-label: @tr("Search");
 
     key-pressed(event) => {
         if event.modifiers.control && (event.text == "f" || event.text == "F") {
-            search-input.focus();
+            root.focus-search();
             return EventResult.accept;
         }
         if event.text == Key.Escape && root.filters-open {
             root.filters-open = false;
-            search-input.focus();
+            root.focus-search();
             return EventResult.accept;
         }
         EventResult.reject
@@ -346,7 +218,7 @@ export component SearchView inherits FocusScope {
     Rectangle {
         width: parent.width;
         height: parent.height;
-        background: Theme.window-background;
+        background: Theme.canvas;
 
         VerticalLayout {
             x: 0px;
@@ -357,7 +229,7 @@ export component SearchView inherits FocusScope {
 
             // Fixed search header bar.
             Rectangle {
-                background: Theme.header-background;
+                background: Theme.canvas;
                 clip: true;
                 height: min(header-stack.preferred-height, max(0px, root.height - 48px));
 
@@ -368,19 +240,23 @@ export component SearchView inherits FocusScope {
                     content-height: header-stack.preferred-height;
                 header-stack := VerticalLayout {
                     width: parent.width;
-                    padding: root.compact-height ? Metrics.spacing-xs : Metrics.spacing-sm;
+                    padding: root.compact-height ? Metrics.spacing-sm : Metrics.spacing-lg;
                     spacing: root.compact-height ? Metrics.spacing-xs : Metrics.spacing-sm;
 
                     // Search bar + filter toggle + Clear button.
                     HorizontalLayout {
                         spacing: Metrics.spacing-xs;
 
+                        if root.external-search : Rectangle { horizontal-stretch: 1; }
                         search-input := SearchTextField {
+                            visible: !root.external-search;
+
+                            search: true;
                             horizontal-stretch: 1;
                             min-width: 0px;
                             compact: root.compact-height;
                             text <=> root.query;
-                            placeholder: @tr("Search filenames, camera, lens, tags, or notes");
+                            placeholder: root.is-compact ? @tr("Search photos") : @tr("Search filenames, camera, lens, tags, or notes");
                             accessibility-name: @tr("Search photos");
                             edited(q) => { root.query-changed(q); }
                             accepted(q) => { root.query-changed(q); }
@@ -410,13 +286,13 @@ export component SearchView inherits FocusScope {
                                 width: parent.width;
                                 height: parent.height;
                                 border-radius: Metrics.radius-control;
-                                background: root.filters-open ? Theme.selection
+                                background: root.filters-open ? Theme.nav-selected
                                     : ft-touch.has-hover ? Theme.surface-hover
                                     : Theme.control-fill;
                                 border-width: Metrics.border-hairline;
                                 border-color: root.filters-open
-                                    ? Theme.selection-border
-                                    : Theme.control-border;
+                                    ? Theme.nav-active
+                                    : Theme.subtle-border;
 
                                 animate background, border-color {
                                     duration: Metrics.anim-faster;
@@ -434,8 +310,8 @@ export component SearchView inherits FocusScope {
                                     FilterChevron {
                                         y: (parent.height - self.height) / 2;
                                         expanded: root.filters-open;
-                                        tint: ft-touch.has-hover
-                                            ? Theme.text-on-hover
+                                        tint: root.filters-open ? Theme.nav-active
+                                            : ft-touch.has-hover ? Theme.text-on-hover
                                             : Theme.text-secondary;
                                     }
 
@@ -443,8 +319,8 @@ export component SearchView inherits FocusScope {
                                         text: root.active-filter-count > 0
                                             ? @tr("Filters ({})", root.active-filter-count)
                                             : @tr("Filters");
-                                        color: ft-touch.has-hover
-                                            ? Theme.text-on-hover
+                                        color: root.filters-open ? Theme.nav-active
+                                            : ft-touch.has-hover ? Theme.text-on-hover
                                             : Theme.text-primary;
                                         font-family: Metrics.font-family;
                                         font-size: Metrics.font-size-caption;
@@ -465,7 +341,7 @@ export component SearchView inherits FocusScope {
                             }
                         }
 
-                        if !root.is-compact && (root.query != "" || root.active-filter-count > 0) : SearchButton {
+                        if !root.is-compact && (root.query != "" || root.active-filter-count > 0) : LibraryButton {
                             label: @tr("Clear Filters");
                             compact: root.compact-height;
                             clicked => { root.clear-filters(); }
@@ -680,32 +556,32 @@ export component SearchView inherits FocusScope {
                                     font-size: Metrics.font-size-caption;
                                     vertical-alignment: center;
                                 }
-                                SearchPillTab {
+                                LibraryTab {
                                     label: @tr("All");
                                     active: root.min-rating == 0;
                                     clicked => { root.min-rating = 0; root.filters-changed(); }
                                 }
-                                SearchPillTab {
+                                LibraryTab {
                                     label: "1+";
                                     active: root.min-rating == 1;
                                     clicked => { root.min-rating = 1; root.filters-changed(); }
                                 }
-                                SearchPillTab {
+                                LibraryTab {
                                     label: "2+";
                                     active: root.min-rating == 2;
                                     clicked => { root.min-rating = 2; root.filters-changed(); }
                                 }
-                                SearchPillTab {
+                                LibraryTab {
                                     label: "3+";
                                     active: root.min-rating == 3;
                                     clicked => { root.min-rating = 3; root.filters-changed(); }
                                 }
-                                SearchPillTab {
+                                LibraryTab {
                                     label: "4+";
                                     active: root.min-rating == 4;
                                     clicked => { root.min-rating = 4; root.filters-changed(); }
                                 }
-                                SearchPillTab {
+                                LibraryTab {
                                     label: "5+";
                                     active: root.min-rating == 5;
                                     clicked => { root.min-rating = 5; root.filters-changed(); }
@@ -727,22 +603,22 @@ export component SearchView inherits FocusScope {
                                 spacing: Metrics.spacing-xs;
                                 alignment: start;
 
-                                SearchPillTab {
+                                LibraryTab {
                                     label: @tr("All Media");
                                     active: root.media-kind-index == 0;
                                     clicked => { root.media-kind-index = 0; root.filters-changed(); }
                                 }
-                                SearchPillTab {
+                                LibraryTab {
                                     label: @tr("Image");
                                     active: root.media-kind-index == 1;
                                     clicked => { root.media-kind-index = 1; root.filters-changed(); }
                                 }
-                                SearchPillTab {
+                                LibraryTab {
                                     label: @tr("Video");
                                     active: root.media-kind-index == 2;
                                     clicked => { root.media-kind-index = 2; root.filters-changed(); }
                                 }
-                                SearchPillTab {
+                                LibraryTab {
                                     label: @tr("Live");
                                     active: root.media-kind-index == 3;
                                     clicked => { root.media-kind-index = 3; root.filters-changed(); }
@@ -750,17 +626,17 @@ export component SearchView inherits FocusScope {
 
                                 Rectangle { width: Metrics.spacing-xs; background: transparent; }
 
-                                SearchPillTab {
+                                LibraryTab {
                                     label: @tr("Any Time");
                                     active: root.time-confidence-index == 0;
                                     clicked => { root.time-confidence-index = 0; root.filters-changed(); }
                                 }
-                                SearchPillTab {
+                                LibraryTab {
                                     label: @tr("EXIF+");
                                     active: root.time-confidence-index == 1;
                                     clicked => { root.time-confidence-index = 1; root.filters-changed(); }
                                 }
-                                SearchPillTab {
+                                LibraryTab {
                                     label: @tr("Exact Offset");
                                     active: root.time-confidence-index == 2;
                                     clicked => { root.time-confidence-index = 2; root.filters-changed(); }
@@ -768,7 +644,7 @@ export component SearchView inherits FocusScope {
 
                                 Rectangle { width: Metrics.spacing-xs; background: transparent; }
 
-                                SearchButton {
+                                LibraryButton {
                                     label: root.include-offline
                                         ? @tr("Include Offline: On")
                                         : @tr("Include Offline: Off");
@@ -785,12 +661,12 @@ export component SearchView inherits FocusScope {
                         }
                     }
 
-                    // Result count + status row.
-                    HorizontalLayout {
+                    // The empty state already reports zero results or errors.
+                    if root.results.length > 0 || (root.is-compact && (root.query != "" || root.active-filter-count > 0)) : HorizontalLayout {
                         spacing: Metrics.spacing-sm;
                         alignment: space-between;
 
-                        if root.is-compact && (root.query != "" || root.active-filter-count > 0) : SearchButton {
+                        if root.is-compact && (root.query != "" || root.active-filter-count > 0) : LibraryButton {
                             label: @tr("Clear Filters");
                             compact: true;
                             clicked => { root.clear-filters(); }
@@ -820,7 +696,7 @@ export component SearchView inherits FocusScope {
                             }
                         }
 
-                        if root.status-message != "" : Text {
+                        if root.status-message != "" && root.results.length > 0 : Text {
                             text: root.status-message;
                             color: root.status-is-error ? Theme.status-error : Theme.status-success;
                             font-family: Metrics.font-family;
@@ -837,7 +713,7 @@ export component SearchView inherits FocusScope {
                     y: parent.height - Metrics.border-hairline;
                     width: parent.width;
                     height: Metrics.border-hairline;
-                    background: Theme.divider;
+                    background: Theme.subtle-border;
                 }
             }
 
@@ -849,28 +725,13 @@ export component SearchView inherits FocusScope {
                 max-height: 1000000px;
                 clip: true;
 
-                if root.results.length == 0 : Rectangle {
-                    x: 0px;
-                    y: 0px;
-                    width: parent.width;
-                    height: parent.height;
-
-                    Text {
-                        width: max(0px, parent.width - Metrics.spacing-lg * 2);
-                        height: parent.height;
-                        x: Metrics.spacing-lg;
-                        text: root.searching
-                            ? @tr("Searching...")
-                            : (root.query == "" && root.active-filter-count == 0)
-                                ? @tr("Type keywords or open Filters to search your library.")
-                                : @tr("No photos match your search criteria.");
-                        color: Theme.text-secondary;
-                        font-family: Metrics.font-family;
-                        font-size: Metrics.font-size-body;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                        wrap: word-wrap;
-                    }
+                if root.results.length == 0 : LibraryEmpty {
+                    icon: "search";
+                    is-error: root.status-is-error;
+                    message: root.searching ? @tr("Searching...")
+                        : root.status-message != "" ? root.status-message
+                        : root.query == "" && root.active-filter-count == 0 ? @tr("Search your library")
+                        : @tr("No results");
                 }
 
                 if root.results.length > 0 : Flickable {
@@ -907,8 +768,8 @@ export component SearchView inherits FocusScope {
                                 height: parent.height;
                                 border-radius: Metrics.radius-control;
                                 background: row-touch.has-hover ? Theme.surface-hover : Theme.surface;
-                                border-width: Metrics.border-hairline;
-                                border-color: Theme.divider;
+                                border-width: Theme.high-contrast ? Metrics.border-hairline : 0px;
+                                border-color: Theme.subtle-border;
 
                                 animate background {
                                     duration: Metrics.anim-faster;
@@ -927,7 +788,7 @@ export component SearchView inherits FocusScope {
                                         clip: true;
                                         background: Theme.placeholder;
                                         border-width: Theme.high-contrast ? Metrics.border-hairline : 0px;
-                                        border-color: Theme.divider;
+                                        border-color: Theme.subtle-border;
 
                                         if item.has-thumb : Image {
                                             source: item.thumb;
@@ -1063,7 +924,7 @@ export component SearchView inherits FocusScope {
                             alignment: center;
                             padding-top: Metrics.spacing-sm;
 
-                            SearchButton {
+                            LibraryButton {
                                 label: @tr("Load More");
                                 is-enabled: !root.searching;
                                 clicked => { root.load-more(); }

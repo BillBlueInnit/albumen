@@ -1,0 +1,75 @@
+import { Metrics, Theme } from "theme.slint";
+
+component SymbolPath inherits Path {
+    width: 100%;
+    height: 100%;
+    viewbox-width: 24;
+    viewbox-height: 24;
+    stroke-width: max(1px, self.width / 12);
+    fill: transparent;
+}
+
+// Shared code points in the two Windows symbol fonts. No font is redistributed.
+export component Glyph inherits Rectangle {
+    in property <string> name;
+    in property <color> ink: Theme.text-primary;
+    background: transparent;
+
+    if Metrics.windows-chrome : Text {
+        width: parent.width;
+        height: parent.height;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        font-family: Metrics.symbol-font;
+        font-size: min(parent.width, parent.height);
+        color: root.ink;
+        text: root.name == "timeline" ? "\u{e91b}"
+            : root.name == "albums" ? "\u{e7aa}"
+            : root.name == "folder" ? "\u{e8b7}"
+            : root.name == "search" ? "\u{e721}"
+            : root.name == "duplicates" ? "\u{e8c8}"
+            : root.name == "settings" ? "\u{e713}"
+            : root.name == "info" ? "\u{e946}"
+            : root.name == "contrast" ? "\u{e7a1}"
+            : root.name == "plus" ? "\u{e710}"
+            : root.name == "minus" ? "\u{e738}"
+            : root.name == "addfolder" ? "\u{e8f4}"
+            : root.name == "close" ? "\u{e8bb}"
+            : root.name == "minimize" ? "\u{e921}"
+            : root.name == "maximize" ? "\u{e922}"
+            : root.name == "restore" ? "\u{e923}"
+            : root.name == "more" ? "\u{e712}"
+            : root.name == "menu" ? "\u{e700}"
+            : root.name == "favorite" ? "\u{e734}"
+            : root.name == "up" ? "\u{e70e}"
+            : root.name == "down" ? "\u{e70d}"
+            : root.name == "refresh" ? "\u{e72c}"
+            : root.name == "system" ? "\u{e770}"
+            : root.name == "general" ? "\u{e9e9}"
+            : "";
+    }
+
+    // Portable symbols for desktops without either Windows icon font.
+    if !Metrics.windows-chrome : Rectangle {
+        if root.name == "timeline" : SymbolPath { stroke: root.ink; commands: "M3 4H21V20H3Z M3 16L9 10L14 15L17 12L21 16 M16 7a1 1 0 1 0 .01 0Z"; }
+        if root.name == "albums" : SymbolPath { stroke: root.ink; commands: "M3 9H21V21H3Z M5 6H19 M7 3H17 M3 18L9 13L14 18"; }
+        if root.name == "folder" : SymbolPath { stroke: root.ink; commands: "M2 6Q2 4 4 4H9L12 7H20Q22 7 22 9V18Q22 20 20 20H4Q2 20 2 18Z M2 10H22"; }
+        if root.name == "search" : SymbolPath { stroke: root.ink; commands: "M10 3a7 7 0 1 0 .01 0Z M15 15L21 21"; }
+        if root.name == "duplicates" : SymbolPath { stroke: root.ink; commands: "M8 14H3V3H14V8 M9 9H21V21H9Z"; }
+        if root.name == "settings" : SymbolPath { stroke: root.ink; commands: "M10 2H14L15 5L17 6L20 6L22 10L20 11V13L22 14L20 18L17 18L15 19L14 22H10L9 19L7 18L4 18L2 14L4 13V11L2 10L4 6L7 6L9 5Z M12 8a4 4 0 1 0 .01 0Z"; }
+        if root.name == "info" : SymbolPath { stroke: root.ink; commands: "M12 2a10 10 0 1 0 .01 0Z M12 11V17M12 7V9"; }
+        if root.name == "contrast" : SymbolPath { stroke: root.ink; commands: "M12 2a10 10 0 1 0 .01 0Z M12 2V22M15 3V21M18 4V20"; }
+        if root.name == "plus" : SymbolPath { stroke: root.ink; commands: "M3 12H21M12 3V21"; }
+        if root.name == "minus" : SymbolPath { stroke: root.ink; commands: "M3 12H21"; }
+        if root.name == "addfolder" : SymbolPath { stroke: root.ink; commands: "M2 4H9L12 7H22V20H2Z M12 10V17M8.5 13.5H15.5"; }
+        if root.name == "close" : SymbolPath { stroke: root.ink; commands: "M4 4L20 20 M4 20L20 4"; }
+        if root.name == "more" : SymbolPath { stroke: root.ink; commands: "M3 12H6M10 12H14M18 12H21"; }
+        if root.name == "menu" : SymbolPath { stroke: root.ink; commands: "M2 5H22M2 12H22M2 19H22"; }
+        if root.name == "favorite" : SymbolPath { stroke: root.ink; commands: "M12 2L15 9L22 9L17 14L18 21L12 17L6 21L7 14L2 9L9 9Z"; }
+        if root.name == "up" : SymbolPath { stroke: root.ink; commands: "M4 16L12 8L20 16"; }
+        if root.name == "down" : SymbolPath { stroke: root.ink; commands: "M4 8L12 16L20 8"; }
+        if root.name == "refresh" : SymbolPath { stroke: root.ink; commands: "M21 4V10H15 M3 20V14H9 M21 10A9.25 9.25 0 0 0 4 7 M3 14A9.25 9.25 0 0 0 20 17"; }
+        if root.name == "system" : SymbolPath { stroke: root.ink; commands: "M2 4H22V17H2Z M12 17V21 M7 21H17"; }
+        if root.name == "general" : SymbolPath { stroke: root.ink; commands: "M2 7H6 M12 7H22 M9 4a3 3 0 1 1 0 6a3 3 0 1 1 0-6 M2 17H12 M18 17H22 M15 14a3 3 0 1 1 0 6a3 3 0 1 1 0-6"; }
+    }
+}

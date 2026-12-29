@@ -1,165 +1,145 @@
-// Fluent 2 Settings view (ADR 0015, 0016, 0017, 0023).
-// Every color comes from Theme (zero color literals here).
-// Every user-visible string goes through @tr().
-// All motion uses non-linear easing and respects Metrics.reduced-motion; zero infinite animations.
-
+// Keep navigation and settings together in one scrollable column at every window size.
+import { ScrollView } from "std-widgets.slint";
+import { LibraryButton } from "library-controls.slint";
+import { Glyph } from "glyph.slint";
 import { Theme, Metrics, FocusRing } from "theme.slint";
 
-component SettingsNavButton inherits FocusScope {
+component SectionHeader inherits FocusScope {
     in property <string> label;
-    in property <bool> active: false;
-    callback clicked();
-    callback arrow-nav(int /* -1 up, +1 down */);
+    in property <string> summary;
+    in property <int> index;
+    in property <bool> expanded;
+    callback selected();
+    callback move-focus(int);
 
-    height: Metrics.control-height;
+    height: 54px;
     horizontal-stretch: 1;
-
-    accessible-role: tab;
+    accessible-role: button;
     accessible-label: root.label;
-    accessible-item-selectable: true;
-    accessible-item-selected: root.active;
-    accessible-action-default => { root.clicked(); }
+    accessible-expanded: root.expanded;
+    accessible-action-default => { root.selected(); }
 
+    changed expanded => {
+        if self.expanded { self.ensure-visible(ScrollBehavior.instant); }
+    }
+    changed has-focus => {
+        if self.has-focus { self.ensure-visible(ScrollBehavior.instant); }
+    }
     key-pressed(event) => {
-        if event.text == Key.Return || event.text == Key.Space {
-            root.clicked();
-            return EventResult.accept;
+        if event.text == Key.Space || event.text == Key.Return {
+            root.selected();
+        } else if event.text == Key.UpArrow {
+            root.move-focus(-1);
+        } else if event.text == Key.DownArrow {
+            root.move-focus(1);
+        } else {
+            return EventResult.reject;
         }
-        if event.text == Key.UpArrow {
-            root.arrow-nav(-1);
-            return EventResult.accept;
-        }
-        if event.text == Key.DownArrow {
-            root.arrow-nav(1);
-            return EventResult.accept;
-        }
-        EventResult.reject
+        EventResult.accept
     }
 
     Rectangle {
-        width: parent.width;
-        height: parent.height;
-        border-radius: Metrics.radius-control;
-        background: root.active ? Theme.selection
-            : touch.has-hover ? Theme.surface-hover
-            : transparent;
-        border-width: root.active ? Metrics.border-hairline : 0px;
-        border-color: Theme.selection-border;
-
+        background: touch.has-hover ? Theme.surface-hover : transparent;
+        border-radius: Metrics.radius-overlay;
         animate background {
             duration: Metrics.anim-faster;
             easing: cubic-bezier(0, 0, 0, 1);
         }
-
-        HorizontalLayout {
-            padding-left: Metrics.spacing-md;
-            padding-right: Metrics.spacing-md;
-            alignment: start;
-
-            Text {
-                text: root.label;
-                color: touch.has-hover ? Theme.text-on-hover
-                    : root.active ? Theme.text-primary
-                    : Theme.text-secondary;
-                font-family: Metrics.font-family;
-                font-size: Metrics.font-size-body;
-                font-weight: root.active ? Metrics.font-weight-semibold : Metrics.font-weight-regular;
-                vertical-alignment: center;
-                overflow: elide;
-            }
-        }
     }
 
-    if root.has-focus : FocusRing {}
+    glyph := Glyph {
+        x: 14px;
+        y: (parent.height - self.height) / 2;
+        width: 16px;
+        height: 16px;
+        ink: touch.has-hover ? Theme.text-on-hover : Theme.text-primary;
+        name: root.index == 0 ? "general" : root.index == 1 ? "contrast"
+            : root.index == 2 ? "folder" : root.index == 3 ? "system"
+            : root.index == 4 ? "refresh" : "info";
+    }
 
-    touch := TouchArea {
-        width: parent.width;
+    title := Text {
+        x: 48px;
+        width: min(self.preferred-width, max(0px, parent.width - 90px));
         height: parent.height;
-        clicked => { root.clicked(); }
+        text: root.label;
+        color: touch.has-hover ? Theme.text-on-hover : Theme.text-primary;
+        font-weight: root.expanded ? Metrics.font-weight-semibold : Metrics.font-weight-regular;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    if !root.expanded && root.width > 380px : Text {
+        x: title.x + title.width + Metrics.spacing-md;
+        width: max(0px, parent.width - self.x - 48px);
+        height: parent.height;
+        text: root.summary;
+        color: touch.has-hover ? Theme.text-on-hover : Theme.text-secondary;
+        font-size: Metrics.font-size-caption;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    Glyph {
+        x: parent.width - 30px;
+        y: (parent.height - self.height)/2;
+        width: 12px;
+        height: 12px;
+        ink: glyph.ink;
+        name: root.expanded ? "up" : "down";
+    }
+    if root.has-focus : FocusRing { ring-radius: Metrics.radius-overlay; }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.selected(); }
     }
 }
 
-component SettingsButton inherits FocusScope {
-    in property <string> label;
-    in property <bool> primary: false;
-    in property <bool> is-enabled: true;
-    in property <bool> checkable: false;
-    in property <bool> checked: false;
-    callback clicked();
-
-    height: Metrics.control-height;
-    width: max(88px, label-text.preferred-width + Metrics.spacing-lg * 2);
-    enabled: root.is-enabled;
-
-    accessible-role: button;
-    accessible-label: root.label;
-    accessible-enabled: root.is-enabled;
-    accessible-checkable: root.checkable;
-    accessible-checked: root.checkable && root.checked;
-    accessible-action-default => {
-        if root.is-enabled { root.clicked(); }
-    }
-
-    key-pressed(event) => {
-        if root.is-enabled && (event.text == Key.Return || event.text == Key.Space) {
-            root.clicked();
-            return EventResult.accept;
-        }
-        EventResult.reject
-    }
-
-    Rectangle {
-        width: parent.width;
-        height: parent.height;
-        border-radius: Metrics.radius-control;
-        background: !root.is-enabled ? Theme.surface
-            : root.primary ? Theme.accent
-            : touch.has-hover ? Theme.surface-hover
-            : Theme.control-fill;
-        border-width: Metrics.border-hairline;
-        border-color: !root.is-enabled ? Theme.divider
-            : root.primary ? Theme.selection-border
-            : Theme.control-border;
-
-        animate background, border-color {
-            duration: Metrics.anim-faster;
-            easing: cubic-bezier(0, 0, 0, 1);
-        }
-
-        label-text := Text {
-            text: root.label;
-            color: !root.is-enabled ? Theme.text-disabled
-                : root.primary ? Theme.text-on-accent
-                : touch.has-hover ? Theme.text-on-hover
-                : Theme.text-primary;
-            font-family: Metrics.font-family;
-            font-size: Metrics.font-size-caption;
-            font-weight: Metrics.font-weight-semibold;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-
-            animate color {
-                duration: Metrics.anim-faster;
-                easing: cubic-bezier(0, 0, 0, 1);
-            }
-        }
-    }
-
-    if root.has-focus : FocusRing {}
-
-    touch := TouchArea {
-        width: parent.width;
-        height: parent.height;
-        enabled: root.is-enabled;
-        clicked => { root.clicked(); }
+component SettingsButton inherits LibraryButton {
+    changed has-focus => {
+        if self.has-focus { self.ensure-visible(ScrollBehavior.instant); }
     }
 }
 
-component SettingsCard inherits Rectangle {
-    border-radius: Metrics.radius-overlay;
-    background: Theme.surface;
-    border-width: Metrics.border-hairline;
-    border-color: Theme.divider;
+// Small windows wrap options into equal columns instead of clipping the labels.
+component Choices inherits Rectangle {
+    in property <[string]> options;
+    in property <int> selected;
+    in property <bool> read-only;
+    callback choose(int);
+    private property <int> cols: root.width >= root.options.length * 122px
+        ? max(1, root.options.length) : root.width >= 244px && root.options.length == 4 ? 2 : 1;
+    private property <length> cell-width: min(150px, (root.width + 6px) / root.cols - 6px);
+    height: max(0px, Math.ceil(root.options.length / root.cols) * 40px - 8px);
+    for opt[i] in root.options : SettingsButton {
+        x: Math.mod(i, root.cols) * (root.cell-width + 6px);
+        y: Math.floor(i / root.cols) * 40px;
+        width: root.cols == 1 ? root.width : root.cell-width;
+        label: opt;
+        active: root.selected == i;
+        checkable: true;
+        is-enabled: !root.read-only;
+        clicked => { root.choose(i); }
+    }
+}
+
+component SettingBody inherits VerticalLayout {
+    padding-left: self.width < 500px ? 14px : 48px;
+    padding-right: 14px;
+    padding-bottom: 18px;
+    spacing: Metrics.spacing-md;
+    alignment: start;
+}
+
+component Detail inherits Text {
+    font-size: 13px;
+    color: Theme.text-secondary;
+    min-width: 0px;
+    wrap: word-wrap;
+}
+
+component Separator inherits Rectangle {
+    height: Metrics.border-hairline;
+    background: Theme.subtle-border;
 }
 
 export component SettingsView inherits Rectangle {
@@ -190,7 +170,7 @@ export component SettingsView inherits Rectangle {
 
     in property <[string]> library-roots;
 
-    callback close-requested();
+    callback toggle-high-contrast();
     callback select-section(int);
     callback set-theme-mode(int);
     callback set-viewer-backdrop(int);
@@ -207,651 +187,301 @@ export component SettingsView inherits Rectangle {
     callback restart-to-apply-update();
     callback open-diagnostics();
 
-    background: Theme.window-background;
+    background: Theme.canvas;
     accessible-role: region;
     accessible-label: @tr("Settings");
 
-    HorizontalLayout {
-        spacing: 0px;
+    private property <bool> folded: false;
+    private property <int> expanded-section: root.folded ? -1 : root.active-section;
+    private property <[string]> modes: [@tr("Follow System"), @tr("Light"), @tr("Dark")];
+    private property <[string]> channels: [@tr("Stable"), @tr("Beta")];
 
-        // Sidebar navigation rail (scrollable at short heights; narrower < 640px).
-        Rectangle {
-            width: root.width < 640px ? 136px : 216px;
-            background: Theme.sidebar-background;
+    function choose-section(index: int) {
+        root.folded = !root.folded && root.active-section == index;
+        root.select-section(index);
+    }
 
-            Flickable {
-                width: parent.width;
-                height: parent.height;
-                content-height: nav-layout.preferred-height;
+    function focus-section(index: int) {
+        root.folded = false;
+        root.select-section(Math.mod(index + 6, 6));
+        if index == 0 || index == 6 { general.focus(); }
+        else if index == 1 { appearance.focus(); }
+        else if index == 2 { folders.focus(); }
+        else if index == 3 { system.focus(); }
+        else if index == 4 { updates.focus(); }
+        else { about.focus(); }
+    }
 
-                nav-layout := VerticalLayout {
-                    width: parent.width;
-                    padding: root.width < 640px ? Metrics.spacing-xs : Metrics.spacing-md;
-                    spacing: Metrics.spacing-xs;
-                    alignment: start;
+    scroll := ScrollView {
+        width: root.width;
+        height: root.height;
+        content-width: self.visible-width;
+        content-height: content.preferred-height;
 
-                    if root.width >= 640px : HorizontalLayout {
-                        spacing: Metrics.spacing-sm;
-                        alignment: space-between;
-
-                        Text {
-                            text: @tr("Settings");
-                            color: Theme.text-primary;
-                            font-family: Metrics.font-family;
-                            font-size: Metrics.font-size-subtitle;
-                            font-weight: Metrics.font-weight-semibold;
-                            vertical-alignment: center;
-                            overflow: elide;
-                        }
-
-                        SettingsButton {
-                            label: @tr("Back");
-                            width: 64px;
-                            clicked => { root.close-requested(); }
-                        }
-                    }
-
-                    if root.width < 640px : SettingsButton {
-                        label: @tr("Back");
-                        width: max(64px, parent.width - Metrics.spacing-xs * 2);
-                        clicked => { root.close-requested(); }
-                    }
-
-                    Rectangle { height: Metrics.spacing-xs; background: transparent; }
-
-                    VerticalLayout {
-                        spacing: Metrics.spacing-xs;
-                        accessible-role: tab-list;
-                        accessible-label: @tr("Settings");
-
-                        SettingsNavButton {
-                            label: @tr("General");
-                            active: root.active-section == 0;
-                            clicked => { root.select-section(0); }
-                            arrow-nav(d) => { root.select-section(Math.mod(root.active-section + d + 6, 6)); }
-                        }
-                        SettingsNavButton {
-                            label: @tr("Appearance");
-                            active: root.active-section == 1;
-                            clicked => { root.select-section(1); }
-                            arrow-nav(d) => { root.select-section(Math.mod(root.active-section + d + 6, 6)); }
-                        }
-                        SettingsNavButton {
-                            label: @tr("Folders");
-                            active: root.active-section == 2;
-                            clicked => { root.select-section(2); }
-                            arrow-nav(d) => { root.select-section(Math.mod(root.active-section + d + 6, 6)); }
-                        }
-                        SettingsNavButton {
-                            label: @tr("System Integration");
-                            active: root.active-section == 3;
-                            clicked => { root.select-section(3); }
-                            arrow-nav(d) => { root.select-section(Math.mod(root.active-section + d + 6, 6)); }
-                        }
-                        SettingsNavButton {
-                            label: @tr("Updates");
-                            active: root.active-section == 4;
-                            clicked => { root.select-section(4); }
-                            arrow-nav(d) => { root.select-section(Math.mod(root.active-section + d + 6, 6)); }
-                        }
-                        SettingsNavButton {
-                            label: @tr("About");
-                            active: root.active-section == 5;
-                            clicked => { root.select-section(5); }
-                            arrow-nav(d) => { root.select-section(Math.mod(root.active-section + d + 6, 6)); }
-                        }
-                    }
-                }
-            }
-
-            Rectangle {
-                x: parent.width - Metrics.border-hairline;
-                y: 0px;
-                width: Metrics.border-hairline;
-                height: parent.height;
-                background: Theme.divider;
-            }
-        }
-
-        // Scrollable main content pane.
-        Flickable {
-            horizontal-stretch: 1;
-            min-width: 0px;
-            min-height: 0px;
-            max-height: 1000000px;
-            content-height: content-layout.preferred-height;
-
-        content-layout := VerticalLayout {
-            width: parent.width;
-            padding: root.width < 640px ? Metrics.spacing-sm : Metrics.spacing-lg;
-            spacing: Metrics.spacing-md;
+        content := VerticalLayout {
+            width: min(784px, scroll.visible-width);
+            x: (scroll.visible-width - self.width) / 2;
+            y: 0px;
+            height: self.preferred-height;
+            padding: root.width < 500px ? 14px : 24px;
             alignment: start;
 
-            if root.read-only-config && root.config-warning-text != "" : SettingsCard {
-                VerticalLayout {
-                    padding: Metrics.spacing-md;
-                    Text {
-                        text: root.config-warning-text;
-                        color: Theme.status-warning;
-                        font-family: Metrics.font-family;
-                        font-size: Metrics.font-size-caption;
-                        wrap: word-wrap;
-                    }
+            if root.config-warning-text != "" : SettingBody {
+                Detail {
+                    text: root.config-warning-text;
+                    color: Theme.status-warning;
+                    accessible-live-region: polite;
                 }
             }
 
-            if root.active-section == 0 : SettingsCard {
-                VerticalLayout {
-                    padding: Metrics.spacing-lg;
+            general := SectionHeader {
+                index: 0;
+                label: @tr("General");
+                expanded: root.expanded-section == self.index;
+                selected => { root.choose-section(self.index); }
+                move-focus(delta) => { root.focus-section(self.index + delta); }
+            }
+            if general.expanded : SettingBody {
+                Detail {
+                    text: root.is-portable
+                        ? @tr("Storage mode: Portable (portable.txt detected)")
+                        : @tr("Storage mode: Standard (per-user AppData)");
+                    color: Theme.text-primary;
+                }
+                if root.data-dir-label != "" : Detail {
+                    text: root.data-dir-label;
+                }
+                if root.cache-dir-label != "" : Detail {
+                    text: root.cache-dir-label;
+                }
+            }
+            Separator {}
+            appearance := SectionHeader {
+                index: 1;
+                label: @tr("Appearance");
+                summary: root.modes[root.theme-mode-index];
+                expanded: root.expanded-section == self.index;
+                selected => { root.choose-section(self.index); }
+                move-focus(delta) => { root.focus-section(self.index + delta); }
+            }
+            if appearance.expanded : SettingBody {
+                Choices {
+                    options: root.modes;
+                    selected: root.theme-mode-index;
+                    read-only: root.read-only-config;
+                    choose(i) => { root.set-theme-mode(i); }
+                }
+                HorizontalLayout {
+                    alignment: start;
+                    SettingsButton {
+                        label: @tr("Toggle high contrast");
+                        checkable: true;
+                        active: Theme.high-contrast;
+                        clicked => { root.toggle-high-contrast(); }
+                    }
+                }
+                Detail { text: @tr("Viewer Backdrop"); }
+                Choices {
+                    options: [@tr("Dark"), @tr("Black"), @tr("Grey"), @tr("Follow Theme")];
+                    selected: root.viewer-backdrop-index;
+                    read-only: root.read-only-config;
+                    choose(i) => { root.set-viewer-backdrop(i); }
+                }
+            }
+            Separator {}
+            folders := SectionHeader {
+                index: 2;
+                label: @tr("Folders");
+                summary: root.library-roots.length == 0 ? @tr("No folders configured yet") : "\{root.library-roots.length}";
+                expanded: root.expanded-section == self.index;
+                selected => { root.choose-section(self.index); }
+                move-focus(delta) => { root.focus-section(self.index + delta); }
+            }
+            if folders.expanded : SettingBody {
+                HorizontalLayout {
                     spacing: Metrics.spacing-sm;
-
-                    Text {
-                        text: @tr("General");
-                        color: Theme.text-primary;
-                        font-family: Metrics.font-family;
-                        font-size: Metrics.font-size-subtitle;
-                        font-weight: Metrics.font-weight-semibold;
+                    alignment: start;
+                    SettingsButton {
+                        label: @tr("Add Folder");
+                        primary: true;
+                        is-enabled: !root.read-only-config;
+                        clicked => { root.add-folder-clicked(); }
                     }
-                    Text {
-                        text: root.is-portable
-                            ? @tr("Storage mode: Portable (portable.txt detected)")
-                            : @tr("Storage mode: Standard (per-user AppData)");
-                        color: Theme.text-secondary;
-                        font-family: Metrics.font-family;
-                        font-size: Metrics.font-size-body;
-                        wrap: word-wrap;
-                    }
-                    if root.data-dir-label != "" : Text {
-                        text: root.data-dir-label;
-                        color: Theme.text-secondary;
-                        font-family: Metrics.font-family;
-                        font-size: Metrics.font-size-caption;
-                        wrap: word-wrap;
-                    }
-                    if root.cache-dir-label != "" : Text {
-                        text: root.cache-dir-label;
-                        color: Theme.text-secondary;
-                        font-family: Metrics.font-family;
-                        font-size: Metrics.font-size-caption;
-                        wrap: word-wrap;
-                    }
-                }
-            }
-
-            if root.active-section == 1 : SettingsCard {
-                VerticalLayout {
-                    padding: Metrics.spacing-lg;
-                    spacing: Metrics.spacing-md;
-
-                    Text {
-                        text: @tr("Appearance");
-                        color: Theme.text-primary;
-                        font-family: Metrics.font-family;
-                        font-size: Metrics.font-size-subtitle;
-                        font-weight: Metrics.font-weight-semibold;
-                    }
-
-                    if root.width >= 720px : HorizontalLayout {
-                        spacing: Metrics.spacing-xs;
-                        alignment: start;
-
-                        SettingsButton {
-                            label: @tr("Follow System");
-                            primary: root.theme-mode-index == 0;
-                            checkable: true;
-                            checked: root.theme-mode-index == 0;
-                            is-enabled: !root.read-only-config;
-                            clicked => { root.set-theme-mode(0); }
-                        }
-                        SettingsButton {
-                            label: @tr("Light");
-                            primary: root.theme-mode-index == 1;
-                            checkable: true;
-                            checked: root.theme-mode-index == 1;
-                            is-enabled: !root.read-only-config;
-                            clicked => { root.set-theme-mode(1); }
-                        }
-                        SettingsButton {
-                            label: @tr("Dark");
-                            primary: root.theme-mode-index == 2;
-                            checkable: true;
-                            checked: root.theme-mode-index == 2;
-                            is-enabled: !root.read-only-config;
-                            clicked => { root.set-theme-mode(2); }
-                        }
-                    }
-
-                    if root.width < 720px : VerticalLayout {
-                        spacing: Metrics.spacing-xs;
-                        alignment: start;
-
-                        SettingsButton {
-                            label: @tr("Follow System");
-                            primary: root.theme-mode-index == 0;
-                            checkable: true;
-                            checked: root.theme-mode-index == 0;
-                            is-enabled: !root.read-only-config;
-                            clicked => { root.set-theme-mode(0); }
-                        }
-                        SettingsButton {
-                            label: @tr("Light");
-                            primary: root.theme-mode-index == 1;
-                            checkable: true;
-                            checked: root.theme-mode-index == 1;
-                            is-enabled: !root.read-only-config;
-                            clicked => { root.set-theme-mode(1); }
-                        }
-                        SettingsButton {
-                            label: @tr("Dark");
-                            primary: root.theme-mode-index == 2;
-                            checkable: true;
-                            checked: root.theme-mode-index == 2;
-                            is-enabled: !root.read-only-config;
-                            clicked => { root.set-theme-mode(2); }
-                        }
-                    }
-
-                    Text {
-                        text: @tr("Viewer Backdrop");
-                        color: Theme.text-secondary;
-                        font-family: Metrics.font-family;
-                        font-size: Metrics.font-size-caption;
-                    }
-
-                    if root.width >= 720px : HorizontalLayout {
-                        spacing: Metrics.spacing-xs;
-                        alignment: start;
-
-                        SettingsButton {
-                            label: @tr("Dark");
-                            primary: root.viewer-backdrop-index == 0;
-                            checkable: true;
-                            checked: root.viewer-backdrop-index == 0;
-                            is-enabled: !root.read-only-config;
-                            clicked => { root.set-viewer-backdrop(0); }
-                        }
-                        SettingsButton {
-                            label: @tr("Black");
-                            primary: root.viewer-backdrop-index == 1;
-                            checkable: true;
-                            checked: root.viewer-backdrop-index == 1;
-                            is-enabled: !root.read-only-config;
-                            clicked => { root.set-viewer-backdrop(1); }
-                        }
-                        SettingsButton {
-                            label: @tr("Grey");
-                            primary: root.viewer-backdrop-index == 2;
-                            checkable: true;
-                            checked: root.viewer-backdrop-index == 2;
-                            is-enabled: !root.read-only-config;
-                            clicked => { root.set-viewer-backdrop(2); }
-                        }
-                        SettingsButton {
-                            label: @tr("Follow Theme");
-                            primary: root.viewer-backdrop-index == 3;
-                            checkable: true;
-                            checked: root.viewer-backdrop-index == 3;
-                            is-enabled: !root.read-only-config;
-                            clicked => { root.set-viewer-backdrop(3); }
-                        }
-                    }
-
-                    if root.width < 720px : VerticalLayout {
-                        spacing: Metrics.spacing-xs;
-                        alignment: start;
-
-                        SettingsButton {
-                            label: @tr("Dark");
-                            primary: root.viewer-backdrop-index == 0;
-                            checkable: true;
-                            checked: root.viewer-backdrop-index == 0;
-                            is-enabled: !root.read-only-config;
-                            clicked => { root.set-viewer-backdrop(0); }
-                        }
-                        SettingsButton {
-                            label: @tr("Black");
-                            primary: root.viewer-backdrop-index == 1;
-                            checkable: true;
-                            checked: root.viewer-backdrop-index == 1;
-                            is-enabled: !root.read-only-config;
-                            clicked => { root.set-viewer-backdrop(1); }
-                        }
-                        SettingsButton {
-                            label: @tr("Grey");
-                            primary: root.viewer-backdrop-index == 2;
-                            checkable: true;
-                            checked: root.viewer-backdrop-index == 2;
-                            is-enabled: !root.read-only-config;
-                            clicked => { root.set-viewer-backdrop(2); }
-                        }
-                        SettingsButton {
-                            label: @tr("Follow Theme");
-                            primary: root.viewer-backdrop-index == 3;
-                            checkable: true;
-                            checked: root.viewer-backdrop-index == 3;
-                            is-enabled: !root.read-only-config;
-                            clicked => { root.set-viewer-backdrop(3); }
-                        }
-                    }
-                }
-            }
-
-            if root.active-section == 2 : SettingsCard {
-                VerticalLayout {
-                    padding: Metrics.spacing-lg;
-                    spacing: Metrics.spacing-sm;
-
-                    HorizontalLayout {
-                        alignment: space-between;
-                        Text {
-                            text: @tr("Folders");
-                            color: Theme.text-primary;
-                            font-family: Metrics.font-family;
-                            font-size: Metrics.font-size-subtitle;
-                            font-weight: Metrics.font-weight-semibold;
-                            vertical-alignment: center;
-                        }
-                        SettingsButton {
-                            label: @tr("Add Folder");
-                            primary: true;
-                            is-enabled: !root.read-only-config;
-                            clicked => { root.add-folder-clicked(); }
-                        }
-                    }
-
-                    if root.library-roots.length == 0 : Text {
+                    if root.library-roots.length == 0 : Detail {
                         text: @tr("No folders configured yet");
-                        color: Theme.text-secondary;
-                        font-family: Metrics.font-family;
-                        font-size: Metrics.font-size-caption;
-                        wrap: word-wrap;
+                        vertical-alignment: center;
                     }
-
-                    for folder[idx] in root.library-roots : HorizontalLayout {
-                        spacing: Metrics.spacing-sm;
-                        alignment: space-between;
-
-                        Text {
-                            horizontal-stretch: 1;
-                            min-width: 0px;
-                            text: folder;
-                            color: Theme.text-primary;
-                            font-family: Metrics.font-family;
-                            font-size: Metrics.font-size-caption;
-                            vertical-alignment: center;
-                            overflow: elide;
-                        }
-                        SettingsButton {
-                            label: @tr("Remove");
-                            is-enabled: !root.read-only-config;
-                            clicked => { root.remove-folder-clicked(idx); }
-                        }
+                }
+                for folder[idx] in root.library-roots : HorizontalLayout {
+                    spacing: Metrics.spacing-md;
+                    Detail {
+                        text: folder;
+                        horizontal-stretch: 1;
+                        color: Theme.text-primary;
+                        vertical-alignment: center;
+                    }
+                    SettingsButton {
+                        label: @tr("Remove");
+                        danger: true;
+                        width: 80px;
+                        is-enabled: !root.read-only-config;
+                        clicked => { root.remove-folder-clicked(idx); }
                     }
                 }
             }
-
-            if root.active-section == 3 : SettingsCard {
-                VerticalLayout {
-                    padding: Metrics.spacing-lg;
-                    spacing: Metrics.spacing-md;
-
-                    Text {
-                        text: @tr("System Integration");
-                        color: Theme.text-primary;
-                        font-family: Metrics.font-family;
-                        font-size: Metrics.font-size-subtitle;
-                        font-weight: Metrics.font-weight-semibold;
+            Separator {}
+            system := SectionHeader {
+                index: 3;
+                label: @tr("System Integration");
+                expanded: root.expanded-section == self.index;
+                selected => { root.choose-section(self.index); }
+                move-focus(delta) => { root.focus-section(self.index + delta); }
+            }
+            if system.expanded : SettingBody {
+                if root.is-portable : Detail {
+                    text: @tr("Portable mode detected: HKCU registry integration is disabled by default to avoid leaving stale entries.");
+                    color: Theme.status-warning;
+                }
+                if root.stale-exe-warning != "" : Detail {
+                    text: root.stale-exe-warning;
+                    color: Theme.status-warning;
+                }
+                Rectangle {
+                    private property <bool> stack: self.width < 554px;
+                    height: self.stack ? 116px : 32px;
+                    register := SettingsButton {
+                        x: 0px;
+                        y: 0px;
+                        width: parent.stack ? parent.width : 168px;
+                        label: @tr("Register Open With");
+                        primary: true;
+                        is-enabled: root.shell-integration-supported && !root.is-portable && !root.read-only-config;
+                        clicked => { root.enable-shell-integration(); }
                     }
-
-                    if root.is-portable : Text {
-                        text: @tr("Portable mode detected: HKCU registry integration is disabled by default to avoid leaving stale entries.");
-                        color: Theme.status-warning;
-                        font-family: Metrics.font-family;
-                        font-size: Metrics.font-size-caption;
-                        wrap: word-wrap;
+                    defaults := SettingsButton {
+                        x: parent.stack ? 0px : register.width + 8px;
+                        y: parent.stack ? 42px : 0px;
+                        width: parent.stack ? parent.width : 126px;
+                        label: @tr("Default Apps");
+                        is-enabled: root.shell-integration-supported;
+                        clicked => { root.open-default-apps(); }
                     }
-
-                    if root.stale-exe-warning != "" : Text {
-                        text: root.stale-exe-warning;
-                        color: Theme.status-warning;
-                        font-family: Metrics.font-family;
-                        font-size: Metrics.font-size-caption;
-                        wrap: word-wrap;
-                    }
-
-                    if root.width >= 720px : HorizontalLayout {
-                        spacing: Metrics.spacing-sm;
-                        alignment: start;
-
-                        SettingsButton {
-                            label: @tr("Register Open With");
-                            primary: true;
-                            is-enabled: root.shell-integration-supported && !root.is-portable && !root.read-only-config;
-                            clicked => { root.enable-shell-integration(); }
-                        }
-                        SettingsButton {
-                            label: @tr("Default Apps");
-                            is-enabled: root.shell-integration-supported;
-                            clicked => { root.open-default-apps(); }
-                        }
-                        SettingsButton {
-                            label: @tr("Remove System Integration");
-                            is-enabled: root.shell-integration-supported && !root.read-only-config;
-                            clicked => { root.remove-shell-integration(); }
-                        }
-                    }
-
-                    if root.width < 720px : VerticalLayout {
-                        spacing: Metrics.spacing-xs;
-                        alignment: start;
-
-                        SettingsButton {
-                            label: @tr("Register Open With");
-                            primary: true;
-                            is-enabled: root.shell-integration-supported && !root.is-portable && !root.read-only-config;
-                            clicked => { root.enable-shell-integration(); }
-                        }
-                        SettingsButton {
-                            label: @tr("Default Apps");
-                            is-enabled: root.shell-integration-supported;
-                            clicked => { root.open-default-apps(); }
-                        }
-                        SettingsButton {
-                            label: @tr("Remove System Integration");
-                            is-enabled: root.shell-integration-supported && !root.read-only-config;
-                            clicked => { root.remove-shell-integration(); }
-                        }
+                    SettingsButton {
+                        x: parent.stack ? 0px : defaults.x + defaults.width + 8px;
+                        y: parent.stack ? 84px : 0px;
+                        width: parent.stack ? parent.width : 220px;
+                        label: @tr("Remove System Integration");
+                        danger: true;
+                        is-enabled: root.shell-integration-supported && !root.read-only-config;
+                        clicked => { root.remove-shell-integration(); }
                     }
                 }
             }
+            Separator {}
+            updates := SectionHeader {
+                index: 4;
+                label: @tr("Updates");
+                summary: root.update-confirm-visible ? root.update-available-version : root.channels[root.update-channel-index];
+                expanded: root.expanded-section == self.index;
+                selected => { root.choose-section(self.index); }
+                move-focus(delta) => { root.focus-section(self.index + delta); }
+            }
+            if updates.expanded : SettingBody {
+                Choices {
+                    options: root.channels;
+                    selected: root.update-channel-index;
+                    read-only: root.read-only-config;
+                    choose(i) => { root.set-update-channel(i); }
+                }
+                Rectangle {
+                    private property <bool> stack: self.width < 260px;
+                    height: self.stack ? 72px : 32px;
+                    startup := SettingsButton {
+                        x: 0px;
+                        y: 0px;
+                        width: parent.stack ? parent.width : 148px;
+                        label: root.check-updates-on-startup ? @tr("Startup Check: On") : @tr("Startup Check: Off");
+                        checkable: true;
+                        active: root.check-updates-on-startup;
+                        is-enabled: !root.read-only-config;
+                        clicked => { root.toggle-startup-update-check(); }
+                    }
+                    SettingsButton {
+                        x: parent.stack ? 0px : startup.width + 8px;
+                        y: parent.stack ? 40px : 0px;
+                        width: parent.stack ? parent.width : 104px;
+                        label: @tr("Check Now");
+                        primary: true;
+                        is-enabled: !root.update-checking;
+                        clicked => { root.check-updates-now(); }
+                    }
+                }
+                if root.update-status-text != "" : Detail {
+                    text: root.update-status-text;
+                    accessible-live-region: polite;
+                }
 
-            if root.active-section == 4 : SettingsCard {
-                VerticalLayout {
-                    padding: Metrics.spacing-lg;
-                    spacing: Metrics.spacing-md;
-
-                    Text {
-                        text: @tr("Updates");
-                        color: Theme.text-primary;
-                        font-family: Metrics.font-family;
-                        font-size: Metrics.font-size-subtitle;
+                // Explicit confirmation before downloading an update (ADR 0017).
+                if root.update-confirm-visible : VerticalLayout {
+                    spacing: Metrics.spacing-sm;
+                    Detail {
+                        text: root.update-available-version;
+                        color: Theme.brand;
                         font-weight: Metrics.font-weight-semibold;
                     }
-
-                    if root.width >= 720px : HorizontalLayout {
-                        spacing: Metrics.spacing-xs;
+                    if root.update-release-notes != "" : Detail {
+                        text: root.update-release-notes;
+                        color: Theme.text-primary;
+                    }
+                    HorizontalLayout {
+                        spacing: Metrics.spacing-sm;
                         alignment: start;
-
                         SettingsButton {
-                            label: @tr("Stable");
-                            primary: root.update-channel-index == 0;
-                            checkable: true;
-                            checked: root.update-channel-index == 0;
-                            is-enabled: !root.read-only-config;
-                            clicked => { root.set-update-channel(0); }
-                        }
-                        SettingsButton {
-                            label: @tr("Beta");
-                            primary: root.update-channel-index == 1;
-                            checkable: true;
-                            checked: root.update-channel-index == 1;
-                            is-enabled: !root.read-only-config;
-                            clicked => { root.set-update-channel(1); }
-                        }
-                        SettingsButton {
-                            label: root.check-updates-on-startup
-                                ? @tr("Startup Check: On")
-                                : @tr("Startup Check: Off");
-                            checkable: true;
-                            checked: root.check-updates-on-startup;
-                            is-enabled: !root.read-only-config;
-                            clicked => { root.toggle-startup-update-check(); }
-                        }
-                        SettingsButton {
-                            label: @tr("Check Now");
+                            label: @tr("Update Now");
                             primary: true;
-                            is-enabled: !root.update-checking;
-                            clicked => { root.check-updates-now(); }
-                        }
-                    }
-
-                    if root.width < 720px : VerticalLayout {
-                        spacing: Metrics.spacing-xs;
-                        alignment: start;
-
-                        SettingsButton {
-                            label: @tr("Stable");
-                            primary: root.update-channel-index == 0;
-                            checkable: true;
-                            checked: root.update-channel-index == 0;
-                            is-enabled: !root.read-only-config;
-                            clicked => { root.set-update-channel(0); }
+                            clicked => { root.confirm-update-download(); }
                         }
                         SettingsButton {
-                            label: @tr("Beta");
-                            primary: root.update-channel-index == 1;
-                            checkable: true;
-                            checked: root.update-channel-index == 1;
-                            is-enabled: !root.read-only-config;
-                            clicked => { root.set-update-channel(1); }
-                        }
-                        SettingsButton {
-                            label: root.check-updates-on-startup
-                                ? @tr("Startup Check: On")
-                                : @tr("Startup Check: Off");
-                            checkable: true;
-                            checked: root.check-updates-on-startup;
-                            is-enabled: !root.read-only-config;
-                            clicked => { root.toggle-startup-update-check(); }
-                        }
-                        SettingsButton {
-                            label: @tr("Check Now");
-                            primary: true;
-                            is-enabled: !root.update-checking;
-                            clicked => { root.check-updates-now(); }
+                            label: @tr("Later");
+                            clicked => { root.dismiss-update-prompt(); }
                         }
                     }
-
-                    if root.update-status-text != "" : Rectangle {
-                        background: transparent;
-                        accessible-role: text;
-                        accessible-live-region: polite;
-                        accessible-label: root.update-status-text;
-                        height: upd-status-lbl.preferred-height;
-
-                        upd-status-lbl := Text {
-                            width: parent.width;
-                            text: root.update-status-text;
-                            color: Theme.text-secondary;
-                            font-family: Metrics.font-family;
-                            font-size: Metrics.font-size-caption;
-                            wrap: word-wrap;
-                        }
-                    }
-
-                    // Explicit manual confirmation card before downloading anything (ADR 0017).
-                    if root.update-confirm-visible : Rectangle {
-                        border-radius: Metrics.radius-control;
-                        background: Theme.window-background;
-                        border-width: Metrics.border-hairline;
-                        border-color: Theme.selection-border;
-
-                        VerticalLayout {
-                            padding: Metrics.spacing-md;
-                            spacing: Metrics.spacing-sm;
-
-                            Text {
-                                text: root.update-available-version;
-                                color: Theme.accent-text;
-                                font-family: Metrics.font-family;
-                                font-size: Metrics.font-size-body;
-                                font-weight: Metrics.font-weight-semibold;
-                            }
-
-                            if root.update-release-notes != "" : Text {
-                                text: root.update-release-notes;
-                                color: Theme.text-primary;
-                                font-family: Metrics.font-family;
-                                font-size: Metrics.font-size-caption;
-                                wrap: word-wrap;
-                            }
-
-                            HorizontalLayout {
-                                spacing: Metrics.spacing-sm;
-                                alignment: start;
-
-                                SettingsButton {
-                                    label: @tr("Update Now");
-                                    primary: true;
-                                    clicked => { root.confirm-update-download(); }
-                                }
-                                SettingsButton {
-                                    label: @tr("Later");
-                                    clicked => { root.dismiss-update-prompt(); }
-                                }
-                            }
-                        }
-                    }
-
-                    if root.update-ready-to-restart : SettingsButton {
+                }
+                if root.update-ready-to-restart : HorizontalLayout {
+                    alignment: start;
+                    SettingsButton {
                         label: @tr("Restart to finish");
                         primary: true;
                         clicked => { root.restart-to-apply-update(); }
                     }
                 }
             }
-
-            if root.active-section == 5 : SettingsCard {
-                VerticalLayout {
-                    padding: Metrics.spacing-lg;
-                    spacing: Metrics.spacing-sm;
-
-                    Text {
-                        text: @tr("About");
-                        color: Theme.text-primary;
-                        font-family: Metrics.font-family;
-                        font-size: Metrics.font-size-subtitle;
-                        font-weight: Metrics.font-weight-semibold;
-                    }
-                    Text {
-                        text: root.app-version;
-                        color: Theme.text-secondary;
-                        font-family: Metrics.font-family;
-                        font-size: Metrics.font-size-body;
-                    }
-                    Text {
-                        text: @tr("Made with Slint");
-                        color: Theme.accent-text;
-                        font-family: Metrics.font-family;
-                        font-size: Metrics.font-size-caption;
-                    }
+            Separator {}
+            about := SectionHeader {
+                index: 5;
+                label: @tr("About");
+                summary: root.app-version;
+                expanded: root.expanded-section == self.index;
+                selected => { root.choose-section(self.index); }
+                move-focus(delta) => { root.focus-section(self.index + delta); }
+            }
+            if about.expanded : SettingBody {
+                Detail {
+                    text: @tr("Albumen") + " " + root.app-version;
+                    color: Theme.text-primary;
+                    font-weight: Metrics.font-weight-semibold;
+                }
+                Detail { text: @tr("Made with Slint"); }
+                HorizontalLayout {
+                    alignment: start;
                     SettingsButton {
                         label: @tr("Diagnostics");
                         clicked => { root.open-diagnostics(); }
                     }
                 }
             }
-        }
+            Separator {}
+
         }
     }
 }

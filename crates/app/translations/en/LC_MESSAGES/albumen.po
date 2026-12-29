@@ -724,3 +724,42 @@ msgstr "{} unsaved change(s)"
 
 msgid "{}% downloaded"
 msgstr "{}% downloaded"
+
+msgid "No folders yet"
+msgstr "No folders yet"
+
+msgid "No favorites yet"
+msgstr "No favorites yet"
+
+msgid "This album is empty"
+msgstr "This album is empty"
+
+msgid "No duplicates found"
+msgstr "No duplicates found"
+
+msgid "No similar photos found"
+msgstr "No similar photos found"
+
+msgid "No results"
+msgstr "No results"
+
+msgid "Search your library"
+msgstr "Search your library"
+
+msgid "Scan for duplicates"
+msgstr "Scan for duplicates"
+
+msgid "More options"
+msgstr "More options"
+
+msgid "No photos or videos were found in these folders."
+msgstr "No photos or videos were found in these folders."
+
+msgid "Indexing library…"
+msgstr "Indexing library…"
+
+msgid "Open navigation"
+msgstr "Open navigation"
+
+msgid "Close navigation"
+msgstr "Close navigation"

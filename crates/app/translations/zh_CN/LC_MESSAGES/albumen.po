@@ -724,3 +724,42 @@ msgstr "{} 项未保存的更改"
 
 msgid "{}% downloaded"
 msgstr "已下载 {}%"
+
+msgid "No folders yet"
+msgstr "尚未添加文件夹"
+
+msgid "No favorites yet"
+msgstr "还没有收藏的照片"
+
+msgid "This album is empty"
+msgstr "相册暂无照片"
+
+msgid "No duplicates found"
+msgstr "没有发现重复照片"
+
+msgid "No similar photos found"
+msgstr "没有发现相似照片"
+
+msgid "No results"
+msgstr "没有找到匹配的项目"
+
+msgid "Search your library"
+msgstr "搜索图库"
+
+msgid "Scan for duplicates"
+msgstr "扫描重复照片"
+
+msgid "More options"
+msgstr "更多选项"
+
+msgid "No photos or videos were found in these folders."
+msgstr "这些文件夹中还没有照片或视频。"
+
+msgid "Indexing library…"
+msgstr "正在索引图库…"
+
+msgid "Open navigation"
+msgstr "展开导航"
+
+msgid "Close navigation"
+msgstr "收起导航"

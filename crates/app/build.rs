@@ -8,13 +8,16 @@ fn main() {
     println!("cargo:rerun-if-changed=ui");
     println!("cargo:rerun-if-changed=translations");
 
-    // Windows primary uses Fluent 2 style (ADR 0002).
-    // Future macOS/Linux builds can branch to "cupertino" or platform style
-    // alongside matching Metrics presets.
-    let style = "fluent";
+    // Select standard widgets for the target, even when cross compiling.
+    // Linux keeps Slint's backend default until a desktop integration is available.
+    let config = slint_build::CompilerConfiguration::new();
+    let config = match std::env::var("CARGO_CFG_TARGET_OS").as_deref() {
+        Ok("windows") => config.with_style("fluent".into()),
+        Ok("macos") => config.with_style("cupertino".into()),
+        _ => config,
+    };
 
-    let config = slint_build::CompilerConfiguration::new()
-        .with_style(style.into())
+    let config = config
         .with_bundled_translations("translations")
         // Our gettext `.po` catalogs omit `msgctxt`; disable Slint's default
         // component-name context so `@tr(...)` entries resolve cleanly.

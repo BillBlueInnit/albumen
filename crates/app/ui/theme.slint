@@ -32,19 +32,21 @@ export global Theme {
     in-out property <color> hc-gray-text: #3ff23f;
     in-out property <color> hc-hotlight: #ffff00;
 
-    // Semantic Fluent 2 surfaces (SolidBackgroundFillColorBase verified in WinUI 3).
-    out property <color> window-background: high-contrast ? hc-window
-        : dark ? #202020 : #f3f3f3;
-    out property <color> surface: high-contrast ? hc-button-face
-        : dark ? #2b2b2b : #ffffff;
-    out property <color> surface-hover: high-contrast ? hc-highlight
-        : dark ? #323232 : #f5f5f5;
-    // Solid sticky header backdrop (no live blur during 60 fps scrolling).
-    out property <color> header-background: high-contrast ? hc-window
-        : dark ? #202020 : #f3f3f3;
-    // Navigation sidebar backdrop (subtle Fluent 2 base/layer separation from `window-background`).
-    out property <color> sidebar-background: high-contrast ? hc-window
-        : dark ? #1c1c1c : #ececec;
+    // Fluent chrome, content and controls. The Win32 appearance bridge provides
+    // the accent, its foreground and the complete high-contrast palette.
+    out property <color> brand: accent;
+    out property <color> brand-ink: text-on-accent;
+    out property <color> nav-active: high-contrast ? hc-highlight-text : text-primary;
+    out property <color> nav-selected: high-contrast ? hc-highlight : dark ? #ffffff10 : #0000000a;
+    out property <color> nav-hover: high-contrast ? hc-highlight : dark ? #ffffff0f : #00000009;
+    out property <color> nav-text: text-primary;
+    out property <color> subtle-border: high-contrast ? hc-button-text : dark ? #ffffff19 : #00000018;
+    out property <color> canvas: high-contrast ? hc-window : dark ? #272727 : #ffffff;
+    out property <color> window-background: high-contrast ? hc-window : dark ? #202020 : #f3f3f3;
+    out property <color> surface: high-contrast ? hc-button-face : dark ? #2b2b2b : #ffffff;
+    out property <color> surface-hover: high-contrast ? hc-highlight : dark ? #323232 : #f5f5f5;
+    out property <color> header-background: canvas;
+    out property <color> sidebar-background: window-background;
 
     // Borderless caption button interaction states (Win11 Fluent 2).
     out property <color> caption-hover: high-contrast ? hc-highlight
@@ -82,7 +84,7 @@ export global Theme {
     out property <color> accent-text: high-contrast ? hc-hotlight
         : dark ? accent-text-dark : accent-text-light;
     out property <color> selection: high-contrast ? hc-highlight.with-alpha(0.35)
-        : accent-color.with-alpha(0.35);
+        : accent-color.with-alpha(0.12);
     out property <color> selection-border: high-contrast ? hc-highlight
         : accent-color;
     out property <color> focus-outer: high-contrast ? hc-window-text
@@ -146,11 +148,10 @@ export global Theme {
 // - GNOME HIG / libadwaita: Adwaita Sans, semantic user-scaled roles,
 //   AdwHeaderBar, overlay auto-hide scrollbars.
 export global Metrics {
+    in-out property <string> symbol-font: "Segoe Fluent Icons";
+    in-out property <bool> windows-chrome: true;
     // Typography (Win11 Fluent 2 epx; avoid overuse of bold, prefer semibold).
-    // Slint 1.19's sharedparley passes `font-family` as a single family name without splitting
-    // comma fallbacks, and plain "Segoe UI Variable" is not an installed family name (causing
-    // Simplified Chinese tofu on `项`/`已`/`缓`). "Microsoft YaHei UI" is preinstalled on
-    // Windows 10/11 with crisp Latin + full GB18030 CJK coverage; platform presets swap cleanly.
+    // Slint accepts a single font family. AppChrome supplies the platform and locale choice.
     in-out property <string> font-family: "Microsoft YaHei UI";
     in-out property <length> font-size-caption: 12px;
     in-out property <length> font-size-body: 14px;
@@ -171,7 +172,6 @@ export global Metrics {
 
     // Chrome & control heights (4 epx grid; 48px matches WinUI 3 toolbar + slint-borderless default).
     in-out property <length> toolbar-height: 48px;
-    in-out property <length> status-bar-height: 28px;
     in-out property <length> control-height: 32px;
     in-out property <length> badge-height: 20px;
 

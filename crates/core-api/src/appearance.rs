@@ -77,6 +77,18 @@ fn relative_luminance(rgba: [u8; 4]) -> f64 {
     0.2126 * channel(rgba[0]) + 0.7152 * channel(rgba[1]) + 0.0722 * channel(rgba[2])
 }
 
+/// Preferred display language as a locale tag, when available.
+pub fn user_ui_language() -> Option<String> {
+    #[cfg(windows)]
+    {
+        albumen_platform_win::window::user_ui_language()
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
 /// Queries the current OS appearance snapshot (safe defaults on non-Windows).
 #[cfg(windows)]
 pub fn query_os_appearance() -> PlatformAppearance {
@@ -88,6 +100,9 @@ pub fn query_os_appearance() -> PlatformAppearance {
 pub fn query_os_appearance() -> PlatformAppearance {
     PlatformAppearance::default()
 }
+
+#[cfg(windows)]
+pub use albumen_platform_win::window::client_size;
 
 /// Returns `true` when the native window identified by `hwnd` is maximized.
 #[cfg(windows)]

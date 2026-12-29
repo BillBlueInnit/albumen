@@ -2,6 +2,8 @@
 // All colors come strictly from Theme (ADR 0015); all user strings use @tr() (ADR 0023).
 
 import { Theme, Metrics, FocusRing } from "theme.slint";
+import { Glyph } from "glyph.slint";
+import { LibraryButton, LibraryEmpty } from "library-controls.slint";
 
 export struct FolderRootItem {
     volume-id: int,
@@ -46,118 +48,148 @@ export component FoldersView inherits Rectangle {
     in property <[FolderCrumbItem]> breadcrumbs;
     in property <[FolderRowItem]> folders;
     in property <bool> current-root-offline: false;
+    in property <bool> can-add: true;
+    in property <bool> inline-navigation: true;
 
+    callback add-folder();
     callback select-root(int);
     callback open-folder(string);
     callback navigate-breadcrumb(string);
 
-    background: Theme.window-background;
+    background: Theme.canvas;
+    private property <length> inset: root.width < 480px ? Metrics.spacing-sm : Metrics.spacing-lg;
 
-    HorizontalLayout {
+    if root.roots.length == 0 : LibraryEmpty {
+        icon: "folder";
+        message: @tr("No folders yet");
+        action: root.can-add ? @tr("Add Folder") : "";
+        clicked => { root.add-folder(); }
+    }
+
+    if root.roots.length > 0 : VerticalLayout {
         spacing: 0px;
 
-        // Configured library roots sidebar (collapses width on compact screens < 640px).
-        Rectangle {
-            width: root.width < 640px ? 140px : 220px;
-            background: Theme.sidebar-background;
+        // Keep all library roots reachable without a second sidebar.
+        HorizontalLayout {
+            padding: root.inset;
+            spacing: Metrics.spacing-sm;
 
-            VerticalLayout {
-                padding: Metrics.spacing-sm;
-                spacing: Metrics.spacing-xs;
+            if !root.inline-navigation : Rectangle { horizontal-stretch: 1; }
+            if root.inline-navigation : root-strip := Flickable {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                height: Metrics.control-height;
+                content-width: max(self.width, root-items.preferred-width);
+                content-height: self.height;
 
-                Text {
-                    text: @tr("Folders");
-                    color: Theme.text-secondary;
-                    font-family: Metrics.font-family;
-                    font-size: Metrics.font-size-caption;
-                    font-weight: Metrics.font-weight-semibold;
-                    height: 28px;
-                    vertical-alignment: center;
-                }
-
-                for item in root.roots : FocusScope {
-                    height: Metrics.control-height;
-                    accessible-role: list-item;
-                    accessible-label: item.is-offline
-                        ? item.label + " — " + @tr("Offline")
-                        : item.label;
-                    accessible-action-default => {
-                        root.select-root(item.volume-id);
-                    }
-
-                    key-pressed(event) => {
-                        if event.text == Key.Return || event.text == Key.Space {
+                root-items := HorizontalLayout {
+                    x: 0px;
+                    y: 0px;
+                    height: root-strip.height;
+                    width: self.preferred-width;
+                    spacing: Metrics.spacing-xs;
+                    alignment: start;
+                    for item in root.roots : FocusScope {
+                        height: Metrics.control-height;
+                        width: min(260px, root-label.preferred-width + 44px + (item.is-offline ? 72px : 0px));
+                        accessible-item-selectable: true;
+                        accessible-item-selected: item.selected;
+                        accessible-role: list-item;
+                        accessible-label: item.is-offline
+                            ? item.label + " — " + @tr("Offline")
+                            : item.label;
+                        accessible-action-default => {
                             root.select-root(item.volume-id);
-                            return EventResult.accept;
-                        }
-                        EventResult.reject
-                    }
-
-                    Rectangle {
-                        border-radius: Metrics.radius-control;
-                        background: item.selected ? Theme.selection
-                            : root-touch.has-hover ? Theme.surface-hover
-                            : transparent;
-                        border-width: item.selected ? Metrics.selection-border-width : 0px;
-                        border-color: Theme.selection-border;
-
-                        animate background {
-                            duration: Metrics.anim-faster;
-                            easing: cubic-bezier(0, 0, 0, 1);
                         }
 
-                        HorizontalLayout {
-                            padding-left: Metrics.spacing-sm;
-                            padding-right: Metrics.spacing-sm;
-                            spacing: Metrics.spacing-xs;
+                        key-pressed(event) => {
+                            if event.text == Key.Return || event.text == Key.Space {
+                                root.select-root(item.volume-id);
+                                return EventResult.accept;
+                            }
+                            EventResult.reject
+                        }
 
-                            Text {
-                                text: item.label;
-                                color: root-touch.has-hover ? Theme.text-on-hover : Theme.text-primary;
-                                font-family: Metrics.font-family;
-                                font-size: Metrics.font-size-body;
-                                vertical-alignment: center;
-                                overflow: elide;
-                                horizontal-stretch: 1;
-                                min-width: 0px;
+                        Rectangle {
+                            border-radius: Metrics.radius-control;
+                            background: item.selected ? Theme.nav-selected
+                                : root-touch.has-hover ? Theme.surface-hover
+                                : transparent;
+
+                            animate background {
+                                duration: Metrics.anim-faster;
+                                easing: cubic-bezier(0, 0, 0, 1);
                             }
 
-                            if item.is-offline : OfflineBadge {
-                                y: (parent.height - self.height) / 2;
+                            HorizontalLayout {
+                                padding-left: Metrics.spacing-sm;
+                                padding-right: Metrics.spacing-sm;
+                                spacing: Metrics.spacing-xs;
+
+                                Glyph {
+                                    y: (parent.height - self.height) / 2;
+                                    width: 18px;
+                                    height: 18px;
+                                    name: "folder";
+                                    ink: item.selected ? Theme.nav-active
+                                        : root-touch.has-hover ? Theme.text-on-hover : Theme.text-secondary;
+                                }
+                                root-label := Text {
+                                    text: item.label;
+                                    color: item.selected ? Theme.nav-active
+                                        : root-touch.has-hover ? Theme.text-on-hover : Theme.text-primary;
+                                    font-weight: item.selected ? Metrics.font-weight-semibold : Metrics.font-weight-regular;
+                                    font-family: Metrics.font-family;
+                                    font-size: Metrics.font-size-body;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                }
+
+                                if item.is-offline : OfflineBadge {
+                                    y: (parent.height - self.height) / 2;
+                                }
                             }
                         }
-                    }
 
-                    if self.has-focus : FocusRing {}
+                        if self.has-focus : FocusRing {}
 
-                    root-touch := TouchArea {
-                        clicked => {
-                            root.select-root(item.volume-id);
+                        root-touch := TouchArea {
+                            clicked => {
+                                root.select-root(item.volume-id);
+                            }
                         }
                     }
                 }
             }
+            if root.can-add : LibraryButton {
+                label: @tr("Add Folder");
+                clicked => { root.add-folder(); }
+            }
         }
 
-        // Hairline divider separating sidebar and folder contents.
         Rectangle {
-            width: Metrics.border-hairline;
-            background: Theme.divider;
+            height: Metrics.border-hairline;
+            background: Theme.subtle-border;
         }
 
-        // Breadcrumb bar + folder listing.
         VerticalLayout {
-            horizontal-stretch: 1;
-            min-width: 0px;
+            vertical-stretch: 1;
+            min-height: 0px;
 
-            // Breadcrumbs header.
-            Rectangle {
-                height: Metrics.toolbar-height;
-                background: Theme.header-background;
+            crumbs := Flickable {
+                height: 42px;
+                content-width: max(self.width, crumb-row.preferred-width);
+                content-height: self.height;
 
-                HorizontalLayout {
-                    padding-left: Metrics.spacing-lg;
-                    padding-right: Metrics.spacing-lg;
+                crumb-row := HorizontalLayout {
+                    x: 0px;
+                    y: 0px;
+                    width: self.preferred-width;
+                    height: crumbs.height;
+                    padding-left: root.inset;
+                    padding-right: root.inset;
                     spacing: Metrics.spacing-xs;
 
                     for crumb[idx] in root.breadcrumbs : HorizontalLayout {
@@ -221,7 +253,6 @@ export component FoldersView inherits Rectangle {
                         }
                     }
 
-                    Rectangle { horizontal-stretch: 1; }
 
                     if root.current-root-offline : OfflineBadge {
                         y: (parent.height - self.height) / 2;
@@ -231,39 +262,20 @@ export component FoldersView inherits Rectangle {
 
             Rectangle {
                 height: Metrics.border-hairline;
-                background: Theme.divider;
+                background: Theme.subtle-border;
             }
 
-            // Permanent stretch host so hiding/uninstantiating conditional children never
-            // collapses `FoldersView.layoutinfo_v.max` to toolbar+divider (29px) in AppWindow.
             Rectangle {
                 vertical-stretch: 1;
                 min-height: 0px;
                 max-height: 1000000px;
                 clip: true;
 
-                if root.folders.length == 0 : Rectangle {
-                    x: 0px;
-                    y: 0px;
-                    width: parent.width;
-                    height: parent.height;
-
-                    Text {
-                        width: max(0px, parent.width - Metrics.spacing-lg * 2);
-                        x: Metrics.spacing-lg;
-                        height: parent.height;
-                        text: root.roots.length == 0
-                            ? @tr("No library folders configured yet. Add folders in Settings.")
-                            : root.current-root-offline
-                                ? @tr("Drive is offline — cached thumbnails remain available")
-                                : @tr("No subfolders");
-                        color: Theme.text-secondary;
-                        font-family: Metrics.font-family;
-                        font-size: Metrics.font-size-body;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                        wrap: word-wrap;
-                    }
+                if root.folders.length == 0 : LibraryEmpty {
+                    icon: "folder";
+                    message: root.current-root-offline
+                        ? @tr("Drive is offline — cached thumbnails remain available")
+                        : @tr("No subfolders");
                 }
 
                 if root.folders.length > 0 : Flickable {
@@ -275,7 +287,7 @@ export component FoldersView inherits Rectangle {
 
                     folder-list := VerticalLayout {
                         width: parent.width;
-                        padding: Metrics.spacing-lg;
+                        padding: root.inset;
                         spacing: Metrics.spacing-xs;
 
                         for entry in root.folders : FocusScope {
@@ -299,8 +311,8 @@ export component FoldersView inherits Rectangle {
                             Rectangle {
                                 border-radius: Metrics.radius-control;
                                 background: row-touch.has-hover ? Theme.surface-hover : Theme.surface;
-                                border-width: Metrics.border-hairline;
-                                border-color: Theme.divider;
+                                border-width: Theme.high-contrast ? Metrics.border-hairline : 0px;
+                                border-color: Theme.subtle-border;
 
                                 animate background {
                                     duration: Metrics.anim-faster;
@@ -312,6 +324,15 @@ export component FoldersView inherits Rectangle {
                                     padding-right: Metrics.spacing-md;
                                     spacing: Metrics.spacing-sm;
 
+                                    Glyph {
+                                        y: (parent.height - self.height) / 2;
+                                        width: 20px;
+                                        height: 20px;
+                                        name: "folder";
+                                        ink: Theme.high-contrast
+                                            ? (row-touch.has-hover ? Theme.text-on-hover : Theme.text-primary)
+                                            : Theme.nav-active;
+                                    }
                                     Text {
                                         text: entry.name;
                                         color: row-touch.has-hover ? Theme.text-on-hover : Theme.text-primary;

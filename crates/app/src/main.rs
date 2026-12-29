@@ -18,6 +18,8 @@ mod ipc_client;
 mod metadata_controller;
 mod search_controller;
 mod settings_controller;
+#[cfg(test)]
+mod shell_tests;
 mod thumb_cache;
 mod video_controller;
 mod viewer_controller;
@@ -97,8 +99,8 @@ const BENCH_SETTLE_MS: u64 = 500;
 const VIEWER_EXIT_CLEAR_MS: u64 = 320;
 const VIEWER_NAV_RESET_MS: u64 = 16;
 const VIEWER_NAV_OFFSET_PX: f32 = 24.0;
-const DEFAULT_WINDOW_WIDTH_PX: f64 = 1200.0;
-const DEFAULT_WINDOW_HEIGHT_PX: f64 = 800.0;
+const DEFAULT_WINDOW_WIDTH_PX: f64 = 1080.0;
+const DEFAULT_WINDOW_HEIGHT_PX: f64 = 680.0;
 
 thread_local! {
     static ACTIVE_CONTROLLER: RefCell<Option<Rc<RefCell<GridController>>>> = const { RefCell::new(None) };
@@ -201,7 +203,6 @@ struct AppShellState {
     bg_tasks: RefCell<Vec<JoinHandle<()>>>,
     restart_after_exit: Cell<bool>,
     exe_path: Option<PathBuf>,
-    cli_theme_overridden: bool,
     locale: UiLocale,
 }
 
@@ -223,13 +224,7 @@ impl AppShellState {
         let (core, rx) = CoreHandle::start_library(paths, roots);
         self.indexing.set(true);
         if let Some(ui) = self.ui.upgrade() {
-            ui.set_empty_message(
-                match self.locale {
-                    UiLocale::ZhCn => "正在索引图库…",
-                    UiLocale::En => "Indexing library…",
-                }
-                .into(),
-            );
+            ui.set_indexing(true);
         }
         self.grid.borrow_mut().replace_library(core);
         if let Some(old) = self.library_bridge.borrow_mut().take() {
@@ -263,13 +258,7 @@ impl AppShellState {
         let Some(ui) = self.ui.upgrade() else {
             return;
         };
-        ui.set_empty_message(
-            match self.locale {
-                UiLocale::ZhCn => "暂无照片。请在设置中添加图库文件夹。",
-                UiLocale::En => "No photos yet. Add a library folder in Settings.",
-            }
-            .into(),
-        );
+        ui.set_indexing(false);
         let Some(index) = self
             .settings
             .borrow()
@@ -502,8 +491,14 @@ impl AppShellState {
 
             SettingsSnapshot {
                 section: section_to_index(ctrl.active_section()),
-                data_dir: format!("Data: {}", paths.data_dir.display()),
-                cache_dir: format!("Cache: {}", paths.cache_dir.display()),
+                data_dir: match self.locale {
+                    UiLocale::ZhCn => format!("数据目录  {}", paths.data_dir.display()),
+                    UiLocale::En => format!("Data  {}", paths.data_dir.display()),
+                },
+                cache_dir: match self.locale {
+                    UiLocale::ZhCn => format!("缓存目录  {}", paths.cache_dir.display()),
+                    UiLocale::En => format!("Cache  {}", paths.cache_dir.display()),
+                },
                 is_portable: paths.is_portable,
                 read_only: ctrl.is_read_only(),
                 config_warning: ctrl.status_message().unwrap_or("").to_string(),
@@ -637,13 +632,13 @@ impl AppShellState {
         let Some(ui) = self.ui.upgrade() else {
             return;
         };
-        let toolbar_h = ui.global::<Metrics>().get_toolbar_height();
+        let content_top = ui.get_content_top();
         let (rect, filename, live, path) = if let Ok(grid) = self.grid.try_borrow() {
             let r = grid.item_screen_rect(idx).map_or_else(
                 SourceRect::default,
                 |(x, y, width, height)| SourceRect {
-                    x,
-                    y: y + toolbar_h,
+                    x: x + ui.get_sidebar_width(),
+                    y: y + content_top,
                     width,
                     height,
                 },
@@ -1256,14 +1251,14 @@ impl AppShellState {
         let Some(ui) = self.ui.upgrade() else {
             return;
         };
-        let toolbar_h = ui.global::<Metrics>().get_toolbar_height();
+        let content_top = ui.get_content_top();
         let updated_rect = self.active_viewer_grid_index.take().and_then(|idx| {
             let mut grid = self.grid.try_borrow_mut().ok()?;
             grid.ensure_item_visible(idx);
             let (x, y, width, height) = grid.item_screen_rect(idx)?;
             Some(SourceRect {
-                x,
-                y: y + toolbar_h,
+                x: x + ui.get_sidebar_width(),
+                y: y + content_top,
                 width,
                 height,
             })
@@ -1669,6 +1664,7 @@ enum ThemePreset {
 struct CliOptions {
     help: bool,
     smoke_test: bool,
+    smoke_resize: bool,
     smoke_library: bool,
     bench_grid: bool,
     renderer: Option<RendererChoice>,
@@ -1689,6 +1685,7 @@ impl CliOptions {
         let mut opts = Self {
             help: false,
             smoke_test: false,
+            smoke_resize: false,
             smoke_library: false,
             bench_grid: false,
             renderer: None,
@@ -1710,6 +1707,10 @@ impl CliOptions {
             match arg {
                 "-h" | "--help" => opts.help = true,
                 "--smoke-test" => opts.smoke_test = true,
+                "--smoke-resize" => {
+                    opts.smoke_test = true;
+                    opts.smoke_resize = true;
+                }
                 "--smoke-library" => {
                     opts.smoke_test = true;
                     opts.smoke_library = true;
@@ -1785,6 +1786,10 @@ impl CliOptions {
             }
             i += 1;
         }
+        if opts.smoke_resize && (opts.bench_grid || opts.smoke_library || opts.open_file.is_some())
+        {
+            return Err("--smoke-resize requires the synthetic grid without a file".into());
+        }
         Ok(opts)
     }
 
@@ -1811,6 +1816,7 @@ fn print_usage() {
          Options:\n\
            -h, --help                     Show this help message and exit\n\
                --smoke-test               Check synthetic grid or playback of a supplied video\n\
+               --smoke-resize             Verify initial size, responsive layout and maximize/restore\n\
                --smoke-library            Verify a portable test library renders cached photos\n\
                --bench-grid               Run scripted 100k scroll/scrub/idle benchmark\n\
                --renderer <femtovg|software>  Force Slint renderer backend\n\
@@ -2000,14 +2006,6 @@ fn main() -> ExitCode {
         }
     };
 
-    let locale = opts.locale.unwrap_or_else(UiLocale::detect);
-    if let Err(err) = slint::select_bundled_translation(locale.translation_id()) {
-        eprintln!(
-            "albumen: warning: could not select translation `{}`: {err:?}",
-            locale.translation_id()
-        );
-    }
-
     let settings_ctrl = match (
         is_normal_launch || opts.smoke_library,
         exe_path.clone(),
@@ -2016,6 +2014,26 @@ fn main() -> ExitCode {
         (true, Some(exe), Some(paths)) => Some(SettingsController::load(exe, paths)),
         _ => None,
     };
+
+    let locale = opts
+        .locale
+        .or_else(|| {
+            settings_ctrl
+                .as_ref()?
+                .settings()
+                .locale
+                .as_deref()
+                .filter(|tag| !tag.trim().is_empty())
+                .map(UiLocale::from_tag)
+        })
+        .unwrap_or_else(UiLocale::detect);
+    chrome::apply_desktop_style(&ui, locale);
+    if let Err(err) = slint::select_bundled_translation(locale.translation_id()) {
+        eprintln!(
+            "albumen: warning: could not select translation `{}`: {err:?}",
+            locale.translation_id()
+        );
+    }
 
     let cli_theme_overridden = opts.theme_explicit || !is_normal_launch;
     let initial_mode = if cli_theme_overridden {
@@ -2066,15 +2084,7 @@ fn main() -> ExitCode {
 
     let live_mode = opts.smoke_library
         || (is_normal_launch && !opts.raw_args.iter().any(|arg| arg == "--items"));
-    if live_mode {
-        ui.set_empty_message(
-            match locale {
-                UiLocale::ZhCn => "暂无照片。请在设置中添加图库文件夹。",
-                UiLocale::En => "No photos yet. Add a library folder in Settings.",
-            }
-            .into(),
-        );
-    }
+    ui.set_library_enabled(live_mode && settings_ctrl.is_some());
     let config = SyntheticConfig {
         item_count: if live_mode { 0 } else { opts.items },
         simulated_decode_ms: opts.simulate_decode_ms,
@@ -2171,7 +2181,6 @@ fn main() -> ExitCode {
         bg_tasks: RefCell::new(Vec::new()),
         restart_after_exit: Cell::new(false),
         exe_path,
-        cli_theme_overridden,
         locale,
     });
 
@@ -2362,7 +2371,10 @@ fn main() -> ExitCode {
     };
 
     let smoke_video = opts.smoke_test && startup_file_path.as_deref().is_some_and(is_video);
-    let _smoke_timer = if smoke_video {
+    let resize_passed = Rc::new(Cell::new(!opts.smoke_resize));
+    let _smoke_timer = if opts.smoke_resize {
+        Some(start_resize_check(&ui, resize_passed.clone()))
+    } else if smoke_video {
         let t = Timer::default();
         let window = ui.as_weak();
         t.start(TimerMode::Repeated, Duration::from_millis(100), move || {
@@ -2476,6 +2488,10 @@ fn main() -> ExitCode {
         eprintln!("albumen: event loop error: {err}");
         return ExitCode::FAILURE;
     }
+    if !resize_passed.get() {
+        eprintln!("albumen: window failed to reach its expected layout");
+        return ExitCode::FAILURE;
+    }
 
     if opts.smoke_test {
         if smoke_video
@@ -2545,6 +2561,67 @@ fn main() -> ExitCode {
     }
 
     ExitCode::SUCCESS
+}
+
+// Drive only the disposable application window. Give native resize and DPI
+// messages time to settle without blocking the Slint event loop.
+fn start_resize_check(ui: &AppWindow, passed: Rc<Cell<bool>>) -> Timer {
+    let timer = Timer::default();
+    let weak = ui.as_weak();
+    let mut stage = 0;
+    let mut ticks = 0;
+    timer.start(TimerMode::Repeated, Duration::from_millis(100), move || {
+        let Some(ui) = weak.upgrade() else { return };
+        let window = ui.window();
+        let (width, height) = match stage {
+            0 => (
+                DEFAULT_WINDOW_WIDTH_PX as f32,
+                DEFAULT_WINDOW_HEIGHT_PX as f32,
+            ),
+            1 => (800., 500.),
+            2 => (480., 340.),
+            3 => (ui.get_layout_width(), ui.get_layout_height()),
+            _ => (480., 340.),
+        };
+        let pane = if width >= 1008. {
+            232.
+        } else if width >= 641. {
+            48.
+        } else {
+            0.
+        };
+        let ready = window.is_maximized() == (stage == 3)
+            && (ui.get_layout_width() - width).abs() <= 1.
+            && (ui.get_layout_height() - height).abs() <= 1.
+            && ui.get_sidebar_width() == pane;
+        #[cfg(windows)]
+        let ready = ready && chrome::viewport_matches_client(&ui);
+        ticks += 1;
+        if !ready {
+            if ticks >= 30 {
+                eprintln!(
+                    "albumen: resize check {stage} timed out at {}x{}",
+                    ui.get_layout_width(),
+                    ui.get_layout_height()
+                );
+                let _ = slint::quit_event_loop();
+            }
+            return;
+        }
+        ticks = 0;
+        stage += 1;
+        match stage {
+            1 => window.set_size(slint::LogicalSize::new(800., 500.)),
+            2 => window.set_size(slint::LogicalSize::new(480., 340.)),
+            3 => window.set_maximized(true),
+            4 => window.set_maximized(false),
+            _ => {
+                passed.set(true);
+                let _ = slint::quit_event_loop();
+            }
+        }
+    });
+    timer
 }
 
 fn wire_callbacks(
@@ -2686,31 +2763,6 @@ fn wire_callbacks(
             if let Ok(mut ctrl) = c.try_borrow_mut() {
                 ctrl.on_zoom_density(delta);
             }
-        });
-    }
-    {
-        let sh = shell.clone();
-        ui.on_toggle_dark_mode(move || {
-            let Some(w) = sh.ui.upgrade() else {
-                return;
-            };
-            let next_mode = if w.global::<Theme>().get_dark() {
-                ThemeMode::Light
-            } else {
-                ThemeMode::Dark
-            };
-            if !sh.cli_theme_overridden
-                && let Ok(mut guard) = sh.settings.try_borrow_mut()
-                && let Some(ctrl) = guard.as_mut()
-            {
-                let setting = match next_mode {
-                    ThemeMode::Light => ThemeModeSetting::Light,
-                    ThemeMode::Dark | ThemeMode::FollowSystem => ThemeModeSetting::Dark,
-                };
-                let _ = ctrl.set_theme_mode(setting);
-            }
-            sh.chrome.set_theme_mode(&w, next_mode);
-            sh.sync_settings(&w);
         });
     }
     {
@@ -2902,13 +2954,12 @@ fn wire_callbacks(
             if added {
                 sh.reload_library();
             } else if let Some(ctrl) = sh.settings.borrow_mut().as_mut() {
-                ctrl.set_status_message(Some(
-                    match sh.locale {
-                        UiLocale::ZhCn => "无法添加图库文件夹。",
-                        UiLocale::En => "Could not add the library folder.",
-                    }
-                    .into(),
-                ));
+                let message = match sh.locale {
+                    UiLocale::ZhCn => "无法添加图库文件夹。",
+                    UiLocale::En => "Could not add the library folder.",
+                };
+                ctrl.set_status_message(Some(message.into()));
+                w.set_status_text(message.into());
             }
             sh.sync_settings(&w);
         });

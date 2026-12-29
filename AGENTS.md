@@ -14,6 +14,8 @@ Welcome! You are working on **Albumen**, a fast, low-overhead, non-destructive d
 
 ---
 
+For desktop UI changes, consult the [native platform references and review checklist](docs/NATIVE-UI.md).
+
 ## 2. Continuing development
 
 Read [current progress](docs/ROADMAP.md) and [release requirements](docs/RELEASE.md). Review the current branch, working tree and recent commits before making changes. Use `cargo run -p albumen` for a real library and `--bench-grid` for synthetic performance measurements.

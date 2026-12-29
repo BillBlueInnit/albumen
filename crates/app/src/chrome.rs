@@ -21,7 +21,31 @@ use slint::{Color, ComponentHandle};
 #[cfg(windows)]
 use slint_borderless::{CaptionButton, ClientArea, FrameController, FrameEvent, FrameOptions};
 
-use crate::{AppWindow, Metrics, Theme};
+use crate::{AppWindow, Metrics, Theme, format::UiLocale};
+
+/// Keep the same library layout on every desktop. An empty font family
+/// delegates shaping and system font selection to the platform backend.
+pub(crate) fn apply_desktop_style(ui: &AppWindow, locale: UiLocale) {
+    let metrics = ui.global::<Metrics>();
+    metrics.set_windows_chrome(cfg!(windows));
+    metrics.set_font_family(
+        match (cfg!(windows), locale) {
+            (true, UiLocale::ZhCn) => "Microsoft YaHei UI",
+            (true, UiLocale::En) => "Segoe UI",
+            (false, _) => "",
+        }
+        .into(),
+    );
+    #[cfg(target_os = "macos")]
+    {
+        metrics.set_radius_control(6.);
+        metrics.set_font_size_body(13.);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        metrics.set_radius_control(6.);
+    }
+}
 
 /// Default title bar height in logical pixels (matches `Metrics.toolbar-height`).
 pub(crate) const TITLEBAR_HEIGHT_PX: f32 = 48.0;
@@ -36,6 +60,29 @@ pub(crate) struct TitleBarClientRect {
     pub y: f32,
     pub width: f32,
     pub height: f32,
+}
+
+/// Window creation, decoration changes and DPI changes can each deliver a
+/// resize. Compare the final client, render and layout sizes independently.
+#[cfg(windows)]
+pub(crate) fn viewport_matches_client(ui: &AppWindow) -> bool {
+    let window = ui.window();
+    let client = extract_win32_hwnd(window).and_then(albumen_core_api::appearance::client_size);
+    let size = window.size();
+    let layout = slint::LogicalSize::new(ui.get_layout_width(), ui.get_layout_height())
+        .to_physical(window.scale_factor());
+    let matches = client == Some((size.width, size.height))
+        && layout.width.abs_diff(size.width) <= 1
+        && layout.height.abs_diff(size.height) <= 1;
+    eprintln!(
+        "albumen viewport: client={client:?}, surface={}x{}, content={}x{}, scale={}",
+        size.width,
+        size.height,
+        layout.width,
+        layout.height,
+        window.scale_factor()
+    );
+    matches
 }
 
 /// UI-thread controller owning the native borderless frame and live OS theme listener.
@@ -124,12 +171,19 @@ impl AppChrome {
                     on_caption_hover(code);
                 }
                 FrameEvent::Failed(err) => {
+                    if let Some(ui) = weak_ui.upgrade() {
+                        ui.global::<Metrics>().set_windows_chrome(false);
+                    }
                     eprintln!("albumen chrome: borderless attach failed: {err}");
                 }
                 FrameEvent::Detached => {}
             });
         }
 
+        #[cfg(windows)]
+        if this.frame.is_none() {
+            component.global::<Metrics>().set_windows_chrome(false);
+        }
         this.try_attach_native_theme(component);
         this
     }
@@ -171,6 +225,11 @@ impl AppChrome {
             }
         });
 
+        if status.build_number < 22_000 {
+            component
+                .global::<Metrics>()
+                .set_symbol_font("Segoe MDL2 Assets".into());
+        }
         self.hwnd.set(Some(hwnd));
         self.mica_active.set(status.mica_active);
         *self.live_chrome.borrow_mut() = Some(chrome);

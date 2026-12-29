@@ -31,8 +31,12 @@ impl UiLocale {
         }
     }
 
-    /// Detects locale from standard environment variables (safe read-only).
+    /// Prefer the desktop display language. On Windows a shell can set
+    /// `LC_ALL=C.UTF-8` even when the entire desktop uses Simplified Chinese.
     pub(crate) fn detect() -> Self {
+        if let Some(tag) = albumen_core_api::appearance::user_ui_language() {
+            return Self::from_tag(&tag);
+        }
         for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
             if let Ok(val) = std::env::var(key)
                 && !val.is_empty()

@@ -8,9 +8,9 @@
 
 ## Try a local library
 
-Open **Settings → Folders → Add Folder** and choose a local photo folder. The timeline appears after the background scan finishes. Double-click a photo to open it. Removing a folder from Settings leaves the originals in place.
+Choose **Add Folder** on the empty timeline or in **Folders**. After the background scan, double-click a photo to open it. Use **Ctrl+F** to search. Removing a folder from Settings leaves the originals in place.
 
-在 Windows 上打开 **设置 → 文件夹 → 添加文件夹**，选择本地照片目录。后台扫描完成后，时间线会显示照片，双击即可查看。从设置中移除文件夹会保留原始文件。
+在空白时间轴或「文件夹」中选择「添加文件夹」。后台扫描完成后，双击照片即可查看，按 **Ctrl+F** 搜索。从设置中移除文件夹会保留原始文件。
 
 Search metadata is populated when thumbnails are built. Embedded metadata reads are limited to 32 MiB per image. Large files use sampled hashes for duplicate candidates. Exact mode compares the complete files before recycling. Similar mode allows different images, so review each selection.
 

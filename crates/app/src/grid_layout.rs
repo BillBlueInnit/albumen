@@ -102,6 +102,14 @@ pub(crate) struct VisibleSlice {
     pub prefetch_range: Option<(usize, usize)>,
 }
 
+/// Keep the same photo just under the sticky header during a sequence of
+/// reflows. A fractional offset covers changes in both row count and tile size.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ScrollAnchor {
+    item: usize,
+    row_fraction: f64,
+}
+
 /// Virtualized 2D section-grouped square grid layout.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct GridLayout {
@@ -138,6 +146,28 @@ impl GridLayout {
 
     pub(crate) fn item_count(&self) -> usize {
         self.item_count
+    }
+
+    pub(crate) fn anchor_at(&self, scroll_y: f64) -> Option<ScrollAnchor> {
+        let y = scroll_y + self.metrics.section_header_height;
+        let section = self.section_for_y(y)?;
+        let row = ((y - section.grid_y_start) / self.row_stride)
+            .floor()
+            .clamp(0., f64::from(section.rows - 1)) as usize;
+        let item = section.first_item_index as usize + row * self.columns;
+        Some(ScrollAnchor {
+            item,
+            row_fraction: (y - self.item_rect(item)?.doc_y) / self.row_stride,
+        })
+    }
+
+    pub(crate) fn restore_anchor(&self, anchor: ScrollAnchor, height: f64) -> f64 {
+        let Some(rect) = self.item_rect(anchor.item) else {
+            return 0.;
+        };
+        let target =
+            rect.doc_y + anchor.row_fraction * self.row_stride - self.metrics.section_header_height;
+        self.clamp_scroll(target, height)
     }
 
     #[cfg(test)]
@@ -563,6 +593,30 @@ mod tests {
                 item_count: 10,
             },
         ]
+    }
+
+    #[test]
+    fn reflow_preserves_photo_across_column_and_density_changes() {
+        let mut layout = GridLayout::new();
+        let spans = [SectionSpan {
+            section_index: 0,
+            first_item_index: 0,
+            item_count: 100_000,
+        }];
+        assert!(layout.anchor_at(0.).is_none());
+        layout.rebuild(1120., &spans, LayoutMetrics::default());
+        let anchor = layout.anchor_at(425_123.).expect("visible photo");
+        for width in [640., 360., 820., 1080., 1120.] {
+            layout.rebuild(width, &spans, LayoutMetrics::default());
+            let scroll_y = layout.restore_anchor(anchor, 400.);
+            let photo = layout.item_rect(anchor.item).expect("same photo");
+            let header = layout.metrics.section_header_height;
+            assert!(photo.doc_y <= scroll_y + header);
+            assert!(photo.doc_y + photo.size > scroll_y + header);
+            if width == 1120. {
+                assert!((scroll_y - 425_123.).abs() < 0.01);
+            }
+        }
     }
 
     #[test]

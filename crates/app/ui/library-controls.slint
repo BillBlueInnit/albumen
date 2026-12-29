@@ -1,0 +1,181 @@
+import { Theme, Metrics, FocusRing } from "theme.slint";
+import { Glyph } from "glyph.slint";
+import { ActionButton } from "library-shell.slint";
+
+export component LibraryButton inherits FocusScope {
+    in property <string> label;
+    in property <string> accessibility-name;
+    in property <bool> primary;
+    in property <bool> danger;
+    in property <bool> active;
+    in property <bool> checkable;
+    in property <bool> is-enabled: true;
+    in property <bool> compact;
+    in property <length> min-button-width: 36px;
+    callback clicked();
+
+    height: root.compact ? 28px : Metrics.control-height;
+    width: max(root.min-button-width, caption.preferred-width + (root.compact ? Metrics.spacing-sm : Metrics.spacing-md) * 2);
+    enabled: root.is-enabled;
+    accessible-role: button;
+    accessible-label: root.accessibility-name != "" ? root.accessibility-name : root.label;
+    accessible-enabled: root.is-enabled;
+    accessible-checkable: root.checkable;
+    accessible-checked: root.checkable && root.active;
+    accessible-action-default => { if root.is-enabled { root.clicked(); } }
+
+    key-pressed(event) => {
+        if root.is-enabled && (event.text == Key.Return || event.text == Key.Space) {
+            root.clicked();
+            return EventResult.accept;
+        }
+        EventResult.reject
+    }
+
+    Rectangle {
+        border-radius: Metrics.radius-control;
+        background: !root.is-enabled ? Theme.surface
+            : root.primary ? (touch.pressed && !Theme.high-contrast ? Theme.brand.darker(18%)
+                : touch.has-hover && !Theme.high-contrast ? Theme.brand.darker(8%) : Theme.brand)
+            : root.active ? Theme.nav-selected
+            : touch.has-hover ? Theme.surface-hover
+            : Theme.control-fill;
+        border-width: Metrics.border-hairline;
+        border-color: !root.is-enabled ? Theme.subtle-border
+            : root.primary ? Theme.brand
+            : root.active ? Theme.nav-active
+            : root.danger && touch.has-hover ? Theme.status-error
+            : Theme.subtle-border;
+        animate background, border-color {
+            duration: Metrics.anim-faster;
+            easing: cubic-bezier(0, 0, 0, 1);
+        }
+        caption := Text {
+            text: root.label;
+            color: !root.is-enabled ? Theme.text-disabled
+                : root.primary ? Theme.brand-ink
+                : root.active ? Theme.nav-active
+                : touch.has-hover && Theme.high-contrast ? Theme.text-on-hover
+                : root.danger ? Theme.status-error
+                : Theme.text-primary;
+            font-family: Metrics.font-family;
+            font-size: root.compact ? Metrics.font-size-caption : 13px;
+            font-weight: (root.primary || root.active || root.danger)
+                ? Metrics.font-weight-semibold : Metrics.font-weight-regular;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    if root.has-focus && root.is-enabled : FocusRing { ring-radius: Metrics.radius-control; }
+    touch := TouchArea {
+        enabled: root.is-enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component LibraryTab inherits FocusScope {
+    in property <string> label;
+    in property <bool> active;
+    callback clicked();
+
+    height: 28px;
+    width: max(34px, caption.preferred-width + 20px);
+    accessible-role: tab;
+    accessible-label: root.label;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.active;
+    accessible-action-default => { root.clicked(); }
+
+    key-pressed(event) => {
+        if event.text == Key.Return || event.text == Key.Space {
+            root.clicked();
+            return EventResult.accept;
+        }
+        EventResult.reject
+    }
+
+    Rectangle {
+        border-radius: Metrics.radius-control;
+        background: root.active ? Theme.nav-selected
+            : touch.has-hover ? Theme.surface-hover : transparent;
+        animate background {
+            duration: Metrics.anim-faster;
+            easing: cubic-bezier(0, 0, 0, 1);
+        }
+        caption := Text {
+            text: root.label;
+            color: root.active ? Theme.nav-active
+                : touch.has-hover ? Theme.text-on-hover : Theme.text-secondary;
+            font-family: Metrics.font-family;
+            font-size: 13px;
+            font-weight: root.active ? Metrics.font-weight-semibold : Metrics.font-weight-regular;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    if root.has-focus : FocusRing { ring-radius: Metrics.radius-control; }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// The compact layout prioritizes the message and action over decoration.
+export component LibraryEmpty inherits Rectangle {
+    in property <string> icon;
+    in property <string> message;
+    in property <string> action;
+    in property <bool> is-error;
+    callback clicked();
+
+    width: 100%;
+    height: 100%;
+    private property <bool> show-icon: root.height >= 160px && root.width >= 160px;
+    clip: true;
+    VerticalLayout {
+        x: (parent.width - self.width) / 2;
+        y: max(0px, (parent.height - self.height) / 2);
+        width: max(0px, min(parent.width - 24px, 410px));
+        height: self.preferred-height;
+        spacing: root.height < 120px ? 6px : 16px;
+
+        if root.show-icon : Rectangle {
+            height: 40px;
+            Glyph {
+                x: (parent.width - self.width)/2;
+                width: 40px;
+                height: 40px;
+                name: root.icon;
+                ink: Theme.text-secondary;
+            }
+        }
+        Text {
+            text: root.message;
+            color: root.is-error ? Theme.status-error : Theme.text-secondary;
+            font-family: Metrics.font-family;
+            font-size: Metrics.font-size-body;
+            font-weight: Metrics.font-weight-regular;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            wrap: word-wrap;
+            accessible-role: text;
+            accessible-label: root.message;
+            accessible-live-region: polite;
+        }
+        if root.action != "" : HorizontalLayout {
+            alignment: center;
+            ActionButton {
+                icon: "plus";
+                show-label: true;
+                label: root.action;
+                primary: true;
+                clicked => { root.clicked(); }
+            }
+        }
+    }
+}
