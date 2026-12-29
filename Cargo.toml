@@ -11,6 +11,7 @@ members = [
     "crates/thumb",
     "crates/media",
     "crates/core-api",
+    "crates/platform-linux",
     "crates/platform-win",
     "crates/app",
     "xtask",
@@ -37,10 +38,12 @@ albumen-metadata = { path = "crates/metadata" }
 albumen-thumb = { path = "crates/thumb" }
 albumen-media = { path = "crates/media" }
 albumen-core-api = { path = "crates/core-api" }
+albumen-platform-linux = { path = "crates/platform-linux" }
 albumen-platform-win = { path = "crates/platform-win" }
 
 # Gate 1 (UI) — keep `live-preview` out of workspace defaults (dev feature on crates/app).
-slint = { version = "1.19.1", default-features = false, features = [
+# `~`: `unstable-fontique-012` may change in a minor release (crates/app/src/fonts.rs).
+slint = { version = "~1.19.1", default-features = false, features = [
     "std",
     "backend-winit",
     "renderer-femtovg",
@@ -49,6 +52,8 @@ slint = { version = "1.19.1", default-features = false, features = [
     "compat-1-2",
 ] }
 slint-build = "1.19.1"
+# Embeds the icon in the Windows executable with the SDK's own resource compiler.
+winresource = { version = "0.1.34", default-features = false }
 
 # Gate 2 (Headless core) — verified against crates.io and deny.toml licenses.
 # `rusqlite` 0.44 enables `ffi-sqlite-wasm-rs` by default, so disable defaults.
@@ -56,6 +61,8 @@ rusqlite = { version = "0.44.0", default-features = false, features = ["cache", 
 blake3 = { version = "1.8.9", features = ["pure"] }
 jiff = { version = "1.1.1", default-features = false, features = ["std"] }
 zune-jpeg = "0.5.19"
+# Thumbnails only: decodes at 1/2, 1/4 or 1/8 size without producing the full image.
+jpeg-decoder = { version = "0.3.2", default-features = false }
 png = "0.18.1"
 image-webp = "0.2.5"
 gif = "0.14.2"
@@ -88,6 +95,7 @@ windows = { version = "0.101.0", features = [
     "Win32_System_Registry",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
+    "Win32_System_Time",
     "Win32_System_Variant",
     "Win32_UI_Accessibility",
     "Win32_UI_Shell",
@@ -95,6 +103,16 @@ windows = { version = "0.101.0", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 windows-core = "0.101.0" # #[implement] expansions for Media Foundation callbacks
+# Linux only: opens the system `libheif` at run time (ADR 0024). Same version Slint uses.
+libloading = "0.8.9"
+# Linux only: desktop portals, driven from plain threads with `block_on`. 6.x is not affected by RUSTSEC-2026-0724. No tokio.
+futures-lite = { version = "2.7.0", default-features = false }
+zbus = { version = "6.10.0", default-features = false, features = ["default-rt", "proxy"] }
+# Linux only, already required by winit: window activation on Wayland.
+# Linux only, already required by tempfile and zbus: folder watching and thread priority.
+rustix = { version = "1.1.7", default-features = false, features = ["std", "fs", "process"] }
+wayland-client = { version = "0.31.15", features = ["system", "dlopen"] }
+wayland-protocols = { version = "0.32.13", features = ["client", "staging"] }
 tempfile = "3.27.0"
 
 # M1 (Shell, chrome, settings, updater, diagnostics, EXIF/time) — verified via
@@ -147,6 +165,14 @@ debug = "line-tables-only"
 # debug builds, while our own crates keep fast opt-level 0 incremental builds.
 opt-level = 2
 debug = false
+
+# Without optimization, these take seconds for a photo instead of milliseconds.
+[profile.dev.package.albumen-decode]
+opt-level = 2
+[profile.dev.package.albumen-thumb]
+opt-level = 2
+[profile.dev.package.albumen-scan]
+opt-level = 2
 
 [profile.release]
 opt-level = "z"

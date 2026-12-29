@@ -7,7 +7,11 @@ use crate::{DbError, map_sqlite};
 pub const LIBRARY_SCHEMA_VERSION: u32 = 1;
 
 /// Current schema version for rebuildable cache database `cache/index.db`.
-pub const INDEX_SCHEMA_VERSION: u32 = 3;
+///
+/// Version 4 has no word index any more. Older indexes also sorted photos by file time
+/// and never recorded their size in pixels, so they are rebuilt. Version 5 has larger
+/// thumbnails.
+pub const INDEX_SCHEMA_VERSION: u32 = 5;
 
 pub(crate) const LIBRARY_V1_DDL: &str = r#"
 CREATE TABLE IF NOT EXISTS roots (
@@ -63,7 +67,7 @@ CREATE TABLE IF NOT EXISTS user_overrides (
 );
 "#;
 
-pub(crate) const INDEX_V3_DDL: &str = r#"
+pub(crate) const INDEX_DDL: &str = r#"
 CREATE TABLE IF NOT EXISTS volumes (
     id INTEGER PRIMARY KEY,
     volume_key TEXT NOT NULL UNIQUE,
@@ -130,73 +134,6 @@ CREATE INDEX IF NOT EXISTS idx_files_size_hash ON files(file_size, content_hash)
     WHERE content_hash IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_files_dhash ON files(dhash) WHERE dhash IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_files_rating ON files(rating) WHERE rating IS NOT NULL;
-
-CREATE VIRTUAL TABLE IF NOT EXISTS files_fts USING fts5(
-    file_name,
-    rel_path,
-    camera_make,
-    camera_model,
-    lens_model,
-    keywords,
-    title,
-    description,
-    content='files',
-    content_rowid='id',
-    tokenize='unicode61'
-);
-
-CREATE TRIGGER IF NOT EXISTS files_ai AFTER INSERT ON files BEGIN
-    INSERT INTO files_fts(
-        rowid, file_name, rel_path, camera_make, camera_model,
-        lens_model, keywords, title, description
-    )
-    VALUES (
-        new.id, new.file_name, new.rel_path, new.camera_make, new.camera_model,
-        new.lens_model, new.keywords, new.title, new.description
-    );
-END;
-
-CREATE TRIGGER IF NOT EXISTS files_ad AFTER DELETE ON files BEGIN
-    INSERT INTO files_fts(
-        files_fts, rowid, file_name, rel_path, camera_make, camera_model,
-        lens_model, keywords, title, description
-    )
-    VALUES (
-        'delete', old.id, old.file_name, old.rel_path, old.camera_make, old.camera_model,
-        old.lens_model, old.keywords, old.title, old.description
-    );
-END;
-
-CREATE TRIGGER IF NOT EXISTS files_au AFTER UPDATE OF
-    file_name, rel_path, camera_make, camera_model,
-    lens_model, keywords, title, description
-ON files
-WHEN old.file_name IS NOT new.file_name
-  OR old.rel_path IS NOT new.rel_path
-  OR old.camera_make IS NOT new.camera_make
-  OR old.camera_model IS NOT new.camera_model
-  OR old.lens_model IS NOT new.lens_model
-  OR old.keywords IS NOT new.keywords
-  OR old.title IS NOT new.title
-  OR old.description IS NOT new.description
-BEGIN
-    INSERT INTO files_fts(
-        files_fts, rowid, file_name, rel_path, camera_make, camera_model,
-        lens_model, keywords, title, description
-    )
-    VALUES (
-        'delete', old.id, old.file_name, old.rel_path, old.camera_make, old.camera_model,
-        old.lens_model, old.keywords, old.title, old.description
-    );
-    INSERT INTO files_fts(
-        rowid, file_name, rel_path, camera_make, camera_model,
-        lens_model, keywords, title, description
-    )
-    VALUES (
-        new.id, new.file_name, new.rel_path, new.camera_make, new.camera_model,
-        new.lens_model, new.keywords, new.title, new.description
-    );
-END;
 "#;
 
 pub(crate) fn apply_common_pragmas(conn: &Connection) -> Result<(), DbError> {
@@ -215,11 +152,11 @@ pub(crate) fn read_user_version(conn: &Connection) -> Result<u32, DbError> {
         .map_err(map_sqlite)
 }
 
-pub(crate) fn init_index_v3(conn: &mut Connection) -> Result<(), DbError> {
+pub(crate) fn init_index(conn: &mut Connection) -> Result<(), DbError> {
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Exclusive)
         .map_err(map_sqlite)?;
-    tx.execute_batch(INDEX_V3_DDL).map_err(map_sqlite)?;
+    tx.execute_batch(INDEX_DDL).map_err(map_sqlite)?;
     tx.pragma_update(None, "user_version", INDEX_SCHEMA_VERSION)
         .map_err(map_sqlite)?;
     tx.commit().map_err(map_sqlite)

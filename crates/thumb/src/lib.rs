@@ -38,7 +38,7 @@ pub use pack::{
     encode_frame_bytes, pack_filename, scan_pack_records,
 };
 pub use phash::{compute_dhash_rgba, compute_phash_rgba, hamming_distance};
-pub use resize::{compute_target_size, downscale_rgba};
+pub use resize::{cover_size, downscale_rgba};
 
 /// Errors produced by thumbnail processing and pack file I/O.
 #[derive(Debug, Error)]
@@ -93,6 +93,8 @@ pub struct BuiltThumbnail {
     pub width: u32,
     /// Encoded image height after orientation and downscaling.
     pub height: u32,
+    /// Size of the original file, before orientation.
+    pub source_size: (u32, u32),
     /// Whether embedded ICC conversion succeeded, was skipped, or fell back.
     pub color_outcome: ColorConvertOutcome,
     /// 64-bit difference hash (`dHash`) computed on the oriented sRGB thumbnail.
@@ -107,7 +109,8 @@ pub fn build_thumbnail_from_decoded(
     decoded: DecodedImage,
     tier: ThumbTier,
 ) -> Result<BuiltThumbnail, ThumbError> {
-    build_thumbnail_from_rgba(
+    let source_size = decoded.source_size;
+    let built = build_thumbnail_from_rgba(
         decoded.width,
         decoded.height,
         decoded.rgba,
@@ -115,7 +118,27 @@ pub fn build_thumbnail_from_decoded(
         decoded.color_hint,
         decoded.orientation,
         tier,
-    )
+    )?;
+    Ok(BuiltThumbnail {
+        source_size,
+        ..built
+    })
+}
+
+/// Turns a decoded photo upright and into sRGB, just large enough to cover a square of
+/// `edge` pixels.
+pub fn upright_cover(image: DecodedImage, edge: u32) -> Result<(u32, u32, Vec<u8>), ThumbError> {
+    let size = (image.width, image.height);
+    let target = cover_size(size.0, size.1, edge);
+    let scaled = if target == size {
+        image.rgba
+    } else {
+        downscale_rgba(size, &image.rgba, target)?
+    };
+    let (width, height, mut rgba) =
+        apply_orientation_rgba_owned(target.0, target.1, scaled, image.orientation)?;
+    to_srgb_rgba(&mut rgba, image.icc_profile.as_deref(), image.color_hint);
+    Ok((width, height, rgba))
 }
 
 /// Decodes `req` through `registry` and builds a ready-to-pack JPEG thumbnail.
@@ -152,15 +175,12 @@ pub fn build_thumbnail_from_rgba(
         });
     }
 
-    let max_edge = tier.max_edge();
-    let (scaled_w, scaled_h, scaled) =
-        if compute_target_size(width, height, max_edge) == (width, height) {
-            (width, height, rgba)
-        } else {
-            let res = downscale_rgba(width, height, &rgba, max_edge)?;
-            drop(rgba);
-            res
-        };
+    let (scaled_w, scaled_h) = tier.target_size(width, height);
+    let scaled = if (scaled_w, scaled_h) == (width, height) {
+        rgba
+    } else {
+        downscale_rgba((width, height), &rgba, (scaled_w, scaled_h))?
+    };
     let (out_w, out_h, mut oriented) =
         apply_orientation_rgba_owned(scaled_w, scaled_h, scaled, orientation)?;
     let color_outcome = to_srgb_rgba(&mut oriented, icc_profile, color_hint);
@@ -171,6 +191,7 @@ pub fn build_thumbnail_from_rgba(
         tier,
         width: out_w,
         height: out_h,
+        source_size: (width, height),
         color_outcome,
         dhash,
         jpeg_bytes,
@@ -236,7 +257,7 @@ mod tests {
             path: Some(std::path::PathBuf::from(r"C:\nonexistent\cloud.jpg")),
             bytes: None,
             format: albumen_model::ImageFormat::Jpeg,
-            max_edge: Some(320),
+            short_edge: Some(320),
             max_pixels: 100_000,
             is_cloud_placeholder: true,
         };
@@ -250,8 +271,8 @@ mod tests {
 
     #[test]
     fn build_thumbnail_downscales_before_orient_and_color_convert() {
-        let width = 640u32;
-        let height = 320u32;
+        let width = 1280u32;
+        let height = 768u32;
         let mut rgba = Vec::with_capacity((width * height * 4) as usize);
         for y in 0..height {
             for x in 0..width {
@@ -271,7 +292,7 @@ mod tests {
         )
         .expect("build resized thumbnail");
 
-        assert_eq!((thumb.width, thumb.height), (160, 320));
+        assert_eq!((thumb.width, thumb.height), (384, 640));
         assert_eq!(thumb.color_outcome, ColorConvertOutcome::Converted);
         assert!(thumb.jpeg_bytes.starts_with(&[0xFF, 0xD8]));
         assert!(thumb.jpeg_bytes.ends_with(&[0xFF, 0xD9]));

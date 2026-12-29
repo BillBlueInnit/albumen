@@ -10,132 +10,106 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use albumen_core_api::model::{FileId, MediaKind, ThumbTier};
-use albumen_core_api::{CoreCommand, CoreEvent, CoreHandle, ThumbnailPixels, TimelineItem};
+use albumen_core_api::{
+    CoreCommand, CoreEvent, CoreHandle, STRIP_GENERATION, ThumbnailPixels, TimelineItem,
+    local_today,
+};
 use slint::{
     ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, Timer,
     TimerMode, VecModel,
 };
 
 use crate::format::{
-    TileLabelInput, UiLocale, format_count_number, format_duration, format_header_accessible_label,
-    format_item_count, format_scrub_date, format_section_date, format_tile_accessible_label,
+    TileLabelInput, UiLocale, format_day_heading, format_duration, format_header_accessible_label,
+    format_item_count, format_scrub_date, format_tile_accessible_label,
 };
 use crate::grid_layout::{GridLayout, LayoutMetrics, ScrollAnchor, SectionSpan, VisibleSlice};
+use crate::selection::SelectionSet;
 use crate::thumb_cache::{ByteLruCache, DEFAULT_THUMB_CACHE_BYTES};
-use crate::{AppWindow, HeaderData, MediaBadgeKind, Metrics, TileData};
+use crate::{AppWindow, GridState, HeaderData, MediaBadgeKind, Metrics, TileData};
+
+mod library;
 
 const DENSITY_STEPS_PX: [f64; 4] = [120.0, 160.0, 220.0, 280.0];
 const DEFAULT_DENSITY_INDEX: usize = 1;
 const OVERSCAN_ROWS: usize = 1;
 const ORIGIN_REBASE_THRESHOLD_PX: f64 = 50_000.0;
 const SCRUB_DEBOUNCE_MS: u64 = 60;
+/// How far into a glide its first frame is.
+const FIRST_STEP: Duration = Duration::from_millis(12);
 const MAX_ITEMS_PER_REQUEST_SIDE: usize = 180;
 const MIN_FREE_SLOT_SLACK: usize = 64;
 
 /// Cached thumbnail paired with the pixel edge size it was generated for.
+/// Makes the wheel precise when it turns slowly and fast when it spins.
+#[derive(Debug, Default)]
+struct Wheel {
+    last: Option<Instant>,
+    /// Notches per second, smoothed. Its sign is the direction.
+    rate: f64,
+}
+
+impl Wheel {
+    /// What a wheel reports for one notch.
+    const NOTCH: f64 = 60.0;
+    /// A slow notch moves about half a row.
+    const SLOW_STEP: f64 = 1.5;
+    /// Leisurely turning stays below this rate, where every notch counts the same.
+    const LEISURE: f64 = 9.0;
+    const MOST_GAIN: f64 = 6.0;
+    const PAUSE: Duration = Duration::from_millis(220);
+    const SAME_NOTCH: Duration = Duration::from_millis(12);
+
+    /// How far to scroll for `delta`.
+    fn step(&mut self, delta: f64, now: Instant) -> f64 {
+        let notches = delta / Self::NOTCH;
+        let since = self.last.replace(now).map(|last| now.duration_since(last));
+        self.rate = match since {
+            // X11 reports one notch as several events.
+            Some(since) if since < Self::SAME_NOTCH && self.rate * delta >= 0.0 => self.rate,
+            Some(since) if since < Self::PAUSE && self.rate * delta >= 0.0 => {
+                let current = notches / since.as_secs_f64();
+                self.rate * 0.6 + current * 0.4
+            }
+            // A pause or a change of direction means looking for something.
+            _ => 0.0,
+        };
+        delta * Self::SLOW_STEP * Self::gain(self.rate.abs())
+    }
+
+    fn gain(rate: f64) -> f64 {
+        (rate / Self::LEISURE).powf(1.3).clamp(1.0, Self::MOST_GAIN)
+    }
+}
+
+/// A critically damped spring that pulls the scroll position to `target`.
+#[derive(Debug)]
+struct Glide {
+    target: f64,
+    /// Pixels per second.
+    speed: f64,
+    at: Instant,
+}
+
+impl Glide {
+    /// 2π divided by the duration of 0.3 s, like the springs in `motion.slint`.
+    const STIFFNESS: f64 = 21.0;
+
+    fn advance(&mut self, position: f64, now: Instant) -> f64 {
+        let dt = now.duration_since(self.at).as_secs_f64().min(0.1);
+        self.at = now;
+        let offset = position - self.target;
+        let pull = self.speed + Self::STIFFNESS * offset;
+        let decay = (-Self::STIFFNESS * dt).exp();
+        self.speed = (self.speed - Self::STIFFNESS * pull * dt) * decay;
+        self.target + (offset + pull * dt) * decay
+    }
+}
+
 #[derive(Debug, Clone)]
 struct CachedThumb {
     image: Image,
     target_px: u16,
-}
-
-/// Coalesced sorted inclusive ranges (`[start, end]`) for O(1)-memory selection
-/// even across 100,000 items (`Shift+End`).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct SelectionSet {
-    ranges: Vec<(usize, usize)>,
-    count: usize,
-}
-
-impl SelectionSet {
-    pub(crate) fn len(&self) -> usize {
-        self.count
-    }
-
-    pub(crate) fn is_empty(&self) -> bool {
-        self.count == 0
-    }
-
-    pub(crate) fn clear(&mut self) {
-        self.ranges.clear();
-        self.count = 0;
-    }
-
-    pub(crate) fn contains(&self, idx: usize) -> bool {
-        let pos = self.ranges.partition_point(|&(start, _)| start <= idx);
-        pos.checked_sub(1).is_some_and(|i| idx <= self.ranges[i].1)
-    }
-
-    pub(crate) fn set_single(&mut self, idx: usize) {
-        self.ranges.clear();
-        self.ranges.push((idx, idx));
-        self.count = 1;
-    }
-
-    pub(crate) fn set_range(&mut self, a: usize, b: usize) {
-        let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
-        self.ranges.clear();
-        self.ranges.push((lo, hi));
-        self.count = hi.saturating_sub(lo).saturating_add(1);
-    }
-
-    pub(crate) fn insert(&mut self, idx: usize) -> bool {
-        if self.contains(idx) {
-            return false;
-        }
-        let pos = self.ranges.partition_point(|&(start, _)| start <= idx);
-        let merge_left = pos
-            .checked_sub(1)
-            .is_some_and(|i| self.ranges[i].1.saturating_add(1) >= idx);
-        let merge_right = pos < self.ranges.len() && idx.saturating_add(1) >= self.ranges[pos].0;
-
-        match (merge_left, merge_right) {
-            (true, true) => {
-                let right_end = self.ranges.remove(pos).1;
-                self.ranges[pos - 1].1 = right_end;
-            }
-            (true, false) => {
-                self.ranges[pos - 1].1 = idx;
-            }
-            (false, true) => {
-                self.ranges[pos].0 = idx;
-            }
-            (false, false) => {
-                self.ranges.insert(pos, (idx, idx));
-            }
-        }
-        self.count = self.count.saturating_add(1);
-        true
-    }
-
-    pub(crate) fn remove(&mut self, idx: usize) -> bool {
-        let pos = self.ranges.partition_point(|&(start, _)| start <= idx);
-        let Some(i) = pos.checked_sub(1) else {
-            return false;
-        };
-        let (lo, hi) = self.ranges[i];
-        if idx > hi {
-            return false;
-        }
-        if lo == hi {
-            self.ranges.remove(i);
-        } else if idx == lo {
-            self.ranges[i].0 = lo + 1;
-        } else if idx == hi {
-            self.ranges[i].1 = hi - 1;
-        } else {
-            self.ranges[i] = (lo, idx - 1);
-            self.ranges.insert(i + 1, (idx + 1, hi));
-        }
-        self.count = self.count.saturating_sub(1);
-        true
-    }
-
-    pub(crate) fn toggle(&mut self, idx: usize) {
-        if !self.remove(idx) {
-            self.insert(idx);
-        }
-    }
 }
 
 /// Counters exposed to `--bench-grid` diagnostics.
@@ -159,12 +133,18 @@ pub(crate) struct GridController {
     metrics: LayoutMetrics,
     section_spans: Vec<SectionSpan>,
     density_index: usize,
-    scale_factor: f64,
     viewport_width: f64,
     viewport_height: f64,
     scroll_y: f64,
+    /// Where the timeline was left while something else is shown.
+    timeline_scroll: f64,
     reflow_anchor: Option<ScrollAnchor>,
     origin_y: f64,
+    /// Photos that stay visible slide to their place in the next layout.
+    tiles_move: bool,
+    /// Where the wheel is taking the grid.
+    glide: Option<Glide>,
+    wheel: Wheel,
     scroll_forward: bool,
     is_scrubbing: bool,
     scrub_timer: Timer,
@@ -205,7 +185,6 @@ pub(crate) struct GridController {
     stale_ui_dropped: u64,
     max_upload_batch: usize,
     first_viewport_instant: Option<Instant>,
-    status_override: Option<String>,
 }
 
 impl std::fmt::Debug for GridController {
@@ -234,30 +213,18 @@ impl GridController {
             padding_x: f64::from(m.get_grid_padding_x()),
             section_header_height: f64::from(m.get_section_header_height()),
             section_spacing_bottom: f64::from(m.get_section_spacing_bottom()),
+            scale_factor: f64::from(ui.window().scale_factor()).max(1.0),
         };
 
-        let section_spans: Vec<SectionSpan> = core
-            .sections()
-            .iter()
-            .map(|s| SectionSpan {
-                section_index: s.section_index,
-                first_item_index: s.first_item_index,
-                item_count: s.item_count,
-            })
-            .collect();
-
-        let scale_factor = f64::from(ui.window().scale_factor()).max(1.0);
+        let section_spans = library::section_spans(&core);
         let tile_pool = Rc::new(VecModel::default());
         let header_pool = Rc::new(VecModel::default());
-        ui.set_visible_tiles(ModelRc::from(tile_pool.clone()));
-        ui.set_visible_headers(ModelRc::from(header_pool.clone()));
-        ui.set_total_items(core.item_count().min(i32::MAX as usize) as i32);
-        ui.set_item_count_label(SharedString::from(format_item_count(
-            locale,
-            core.item_count().min(u32::MAX as usize) as u32,
-        )));
+        let state = ui.global::<GridState>();
+        state.set_tiles(ModelRc::from(tile_pool.clone()));
+        state.set_headers(ModelRc::from(header_pool.clone()));
+        state.set_item_count(count_i32(core.item_count()));
 
-        let controller = Rc::new(RefCell::new(Self {
+        Rc::new(RefCell::new(Self {
             ui: ui.as_weak(),
             core: Some(core),
             locale,
@@ -265,12 +232,15 @@ impl GridController {
             metrics,
             section_spans,
             density_index: DEFAULT_DENSITY_INDEX,
-            scale_factor,
             viewport_width: 0.0,
             viewport_height: 0.0,
             scroll_y: 0.0,
+            timeline_scroll: 0.0,
             reflow_anchor: None,
             origin_y: 0.0,
+            tiles_move: false,
+            glide: None,
+            wheel: Wheel::default(),
             scroll_forward: true,
             is_scrubbing: false,
             scrub_timer: Timer::default(),
@@ -299,11 +269,7 @@ impl GridController {
             stale_ui_dropped: 0,
             max_upload_batch: 0,
             first_viewport_instant: None,
-            status_override: None,
-        }));
-
-        controller.borrow_mut().update_selection_label();
-        controller
+        }))
     }
 
     pub(crate) fn first_viewport_instant(&self) -> Option<Instant> {
@@ -332,52 +298,17 @@ impl GridController {
         self.item_for_index(idx).map(|item| item.filename)
     }
 
-    pub(crate) fn is_library(&self) -> bool {
-        self.core.as_ref().is_some_and(CoreHandle::is_library)
+    /// Returns the pixel size of `idx`, if the index knows it.
+    pub(crate) fn item_size(&self, idx: usize) -> Option<(u32, u32)> {
+        self.item_for_index(idx)
+            .map(|item| (item.width, item.height))
+            .filter(|&(width, height)| width > 0 && height > 0)
     }
 
-    pub(crate) fn local_path(&self, idx: usize) -> Option<std::path::PathBuf> {
-        self.core.as_ref()?.local_path(idx)
-    }
-
-    pub(crate) fn replace_library(&mut self, core: CoreHandle) {
-        self.invalidate_slots_for_relayout(true);
-        self.core = Some(core);
-        self.thumb_cache.clear();
-        self.page_cache.clear();
-        self.selected.clear();
-        self.selection_anchor = None;
-        self.focused_index = 0;
-        self.scroll_y = 0.;
-        self.origin_y = 0.;
-        self.update_selection_label();
-        self.set_status_override(None);
-        self.bind_sections();
-    }
-
-    fn bind_sections(&mut self) {
-        let Some(core) = self.core.as_ref() else {
-            return;
-        };
-        self.section_spans = core
-            .sections()
-            .iter()
-            .map(|s| SectionSpan {
-                section_index: s.section_index,
-                first_item_index: s.first_item_index,
-                item_count: s.item_count,
-            })
-            .collect();
-        if let Some(ui) = self.ui.upgrade() {
-            ui.set_total_items(core.item_count().min(i32::MAX as usize) as i32);
-            ui.set_item_count_label(SharedString::from(format_item_count(
-                self.locale,
-                core.item_count().min(u32::MAX as usize) as u32,
-            )));
-        }
-        let width = std::mem::take(&mut self.viewport_width);
-        self.reflow_anchor = None;
-        self.on_viewport_resized(width, self.viewport_height);
+    /// Returns the thumbnail of `idx` if it is still cached.
+    pub(crate) fn thumbnail(&self, idx: usize) -> Option<Image> {
+        let id = self.item_for_index(idx)?.id;
+        self.thumb_cache.peek(id).map(|thumb| thumb.image.clone())
     }
 
     /// Scrolls the grid so `idx` is fully visible beneath the sticky header.
@@ -425,8 +356,9 @@ impl GridController {
     pub(crate) fn on_viewport_resized(&mut self, width: f64, height: f64) {
         if let Some(ui) = self.ui.upgrade() {
             let sf = f64::from(ui.window().scale_factor());
-            if sf.is_finite() && sf >= 0.5 {
-                self.scale_factor = sf;
+            if sf.is_finite() && sf >= 0.5 && sf != self.metrics.scale_factor {
+                self.metrics.scale_factor = sf;
+                self.viewport_width = 0.0;
             }
         }
 
@@ -448,11 +380,14 @@ impl GridController {
             return;
         }
 
+        // A panel that opens moves everything at once. Dragging the edge of the window does
+        // so in small steps, which photos have to follow without delay.
+        let is_jump = self.viewport_width > 0.0 && (width - self.viewport_width).abs() > 40.0;
         self.viewport_width = width;
         self.viewport_height = height;
 
         if width_changed || self.layout.columns() == 0 {
-            self.reflow();
+            self.reflow(is_jump);
         } else {
             self.scroll_y = self.layout.clamp_scroll(self.scroll_y, height);
         }
@@ -460,7 +395,10 @@ impl GridController {
         self.sync_viewport(true);
     }
 
-    fn reflow(&mut self) {
+    /// Lays out the grid again. With `moving`, photos that stay visible slide to their new
+    /// place.
+    fn reflow(&mut self, moving: bool) {
+        let shift = self.origin_y - self.scroll_y;
         // Capture once until the next intentional scroll. Recomputing the
         // first index on every resize step would drift toward earlier rows.
         if self.reflow_anchor.is_none() {
@@ -471,14 +409,81 @@ impl GridController {
         self.scroll_y = self
             .reflow_anchor
             .map_or(0., |a| self.layout.restore_anchor(a, self.viewport_height));
-        self.origin_y = self.scroll_y;
-        let new_px = self.snapped_target_px();
+        self.tiles_move = moving && !self.reduced_motion();
+        // The layer with all photos stays where it is while they move inside of it.
+        let shift = if self.tiles_move { shift } else { 0.0 };
+        self.origin_y = self.snap(self.scroll_y + shift);
+        let new_px = self.target_px();
         let px_changed = new_px != self.last_target_px;
         self.last_target_px = new_px;
-        self.invalidate_slots_for_relayout(px_changed);
+        if self.tiles_move {
+            self.invalidate_headers();
+            if px_changed {
+                self.cancel_pending();
+            }
+        } else {
+            self.invalidate_slots_for_relayout(px_changed);
+        }
+    }
+
+    fn reduced_motion(&self) -> bool {
+        self.ui
+            .upgrade()
+            .is_none_or(|ui| ui.global::<Metrics>().get_reduced_motion())
+    }
+
+    /// Moves the target of the running glide, or starts one.
+    pub(crate) fn on_wheel(&mut self, delta_y: f64) {
+        if !delta_y.is_finite() || self.viewport_height <= 0.0 {
+            return;
+        }
+        let now = Instant::now();
+        // One turn never skips photos that were not on screen at all.
+        let most = self.viewport_height * 0.9;
+        let delta_y = self.wheel.step(delta_y, now).clamp(-most, most);
+        let (from, speed) = self
+            .glide
+            .as_ref()
+            .map_or((self.scroll_y, 0.0), |glide| (glide.target, glide.speed));
+        let target = self
+            .layout
+            .clamp_scroll(from + delta_y, self.viewport_height);
+        self.set_glide(((target - self.scroll_y).abs() > 0.5).then(|| {
+            Glide {
+                target,
+                speed,
+                // The first frame moves already.
+                at: self
+                    .glide
+                    .as_ref()
+                    .map_or_else(|| now.checked_sub(FIRST_STEP).unwrap_or(now), |g| g.at),
+            }
+        }));
+    }
+
+    /// Continues the glide until now. Called once per frame.
+    pub(crate) fn on_glide(&mut self) {
+        let Some(mut glide) = self.glide.take() else {
+            return self.set_glide(None);
+        };
+        let next = glide.advance(self.scroll_y, Instant::now());
+        self.on_scroll_by(next - self.scroll_y);
+        let is_done = (glide.target - self.scroll_y).abs() < 0.3 && glide.speed.abs() < 10.0;
+        self.set_glide((!is_done).then_some(glide));
+    }
+
+    fn set_glide(&mut self, glide: Option<Glide>) {
+        self.glide = glide;
+        if let Some(ui) = self.ui.upgrade() {
+            ui.global::<GridState>().set_gliding(self.glide.is_some());
+        }
     }
 
     pub(crate) fn on_scroll_by(&mut self, delta_y: f64) {
+        // Every other movement ends a glide. `on_glide` puts its own back.
+        if self.glide.is_some() {
+            self.set_glide(None);
+        }
         if !delta_y.is_finite() || self.viewport_height <= 0.0 {
             return;
         }
@@ -541,7 +546,7 @@ impl GridController {
         if dragging {
             self.is_scrubbing = true;
             if let Some(ui) = self.ui.upgrade() {
-                ui.set_is_scrubbing(true);
+                ui.global::<GridState>().set_is_scrubbing(true);
             }
             self.update_scrub_label();
             self.cancel_pending();
@@ -555,82 +560,101 @@ impl GridController {
         self.is_scrubbing = false;
         self.scrub_timer.stop();
         if let Some(ui) = self.ui.upgrade() {
-            ui.set_is_scrubbing(false);
+            ui.global::<GridState>().set_is_scrubbing(false);
         }
     }
 
-    pub(crate) fn on_tile_clicked(&mut self, item_index: i32, ctrl: bool, shift: bool) {
-        let Some(idx) = self.clamp_valid_index(item_index) else {
-            return;
-        };
-        let prev_focus = self.focused_index;
+    /// Handles a click on a photo. Returns its position if it should be opened.
+    ///
+    /// A plain click opens. While photos are selected it adds to the selection or takes
+    /// away from it, like a click with Ctrl always does.
+    pub(crate) fn on_tile_clicked(
+        &mut self,
+        item_index: i32,
+        ctrl: bool,
+        shift: bool,
+    ) -> Option<usize> {
+        let idx = self.clamp_valid_index(item_index)?;
         self.focused_index = idx;
-        let range_changed = if shift {
+        let opens = !ctrl && !shift && self.selected.is_empty();
+        if shift {
             let anchor = self.selection_anchor.unwrap_or(idx);
             self.selected.set_range(anchor, idx);
             self.selection_anchor = Some(anchor);
-            true
-        } else if ctrl {
+        } else if !opens {
             self.selected.toggle(idx);
-            self.selection_anchor = Some(idx);
-            false
-        } else {
-            self.selected.set_single(idx);
-            self.selection_anchor = Some(idx);
-            true
-        };
-        self.set_status_override(None);
-        self.update_selection_label();
-
+            self.selection_anchor = (!self.selected.is_empty()).then_some(idx);
+        }
         // Scroll partially occluded tiles out from beneath the sticky header (UX-21).
         self.ensure_item_visible(idx);
+        self.refresh_all_active_slots();
+        opens.then_some(idx)
+    }
 
-        if range_changed {
-            self.refresh_all_active_slots();
+    /// The photos that a menu opened on `item_index` is about: the selection if the photo
+    /// belongs to it, otherwise only this one.
+    pub(crate) fn menu_items(&mut self, item_index: i32) -> Vec<FileId> {
+        let Some(idx) = self.clamp_valid_index(item_index) else {
+            return Vec::new();
+        };
+        self.focus_item(idx);
+        if self.selected.contains(idx) {
+            self.selected_ids()
         } else {
-            self.refresh_item_states(prev_focus);
+            self.item_for_index(idx)
+                .map(|item| item.id)
+                .into_iter()
+                .collect()
         }
     }
 
-    pub(crate) fn on_tile_double_clicked(&mut self, item_index: i32) {
-        let Some(idx) = self.clamp_valid_index(item_index) else {
-            return;
-        };
-        self.focused_index = idx;
-        self.set_status_override(None);
+    /// Moves the keyboard focus without selecting anything.
+    pub(crate) fn focus_item(&mut self, idx: usize) {
+        if idx < self.layout.item_count() {
+            self.focused_index = idx;
+            self.refresh_all_active_slots();
+        }
     }
 
-    pub(crate) fn on_move_focus(&mut self, dx: i32, dy: i32, ctrl: bool, shift: bool) {
+    pub(crate) fn select_item(&mut self, idx: usize) {
+        if idx < self.layout.item_count() {
+            self.selected.insert(idx);
+            self.selection_anchor = Some(idx);
+            self.refresh_all_active_slots();
+        }
+    }
+
+    pub(crate) fn on_move_focus(&mut self, dx: i32, dy: i32, shift: bool) {
         if self.layout.item_count() == 0 {
             return;
         }
         let target = self.layout.move_focus(self.focused_index, dx, dy);
-        self.apply_focus_move(target, ctrl, shift);
+        self.apply_focus_move(target, shift);
     }
 
-    pub(crate) fn on_page_focus(&mut self, dir: i32, ctrl: bool, shift: bool) {
+    pub(crate) fn on_page_focus(&mut self, dir: i32, shift: bool) {
         if self.layout.item_count() == 0 {
             return;
         }
         let target = self
             .layout
             .page_focus(self.focused_index, dir, self.viewport_height);
-        self.apply_focus_move(target, ctrl, shift);
+        self.apply_focus_move(target, shift);
     }
 
-    pub(crate) fn on_home_focus(&mut self, ctrl: bool, shift: bool) {
+    pub(crate) fn on_home_focus(&mut self, shift: bool) {
         if self.layout.item_count() == 0 {
             return;
         }
-        self.apply_focus_move(0, ctrl, shift);
+        self.apply_focus_move(0, shift);
     }
 
-    pub(crate) fn on_end_focus(&mut self, ctrl: bool, shift: bool) {
+    pub(crate) fn on_end_focus(&mut self, shift: bool) {
         let count = self.layout.item_count();
         if count == 0 {
             return;
         }
-        self.apply_focus_move(count - 1, ctrl, shift);
+        self.apply_focus_move(count - 1, shift);
     }
 
     pub(crate) fn on_toggle_select_focused(&mut self) {
@@ -640,19 +664,24 @@ impl GridController {
         let idx = self.focused_index;
         self.selected.toggle(idx);
         self.selection_anchor = Some(idx);
-        self.set_status_override(None);
-        self.update_selection_label();
-        self.refresh_item_states(idx);
+        self.refresh_all_active_slots();
+    }
+
+    pub(crate) fn on_select_all(&mut self) {
+        let count = self.layout.item_count();
+        if count > 0 {
+            self.selected.set_range(0, count - 1);
+            self.selection_anchor = Some(0);
+            self.refresh_all_active_slots();
+        }
     }
 
     pub(crate) fn on_clear_selection(&mut self) {
-        if self.selected.is_empty() && self.status_override.is_none() {
+        if self.selected.is_empty() {
             return;
         }
         self.selected.clear();
         self.selection_anchor = None;
-        self.set_status_override(None);
-        self.update_selection_label();
         self.refresh_all_active_slots();
     }
 
@@ -671,7 +700,7 @@ impl GridController {
         self.metrics.min_tile_px = DENSITY_STEPS_PX[next];
 
         if self.viewport_width > 0.0 {
-            self.reflow();
+            self.reflow(true);
             self.sync_viewport(true);
         }
     }
@@ -683,25 +712,12 @@ impl GridController {
         let mut uploaded_in_batch = 0_usize;
         for event in events {
             match event {
-                CoreEvent::LibraryLoaded { incomplete } => {
-                    self.set_status_override(incomplete.then(|| {
-                        match self.locale {
-                            UiLocale::ZhCn => "部分图库文件夹无法读取。",
-                            UiLocale::En => "Some library folders could not be read.",
-                        }
-                        .into()
-                    }));
-                    self.bind_sections();
-                }
-                CoreEvent::LibraryFailed => {
-                    self.set_status_override(Some(
-                        match self.locale {
-                            UiLocale::ZhCn => "图库索引失败，请检查缓存目录。",
-                            UiLocale::En => "Indexing failed. Check the cache folder.",
-                        }
-                        .into(),
-                    ));
-                }
+                CoreEvent::LibraryChanged => self.refresh_library(),
+                CoreEvent::ScanProgress { .. }
+                | CoreEvent::ScanFinished { .. }
+                | CoreEvent::LibraryFailed
+                | CoreEvent::EditFinished(_) => {}
+                CoreEvent::ThumbnailReady(px) if px.generation >= STRIP_GENERATION => {}
                 CoreEvent::ThumbnailReady(px) => {
                     if self.apply_thumbnail(px) {
                         uploaded_in_batch += 1;
@@ -730,46 +746,26 @@ impl GridController {
             self.stale_ui_dropped += 1;
             return false;
         }
-        // A packed thumbnail is already the highest available grid resolution.
-        let incoming_px = if self.is_library() {
-            u16::MAX
-        } else {
-            px.width.max(px.height).min(u16::MAX as u32) as u16
-        };
-        if let Some(&inflight_px) = self.in_flight.get(&px.item_id)
-            && incoming_px >= inflight_px
-        {
-            self.in_flight.remove(&px.item_id);
-        }
+        let target_px = self
+            .in_flight
+            .remove(&px.item_id)
+            .unwrap_or(self.last_requested_px);
         if !self.visible_ids.contains(&px.item_id) && !self.prefetch_ids.contains(&px.item_id) {
             self.stale_ui_dropped += 1;
             return false;
         }
-        let expected_len = (px.width as usize)
-            .saturating_mul(px.height as usize)
-            .saturating_mul(4);
-        if px.width == 0 || px.height == 0 || px.rgba8.len() != expected_len {
-            return false;
-        }
 
-        // Do not overwrite a sharper cached thumbnail with a lower-res response.
-        if let Some(existing) = self.thumb_cache.peek(px.item_id)
-            && existing.target_px > incoming_px
-        {
+        let byte_size = px.rgba8.len();
+        let Some(image) = image_from_pixels(&px) else {
             return false;
-        }
-
-        // Synthetic procedural tiles are opaque (alpha = 255), so premultiplied upload
-        // avoids redundant CPU premultiplication work.
-        let buf = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&px.rgba8, px.width, px.height);
-        let image = Image::from_rgba8_premultiplied(buf);
+        };
         self.thumb_cache.insert(
             px.item_id,
             CachedThumb {
                 image: image.clone(),
-                target_px: incoming_px,
+                target_px,
             },
-            expected_len,
+            byte_size,
             &self.visible_ids,
         );
         self.thumbnails_uploaded += 1;
@@ -784,39 +780,16 @@ impl GridController {
         true
     }
 
-    fn apply_focus_move(&mut self, target: usize, ctrl: bool, shift: bool) {
-        let prev_focus = self.focused_index;
-        self.focused_index = target;
-        let range_changed = if shift {
-            let anchor = self.selection_anchor.unwrap_or(prev_focus);
+    /// Moving the focus leaves the selection alone, except with Shift, which extends it.
+    fn apply_focus_move(&mut self, target: usize, shift: bool) {
+        let previous = std::mem::replace(&mut self.focused_index, target);
+        if shift {
+            let anchor = *self.selection_anchor.get_or_insert(previous);
             self.selected.set_range(anchor, target);
-            self.selection_anchor = Some(anchor);
-            true
-        } else if !ctrl {
-            self.selected.set_single(target);
-            self.selection_anchor = Some(target);
-            true
-        } else {
-            false
-        };
-        self.set_status_override(None);
-        self.update_selection_label();
-
+        }
         self.ensure_item_visible(target);
-        // Always refresh active slots after focus/selection moves (UX-01):
-        // scrolling alone leaves surviving pooled slots untouched!
-        if range_changed {
-            self.refresh_all_active_slots();
-        } else {
-            self.refresh_item_states(prev_focus);
-        }
-    }
-
-    fn set_status_override(&mut self, msg: Option<String>) {
-        if let Some(ui) = self.ui.upgrade() {
-            ui.set_status_text(msg.as_deref().unwrap_or_default().into());
-        }
-        self.status_override = msg;
+        // Scrolling alone leaves surviving pooled slots untouched (UX-01).
+        self.refresh_all_active_slots();
     }
 
     fn clamp_valid_index(&self, item_index: i32) -> Option<usize> {
@@ -853,6 +826,13 @@ impl GridController {
                 self.tile_pool.set_row_data(slot, d);
             }
         }
+        self.invalidate_headers();
+        if cancel_requests {
+            self.cancel_pending();
+        }
+    }
+
+    fn invalidate_headers(&mut self) {
         self.active_headers.clear();
         for slot in 0..self.header_pool.row_count() {
             self.header_pool.set_row_data(
@@ -864,9 +844,6 @@ impl GridController {
             );
         }
         self.last_sticky_key = None;
-        if cancel_requests {
-            self.cancel_pending();
-        }
     }
 
     fn sync_viewport(&mut self, force_positions: bool) {
@@ -880,7 +857,7 @@ impl GridController {
 
         let rebased = (self.scroll_y - self.origin_y).abs() > ORIGIN_REBASE_THRESHOLD_PX;
         if rebased {
-            self.origin_y = self.scroll_y;
+            self.origin_y = self.snap(self.scroll_y);
         }
         let must_update_coords = force_positions || rebased;
 
@@ -893,19 +870,21 @@ impl GridController {
 
         self.ensure_page_cache(slice.item_range);
         self.reconcile_tile_slots(&slice, must_update_coords);
+        self.tiles_move = false;
         self.reconcile_headers(&slice, must_update_coords);
 
         if let Some(ui) = self.ui.upgrade() {
-            let shift = (self.origin_y - self.scroll_y) as f32;
-            ui.set_viewport_shift_y(shift);
-            ui.set_tile_size(self.layout.tile_size() as f32);
-            ui.set_scrollbar_needed(needed);
-            ui.set_scroll_ratio(if needed {
+            let state = ui.global::<GridState>();
+            let shift = self.snap(self.origin_y - self.scroll_y) as f32;
+            state.set_shift_y(shift);
+            state.set_tile_size(self.layout.tile_size() as f32);
+            state.set_scrollbar_needed(needed);
+            state.set_scroll_ratio(if needed {
                 (self.scroll_y / max_s).clamp(0.0, 1.0) as f32
             } else {
                 0.0
             });
-            ui.set_thumb_ratio(if self.layout.total_height() > 0.0 {
+            state.set_thumb_ratio(if self.layout.total_height() > 0.0 {
                 (self.viewport_height / self.layout.total_height()).clamp(0.0, 1.0) as f32
             } else {
                 1.0
@@ -924,12 +903,12 @@ impl GridController {
                     let h = HeaderData {
                         valid: true,
                         y: sticky.viewport_y as f32,
-                        title: SharedString::from(format_section_date(
+                        title: format_day_heading(
                             self.locale,
-                            sec.year,
-                            sec.month,
-                            sec.day,
-                        )),
+                            (sec.year, sec.month, sec.day),
+                            local_today(),
+                        )
+                        .into(),
                         count_label: SharedString::from(format_item_count(
                             self.locale,
                             sec.item_count,
@@ -942,11 +921,13 @@ impl GridController {
                             sec.item_count,
                         )),
                     };
-                    ui.set_sticky_header(h);
-                    ui.set_show_sticky_header(true);
+                    state.set_sticky_header(h);
+                    state.set_show_sticky_header(true);
                 }
-            } else if self.last_sticky_key.take().is_some() {
-                ui.set_show_sticky_header(false);
+            } else {
+                // Also when the photos were replaced by none, which forgets the key.
+                self.last_sticky_key = None;
+                state.set_show_sticky_header(false);
             }
         }
 
@@ -979,7 +960,7 @@ impl GridController {
         self.page_cache_start = fetch_start;
     }
 
-    fn item_for_index(&self, index: usize) -> Option<TimelineItem> {
+    pub(crate) fn item_for_index(&self, index: usize) -> Option<TimelineItem> {
         if let Some(rel) = index.checked_sub(self.page_cache_start)
             && let Some(item) = self.page_cache.get(rel)
         {
@@ -1027,16 +1008,20 @@ impl GridController {
             let doc_y_rel = (placement.doc_y - self.origin_y) as f32;
             let x_f = placement.x as f32;
 
-            if let Some(&slot) = self.slot_for_item.get(&item.id) {
+            let known_slot = self.slot_for_item.get(&item.id).copied();
+            if let Some(slot) = known_slot.filter(|_| !self.tiles_move) {
                 if must_update_coords && let Some(mut d) = self.tile_pool.row_data(slot) {
                     d.x = x_f;
                     d.y = doc_y_rel;
+                    d.moves = false;
                     self.tile_pool.set_row_data(slot, d);
                 }
                 continue;
             }
 
-            let slot = if let Some(free) = self.free_slots.pop() {
+            let slot = if let Some(slot) = known_slot {
+                slot
+            } else if let Some(free) = self.free_slots.pop() {
                 free
             } else {
                 let new_slot = self.item_for_slot.len();
@@ -1051,7 +1036,7 @@ impl GridController {
             let selected = self.selected.contains(placement.item_index);
             let focused = self.focused_index == placement.item_index;
 
-            let data = self.build_tile_data(
+            let mut data = self.build_tile_data(
                 placement.item_index,
                 x_f,
                 doc_y_rel,
@@ -1062,6 +1047,7 @@ impl GridController {
                 focused,
                 total_items,
             );
+            data.moves = known_slot.is_some();
             self.item_for_slot[slot] = Some(item.id);
             self.item_index_for_slot[slot] = Some(placement.item_index);
             self.slot_for_item.insert(item.id, slot);
@@ -1125,12 +1111,12 @@ impl GridController {
                 let data = HeaderData {
                     valid: true,
                     y: (vh.doc_y - self.origin_y) as f32,
-                    title: SharedString::from(format_section_date(
+                    title: format_day_heading(
                         self.locale,
-                        sec.year,
-                        sec.month,
-                        sec.day,
-                    )),
+                        (sec.year, sec.month, sec.day),
+                        local_today(),
+                    )
+                    .into(),
                     count_label: SharedString::from(format_item_count(self.locale, sec.item_count)),
                     accessible_label: SharedString::from(format_header_accessible_label(
                         self.locale,
@@ -1199,6 +1185,7 @@ impl GridController {
             item_index: item_index.min(i32::MAX as usize) as i32,
             x,
             y,
+            moves: false,
             has_image,
             image,
             selected,
@@ -1212,15 +1199,7 @@ impl GridController {
         }
     }
 
-    fn refresh_item_states(&mut self, _prev_focus: usize) {
-        self.refresh_active_slots_inner();
-    }
-
     fn refresh_all_active_slots(&mut self) {
-        self.refresh_active_slots_inner();
-    }
-
-    fn refresh_active_slots_inner(&mut self) {
         let total = self.layout.item_count();
         for slot in 0..self.item_index_for_slot.len() {
             let Some(idx) = self.item_index_for_slot[slot] else {
@@ -1292,7 +1271,7 @@ impl GridController {
         if self.viewport_height <= 0.0 || self.viewport_width <= 0.0 {
             return;
         }
-        let target_px = self.snapped_target_px();
+        let target_px = self.target_px();
         let px_changed = target_px != self.last_requested_px;
         if force_bump || px_changed {
             self.bump_generation_and_cancel();
@@ -1346,31 +1325,22 @@ impl GridController {
         }
     }
 
+    /// A picture of another size stays visible until the right one arrives.
     fn needs_decode(&self, id: FileId, desired_px: u16) -> bool {
-        if let Some(cached) = self.thumb_cache.peek(id)
-            && cached.target_px >= desired_px
-        {
-            return false;
-        }
-        if let Some(&inflight_px) = self.in_flight.get(&id)
-            && inflight_px >= desired_px
-        {
-            return false;
-        }
-        true
+        let cached = self.thumb_cache.peek(id).map(|cached| cached.target_px);
+        let requested = self.in_flight.get(&id).copied();
+        cached != Some(desired_px) && requested != Some(desired_px)
     }
 
-    fn snapped_target_px(&self) -> u16 {
-        let physical = self.layout.tile_size() * self.scale_factor;
-        // Bucket generously at 1× DPR so 163–168 px default tiles stay in the
-        // 160 px bucket instead of jumping 2.25× to 240 px (PERF-08).
-        if physical <= 192.0 {
-            160
-        } else if physical <= 272.0 {
-            240
-        } else {
-            320
-        }
+    /// Size of a tile in physical pixels.
+    fn target_px(&self) -> u16 {
+        let physical = self.layout.tile_size() * self.metrics.scale_factor;
+        physical.round().clamp(1.0, 2048.0) as u16
+    }
+
+    /// Nearest whole physical pixel.
+    fn snap(&self, y: f64) -> f64 {
+        (y * self.metrics.scale_factor).round() / self.metrics.scale_factor
     }
 
     fn update_scrub_label(&self) {
@@ -1383,29 +1353,28 @@ impl GridController {
                 .as_ref()
                 .and_then(|c| c.sections().get(sec_layout.section_index as usize))
         {
-            ui.set_scrub_date_label(SharedString::from(format_scrub_date(
-                self.locale,
-                sec.year,
-                sec.month,
-            )));
+            ui.global::<GridState>()
+                .set_scrub_date_label(SharedString::from(format_scrub_date(
+                    self.locale,
+                    sec.year,
+                    sec.month,
+                )));
         }
     }
+}
 
-    fn update_selection_label(&self) {
-        let Some(ui) = self.ui.upgrade() else {
-            return;
-        };
-        let label = if self.selected.is_empty() {
-            String::new()
-        } else {
-            let n = format_count_number(self.selected.len() as u64);
-            match self.locale {
-                UiLocale::ZhCn => format!("已选 {n} 项"),
-                UiLocale::En => format!("{n} selected"),
-            }
-        };
-        ui.set_selection_count_label(SharedString::from(label));
+/// Thumbnails are opaque, so they can be uploaded as they are.
+pub(crate) fn image_from_pixels(px: &ThumbnailPixels) -> Option<Image> {
+    let expected = u64::from(px.width) * u64::from(px.height) * 4;
+    if expected == 0 || px.rgba8.len() as u64 != expected {
+        return None;
     }
+    let buffer = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&px.rgba8, px.width, px.height);
+    Some(Image::from_rgba8_premultiplied(buffer))
+}
+
+fn count_i32(count: usize) -> i32 {
+    i32::try_from(count).unwrap_or(i32::MAX)
 }
 
 fn item_viewport_rect_from_layout(
@@ -1463,55 +1432,57 @@ mod tests {
     }
 
     #[test]
-    fn selection_set_handles_full_backward_range_without_truncating() {
-        let mut sel = SelectionSet::default();
-        sel.set_range(99_999, 0);
-        assert_eq!(sel.len(), 100_000);
-        assert_eq!(sel.ranges.len(), 1);
-        assert!(sel.contains(0));
-        assert!(sel.contains(50_000));
-        assert!(sel.contains(99_999));
-        assert!(!sel.contains(100_000));
-    }
-
-    #[test]
-    fn selection_set_merge_split_and_toggle() {
-        let mut sel = SelectionSet::default();
-        assert!(sel.insert(5));
-        assert!(!sel.insert(5));
-        assert!(sel.insert(7));
-        assert_eq!(sel.ranges, vec![(5, 5), (7, 7)]);
-        assert!(sel.insert(6));
-        assert_eq!(sel.ranges, vec![(5, 7)]);
-        assert_eq!(sel.len(), 3);
-
-        sel.toggle(6);
-        assert_eq!(sel.ranges, vec![(5, 5), (7, 7)]);
-        assert_eq!(sel.len(), 2);
-
-        sel.toggle(5);
-        assert_eq!(sel.ranges, vec![(7, 7)]);
-        sel.clear();
-        assert!(sel.is_empty());
-        assert!(!sel.contains(7));
-    }
-
-    #[test]
-    fn snapped_target_px_avoids_one_x_overshoot() {
-        let snap = |tile: f64, sf: f64| -> u16 {
-            let p = tile * sf;
-            if p <= 192.0 {
-                160
-            } else if p <= 272.0 {
-                240
-            } else {
-                320
-            }
+    fn the_wheel_is_precise_when_slow_and_fast_when_spun() {
+        let spin = |interval: u64, delta: f64| {
+            let start = Instant::now();
+            let mut wheel = Wheel::default();
+            let steps: Vec<f64> = (1..=12)
+                .map(|n| wheel.step(delta, start + Duration::from_millis(interval * n)))
+                .collect();
+            steps
         };
-        assert_eq!(snap(163.43, 1.0), 160);
-        assert_eq!(snap(168.0, 1.0), 160);
-        assert_eq!(snap(163.43, 1.5), 240);
-        assert_eq!(snap(220.0, 1.5), 320);
-        assert_eq!(snap(280.0, 1.0), 320);
+        assert!(spin(250, 60.0).iter().all(|&step| step == 90.0));
+        assert!(spin(125, 60.0).iter().all(|&step| step == 90.0));
+        let fast = spin(25, 60.0);
+        assert!(fast[0] == 90.0 && fast[11] > 500.0, "{fast:?}");
+        assert!(fast.is_sorted(), "{fast:?}");
+        assert!(spin(25, -60.0)[11] < -500.0);
+
+        // Two events at once are a single notch.
+        let mut wheel = Wheel::default();
+        let now = Instant::now();
+        assert_eq!(wheel.step(60.0, now), 90.0);
+        assert_eq!(wheel.step(60.0, now + Duration::from_millis(1)), 90.0);
+
+        // Turning back is precise at once.
+        let start = Instant::now();
+        let mut wheel = Wheel::default();
+        for n in 1..=12 {
+            wheel.step(60.0, start + Duration::from_millis(25 * n));
+        }
+        let back = wheel.step(-60.0, start + Duration::from_millis(325));
+        assert_eq!(back, -90.0);
+    }
+
+    #[test]
+    fn a_glide_arrives_without_overshooting() {
+        let start = Instant::now();
+        let frame = Duration::from_millis(16);
+        let mut glide = Glide {
+            target: 300.0,
+            speed: 0.0,
+            at: start,
+        };
+        let mut position = 0.0;
+        for step in 1..=30 {
+            let next = glide.advance(position, start + frame * step);
+            assert!(next >= position && next <= 300.0, "{position} -> {next}");
+            position = next;
+            // A second turn of the wheel keeps the speed.
+            if step == 5 {
+                assert!(position > 100.0, "{position}");
+            }
+        }
+        assert!(300.0 - position < 0.5, "{position}");
     }
 }

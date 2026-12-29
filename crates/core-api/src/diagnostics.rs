@@ -76,6 +76,10 @@ impl EnvironmentSummary {
             .map(std::num::NonZeroUsize::get)
             .unwrap_or(1);
 
+        #[cfg_attr(
+            not(any(windows, target_os = "linux")),
+            expect(unused_mut, reason = "only these systems add codecs")
+        )]
         let mut available_codecs = vec![
             "jpeg (zune-jpeg)".to_owned(),
             "png (png)".to_owned(),
@@ -84,6 +88,10 @@ impl EnvironmentSummary {
         ];
         #[cfg(windows)]
         available_codecs.push("heif/avif (wic-os-codec)".to_owned());
+        #[cfg(target_os = "linux")]
+        if albumen_platform_linux::heif::is_available() {
+            available_codecs.push("heif/avif (system libheif)".to_owned());
+        }
 
         Self {
             app_version: crate::VERSION.to_owned(),

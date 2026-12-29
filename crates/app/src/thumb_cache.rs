@@ -58,6 +58,18 @@ impl<V> ByteLruCache<V> {
         self.entries.contains_key(&id)
     }
 
+    /// Drops the entries that `keep` rejects.
+    pub(crate) fn retain(&mut self, keep: impl Fn(FileId) -> bool) {
+        let used_bytes = &mut self.used_bytes;
+        self.entries.retain(|&id, entry| {
+            let kept = keep(id);
+            if !kept {
+                *used_bytes = used_bytes.saturating_sub(entry.byte_size);
+            }
+            kept
+        });
+    }
+
     pub(crate) fn peek(&self, id: FileId) -> Option<&V> {
         self.entries.get(&id).map(|e| &e.value)
     }

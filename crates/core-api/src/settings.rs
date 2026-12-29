@@ -45,6 +45,40 @@ pub enum UpdateChannel {
     Beta,
 }
 
+/// When the library looks for new photos on its own.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AutoScanSetting {
+    /// Only when the user asks for it.
+    Off,
+    Startup,
+    /// At startup and whenever something in the folders changes.
+    #[default]
+    Live,
+}
+
+/// Size of the small pictures below an open photo.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FilmstripSetting {
+    Hidden,
+    #[default]
+    Small,
+    Medium,
+    Large,
+}
+
+/// Whether things move on screen.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AnimationSetting {
+    #[default]
+    FollowSystem,
+    On,
+    /// Fades only.
+    Reduced,
+}
+
 const fn default_schema_version() -> u32 {
     SETTINGS_SCHEMA_VERSION
 }
@@ -66,11 +100,17 @@ pub struct AppSettings {
     #[serde(default)]
     pub viewer_background: ViewerBackdropSetting,
     #[serde(default)]
+    pub animations: AnimationSetting,
+    #[serde(default)]
+    pub filmstrip: FilmstripSetting,
+    #[serde(default)]
     pub update_channel: UpdateChannel,
     #[serde(default)]
     pub locale: Option<String>,
     #[serde(default)]
     pub library_roots: Vec<PathBuf>,
+    #[serde(default)]
+    pub auto_scan: AutoScanSetting,
     #[serde(default)]
     pub custom_cache_dir: Option<PathBuf>,
     #[serde(default = "default_true")]
@@ -88,9 +128,12 @@ impl Default for AppSettings {
             schema_version: SETTINGS_SCHEMA_VERSION,
             theme_mode: ThemeModeSetting::FollowSystem,
             viewer_background: ViewerBackdropSetting::Dark,
+            animations: AnimationSetting::default(),
+            filmstrip: FilmstripSetting::default(),
             update_channel: UpdateChannel::Stable,
             locale: None,
             library_roots: Vec::new(),
+            auto_scan: AutoScanSetting::default(),
             custom_cache_dir: None,
             check_updates_on_startup: true,
             shell_integration_enabled: false,

@@ -51,7 +51,9 @@ Use the [KDE HIG](https://develop.kde.org/hig/), [Kirigami components](https://d
 ## Implementation boundaries
 
 - [AppWindow](../crates/app/ui/app-window.slint) owns the adaptive layout and state. The [desktop adapter](../crates/app/src/chrome.rs), [theme](../crates/app/ui/theme.slint) and [symbol component](../crates/app/ui/glyph.slint) supply platform presentation. Keep platform checks out of the feature pages.
-- The [build script](../crates/app/build.rs) selects Fluent for Windows and Cupertino for macOS. Other targets use Slint's default widget style. Non-Windows builds leave system captions to the window manager and have a vector icon fallback. Native macOS and Linux integration and device testing are pending.
+- The [build script](../crates/app/build.rs) selects Fluent on every platform, because Slint has announced that its [other styles will be deprecated](https://slint.dev/blog/default-native-style-change) and the style cannot change at run time. The theme supplies what differs between platforms. Non-Windows builds leave system captions to the window manager and have a vector icon fallback.
+- Linux takes the color scheme, accent color, contrast and reduced motion from the desktop portal and follows changes while running ([ADR 0024](adr/0024-linux-desktop-backend.md)). Native macOS integration and testing on real GNOME and KDE desktops are pending.
+- GNOME recommends a [dark default for apps that show images or video](https://developer.gnome.org/hig/guidelines/ui-styling.html). The viewer backdrop is dark on every platform, and the library follows the desktop.
 - Run `cargo test -p albumen library_shell_across_sizes` for the [offscreen regression test](../crates/app/src/shell_tests.rs). It simulates clicks and typing without opening a folder or reading any photos.
 
 ## Review a Windows change

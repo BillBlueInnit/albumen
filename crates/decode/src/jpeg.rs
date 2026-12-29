@@ -1,4 +1,5 @@
-//! Pure-Rust SIMD JPEG decoder backed by `zune-jpeg` (ADR 0008).
+//! Pure-Rust JPEG decoding (ADR 0008): `zune-jpeg` for full images, `jpeg-decoder` for
+//! thumbnails because it can decode at a fraction of the size.
 
 use std::io::BufReader;
 
@@ -27,6 +28,11 @@ impl Decoder for JpegDecoder {
 
     fn decode(&self, req: &DecodeRequest) -> Result<DecodedImage, DecodeError> {
         req.check_guards()?;
+        if let (Some(bytes), Some(edge)) = (req.bytes.as_deref(), req.short_edge)
+            && let Some(image) = decode_scaled(bytes, edge, req.max_pixels)?
+        {
+            return Ok(image);
+        }
         if let Some(bytes) = req.bytes.as_deref() {
             decode_stream(ZCursor::new(bytes), req.max_pixels)
         } else {
@@ -34,6 +40,62 @@ impl Decoder for JpegDecoder {
             decode_stream(BufReader::new(file), req.max_pixels)
         }
     }
+}
+
+/// Decodes at the smallest of 1/8, 1/4 or 1/2 size whose shorter side is still at least
+/// `edge` pixels long. This needs a fraction of the memory and leaves almost nothing to scale down afterwards.
+///
+/// Returns `None` when the full decoder has to do it: the image is already small, or
+/// it uses a variant that this one does not handle.
+fn decode_scaled(
+    bytes: &[u8],
+    edge: u32,
+    max_pixels: u64,
+) -> Result<Option<DecodedImage>, DecodeError> {
+    let mut decoder = jpeg_decoder::Decoder::new(bytes);
+    if decoder.read_info().is_err() {
+        return Ok(None);
+    }
+    let Some(info) = decoder.info() else {
+        return Ok(None);
+    };
+    let source_size = (u32::from(info.width), u32::from(info.height));
+    check_pixel_limit(source_size.0, source_size.1, max_pixels)?;
+    let short_edge = source_size.0.min(source_size.1);
+    if edge == 0 || short_edge < edge.saturating_mul(2) {
+        return Ok(None);
+    }
+    // The library stops as soon as one side is large enough, so ask for the shape of
+    // this image instead of a square.
+    let fit = |side: u32| {
+        let side = (u64::from(side) * u64::from(edge)).div_ceil(u64::from(short_edge));
+        u16::try_from(side.max(1)).unwrap_or(u16::MAX)
+    };
+    let Ok((width, height)) = decoder.scale(fit(source_size.0), fit(source_size.1)) else {
+        return Ok(None);
+    };
+    let Ok(pixels) = decoder.decode() else {
+        return Ok(None);
+    };
+    let (width, height) = (u32::from(width), u32::from(height));
+    let pixel_count = check_pixel_limit(width, height, max_pixels)?;
+    let rgba = match info.pixel_format {
+        jpeg_decoder::PixelFormat::RGB24 => rgba_from_rgb(&pixels, pixel_count)?,
+        jpeg_decoder::PixelFormat::L8 => rgba_from_gray(&pixels, pixel_count)?,
+        _ => return Ok(None),
+    };
+    let icc_profile = cap_icc_profile(decoder.icc_profile());
+    Ok(Some(DecodedImage {
+        width,
+        height,
+        source_size,
+        rgba,
+        orientation: decoder
+            .exif_data()
+            .map_or(Orientation::IDENTITY, parse_exif_orientation),
+        color_hint: derive_color_hint(icc_profile.as_deref(), false),
+        icc_profile,
+    }))
 }
 
 fn decode_stream<R: ZByteReaderTrait>(
@@ -87,6 +149,7 @@ fn decode_stream<R: ZByteReaderTrait>(
     Ok(DecodedImage {
         width,
         height,
+        source_size: (width, height),
         rgba,
         orientation,
         icc_profile,

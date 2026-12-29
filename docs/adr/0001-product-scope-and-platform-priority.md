@@ -24,4 +24,5 @@ Similarly, targeting Windows, macOS, Linux, and mobile simultaneously from day o
 - Every milestone only maintains one platform backend (`platform-win`) until `v1.0` stabilizes.
 
 ## Re-evaluation Triggers
-- Begin `platform-mac` / `platform-linux` only after Windows `v1.0` hits all stability and performance budgets.
+- Begin `platform-mac` only after Windows `v1.0` hits all stability and performance budgets.
+- **Amended 2026-12-29:** `platform-linux` started early at the owner's request ([ADR 0024](0024-linux-desktop-backend.md)). Windows remains the release target.

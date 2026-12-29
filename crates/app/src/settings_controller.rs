@@ -6,8 +6,9 @@ use std::path::{Path, PathBuf};
 
 use albumen_core_api::paths::AppPaths;
 use albumen_core_api::settings::{
-    AppSettings, SETTINGS_SCHEMA_VERSION, SettingsError, ThemeModeSetting, UpdateChannel,
-    ViewerBackdropSetting, load_settings, save_settings,
+    AnimationSetting, AppSettings, AutoScanSetting, FilmstripSetting, SETTINGS_SCHEMA_VERSION,
+    SettingsError, ThemeModeSetting, UpdateChannel, ViewerBackdropSetting, load_settings,
+    save_settings,
 };
 use albumen_core_api::shell_integration::{
     DEFAULT_IMAGE_EXTENSIONS, ShellIntegrationError, ShellIntegrationStatus,
@@ -16,16 +17,11 @@ use albumen_core_api::shell_integration::{
 };
 use albumen_core_api::updater::{ReleaseInfo, UpdateCheckResult};
 
-/// Active section index inside the Settings view.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) enum SettingsSection {
-    #[default]
-    General,
-    Appearance,
-    Folders,
-    SystemIntegration,
-    Updates,
-    About,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum AddedRoot {
+    New,
+    /// Its photos were in the library already, through this folder.
+    PartOf(PathBuf),
 }
 
 /// Reason `config.toml` is locked read-only so user data is never silently overwritten.
@@ -63,7 +59,6 @@ pub(crate) struct SettingsController {
     exe_path: PathBuf,
     paths: AppPaths,
     settings: AppSettings,
-    active_section: SettingsSection,
     shell_status: ShellIntegrationStatus,
     update_state: UpdateUiState,
     pending_release: Option<ReleaseInfo>,
@@ -102,7 +97,6 @@ impl SettingsController {
             exe_path,
             paths,
             settings,
-            active_section: SettingsSection::General,
             shell_status,
             update_state: UpdateUiState::Idle,
             pending_release: None,
@@ -119,14 +113,6 @@ impl SettingsController {
         &self.paths
     }
 
-    pub(crate) fn active_section(&self) -> SettingsSection {
-        self.active_section
-    }
-
-    pub(crate) fn set_active_section(&mut self, section: SettingsSection) {
-        self.active_section = section;
-    }
-
     pub(crate) fn shell_status(&self) -> &ShellIntegrationStatus {
         &self.shell_status
     }
@@ -137,10 +123,6 @@ impl SettingsController {
 
     pub(crate) fn status_message(&self) -> Option<&str> {
         self.status_message.as_deref()
-    }
-
-    pub(crate) fn set_status_message(&mut self, msg: Option<String>) {
-        self.status_message = msg;
     }
 
     pub(crate) fn is_read_only(&self) -> bool {
@@ -168,74 +150,68 @@ impl SettingsController {
         }
     }
 
-    pub(crate) fn set_theme_mode(&mut self, mode: ThemeModeSetting) -> Result<(), SettingsError> {
+    /// Change only the chosen field. Restore it when the atomic save fails.
+    fn set_option<T: Copy>(
+        &mut self,
+        field: fn(&mut AppSettings) -> &mut T,
+        value: T,
+    ) -> Result<(), SettingsError> {
         self.ensure_writable()?;
-        let prev = self.settings.theme_mode;
-        self.settings.theme_mode = mode;
-        if let Err(err) = self.persist() {
-            self.settings.theme_mode = prev;
-            self.status_message = Some(format!("Failed to save config.toml: {err}"));
-            return Err(err);
-        }
-        Ok(())
+        let previous = std::mem::replace(field(&mut self.settings), value);
+        self.persist()
+            .inspect_err(|_| *field(&mut self.settings) = previous)
+    }
+
+    pub(crate) fn set_theme_mode(&mut self, value: ThemeModeSetting) -> Result<(), SettingsError> {
+        self.set_option(|settings| &mut settings.theme_mode, value)
+    }
+
+    pub(crate) fn set_animations(&mut self, value: AnimationSetting) -> Result<(), SettingsError> {
+        self.set_option(|settings| &mut settings.animations, value)
+    }
+
+    pub(crate) fn set_filmstrip(&mut self, value: FilmstripSetting) -> Result<(), SettingsError> {
+        self.set_option(|settings| &mut settings.filmstrip, value)
+    }
+
+    pub(crate) fn set_auto_scan(&mut self, value: AutoScanSetting) -> Result<(), SettingsError> {
+        self.set_option(|settings| &mut settings.auto_scan, value)
     }
 
     pub(crate) fn set_viewer_backdrop(
         &mut self,
-        backdrop: ViewerBackdropSetting,
+        value: ViewerBackdropSetting,
     ) -> Result<(), SettingsError> {
-        self.ensure_writable()?;
-        let prev = self.settings.viewer_background;
-        self.settings.viewer_background = backdrop;
-        if let Err(err) = self.persist() {
-            self.settings.viewer_background = prev;
-            self.status_message = Some(format!("Failed to save config.toml: {err}"));
-            return Err(err);
-        }
-        Ok(())
+        self.set_option(|settings| &mut settings.viewer_background, value)
     }
 
-    pub(crate) fn set_update_channel(
-        &mut self,
-        channel: UpdateChannel,
-    ) -> Result<(), SettingsError> {
-        self.ensure_writable()?;
-        let prev = self.settings.update_channel;
-        self.settings.update_channel = channel;
-        if let Err(err) = self.persist() {
-            self.settings.update_channel = prev;
-            self.status_message = Some(format!("Failed to save config.toml: {err}"));
-            return Err(err);
-        }
-        Ok(())
+    pub(crate) fn set_update_channel(&mut self, value: UpdateChannel) -> Result<(), SettingsError> {
+        self.set_option(|settings| &mut settings.update_channel, value)
     }
 
     pub(crate) fn set_check_updates_on_startup(
         &mut self,
-        enabled: bool,
+        value: bool,
     ) -> Result<(), SettingsError> {
-        self.ensure_writable()?;
-        let prev = self.settings.check_updates_on_startup;
-        self.settings.check_updates_on_startup = enabled;
-        if let Err(err) = self.persist() {
-            self.settings.check_updates_on_startup = prev;
-            self.status_message = Some(format!("Failed to save config.toml: {err}"));
-            return Err(err);
-        }
-        Ok(())
+        self.set_option(|settings| &mut settings.check_updates_on_startup, value)
     }
 
-    pub(crate) fn add_library_root(&mut self, root: PathBuf) -> Result<(), SettingsError> {
+    /// Adds a folder. One that lies inside another would show its photos twice, so an
+    /// outer folder replaces those inside it, and an inner one is not added.
+    pub(crate) fn add_library_root(&mut self, root: PathBuf) -> Result<AddedRoot, SettingsError> {
         self.ensure_writable()?;
-        if !self.settings.library_roots.contains(&root) {
-            self.settings.library_roots.push(root);
-            if let Err(err) = self.persist() {
-                self.settings.library_roots.pop();
-                self.status_message = Some(format!("Failed to save config.toml: {err}"));
-                return Err(err);
-            }
+        let roots = &mut self.settings.library_roots;
+        if let Some(outer) = roots.iter().find(|known| root.starts_with(known)) {
+            return Ok(AddedRoot::PartOf(outer.clone()));
         }
-        Ok(())
+        let previous = roots.clone();
+        roots.retain(|known| !known.starts_with(&root));
+        roots.push(root);
+        if let Err(err) = self.persist() {
+            self.settings.library_roots = previous;
+            return Err(err);
+        }
+        Ok(AddedRoot::New)
     }
 
     pub(crate) fn remove_library_root(&mut self, root: &Path) -> Result<(), SettingsError> {
@@ -244,23 +220,6 @@ impl SettingsController {
         self.settings.library_roots.retain(|r| r != root);
         if let Err(err) = self.persist() {
             self.settings.library_roots = prev;
-            self.status_message = Some(format!("Failed to save config.toml: {err}"));
-            return Err(err);
-        }
-        Ok(())
-    }
-
-    #[expect(dead_code, reason = "wired when cache-directory picker is added")]
-    pub(crate) fn set_custom_cache_dir(
-        &mut self,
-        dir: Option<PathBuf>,
-    ) -> Result<(), SettingsError> {
-        self.ensure_writable()?;
-        let prev = self.settings.custom_cache_dir.clone();
-        self.settings.custom_cache_dir = dir;
-        if let Err(err) = self.persist() {
-            self.settings.custom_cache_dir = prev;
-            self.status_message = Some(format!("Failed to save config.toml: {err}"));
             return Err(err);
         }
         Ok(())
@@ -389,9 +348,14 @@ impl SettingsController {
         self.update_state = UpdateUiState::ReadyToRestart { version };
     }
 
-    pub(crate) fn persist(&mut self) -> Result<(), SettingsError> {
+    fn persist(&mut self) -> Result<(), SettingsError> {
         self.ensure_writable()?;
-        save_settings(&self.paths.config_path(), &self.settings)
+        let result = save_settings(&self.paths.config_path(), &self.settings);
+        self.status_message = result
+            .as_ref()
+            .err()
+            .map(|err| format!("Failed to save config.toml: {err}"));
+        result
     }
 }
 
@@ -438,6 +402,34 @@ mod tests {
             is_portable: true,
             custom_cache_active: false,
         }
+    }
+
+    #[test]
+    fn choices_survive_restart_and_failed_saves_roll_back() {
+        let dir = TempDir::new("settings-choices");
+        let paths = test_paths(&dir.0);
+        let load = || SettingsController::load(dir.0.join("albumen.exe"), paths.clone());
+        let mut ctrl = load();
+
+        // A file in place of the data directory makes writes fail even as root.
+        write_file(&paths.data_dir, "blocked");
+        assert!(ctrl.set_filmstrip(FilmstripSetting::Large).is_err());
+        assert_eq!(ctrl.settings().filmstrip, FilmstripSetting::Small);
+        assert!(ctrl.status_message().is_some());
+        fs::remove_file(&paths.data_dir).unwrap();
+
+        ctrl.set_theme_mode(ThemeModeSetting::Dark).unwrap();
+        assert!(ctrl.status_message().is_none());
+        ctrl.set_animations(AnimationSetting::Reduced).unwrap();
+        ctrl.set_auto_scan(AutoScanSetting::Off).unwrap();
+        ctrl.set_viewer_backdrop(ViewerBackdropSetting::Grey)
+            .unwrap();
+        ctrl.set_filmstrip(FilmstripSetting::Large).unwrap();
+        ctrl.set_update_channel(UpdateChannel::Beta).unwrap();
+        ctrl.set_check_updates_on_startup(false).unwrap();
+        let restored = load();
+        assert!(!restored.is_read_only());
+        assert_eq!(restored.settings(), ctrl.settings());
     }
 
     #[test]

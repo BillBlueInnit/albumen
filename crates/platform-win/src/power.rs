@@ -186,6 +186,21 @@ impl Drop for BackgroundThreadGuard {
     }
 }
 
+/// Lets the calling thread use a whole core, but only while nothing with normal priority
+/// needs it. For work the user is waiting for, where [`BackgroundThreadGuard`] would be
+/// several times slower.
+pub fn yield_to_interactive_threads() {
+    #[cfg(windows)]
+    {
+        use windows::Win32::System::Threading::{
+            GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
+        };
+        // SAFETY: `GetCurrentThread` returns the calling thread pseudo-handle, and the
+        // priority is a valid Win32 constant.
+        let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) };
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

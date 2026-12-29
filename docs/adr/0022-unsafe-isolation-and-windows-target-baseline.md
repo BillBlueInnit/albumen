@@ -10,7 +10,7 @@
 
 ## Decision
 1. **Strict `unsafe` Quarantine:**
-   - **`crates/platform-win` is the ONLY crate in the workspace permitted to use `unsafe`.**
+   - **Only the platform crates (`platform-win`, and `platform-linux` since ADR 0024) and the C ABI shim `metadata-ffi` may use `unsafe`.** The rules below for `platform-win` apply to all of them.
    - Every other crate (`model`, `db`, `jobs`, `scan`, `decode`, `metadata`, `thumb`, `media`, `core-api`, `app`, `xtask`) MUST start with `#![forbid(unsafe_code)]` — verified on every commit by `cargo xtask lint` across `src/lib.rs`, `src/main.rs`, `build.rs`, `examples/*.rs`, `src/bin/*.rs`, and `crates/app/src/*.rs`.
    - **Scoped Slint `1.19.1` exception (`crates/app/src/main.rs`):** Slint `1.19.1`'s `ItemTreeVTable_static!` macro expansion emits `#[allow(unsafe_code)]`, which fails to compile under `#![forbid(unsafe_code)]`. `crates/app/src/main.rs` therefore uses `#![deny(unsafe_code)]` with **exactly one** `#[allow(...)]` attribute placed strictly on `mod slint_ui { slint::include_modules!(); }`, carrying a real non-empty `reason = "..."` argument and limited to the exact Slint macro lints (`unsafe_code`, `unreachable_pub`, `missing_debug_implementations`, `clippy::unwrap_used`, `clippy::todo`). `cargo xtask lint` rejects missing/duplicate allows, disallowed lints, `#[expect(unsafe_code)]`, `#[cfg_attr(..., allow/expect(unsafe_code))]`, and any `unsafe {`, `unsafe fn`, `unsafe impl`, `unsafe trait`, `unsafe extern`, or `unsafe mod` in `app/src/main.rs`.
    - Inside `platform-win`, `#![deny(unsafe_op_in_unsafe_fn)]` (verified by `cargo xtask lint`) and `clippy::undocumented_unsafe_blocks = "deny"` are enforced: every `unsafe` block must carry an explicit `// SAFETY:` invariant justification, and public functions exported by `platform-win` must be 100 % safe Rust with RAII wrappers and encapsulated COM apartment initialization (`CoInitializeEx`).
@@ -24,4 +24,4 @@
 - Memory-safety bugs or COM threading bugs have only one small crate to hide in, and ARM64 Windows laptops get native performance and battery efficiency from day one.
 
 ## Re-evaluation Triggers
-- When macOS and Linux phases start, add `crates/platform-mac` and `crates/platform-linux` to `UNSAFE_ALLOWED` in `xtask/src/main.rs` under the exact same `// SAFETY:` contract.
+- When the macOS phase starts, add `crates/platform-mac` to `UNSAFE_ALLOWED` in `xtask/src/main.rs` under the exact same `// SAFETY:` contract.

@@ -1,9 +1,8 @@
-// Virtualized 2D thumbnail grid with fixed slot-reused pools and sticky headers.
-// Every color comes from Theme (ADR 0015); every metric comes from Metrics.
-// Every static user-visible string goes through @tr() (ADR 0023).
-// NO infinite animations when idle (ADR 0021).
-
-import { Theme, Metrics } from "theme.slint";
+// The photo grid. Rust places a fixed set of reused tiles, so its cost does not depend on
+// the size of the library (`src/grid_controller.rs`).
+import { Motion } from "motion.slint";
+import { Theme, Metrics, FocusRing } from "theme.slint";
+import { Glyph } from "glyph.slint";
 
 export enum MediaBadgeKind {
     none,
@@ -18,6 +17,8 @@ export struct TileData {
     // Relative to the sliding `origin_y` maintained in Rust so f32 never
     // collapses at 8-10M px virtual scroll heights.
     y: length,
+    // The photo was visible before and slides to its new place.
+    moves: bool,
     has-image: bool,
     image: image,
     selected: bool,
@@ -39,386 +40,357 @@ export struct HeaderData {
     accessible-label: string,
 }
 
+export global GridState {
+    // Slot-reused pools populated by Rust.
+    in property <[TileData]> tiles;
+    in property <[HeaderData]> headers;
+    in property <HeaderData> sticky-header;
+    in property <bool> show-sticky-header;
+    // Offset of the whole content (`origin_y - scroll_y`), so scrolling moves one element.
+    in property <length> shift-y;
+    in property <length> tile-size: 160px;
+    // Changes when other photos are shown than before.
+    in property <int> place;
+    in property <int> item-count;
+    in property <int> selected-count;
+
+    // Virtual scrollbar (0 to 1, computed in f64 by Rust).
+    in property <float> scroll-ratio;
+    in property <float> thumb-ratio: 1;
+    in property <bool> scrollbar-needed;
+    in property <bool> is-scrubbing;
+    in property <string> scrub-date-label;
+
+    // Positive scrolls down.
+    callback scroll-by(length);
+    // The wheel moves in steps. The grid glides through them, one call per frame.
+    callback wheel(length);
+    in property <bool> gliding;
+    callback glide();
+    callback viewport-resized(length, length);
+    callback scrub-to(float);
+    callback scrub-state-changed(bool);
+    // A plain click opens a photo. With Ctrl or Shift, or while others are selected, it
+    // selects instead.
+    callback tile-clicked(int /* item */, bool /* ctrl */, bool /* shift */);
+    // The button went down, so the photo will probably open.
+    callback tile-pressed(int);
+    // Prepares the menu of a photo, or of the selection if the photo belongs to it.
+    callback prepare-menu(int);
+    callback go-back();
+    callback move-focus(int /* dx */, int /* dy */, bool /* ctrl */, bool /* shift */);
+    callback page-focus(int /* direction */, bool /* ctrl */, bool /* shift */);
+    callback home-focus(bool /* ctrl */, bool /* shift */);
+    callback end-focus(bool /* ctrl */, bool /* shift */);
+    callback activate-focused();
+    callback toggle-select-focused();
+    callback select-all();
+    callback clear-selection();
+    callback zoom-density(int /* -1 smaller, +1 larger */);
+}
+
 component GridHeader inherits Rectangle {
     in property <HeaderData> header;
-    in property <bool> is-sticky: false;
+    in property <bool> is-sticky;
 
     height: Metrics.section-header-height;
     background: is-sticky ? Theme.header-background : transparent;
-
     accessible-role: text;
     accessible-label: header.accessible-label;
 
     HorizontalLayout {
         padding-left: Metrics.grid-padding-x;
         padding-right: Metrics.grid-padding-x;
-        spacing: Metrics.spacing-sm;
+        padding-bottom: 2px;
+        spacing: 10px;
         alignment: start;
-
-        Text {
+        title := Text {
             text: header.title;
             color: Theme.text-primary;
             font-family: Metrics.font-family;
-            font-size: Metrics.font-size-subtitle;
+            font-size: 16px;
             font-weight: Metrics.font-weight-semibold;
             vertical-alignment: center;
-            overflow: elide;
         }
-
         Text {
             text: header.count-label;
             color: Theme.text-secondary;
             font-family: Metrics.font-family;
             font-size: Metrics.font-size-caption;
-            font-weight: Metrics.font-weight-regular;
             vertical-alignment: center;
-            overflow: elide;
         }
     }
-
-    if is-sticky : TouchArea {
-        width: parent.width;
-        height: parent.height;
-        scroll-event(event) => {
-            EventResult.reject
-        }
-    }
-
-    if is-sticky : Rectangle {
-        x: 0px;
-        y: parent.height - Metrics.border-hairline;
-        width: parent.width;
-        height: Metrics.border-hairline;
-        background: Theme.divider;
+    if is-sticky : TouchArea {}
+    if is-sticky && GridState.scroll-ratio > 0 : Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: Theme.subtle-border;
     }
 }
 
-component GridBadge inherits Rectangle {
+// Small marks on a photo. The shade behind them keeps them readable on bright photos.
+component TileMark inherits Rectangle {
+    in property <string> icon;
     in property <string> label;
-
-    height: max(Metrics.badge-height, badge-text.preferred-height + Metrics.spacing-xs);
-    width: badge-text.preferred-width + Metrics.spacing-xs * 2;
+    in property <color> ink: Theme.badge-foreground;
+    height: 22px;
+    width: row.preferred-width;
+    border-radius: 11px;
     background: Theme.badge-background;
-    border-radius: Metrics.radius-control;
-    border-width: Theme.high-contrast ? Metrics.border-hairline : 0px;
-    border-color: Theme.high-contrast ? Theme.divider : transparent;
-
-    badge-text := Text {
-        text: root.label;
-        color: Theme.badge-foreground;
-        font-family: Metrics.font-family;
-        font-size: Metrics.font-size-caption;
-        font-weight: Metrics.font-weight-regular;
-        horizontal-alignment: center;
-        vertical-alignment: center;
+    border-width: Theme.high-contrast ? 1px : 0px;
+    border-color: Theme.divider;
+    row := HorizontalLayout {
+        padding-left: root.label != "" && root.icon == "" ? 8px : 5px;
+        padding-right: root.label != "" ? 8px : 5px;
+        spacing: 3px;
+        if root.icon != "" : Rectangle {
+            width: 12px;
+            Glyph { y: (parent.height - 12px) / 2; width: 12px; height: 12px; name: root.icon; ink: root.ink; }
+        }
+        if root.label != "" : Text {
+            text: root.label;
+            color: Theme.badge-foreground;
+            font-family: Metrics.font-family;
+            font-size: 11px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
     }
 }
 
 component GridTile inherits Rectangle {
     in property <TileData> tile;
-    in property <length> tile-size;
     in property <bool> grid-has-focus: true;
+    callback pressed();
+    callback menu-requested(length, length);
+    private property <bool> pending-ctrl;
+    private property <bool> pending-shift;
+    private property <bool> hovered: touch.has-hover || check-touch.has-hover;
+    // A selected photo steps back inside its tile, so the selection reads at a glance.
+    private property <float> picked: tile.selected ? 1 : 0;
+    animate picked { duration: Motion.spatial-fast; easing: Motion.spatial-curve; }
+    private property <length> inset: max(0px, root.picked * root.size * 0.07);
+    private property <length> size: GridState.tile-size;
+    private property <duration> travel: tile.moves ? Motion.spatial : 0ms;
+    animate size { duration: root.travel; easing: Motion.effects-curve; }
 
-    callback clicked(int /* item-index */, bool /* ctrl */, bool /* shift */);
-    callback double-clicked(int /* item-index */);
-
-    private property <bool> pending-ctrl: false;
-    private property <bool> pending-shift: false;
-
-    width: tile-size;
-    height: tile-size;
-    border-radius: Metrics.radius-control;
-    clip: true;
-    background: Theme.placeholder;
+    x: tile.x;
+    y: tile.y;
+    animate x, y { duration: root.travel; easing: Motion.effects-curve; }
+    width: root.size;
+    height: root.size;
+    border-radius: Metrics.radius-tile;
+    background: tile.selected ? Theme.selection : transparent;
 
     accessible-role: list-item;
     accessible-label: tile.accessible-label;
     accessible-item-index: tile.item-index;
     accessible-item-selectable: true;
     accessible-item-selected: tile.selected;
-    accessible-action-default => {
-        root.clicked(tile.item-index, false, false);
-    }
+    accessible-action-default => { GridState.tile-clicked(tile.item-index, false, false); }
 
-    if tile.has-image : Image {
-        source: tile.image;
-        width: parent.width;
-        height: parent.height;
-        image-fit: cover;
-    }
-
-    // Hover overlay (non-linear Fluent faster in / M3 standard-accelerate out; 0 frames when settled).
-    hover-layer := Rectangle {
-        width: parent.width;
-        height: parent.height;
-        border-radius: Metrics.radius-control;
-        background: Theme.tile-hover;
-        opacity: 0.0;
-    }
-
-    // Static High Contrast hairline border for unselected tiles.
-    if Theme.high-contrast && !tile.selected : Rectangle {
-        width: parent.width;
-        height: parent.height;
-        border-radius: Metrics.radius-control;
-        background: transparent;
-        border-width: Metrics.border-hairline;
-        border-color: Theme.divider;
-    }
-
-    // Selection overlay (M3 Effects: opacity fade avoids snapping border-width edge pop).
-    selection-layer := Rectangle {
-        width: parent.width;
-        height: parent.height;
-        border-radius: Metrics.radius-control;
-        background: Theme.selection;
-        border-width: Metrics.selection-border-width;
-        border-color: Theme.selection-border;
-        opacity: tile.selected ? 1.0 : 0.0;
-
-        animate opacity {
-            duration: Metrics.anim-fast;
-            easing: cubic-bezier(0, 0, 0, 1);
-        }
-    }
-
-    // Keep selection distinct from focus and visible on any photo background.
-    if tile.selected : Rectangle {
-        x: 6px;
-        y: 6px;
-        width: 20px;
-        height: 20px;
-        border-radius: Metrics.radius-control;
-        border-width: 1px;
-        border-color: Theme.text-on-accent;
-        background: Theme.accent;
-        Path {
-            x: 3px;
-            y: 3px;
-            width: 14px;
-            height: 14px;
-            viewbox-width: 16;
-            viewbox-height: 16;
-            fill: transparent;
-            stroke: Theme.text-on-accent;
-            stroke-width: 2px;
-            commands: "M2 8L6 12L14 4";
-        }
-    }
-
-    // Subtle static corner badges (video / live photo / offline / cloud / favorite).
-    if tile.is-favorite : GridBadge {
-        x: parent.width - self.width - Metrics.spacing-xs;
-        y: Metrics.spacing-xs;
-        label: "★";
-    }
-
-    if tile.media-badge == MediaBadgeKind.video : GridBadge {
-        x: Metrics.spacing-xs;
-        y: parent.height - self.height - Metrics.spacing-xs;
-        label: (tile.duration-label == "" || tile-size < 140px)
-            ? "▶"
-            : "▶ " + tile.duration-label;
-    }
-
-    if tile.media-badge == MediaBadgeKind.live-photo : GridBadge {
-        x: Metrics.spacing-xs;
-        y: parent.height - self.height - Metrics.spacing-xs;
-        label: @tr("LIVE");
-    }
-
-    if tile.is-offline : GridBadge {
-        x: parent.width - self.width - Metrics.spacing-xs;
-        y: parent.height - self.height - Metrics.spacing-xs;
-        label: @tr("Offline");
-    }
-
-    if !tile.is-offline && tile.is-cloud : GridBadge {
-        x: parent.width - self.width - Metrics.spacing-xs;
-        y: parent.height - self.height - Metrics.spacing-xs;
-        label: @tr("Cloud");
-    }
-
-    // High-visibility WinUI 3 focus ring: 2px outer primary + 1px inner secondary
-    // shown strictly while TimelineGrid owns keyboard focus (avoids dual focus rings).
-    if tile.focused && root.grid-has-focus : Rectangle {
-        x: 0px;
-        y: 0px;
-        width: parent.width;
-        height: parent.height;
-        border-radius: Metrics.radius-control;
-        border-width: Metrics.focus-outer-width;
-        border-color: Theme.focus-outer;
-        background: transparent;
-
-        Rectangle {
-            x: Metrics.focus-outer-width;
-            y: Metrics.focus-outer-width;
-            width: parent.width - Metrics.focus-outer-width * 2;
-            height: parent.height - Metrics.focus-outer-width * 2;
-            border-radius: max(0px, Metrics.radius-control - Metrics.focus-outer-width);
-            border-width: Metrics.focus-inner-width;
-            border-color: Theme.focus-inner;
-            background: transparent;
-        }
-    }
-
-    tile-touch := TouchArea {
-        width: parent.width;
-        height: parent.height;
+    touch := TouchArea {
         pointer-event(event) => {
             if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
                 root.pending-ctrl = event.modifiers.control;
                 root.pending-shift = event.modifiers.shift;
+                root.pressed();
+                if !event.modifiers.control && !event.modifiers.shift { GridState.tile-pressed(tile.item-index); }
+            } else if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
+                root.pressed();
+                GridState.prepare-menu(tile.item-index);
+                root.menu-requested(root.absolute-position.x + self.mouse-x, root.absolute-position.y + self.mouse-y);
+            } else if event.kind == PointerEventKind.down && event.button == PointerEventButton.back {
+                GridState.go-back();
             }
         }
-        clicked => {
-            root.clicked(tile.item-index, root.pending-ctrl, root.pending-shift);
+        clicked => { GridState.tile-clicked(tile.item-index, root.pending-ctrl, root.pending-shift); }
+    }
+
+    Rectangle {
+        x: root.inset;
+        y: root.inset;
+        width: parent.width - 2 * root.inset;
+        height: parent.height - 2 * root.inset;
+        border-radius: Metrics.radius-tile;
+        clip: true;
+        background: Theme.placeholder;
+
+        // A thumbnail that arrives late fades in. A recycled tile must not fade out.
+        Image {
+            visible: tile.has-image;
+            source: tile.image;
+            width: parent.width;
+            height: parent.height;
+            image-fit: cover;
+            opacity: tile.has-image ? 1 : 0;
+            animate opacity { duration: tile.has-image ? Motion.effects : 0ms; easing: Motion.effects-curve; }
         }
-        double-clicked => {
-            root.double-clicked(tile.item-index);
+        if !tile.has-image && (tile.is-offline || tile.is-cloud || tile.media-badge == MediaBadgeKind.video) : Glyph {
+            width: 28px;
+            height: 28px;
+            name: tile.is-offline ? "offline" : tile.is-cloud ? "cloud" : "play";
+            ink: Theme.text-disabled;
+        }
+        // Shade at the top, behind the selection mark.
+        Rectangle {
+            y: 0px;
+            height: 48px;
+            background: @linear-gradient(180deg, Theme.tile-shade 0%, Theme.tile-shade.with-alpha(0) 100%);
+            opacity: root.hovered && !tile.selected && tile.has-image ? 1 : 0;
+            animate opacity { duration: Motion.effects-fast; easing: Motion.effects-curve; }
+        }
+        if tile.is-offline || tile.is-cloud : TileMark {
+            x: parent.width - self.width - 6px;
+            y: parent.height - self.height - 6px;
+            icon: tile.is-offline ? "offline" : "cloud";
+        }
+        if tile.media-badge != MediaBadgeKind.none : TileMark {
+            x: parent.width - self.width - 6px;
+            y: 6px;
+            icon: tile.media-badge == MediaBadgeKind.video ? "play" : "live";
+            label: GridState.tile-size < 110px ? "" : tile.duration-label;
+        }
+        if tile.is-favorite : Glyph {
+            x: 8px;
+            y: parent.height - self.height - 8px;
+            width: 16px;
+            height: 16px;
+            name: "heart-filled";
+            ink: Theme.high-contrast ? Theme.favorite : Theme.badge-foreground;
         }
     }
 
-    states [
-        hovered when tile-touch.has-hover : {
-            hover-layer.opacity: 1.0;
-            in {
-                animate hover-layer.opacity {
-                    duration: Metrics.anim-faster;
-                    easing: cubic-bezier(0, 0, 0, 1);
-                }
-            }
-            out {
-                animate hover-layer.opacity {
-                    duration: Metrics.anim-faster;
-                    easing: cubic-bezier(0.3, 0, 1, 1);
-                }
-            }
-        }
-    ]
+    // Appears under the pointer and stays while the photo is selected.
+    if root.hovered || tile.selected : Rectangle {
+        private property <length> size: 22px;
+        x: 7px;
+        y: 7px;
+        width: self.size;
+        height: self.size;
+        border-radius: self.size / 2;
+        background: tile.selected ? Theme.accent : check-touch.has-hover ? Theme.glass-active : transparent;
+        border-width: tile.selected ? 0px : 2px;
+        border-color: Theme.badge-foreground;
+        animate background { duration: Motion.effects-fast; easing: Motion.effects-curve; }
+        if tile.selected : Glyph { width: 14px; height: 14px; name: "check"; ink: Theme.text-on-accent; }
+    }
+    check-touch := TouchArea {
+        x: 0px;
+        y: 0px;
+        width: 34px;
+        height: 34px;
+        clicked => { GridState.tile-clicked(tile.item-index, true, false); }
+    }
+    if Theme.high-contrast : Rectangle {
+        border-radius: Metrics.radius-tile;
+        border-width: tile.selected ? 2px : 1px;
+        border-color: tile.selected ? Theme.selection-border : Theme.divider;
+    }
+    // Only while the keyboard moves the focus, so there is never a second ring.
+    if tile.focused && root.grid-has-focus : FocusRing { ring-radius: Metrics.radius-tile; }
 }
 
 export component TimelineGrid inherits FocusScope {
-    // Slot-reused pools populated by Rust (`grid_controller.rs`).
-    in property <[TileData]> visible-tiles;
-    in property <[HeaderData]> visible-headers;
-    in property <HeaderData> sticky-header;
-    in property <bool> show-sticky-header: false;
-
-    // Single sliding-origin offset (`origin_y - scroll_y`) for sub-row wheel smoothness.
-    in property <length> viewport-shift-y: 0px;
-    in property <length> tile-size: 160px;
-
-    // Virtual scrollbar state (0.0 ..= 1.0 ratios computed in f64 on Rust side).
-    in property <float> scroll-ratio: 0.0;
-    in property <float> thumb-ratio: 1.0;
-    in property <bool> scrollbar-needed: false;
-    in property <bool> is-scrubbing: false;
-    in property <string> scrub-date-label;
-
-
-    // Callbacks into Rust controller.
-    // `scroll-by(delta-y)`: positive scrolls DOWN, negative scrolls UP.
-    callback scroll-by(length);
-    // `viewport-resized(width, height)` in logical pixels.
-    callback viewport-resized(length, length);
-    callback scrub-to(float /* normalized ratio 0..1 */);
-    callback scrub-state-changed(bool /* dragging */);
-    callback tile-clicked(int /* item-index */, bool /* ctrl */, bool /* shift */);
-    callback tile-double-clicked(int /* item-index */);
-    callback move-focus(int /* dx */, int /* dy */, bool /* ctrl */, bool /* shift */);
-    callback page-focus(int /* direction: -1 or +1 */, bool /* ctrl */, bool /* shift */);
-    callback home-focus(bool /* ctrl */, bool /* shift */);
-    callback end-focus(bool /* ctrl */, bool /* shift */);
-    callback activate-focused();
-    callback toggle-select-focused();
-    callback clear-selection();
-    callback zoom-density(int /* delta: -1 smaller, +1 larger */);
-
     private property <length> thumb-height: max(
         Metrics.scrollbar-thumb-min-height,
-        min(root.height, root.height * clamp(root.thumb-ratio, 0.0, 1.0))
+        min(root.height, root.height * clamp(GridState.thumb-ratio, 0.0, 1.0))
     );
     private property <length> max-thumb-y: max(0px, root.height - root.thumb-height);
-    private property <length> thumb-y: root.max-thumb-y * clamp(root.scroll-ratio, 0.0, 1.0);
+    private property <length> thumb-y: root.max-thumb-y * clamp(GridState.scroll-ratio, 0.0, 1.0);
     private property <string> last-scrub-date-label;
+    // Other photos fade in while they settle into place.
+    private property <bool> arrived: true;
+    private property <float> settled: root.arrived ? 1 : 0;
+    animate settled { duration: root.arrived ? Motion.effects : 0ms; easing: Motion.effects-curve; }
+    private property <int> place: GridState.place;
+    changed place => { root.arrived = false; arrival.start(); }
+    arrival := Timer { interval: 10ms; running: false; triggered => { self.stop(); root.arrived = true; } }
 
+    private property <duration> frame: GridState.gliding ? animation-tick() : 0ms;
+    changed frame => { if GridState.gliding { GridState.glide(); } }
+
+    private property <string> scrub-date-label: GridState.scrub-date-label;
     changed scrub-date-label => {
-        if root.scrub-date-label != "" {
-            root.last-scrub-date-label = root.scrub-date-label;
-        }
+        if self.scrub-date-label != "" { self.last-scrub-date-label = self.scrub-date-label; }
     }
+
+    // Position in the window.
+    callback menu-requested(length, length);
+
+    // The focus ring appears once a key was used and goes away with the next click.
+    private property <bool> keyboard;
 
     accessible-role: list;
     accessible-label: @tr("Timeline grid");
 
     changed width => {
-        root.viewport-resized(self.width, self.height);
+        GridState.viewport-resized(self.width, self.height);
     }
     changed height => {
-        root.viewport-resized(self.width, self.height);
+        GridState.viewport-resized(self.width, self.height);
     }
 
     init => {
-        root.viewport-resized(self.width, self.height);
+        GridState.viewport-resized(self.width, self.height);
     }
 
     key-pressed(event) => {
+        root.keyboard = true;
+        if event.modifiers.control && (event.text == "a" || event.text == "A") {
+            GridState.select-all();
+            return EventResult.accept;
+        }
         if event.text == Key.LeftArrow {
-            root.move-focus(-1, 0, event.modifiers.control, event.modifiers.shift);
+            GridState.move-focus(-1, 0, event.modifiers.control, event.modifiers.shift);
             return EventResult.accept;
         }
         if event.text == Key.RightArrow {
-            root.move-focus(1, 0, event.modifiers.control, event.modifiers.shift);
+            GridState.move-focus(1, 0, event.modifiers.control, event.modifiers.shift);
             return EventResult.accept;
         }
         if event.text == Key.UpArrow {
-            root.move-focus(0, -1, event.modifiers.control, event.modifiers.shift);
+            GridState.move-focus(0, -1, event.modifiers.control, event.modifiers.shift);
             return EventResult.accept;
         }
         if event.text == Key.DownArrow {
-            root.move-focus(0, 1, event.modifiers.control, event.modifiers.shift);
+            GridState.move-focus(0, 1, event.modifiers.control, event.modifiers.shift);
             return EventResult.accept;
         }
         if event.text == Key.PageUp {
-            root.page-focus(-1, event.modifiers.control, event.modifiers.shift);
+            GridState.page-focus(-1, event.modifiers.control, event.modifiers.shift);
             return EventResult.accept;
         }
         if event.text == Key.PageDown {
-            root.page-focus(1, event.modifiers.control, event.modifiers.shift);
+            GridState.page-focus(1, event.modifiers.control, event.modifiers.shift);
             return EventResult.accept;
         }
         if event.text == Key.Home {
-            root.home-focus(event.modifiers.control, event.modifiers.shift);
+            GridState.home-focus(event.modifiers.control, event.modifiers.shift);
             return EventResult.accept;
         }
         if event.text == Key.End {
-            root.end-focus(event.modifiers.control, event.modifiers.shift);
+            GridState.end-focus(event.modifiers.control, event.modifiers.shift);
             return EventResult.accept;
         }
         if event.text == Key.Return {
-            root.activate-focused();
+            GridState.activate-focused();
             return EventResult.accept;
         }
         if event.text == Key.Space {
-            if event.modifiers.control {
-                root.toggle-select-focused();
-            } else {
-                root.activate-focused();
-            }
+            GridState.toggle-select-focused();
             return EventResult.accept;
         }
-        if event.text == Key.Escape {
-            root.clear-selection();
+        if event.text == Key.Escape && GridState.selected-count > 0 {
+            GridState.clear-selection();
             return EventResult.accept;
         }
         if event.modifiers.control && (event.text == "+" || event.text == "=") {
-            root.zoom-density(1);
+            GridState.zoom-density(1);
             return EventResult.accept;
         }
         if event.modifiers.control && (event.text == "-" || event.text == "_") {
-            root.zoom-density(-1);
+            GridState.zoom-density(-1);
             return EventResult.accept;
         }
         EventResult.reject
@@ -437,27 +409,43 @@ export component TimelineGrid inherits FocusScope {
         width: parent.width;
         height: parent.height;
         scroll-event(event) => {
+            if event.modifiers.control && event.delta-y != 0px {
+                GridState.zoom-density(event.delta-y > 0px ? 1 : -1);
+                return EventResult.accept;
+            }
             if event.delta-y != 0px {
                 // Negate so scrolling wheel down yields a positive downward delta.
-                root.scroll-by(-event.delta-y);
+                // Wheels report whole steps, touchpads follow the finger already.
+                if abs(event.delta-y) >= 40px && !Metrics.reduced-motion { GridState.wheel(-event.delta-y); }
+                else { GridState.scroll-by(-event.delta-y); }
                 return EventResult.accept;
             }
             EventResult.reject
         }
         clicked => {
+            root.keyboard = false;
             root.focus();
+            GridState.clear-selection();
+        }
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down {
+                root.keyboard = false;
+                root.focus();
+                if event.button == PointerEventButton.back { GridState.go-back(); }
+            }
         }
     }
 
     // Sliding content layer: wheel ticks within a row only mutate `viewport-shift-y`.
     Rectangle {
         x: 0px;
-        y: root.viewport-shift-y;
+        y: GridState.shift-y + (1 - root.settled) * Motion.rise;
         width: root.width;
-        height: 0px;
+        height: root.settled < 1 ? root.height : 0px;
+        opacity: root.settled;
         background: transparent;
 
-        for header in root.visible-headers : GridHeader {
+        for header in GridState.headers : GridHeader {
             visible: header.valid;
             x: 0px;
             y: header.y;
@@ -466,37 +454,28 @@ export component TimelineGrid inherits FocusScope {
             is-sticky: false;
         }
 
-        for tile in root.visible-tiles : GridTile {
+        for tile in GridState.tiles : GridTile {
             visible: tile.valid;
-            x: tile.x;
-            y: tile.y;
-            tile-size: root.tile-size;
-            grid-has-focus: root.has-focus;
+            grid-has-focus: root.keyboard && root.has-focus;
             tile: tile;
-            clicked(index, ctrl, shift) => {
-                root.focus();
-                root.tile-clicked(index, ctrl, shift);
-            }
-            double-clicked(index) => {
-                root.focus();
-                root.tile-double-clicked(index);
-            }
+            pressed => { root.keyboard = false; root.focus(); }
+            menu-requested(x, y) => { root.menu-requested(x, y); }
         }
     }
 
     // Solid pinned section header (pushes smoothly upward via `sticky-header.y <= 0px`).
-    if root.show-sticky-header && root.sticky-header.valid : GridHeader {
+    if GridState.show-sticky-header && GridState.sticky-header.valid : GridHeader {
         x: 0px;
-        y: root.sticky-header.y;
+        y: GridState.sticky-header.y;
         width: root.width;
-        header: root.sticky-header;
+        header: GridState.sticky-header;
         is-sticky: true;
     }
 
     // Floating date scrubber pill sliding 8px from the scrollbar edge while dragging.
     // Kept mounted while `scrollbar-needed` so exit fade+slide plays cleanly; hidden at rest.
-    if root.scrollbar-needed : Rectangle {
-        private property <bool> pill-shown: root.is-scrubbing && root.scrub-date-label != "";
+    if GridState.scrollbar-needed : Rectangle {
+        private property <bool> pill-shown: GridState.is-scrubbing && GridState.scrub-date-label != "";
         private property <length> slide-x: Metrics.reduced-motion ? 0px : Metrics.spacing-sm;
 
         visible: self.opacity > 0.01;
@@ -518,7 +497,7 @@ export component TimelineGrid inherits FocusScope {
         border-radius: Metrics.radius-overlay;
 
         scrub-pill-text := Text {
-            text: root.scrub-date-label != "" ? root.scrub-date-label : root.last-scrub-date-label;
+            text: GridState.scrub-date-label != "" ? GridState.scrub-date-label : root.last-scrub-date-label;
             color: Theme.tooltip-text;
             font-family: Metrics.font-family;
             font-size: Metrics.font-size-subtitle;
@@ -532,24 +511,18 @@ export component TimelineGrid inherits FocusScope {
                 opacity: 1.0;
                 slide-x: 0px;
                 in {
-                    animate opacity, slide-x {
-                        duration: Metrics.anim-fast;
-                        easing: cubic-bezier(0, 0, 0, 1);
-                    }
+                    animate opacity, slide-x { duration: Motion.spatial-fast; easing: Motion.spatial-curve; }
                 }
                 out {
-                    animate opacity, slide-x {
-                        duration: Metrics.anim-faster;
-                        easing: cubic-bezier(0.3, 0, 1, 1);
-                    }
+                    animate opacity, slide-x { duration: Motion.spatial-fast; easing: Motion.spatial-curve; }
                 }
             }
         ]
     }
 
     // Virtual scrollbar with >=16px hit target and Fluent 2px -> 6px thumb expansion.
-    if root.scrollbar-needed : Rectangle {
-        private property <bool> thumb-expanded: scrollbar-touch.has-hover || root.is-scrubbing;
+    if GridState.scrollbar-needed : Rectangle {
+        private property <bool> thumb-expanded: scrollbar-touch.has-hover || GridState.is-scrubbing;
 
         x: root.width - Metrics.scrollbar-hit-width;
         y: 0px;
@@ -562,16 +535,16 @@ export component TimelineGrid inherits FocusScope {
         accessible-value-minimum: 0;
         accessible-value-maximum: 100;
         accessible-value-step: 5;
-        accessible-value: Math.round(clamp(root.scroll-ratio, 0.0, 1.0) * 100);
+        accessible-value: Math.round(clamp(GridState.scroll-ratio, 0.0, 1.0) * 100);
         accessible-action-increment => {
-            root.scrub-to(clamp(root.scroll-ratio + 0.05, 0.0, 1.0));
+            GridState.scrub-to(clamp(GridState.scroll-ratio + 0.05, 0.0, 1.0));
         }
         accessible-action-decrement => {
-            root.scrub-to(clamp(root.scroll-ratio - 0.05, 0.0, 1.0));
+            GridState.scrub-to(clamp(GridState.scroll-ratio - 0.05, 0.0, 1.0));
         }
         accessible-action-set-value(val) => {
             if val.is-float() {
-                root.scrub-to(clamp(val.to-float() / 100.0, 0.0, 1.0));
+                GridState.scrub-to(clamp(val.to-float() / 100.0, 0.0, 1.0));
             }
         }
 
@@ -589,16 +562,10 @@ export component TimelineGrid inherits FocusScope {
                 thumb-bar.width: Metrics.scrollbar-thumb-width;
                 thumb-bar.background: Theme.scrollbar-thumb-hover;
                 in {
-                    animate thumb-bar.width, thumb-bar.background {
-                        duration: Metrics.anim-fast;
-                        easing: cubic-bezier(0, 0, 0, 1);
-                    }
+                    animate thumb-bar.width, thumb-bar.background { duration: Motion.spatial-fast; easing: Motion.spatial-curve; }
                 }
                 out {
-                    animate thumb-bar.width, thumb-bar.background {
-                        duration: Metrics.anim-normal;
-                        easing: cubic-bezier(0.3, 0, 1, 1);
-                    }
+                    animate thumb-bar.width, thumb-bar.background { duration: Motion.spatial; easing: Motion.spatial-curve; }
                 }
             }
         ]
@@ -609,23 +576,23 @@ export component TimelineGrid inherits FocusScope {
 
             pointer-event(event) => {
                 if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
-                    root.scrub-state-changed(true);
+                    GridState.scrub-state-changed(true);
                     if root.max-thumb-y > 0px {
-                        root.scrub-to(clamp((self.mouse-y - root.thumb-height / 2) / root.max-thumb-y, 0.0, 1.0));
+                        GridState.scrub-to(clamp((self.mouse-y - root.thumb-height / 2) / root.max-thumb-y, 0.0, 1.0));
                     } else {
-                        root.scrub-to(0.0);
+                        GridState.scrub-to(0.0);
                     }
                 } else if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel {
-                    root.scrub-state-changed(false);
+                    GridState.scrub-state-changed(false);
                 }
             }
 
             moved => {
                 if self.pressed {
                     if root.max-thumb-y > 0px {
-                        root.scrub-to(clamp((self.mouse-y - root.thumb-height / 2) / root.max-thumb-y, 0.0, 1.0));
+                        GridState.scrub-to(clamp((self.mouse-y - root.thumb-height / 2) / root.max-thumb-y, 0.0, 1.0));
                     } else {
-                        root.scrub-to(0.0);
+                        GridState.scrub-to(0.0);
                     }
                 }
             }

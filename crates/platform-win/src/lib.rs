@@ -13,6 +13,7 @@
 //!   metadata lookup, ICC profile extraction, optional scaling, and RGBA8 output.
 //! * `power` — `THREAD_MODE_BACKGROUND_BEGIN` and Windows 11 EcoQoS
 //!   (`ThreadPowerThrottling`) RAII guard with graceful Win10 fallback.
+//! * `clock` — the user's time zone.
 //! * `playback` — `IMFMediaEngine` playback into D3D11 textures.
 //!
 //! Planned modules (add as milestones need them):
@@ -30,7 +31,18 @@
 //! `Unsupported` error stubs.
 
 #![deny(unsafe_op_in_unsafe_fn)]
+#![cfg_attr(
+    not(windows),
+    allow(
+        dead_code,
+        unused_imports,
+        unused_mut,
+        clippy::drop_non_drop,
+        reason = "helpers of the Windows implementation are only used there"
+    )
+)]
 
+pub mod clock;
 pub mod crash;
 pub mod file_ops;
 pub mod fs;

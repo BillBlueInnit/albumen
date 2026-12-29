@@ -16,6 +16,9 @@ pub(crate) struct LayoutMetrics {
     pub padding_x: f64,
     pub section_header_height: f64,
     pub section_spacing_bottom: f64,
+    /// Physical pixels per logical one. Tiles are a whole number of physical pixels, so
+    /// photos are drawn without scaling.
+    pub scale_factor: f64,
 }
 
 impl Default for LayoutMetrics {
@@ -26,6 +29,7 @@ impl Default for LayoutMetrics {
             padding_x: 16.0,
             section_header_height: 40.0,
             section_spacing_bottom: 12.0,
+            scale_factor: 1.0,
         }
     }
 }
@@ -106,8 +110,15 @@ pub(crate) struct VisibleSlice {
 /// reflows. A fractional offset covers changes in both row count and tile size.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ScrollAnchor {
-    item: usize,
+    pub(crate) item: usize,
     row_fraction: f64,
+}
+
+impl ScrollAnchor {
+    /// The same place in the view for an item that has another position now.
+    pub(crate) fn moved_to(self, item: usize) -> Self {
+        Self { item, ..self }
+    }
 }
 
 /// Virtualized 2D section-grouped square grid layout.
@@ -190,6 +201,7 @@ impl GridLayout {
         let columns = ((usable_w + gap) / (min_tile + gap)).floor().max(1.0) as usize;
         let tile_size =
             ((usable_w - gap * (columns.saturating_sub(1)) as f64) / columns as f64).max(32.0);
+        let tile_size = (tile_size * metrics.scale_factor).floor() / metrics.scale_factor;
         (columns, tile_size)
     }
 
@@ -630,7 +642,9 @@ mod tests {
         assert!(cols_wide >= 6);
         assert!(size_wide >= 160.0);
         let spanned = cols_wide as f64 * size_wide + (cols_wide - 1) as f64 * m.tile_gap;
-        assert!((spanned - (1200.0 - 2.0 * m.padding_x)).abs() < 1e-6);
+        // Whole pixels leave less than one of them per column at the right edge.
+        let unused = 1200.0 - 2.0 * m.padding_x - spanned;
+        assert!((0.0..cols_wide as f64).contains(&unused), "{unused}");
     }
 
     #[test]

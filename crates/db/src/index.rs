@@ -4,16 +4,16 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use albumen_model::{
-    ContentHash, DualTime, FileId, FileStatus, ItemRecord, MediaEntry, Orientation, PackId,
-    ThumbLocation, ThumbTier, VolumeId, VolumeInfo,
+    ContentHash, DualTime, FileId, FileStatus, ImageFormat, ItemRecord, MediaEntry, MediaKind,
+    Orientation, PackId, ThumbLocation, ThumbTier, VolumeId, VolumeInfo,
 };
 use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, Row, params};
 
 use crate::library::sidecar_path;
 use crate::schema::{
     INDEX_SCHEMA_VERSION, apply_common_pragmas, file_status_from_i64, file_status_to_i64,
-    image_format_from_i64, image_format_to_i64, init_index_v3, media_kind_from_i64,
-    media_kind_to_i64, read_user_version, time_source_from_i64, time_source_to_i64,
+    image_format_from_i64, image_format_to_i64, init_index, media_kind_from_i64, media_kind_to_i64,
+    read_user_version, time_source_from_i64, time_source_to_i64,
 };
 use crate::{DbError, map_sqlite};
 
@@ -26,10 +26,7 @@ pub(crate) const ITEM_SELECT_COLS: &str = "
     f.prev_pack_id, f.prev_offset, f.prev_len
 ";
 
-const MAX_FTS_QUERY_BYTES: usize = 512;
-const MAX_FTS_TERMS: usize = 16;
-
-/// Additive searchable metadata columns stored on `files` in `index.db` v2 (M3).
+/// Additive searchable metadata columns stored on `files` in `index.db` (M3).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ItemSearchMeta {
     pub camera_make: Option<String>,
@@ -123,7 +120,7 @@ impl IndexDb {
 
         let version = read_user_version(&conn)?;
         if version == 0 {
-            init_index_v3(&mut conn)?;
+            init_index(&mut conn)?;
         } else if version != INDEX_SCHEMA_VERSION {
             drop(conn);
             remove_db_files(db_path)?;
@@ -133,7 +130,7 @@ impl IndexDb {
             )
             .map_err(map_sqlite)?;
             apply_common_pragmas(&recreated)?;
-            init_index_v3(&mut recreated)?;
+            init_index(&mut recreated)?;
             return Ok(IndexOpenOutcome {
                 db: Self {
                     conn: recreated,
@@ -315,16 +312,6 @@ impl IndexDb {
         list_poisoned_tuples_conn(&self.conn, volume_id)
     }
 
-    /// Keyset-paginated query for online non-cloud items missing a `Grid` thumbnail.
-    pub fn query_missing_grid_thumbs(
-        &self,
-        volume_id: VolumeId,
-        after_id: Option<FileId>,
-        limit: usize,
-    ) -> Result<Vec<ItemRecord>, DbError> {
-        query_missing_grid_thumbs_conn(&self.conn, volume_id, after_id, limit)
-    }
-
     /// Queries a page of timeline items ordered by `utc_sort_ms DESC, id DESC`.
     pub fn query_items_page(
         &self,
@@ -332,11 +319,6 @@ impl IndexDb {
         limit: usize,
     ) -> Result<Vec<ItemRecord>, DbError> {
         query_items_page_conn(&self.conn, offset, limit)
-    }
-
-    /// Runs an escaped FTS5 match query against `file_name` and `rel_path`.
-    pub fn fts_search(&self, query: &str, limit: usize) -> Result<Vec<ItemRecord>, DbError> {
-        fts_search_conn(&self.conn, query, limit)
     }
 
     /// Returns total indexed row count.
@@ -354,7 +336,7 @@ impl IndexDb {
         list_volumes_conn(&self.conn)
     }
 
-    /// Updates searchable metadata columns for `file_id` (syncing `files_fts` via trigger).
+    /// Updates searchable metadata columns for `file_id`.
     pub fn update_item_search_meta(
         &mut self,
         file_id: FileId,
@@ -397,6 +379,19 @@ pub fn open_index_reader(db_path: &Path) -> Result<IndexReader, DbError> {
 }
 
 impl IndexReader {
+    /// Run related reads against one WAL snapshot, starting at the first query.
+    /// The writer can continue committing. Finish the read before doing CPU work
+    /// so that old WAL pages can be reclaimed. Do not nest on the same reader.
+    pub fn with_snapshot<T>(
+        &self,
+        read: impl FnOnce(&Self) -> Result<T, DbError>,
+    ) -> Result<T, DbError> {
+        let tx = self.conn.unchecked_transaction().map_err(map_sqlite)?;
+        let value = read(self)?;
+        tx.commit().map_err(map_sqlite)?;
+        Ok(value)
+    }
+
     /// Fetch durations once per volume instead of querying SQLite per tile.
     pub fn video_durations(
         &self,
@@ -419,8 +414,11 @@ impl IndexReader {
         volume: VolumeId,
         after: FileId,
     ) -> Result<Vec<ItemRecord>, DbError> {
+        // Without this hint SQLite can choose idx_files_dir, then sort the
+        // remaining volume into a temporary B-tree for every page. The integer
+        // primary key is the rowid, so NOT INDEXED still permits a range seek.
         let sql = format!(
-            "SELECT {ITEM_SELECT_COLS} FROM files f WHERE f.volume_id=?1 AND f.id>?2 AND f.status != ?3 ORDER BY f.id LIMIT 1024"
+            "SELECT {ITEM_SELECT_COLS} FROM files f NOT INDEXED WHERE f.volume_id=?1 AND f.id>?2 AND f.status != ?3 ORDER BY f.id LIMIT 1024"
         );
         let mut stmt = self.conn.prepare_cached(&sql).map_err(map_sqlite)?;
         stmt.query_map(
@@ -468,14 +466,20 @@ impl IndexReader {
         list_poisoned_tuples_conn(&self.conn, volume_id)
     }
 
-    /// Keyset-paginated query for online non-cloud items missing a `Grid` thumbnail.
-    pub fn query_missing_grid_thumbs(
+    /// Lists files that still have to be read, most recently modified first. Pass the last
+    /// item of one page to get the next.
+    pub fn pending_items(
         &self,
         volume_id: VolumeId,
-        after_id: Option<FileId>,
+        before: Option<&PendingItem>,
         limit: usize,
-    ) -> Result<Vec<ItemRecord>, DbError> {
-        query_missing_grid_thumbs_conn(&self.conn, volume_id, after_id, limit)
+    ) -> Result<Vec<PendingItem>, DbError> {
+        pending_items_conn(&self.conn, volume_id, before, limit)
+    }
+
+    /// Counts the files that [`Self::pending_items`] would list.
+    pub fn pending_count(&self, volume_id: VolumeId) -> Result<usize, DbError> {
+        pending_count_conn(&self.conn, volume_id)
     }
 
     /// Queries a page of timeline items ordered by `utc_sort_ms DESC, id DESC`.
@@ -485,11 +489,6 @@ impl IndexReader {
         limit: usize,
     ) -> Result<Vec<ItemRecord>, DbError> {
         query_items_page_conn(&self.conn, offset, limit)
-    }
-
-    /// Runs an escaped FTS5 match query against `file_name` and `rel_path`.
-    pub fn fts_search(&self, query: &str, limit: usize) -> Result<Vec<ItemRecord>, DbError> {
-        fts_search_conn(&self.conn, query, limit)
     }
 
     /// Returns total indexed row count.
@@ -615,145 +614,112 @@ fn list_dir_mtimes_conn(
     rows.collect::<Result<Vec<_>, _>>().map_err(map_sqlite)
 }
 
+/// The file on disk is the one that is already in the index.
+const SAME_FILE: &str =
+    "files.file_size = excluded.file_size AND files.mtime_ns = excluded.mtime_ns";
+
+/// Columns read from the file's content. They stay valid until the content changes.
+const CONTENT_COLS: [&str; 11] = [
+    "dhash",
+    "camera_make",
+    "camera_model",
+    "lens_model",
+    "keywords",
+    "title",
+    "description",
+    "rating",
+    "duration_ms",
+    "video_codec",
+    "video_created_ms",
+];
+
+fn upsert_items_sql() -> String {
+    let mut set = String::new();
+    for col in CONTENT_COLS {
+        set.push_str(&format!(
+            "{col} = CASE WHEN {SAME_FILE} AND (excluded.content_hash IS NULL
+                OR files.content_hash IS NULL OR files.content_hash = excluded.content_hash)
+                THEN files.{col} END,"
+        ));
+    }
+    // A walk knows neither the size in pixels nor the capture time.
+    for col in ["content_hash", "width", "height"] {
+        set.push_str(&format!(
+            "{col} = CASE WHEN {SAME_FILE} THEN COALESCE(excluded.{col}, files.{col})
+                ELSE excluded.{col} END,"
+        ));
+    }
+    set.push_str(&format!(
+        "orientation = CASE WHEN {SAME_FILE} AND excluded.width IS NULL
+            THEN files.orientation ELSE excluded.orientation END,"
+    ));
+    for col in [
+        "local_wall_ms",
+        "utc_sort_ms",
+        "tz_offset_min",
+        "time_source",
+    ] {
+        set.push_str(&format!(
+            "{col} = CASE WHEN {SAME_FILE} AND files.time_source != 0
+                AND excluded.time_source = 0 THEN files.{col} ELSE excluded.{col} END,"
+        ));
+    }
+    for tier in ["grid", "prev"] {
+        for col in ["pack_id", "offset", "len"] {
+            set.push_str(&format!(
+                "{tier}_{col} = CASE WHEN {SAME_FILE} AND (excluded.{tier}_pack_id IS NULL
+                    OR excluded.{tier}_offset IS NULL OR excluded.{tier}_len IS NULL)
+                    THEN files.{tier}_{col} ELSE excluded.{tier}_{col} END,"
+            ));
+        }
+    }
+    // Poisoned (4) and unsupported (5) files are retried only after they change. Rows
+    // that a rescan would leave as they are skip the write entirely.
+    format!(
+        "INSERT INTO files(
+            volume_id, rel_path, dir_path, file_name, file_size, mtime_ns,
+            content_hash, media_kind, format, width, height, orientation,
+            local_wall_ms, utc_sort_ms, tz_offset_min, time_source,
+            status, is_cloud_placeholder,
+            grid_pack_id, grid_offset, grid_len,
+            prev_pack_id, prev_offset, prev_len
+         ) VALUES (
+            ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,
+            ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24
+         )
+         ON CONFLICT(volume_id, rel_path) DO UPDATE SET
+            {set}
+            file_size = excluded.file_size,
+            mtime_ns = excluded.mtime_ns,
+            media_kind = excluded.media_kind,
+            format = excluded.format,
+            status = CASE WHEN files.status IN (4, 5) AND {SAME_FILE}
+                THEN files.status ELSE excluded.status END,
+            is_cloud_placeholder = excluded.is_cloud_placeholder
+         WHERE NOT ({SAME_FILE}
+            AND files.status IN (excluded.status, 4, 5)
+            AND files.is_cloud_placeholder = excluded.is_cloud_placeholder
+            AND files.media_kind = excluded.media_kind
+            AND files.format = excluded.format
+            AND excluded.content_hash IS NULL
+            AND excluded.width IS NULL
+            AND excluded.time_source = 0
+            AND (files.time_source != 0 OR files.local_wall_ms = excluded.local_wall_ms)
+            AND excluded.grid_pack_id IS NULL
+            AND excluded.prev_pack_id IS NULL)
+         RETURNING id;"
+    )
+}
+
 pub(crate) fn upsert_items_conn(
     conn: &Connection,
     items: &[ItemRecord],
 ) -> Result<Vec<FileId>, DbError> {
     let mut stmt = conn
-        .prepare_cached(
-            "INSERT INTO files(
-                volume_id, rel_path, dir_path, file_name, file_size, mtime_ns,
-                content_hash, media_kind, format, width, height, orientation,
-                local_wall_ms, utc_sort_ms, tz_offset_min, time_source,
-                status, is_cloud_placeholder,
-                grid_pack_id, grid_offset, grid_len,
-                prev_pack_id, prev_offset, prev_len
-             ) VALUES (
-                ?1, ?2, ?3, ?4, ?5, ?6,
-                ?7, ?8, ?9, ?10, ?11, ?12,
-                ?13, ?14, ?15, ?16,
-                ?17, ?18,
-                ?19, ?20, ?21,
-                ?22, ?23, ?24
-             )
-             ON CONFLICT(volume_id, rel_path) DO UPDATE SET
-                dir_path = excluded.dir_path,
-                file_name = excluded.file_name,
-                file_size = excluded.file_size,
-                mtime_ns = excluded.mtime_ns,
-                content_hash = CASE
-                    WHEN files.file_size = excluded.file_size AND files.mtime_ns = excluded.mtime_ns
-                        THEN COALESCE(excluded.content_hash, files.content_hash)
-                    ELSE excluded.content_hash
-                END,
-                dhash = CASE WHEN files.file_size = excluded.file_size AND files.mtime_ns = excluded.mtime_ns
-                    AND (excluded.content_hash IS NULL OR files.content_hash IS NULL OR files.content_hash = excluded.content_hash)
-                    THEN files.dhash END,
-                camera_make = CASE WHEN files.file_size = excluded.file_size AND files.mtime_ns = excluded.mtime_ns
-                    AND (excluded.content_hash IS NULL OR files.content_hash IS NULL OR files.content_hash = excluded.content_hash)
-                    THEN files.camera_make END,
-                camera_model = CASE WHEN files.file_size = excluded.file_size AND files.mtime_ns = excluded.mtime_ns
-                    AND (excluded.content_hash IS NULL OR files.content_hash IS NULL OR files.content_hash = excluded.content_hash)
-                    THEN files.camera_model END,
-                lens_model = CASE WHEN files.file_size = excluded.file_size AND files.mtime_ns = excluded.mtime_ns
-                    AND (excluded.content_hash IS NULL OR files.content_hash IS NULL OR files.content_hash = excluded.content_hash)
-                    THEN files.lens_model END,
-                keywords = CASE WHEN files.file_size = excluded.file_size AND files.mtime_ns = excluded.mtime_ns
-                    AND (excluded.content_hash IS NULL OR files.content_hash IS NULL OR files.content_hash = excluded.content_hash)
-                    THEN files.keywords END,
-                title = CASE WHEN files.file_size = excluded.file_size AND files.mtime_ns = excluded.mtime_ns
-                    AND (excluded.content_hash IS NULL OR files.content_hash IS NULL OR files.content_hash = excluded.content_hash)
-                    THEN files.title END,
-                description = CASE WHEN files.file_size = excluded.file_size AND files.mtime_ns = excluded.mtime_ns
-                    AND (excluded.content_hash IS NULL OR files.content_hash IS NULL OR files.content_hash = excluded.content_hash)
-                    THEN files.description END,
-                rating = CASE WHEN files.file_size = excluded.file_size AND files.mtime_ns = excluded.mtime_ns
-                    AND (excluded.content_hash IS NULL OR files.content_hash IS NULL OR files.content_hash = excluded.content_hash)
-                    THEN files.rating END,
-                media_kind = excluded.media_kind,
-                format = excluded.format,
-                width = CASE
-                    WHEN files.file_size = excluded.file_size AND files.mtime_ns = excluded.mtime_ns
-                        THEN COALESCE(excluded.width, files.width)
-                    ELSE excluded.width
-                END,
-                height = CASE
-                    WHEN files.file_size = excluded.file_size AND files.mtime_ns = excluded.mtime_ns
-                        THEN COALESCE(excluded.height, files.height)
-                    ELSE excluded.height
-                END,
-                orientation = excluded.orientation,
-                duration_ms = CASE WHEN files.file_size=excluded.file_size AND files.mtime_ns=excluded.mtime_ns THEN files.duration_ms END,
-                video_codec = CASE WHEN files.file_size=excluded.file_size AND files.mtime_ns=excluded.mtime_ns THEN files.video_codec END,
-                video_created_ms = CASE WHEN files.file_size=excluded.file_size AND files.mtime_ns=excluded.mtime_ns THEN files.video_created_ms END,
-                local_wall_ms = CASE WHEN files.video_created_ms IS NOT NULL AND files.file_size=excluded.file_size AND files.mtime_ns=excluded.mtime_ns THEN files.video_created_ms ELSE excluded.local_wall_ms END,
-                utc_sort_ms = CASE WHEN files.video_created_ms IS NOT NULL AND files.file_size=excluded.file_size AND files.mtime_ns=excluded.mtime_ns THEN files.video_created_ms ELSE excluded.utc_sort_ms END,
-                tz_offset_min = excluded.tz_offset_min,
-                time_source = CASE WHEN files.video_created_ms IS NOT NULL AND files.file_size=excluded.file_size AND files.mtime_ns=excluded.mtime_ns THEN files.time_source ELSE excluded.time_source END,
-                status = CASE
-                    WHEN files.status IN (4, 5)
-                        AND files.file_size = excluded.file_size
-                        AND files.mtime_ns = excluded.mtime_ns
-                        THEN files.status
-                    ELSE excluded.status
-                END,
-                is_cloud_placeholder = excluded.is_cloud_placeholder,
-                grid_pack_id = CASE
-                    WHEN files.file_size != excluded.file_size OR files.mtime_ns != excluded.mtime_ns
-                        THEN excluded.grid_pack_id
-                    WHEN excluded.grid_pack_id IS NOT NULL
-                        AND excluded.grid_offset IS NOT NULL
-                        AND excluded.grid_len IS NOT NULL
-                        THEN excluded.grid_pack_id
-                    ELSE files.grid_pack_id
-                END,
-                grid_offset = CASE
-                    WHEN files.file_size != excluded.file_size OR files.mtime_ns != excluded.mtime_ns
-                        THEN excluded.grid_offset
-                    WHEN excluded.grid_pack_id IS NOT NULL
-                        AND excluded.grid_offset IS NOT NULL
-                        AND excluded.grid_len IS NOT NULL
-                        THEN excluded.grid_offset
-                    ELSE files.grid_offset
-                END,
-                grid_len = CASE
-                    WHEN files.file_size != excluded.file_size OR files.mtime_ns != excluded.mtime_ns
-                        THEN excluded.grid_len
-                    WHEN excluded.grid_pack_id IS NOT NULL
-                        AND excluded.grid_offset IS NOT NULL
-                        AND excluded.grid_len IS NOT NULL
-                        THEN excluded.grid_len
-                    ELSE files.grid_len
-                END,
-                prev_pack_id = CASE
-                    WHEN files.file_size != excluded.file_size OR files.mtime_ns != excluded.mtime_ns
-                        THEN excluded.prev_pack_id
-                    WHEN excluded.prev_pack_id IS NOT NULL
-                        AND excluded.prev_offset IS NOT NULL
-                        AND excluded.prev_len IS NOT NULL
-                        THEN excluded.prev_pack_id
-                    ELSE files.prev_pack_id
-                END,
-                prev_offset = CASE
-                    WHEN files.file_size != excluded.file_size OR files.mtime_ns != excluded.mtime_ns
-                        THEN excluded.prev_offset
-                    WHEN excluded.prev_pack_id IS NOT NULL
-                        AND excluded.prev_offset IS NOT NULL
-                        AND excluded.prev_len IS NOT NULL
-                        THEN excluded.prev_offset
-                    ELSE files.prev_offset
-                END,
-                prev_len = CASE
-                    WHEN files.file_size != excluded.file_size OR files.mtime_ns != excluded.mtime_ns
-                        THEN excluded.prev_len
-                    WHEN excluded.prev_pack_id IS NOT NULL
-                        AND excluded.prev_offset IS NOT NULL
-                        AND excluded.prev_len IS NOT NULL
-                        THEN excluded.prev_len
-                    ELSE files.prev_len
-                END
-             RETURNING id;",
-        )
+        .prepare_cached(&upsert_items_sql())
+        .map_err(map_sqlite)?;
+    let mut find = conn
+        .prepare_cached("SELECT id FROM files WHERE volume_id = ?1 AND rel_path = ?2;")
         .map_err(map_sqlite)?;
 
     let mut ids = Vec::with_capacity(items.len());
@@ -772,7 +738,7 @@ pub(crate) fn upsert_items_conn(
             .map(|t| i64::try_from(t.offset).unwrap_or(i64::MAX));
         let prev_len = item.preview_thumb.map(|t| i64::from(t.len));
 
-        let id: i64 = stmt
+        let written: Option<i64> = stmt
             .query_row(
                 params![
                     item.entry.volume_id.0,
@@ -802,7 +768,16 @@ pub(crate) fn upsert_items_conn(
                 ],
                 |row| row.get(0),
             )
+            .optional()
             .map_err(map_sqlite)?;
+        let id = match written {
+            Some(id) => id,
+            None => find
+                .query_row(params![item.entry.volume_id.0, item.rel_path], |row| {
+                    row.get(0)
+                })
+                .map_err(map_sqlite)?,
+        };
         ids.push(FileId(id));
     }
     Ok(ids)
@@ -1018,29 +993,153 @@ fn list_poisoned_tuples_conn(
     rows.collect::<Result<Vec<_>, _>>().map_err(map_sqlite)
 }
 
-fn query_missing_grid_thumbs_conn(
+/// A file whose content has not been read yet, or whose thumbnail is missing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingItem {
+    pub id: FileId,
+    pub rel_path: String,
+    pub file_size: u64,
+    pub mtime_ns: i64,
+    pub kind: MediaKind,
+    pub format: ImageFormat,
+    /// Known when an earlier attempt already read this file.
+    pub content_hash: Option<ContentHash>,
+}
+
+fn pending_items_conn(
     conn: &Connection,
     volume_id: VolumeId,
-    after_id: Option<FileId>,
+    before: Option<&PendingItem>,
     limit: usize,
-) -> Result<Vec<ItemRecord>, DbError> {
-    let sql = format!(
-        "SELECT {ITEM_SELECT_COLS} FROM files f
-         WHERE f.volume_id = ?1
-           AND f.grid_pack_id IS NULL
-           AND f.is_cloud_placeholder = 0
-           AND f.status = 0
-           AND f.id > ?2
-         ORDER BY f.id ASC
-         LIMIT ?3;"
-    );
-    let mut stmt = conn.prepare_cached(&sql).map_err(map_sqlite)?;
-    let after = after_id.map_or(i64::MIN, |id| id.0);
+) -> Result<Vec<PendingItem>, DbError> {
+    let mut stmt = conn
+        .prepare_cached(
+            "SELECT id, rel_path, file_size, mtime_ns, media_kind, format, content_hash
+             FROM files
+             WHERE volume_id = ?1
+               AND grid_pack_id IS NULL
+               AND is_cloud_placeholder = 0
+               AND status = 0
+               AND video_codec IS NULL
+               AND (mtime_ns, id) < (?2, ?3)
+             ORDER BY mtime_ns DESC, id DESC
+             LIMIT ?4;",
+        )
+        .map_err(map_sqlite)?;
+    let (mtime_ns, id) = before.map_or((i64::MAX, i64::MAX), |item| (item.mtime_ns, item.id.0));
     let limit = i64::try_from(limit).unwrap_or(i64::MAX);
     let rows = stmt
-        .query_map(params![volume_id.0, after, limit], row_to_item)
+        .query_map(params![volume_id.0, mtime_ns, id, limit], |row| {
+            Ok(PendingItem {
+                id: FileId(row.get(0)?),
+                rel_path: row.get(1)?,
+                file_size: u64::try_from(row.get::<_, i64>(2)?).unwrap_or(0),
+                mtime_ns: row.get(3)?,
+                kind: media_kind_from_i64(row.get(4)?),
+                format: image_format_from_i64(row.get(5)?),
+                content_hash: row
+                    .get::<_, Option<Vec<u8>>>(6)?
+                    .and_then(|hash| hash.try_into().ok())
+                    .map(ContentHash),
+            })
+        })
         .map_err(map_sqlite)?;
     rows.collect::<Result<Vec<_>, _>>().map_err(map_sqlite)
+}
+
+fn pending_count_conn(conn: &Connection, volume_id: VolumeId) -> Result<usize, DbError> {
+    let count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM files WHERE volume_id = ?1 AND grid_pack_id IS NULL
+               AND is_cloud_placeholder = 0 AND status = 0 AND video_codec IS NULL;",
+            [volume_id.0],
+            |row| row.get(0),
+        )
+        .map_err(map_sqlite)?;
+    Ok(usize::try_from(count).unwrap_or(0))
+}
+
+/// Everything learned from reading one file.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FileContents {
+    pub content_hash: ContentHash,
+    /// Pixel size before orientation, if the image header was readable.
+    pub size: Option<(u32, u32)>,
+    pub orientation: Orientation,
+    /// Capture time. `None` keeps the time that the walk recorded.
+    pub time: Option<DualTime>,
+    pub dhash: Option<u64>,
+    pub search: ItemSearchMeta,
+    pub grid_thumb: Option<ThumbLocation>,
+    pub video: Option<VideoContents>,
+    pub status: FileStatus,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VideoContents {
+    pub duration_ms: Option<i64>,
+    pub codec: String,
+    pub created_ms: Option<i64>,
+}
+
+/// Stores the result of reading a file with a single row update.
+pub(crate) fn store_contents_conn(
+    conn: &Connection,
+    id: FileId,
+    contents: &FileContents,
+) -> Result<(), DbError> {
+    let mut stmt = conn
+        .prepare_cached(
+            "UPDATE files SET
+                 content_hash = ?2,
+                 width = COALESCE(?3, width),
+                 height = COALESCE(?4, height),
+                 orientation = ?5,
+                 local_wall_ms = COALESCE(?6, local_wall_ms),
+                 utc_sort_ms = COALESCE(?7, utc_sort_ms),
+                 tz_offset_min = CASE WHEN ?6 IS NULL THEN tz_offset_min ELSE ?8 END,
+                 time_source = COALESCE(?9, time_source),
+                 dhash = ?10,
+                 grid_pack_id = ?11, grid_offset = ?12, grid_len = ?13,
+                 camera_make = ?14, camera_model = ?15, lens_model = ?16,
+                 keywords = ?17, title = ?18, description = ?19, rating = ?20,
+                 duration_ms = ?21, video_codec = ?22, video_created_ms = ?23,
+                 status = ?24
+             WHERE id = ?1;",
+        )
+        .map_err(map_sqlite)?;
+    let time = contents.time;
+    let thumb = contents.grid_thumb;
+    let meta = &contents.search;
+    let video = contents.video.as_ref();
+    stmt.execute(params![
+        id.0,
+        contents.content_hash.0.as_slice(),
+        contents.size.map(|(width, _)| width),
+        contents.size.map(|(_, height)| height),
+        i64::from(contents.orientation.as_u8()),
+        time.map(|t| t.local_wall_ms),
+        time.map(|t| t.utc_sort_ms),
+        time.and_then(|t| t.tz_offset_min).map(i64::from),
+        time.map(|t| time_source_to_i64(t.source)),
+        contents.dhash.map(u64::cast_signed),
+        thumb.map(|t| i64::from(t.pack_id.0)),
+        thumb.map(|t| i64::try_from(t.offset).unwrap_or(i64::MAX)),
+        thumb.map(|t| i64::from(t.len)),
+        meta.camera_make.as_deref(),
+        meta.camera_model.as_deref(),
+        meta.lens_model.as_deref(),
+        meta.keywords.as_deref(),
+        meta.title.as_deref(),
+        meta.description.as_deref(),
+        meta.rating,
+        video.and_then(|v| v.duration_ms),
+        video.map(|v| v.codec.as_str()),
+        video.and_then(|v| v.created_ms),
+        file_status_to_i64(contents.status),
+    ])
+    .map_err(map_sqlite)?;
+    Ok(())
 }
 
 fn query_items_page_conn(
@@ -1058,54 +1157,6 @@ fn query_items_page_conn(
     let offset = i64::try_from(offset).unwrap_or(i64::MAX);
     let rows = stmt
         .query_map(params![limit, offset], row_to_item)
-        .map_err(map_sqlite)?;
-    rows.collect::<Result<Vec<_>, _>>().map_err(map_sqlite)
-}
-
-/// Escapes free-text user input into safe double-quoted FTS5 terms so special
-/// characters (`-`, `.`, `"`, `:`, `(`, `OR`, etc.) never cause syntax errors.
-pub(crate) fn escape_fts5_query(raw: &str) -> Option<String> {
-    let capped = &raw[..raw.floor_char_boundary(MAX_FTS_QUERY_BYTES)];
-    let mut terms = Vec::new();
-    for token in capped.split_whitespace().take(MAX_FTS_TERMS) {
-        let mut quoted = String::with_capacity(token.len() + 2);
-        quoted.push('"');
-        for ch in token.chars() {
-            if ch == '"' {
-                quoted.push('"');
-            }
-            quoted.push(ch);
-        }
-        quoted.push('"');
-        terms.push(quoted);
-    }
-    if terms.is_empty() {
-        None
-    } else {
-        Some(terms.join(" "))
-    }
-}
-
-fn fts_search_conn(
-    conn: &Connection,
-    query: &str,
-    limit: usize,
-) -> Result<Vec<ItemRecord>, DbError> {
-    let Some(safe_query) = escape_fts5_query(query) else {
-        return Ok(Vec::new());
-    };
-    let sql = format!(
-        "SELECT {ITEM_SELECT_COLS}
-         FROM files_fts
-         JOIN files f ON f.id = files_fts.rowid
-         WHERE files_fts MATCH ?1
-         ORDER BY rank
-         LIMIT ?2;"
-    );
-    let mut stmt = conn.prepare_cached(&sql).map_err(map_sqlite)?;
-    let limit = i64::try_from(limit).unwrap_or(i64::MAX);
-    let rows = stmt
-        .query_map(params![safe_query, limit], row_to_item)
         .map_err(map_sqlite)?;
     rows.collect::<Result<Vec<_>, _>>().map_err(map_sqlite)
 }
@@ -1385,7 +1436,7 @@ pub(crate) fn index_is_healthy(db_path: &Path) -> Result<bool, DbError> {
         return Ok(false);
     }
 
-    match conn.query_row("SELECT 1 FROM files_fts LIMIT 1;", [], |_| Ok(())) {
+    match conn.query_row("SELECT 1 FROM files LIMIT 1;", [], |_| Ok(())) {
         Ok(()) | Err(rusqlite::Error::QueryReturnedNoRows) => Ok(true),
         Err(err) if is_corruption_error(&err) => Ok(false),
         Err(err) => Err(map_sqlite(err)),

@@ -1,10 +1,15 @@
-//! Safe cross-platform facade over reversible `HKCU` shell integration (ADR 0016).
+//! Reversible per-user desktop integration: `HKCU` keys on Windows, a desktop entry
+//! and `mimeapps.list` on Linux (ADR 0016, ADR 0024).
 #![forbid(unsafe_code)]
 
 use std::io;
 use std::path::{Path, PathBuf};
 
 use thiserror::Error;
+
+/// Wayland `app_id`. It has to match the installed desktop entry.
+#[cfg(target_os = "linux")]
+pub use albumen_platform_linux::APP_ID;
 
 /// Default image extensions registered for *Open With* / Default Apps.
 pub const DEFAULT_IMAGE_EXTENSIONS: &[&str] = &[
@@ -17,13 +22,17 @@ pub enum ShellIntegrationError {
     /// Refused to write `HKCU` keys while running in portable mode without override.
     #[error("shell integration is disabled by default in portable mode")]
     PortableModeBlocked,
-    /// Platform does not support Windows `HKCU` shell integration.
-    #[error("system shell integration is only available on Windows")]
+    /// No desktop integration exists for this platform.
+    #[error("desktop integration is not available on this platform")]
     UnsupportedPlatform,
     /// Underlying OS error.
     #[error(transparent)]
     Io(#[from] io::Error),
 }
+
+/// Whether [`pick_library_folder`] must run on the UI thread. The Linux dialog blocks
+/// without a message loop, so there it belongs on a background thread.
+pub const FOLDER_DIALOG_NEEDS_UI_THREAD: bool = cfg!(windows);
 
 /// Return a selected directory, or None if the dialog was dismissed.
 pub fn pick_library_folder(owner: isize) -> Result<Option<PathBuf>, ShellIntegrationError> {
@@ -32,7 +41,15 @@ pub fn pick_library_folder(owner: isize) -> Result<Option<PathBuf>, ShellIntegra
         albumen_platform_win::file_ops::pick_library_folder(owner)
             .map_err(|_| io::Error::other("folder dialog unavailable").into())
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        let _ = owner;
+        let picked = albumen_platform_linux::portal::pick_folder("Albumen")
+            .map_err(|_| io::Error::other("folder dialog unavailable"))?;
+        // Scans refuse symlinked ancestors, which are common in Linux home folders.
+        Ok(picked.map(std::fs::canonicalize).transpose()?)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = owner;
         Err(ShellIntegrationError::UnsupportedPlatform)
@@ -51,7 +68,7 @@ pub struct ShellIntegrationStatus {
 /// registration points to a moved executable.
 pub fn query_status(exe_path: &Path, is_portable: bool) -> ShellIntegrationStatus {
     ShellIntegrationStatus {
-        supported: cfg!(windows),
+        supported: cfg!(any(windows, target_os = "linux")),
         portable_warning: is_portable,
         stale_registered_exe: check_stale_registration(exe_path),
     }
@@ -77,7 +94,13 @@ pub fn register_shell_integration(
         Ok(())
     }
 
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        let _ = extensions;
+        Ok(albumen_platform_linux::desktop::register(exe_path)?)
+    }
+
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = (exe_path, extensions);
         Err(ShellIntegrationError::UnsupportedPlatform)
@@ -92,7 +115,13 @@ pub fn unregister_shell_integration(extensions: &[&str]) -> Result<(), ShellInte
         Ok(())
     }
 
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        let _ = extensions;
+        Ok(albumen_platform_linux::desktop::unregister()?)
+    }
+
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = extensions;
         Err(ShellIntegrationError::UnsupportedPlatform)
@@ -106,14 +135,20 @@ pub fn check_stale_registration(exe_path: &Path) -> Option<PathBuf> {
         albumen_platform_win::shell_reg::check_stale_registration(exe_path)
     }
 
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        albumen_platform_linux::desktop::stale_registration(exe_path)
+    }
+
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = exe_path;
         None
     }
 }
 
-/// Launches Windows Default Apps settings (`ms-settings:defaultapps`).
+/// Lets the user make Albumen the default viewer. Windows only allows that in its own
+/// settings page, which this opens. Linux changes the user's defaults directly.
 pub fn open_default_apps_settings() -> Result<(), ShellIntegrationError> {
     #[cfg(windows)]
     {
@@ -121,10 +156,94 @@ pub fn open_default_apps_settings() -> Result<(), ShellIntegrationError> {
         Ok(())
     }
 
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        Ok(albumen_platform_linux::desktop::make_default()?)
+    }
+
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         Err(ShellIntegrationError::UnsupportedPlatform)
     }
+}
+
+/// Shows a folder in the system's file manager.
+pub fn open_folder(dir: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        std::process::Command::new(explorer()?)
+            .arg(dir)
+            .spawn()
+            .map(|_| ())
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        albumen_platform_linux::desktop::open_folder(dir)
+    }
+
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = dir;
+        Err(io::Error::from(io::ErrorKind::Unsupported))
+    }
+}
+
+/// Shows a file in the file manager. Blocks until the file manager has answered.
+pub fn show_in_folder(path: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // Explorer reads this argument in its own way, which the usual quoting breaks.
+        // A Windows path cannot contain a quotation mark.
+        std::process::Command::new(explorer()?)
+            .raw_arg(format!("/select,\"{}\"", path.display()))
+            .spawn()
+            .map(|_| ())
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        // Not every desktop has a file manager that can select a file.
+        albumen_platform_linux::portal::show_in_folder(path)
+            .or_else(|_| open_folder(path.parent().ok_or(io::ErrorKind::InvalidInput)?))
+    }
+
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = path;
+        Err(io::Error::from(io::ErrorKind::Unsupported))
+    }
+}
+
+/// Opens a file with another app, which the user chooses where the system lets them.
+pub fn open_with_another_app(path: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        std::process::Command::new(explorer()?)
+            .arg(path)
+            .spawn()
+            .map(|_| ())
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        albumen_platform_linux::portal::open_with_chooser(path).map_err(io::Error::other)
+    }
+
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = path;
+        Err(io::Error::from(io::ErrorKind::Unsupported))
+    }
+}
+
+#[cfg(windows)]
+fn explorer() -> io::Result<PathBuf> {
+    std::env::var_os("SystemRoot")
+        .map(|root| Path::new(&root).join("explorer.exe"))
+        .filter(|exe| exe.is_absolute() && exe.is_file())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "explorer.exe"))
 }
 
 #[cfg(test)]

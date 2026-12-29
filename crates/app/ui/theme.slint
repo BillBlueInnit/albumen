@@ -9,9 +9,15 @@
 
 export enum ViewerBackground { dark, black, grey, follow-theme }
 
+// Whose surfaces, corners and control shapes the app takes on. Layout stays the same.
+export enum DesktopStyle { windows, gnome, plasma }
+
 export global Theme {
     in-out property <bool> dark: false;
     in-out property <bool> high-contrast: false;
+    in-out property <DesktopStyle> style: DesktopStyle.windows;
+    private property <bool> gnome: style == DesktopStyle.gnome;
+    private property <bool> plasma: style == DesktopStyle.plasma;
     in-out property <color> accent-color: #0067c0; // replaced by OS accent color (fill)
     // Light-mode accent text fill (#0067c0 on #ffffff = 5.67:1); Dark mode uses
     // Fluent 2 AccentTextFillColorPrimary lightened ramp (#60cdff on #2b2b2b = 9.0:1).
@@ -32,21 +38,71 @@ export global Theme {
     in-out property <color> hc-gray-text: #3ff23f;
     in-out property <color> hc-hotlight: #ffff00;
 
-    // Fluent chrome, content and controls. The Win32 appearance bridge provides
-    // the accent, its foreground and the complete high-contrast palette.
+    // Surfaces from back to front: window, content, cards on the content, and popovers.
+    // Windows: WinUI layer colors on Mica. GNOME: libadwaita. Plasma: Breeze.
+    out property <color> window-background: high-contrast ? hc-window
+        : gnome ? (dark ? #2e2e32 : #ebebed)
+        : plasma ? (dark ? #202326 : #eff0f1)
+        : dark ? #202020 : #f3f3f3;
+    out property <color> canvas: high-contrast ? hc-window
+        : gnome ? (dark ? #222226 : #fafafb)
+        : plasma ? (dark ? #141618 : #ffffff)
+        : dark ? #272727 : #fbfbfb;
+    out property <color> card: high-contrast ? hc-button-face
+        : gnome ? (dark ? #343437 : #ffffff)
+        : plasma ? (dark ? #202326 : #f7f8f8)
+        : dark ? #313131 : #ffffff;
+    out property <color> card-hover: high-contrast ? hc-highlight
+        : gnome ? (dark ? #3d3d40 : #f6f6f7)
+        : plasma ? (dark ? #292c30 : #eef1f3)
+        : dark ? #373737 : #f6f6f6;
+    out property <color> surface: high-contrast ? hc-button-face
+        : gnome ? (dark ? #36363a : #ffffff)
+        : plasma ? (dark ? #292c30 : #fcfcfc)
+        : dark ? #2c2c2c : #ffffff;
+    // The strip with the buttons of a dialog.
+    out property <color> surface-footer: high-contrast ? hc-window
+        : gnome || plasma ? surface
+        : dark ? #202020 : #f3f3f3;
+    out property <color> surface-hover: high-contrast ? hc-highlight : dark ? #ffffff12 : #0000000b;
+    out property <color> header-background: canvas;
+    out property <color> sidebar-background: window-background;
+    out property <color> subtle-border: high-contrast ? hc-button-text : dark ? #ffffff17 : #00000014;
+    out property <color> shadow: high-contrast ? transparent : dark ? #00000080 : #00000038;
+
     out property <color> brand: accent;
     out property <color> brand-ink: text-on-accent;
     out property <color> nav-active: high-contrast ? hc-highlight-text : text-primary;
-    out property <color> nav-selected: high-contrast ? hc-highlight : dark ? #ffffff10 : #0000000a;
+    out property <color> nav-selected: high-contrast ? hc-highlight
+        : plasma ? accent.with-alpha(0.22)
+        : gnome ? (dark ? #ffffff1a : #00000012)
+        : dark ? #ffffff10 : #0000000a;
     out property <color> nav-hover: high-contrast ? hc-highlight : dark ? #ffffff0f : #00000009;
     out property <color> nav-text: text-primary;
-    out property <color> subtle-border: high-contrast ? hc-button-text : dark ? #ffffff19 : #00000018;
-    out property <color> canvas: high-contrast ? hc-window : dark ? #272727 : #ffffff;
-    out property <color> window-background: high-contrast ? hc-window : dark ? #202020 : #f3f3f3;
-    out property <color> surface: high-contrast ? hc-button-face : dark ? #2b2b2b : #ffffff;
-    out property <color> surface-hover: high-contrast ? hc-highlight : dark ? #323232 : #f5f5f5;
-    out property <color> header-background: canvas;
-    out property <color> sidebar-background: window-background;
+
+    // Buttons, fields and switches. GNOME's are flat, the others have an outline.
+    out property <color> control: high-contrast ? hc-button-face
+        : gnome ? (dark ? #ffffff1a : #00000014)
+        : plasma ? (dark ? #31363b : #fcfcfc)
+        : dark ? #ffffff0f : #ffffffb3;
+    out property <color> control-hover: high-contrast ? hc-highlight
+        : gnome ? (dark ? #ffffff26 : #0000001f)
+        : plasma ? (dark ? #3a4046 : #ffffff)
+        : dark ? #ffffff15 : #f9f9f980;
+    out property <color> control-pressed: high-contrast ? hc-highlight
+        : gnome ? (dark ? #ffffff4d : #0000004d)
+        : dark ? #ffffff08 : #f9f9f94d;
+    out property <color> control-outline: high-contrast ? hc-button-text
+        : gnome ? transparent
+        : plasma ? (dark ? #ffffff2b : #00000030)
+        : dark ? #ffffff17 : #00000014;
+    out property <color> field: high-contrast ? hc-window
+        : gnome ? (dark ? #ffffff14 : #0000000f)
+        : dark ? #ffffff0c : #ffffff;
+    out property <color> knob: dark ? #d2d2d2 : #ffffff;
+    out property <color> danger: high-contrast ? hc-highlight : dark ? #c4392c : #c42b1c;
+    out property <color> danger-ink: high-contrast ? hc-highlight-text : #ffffff;
+    out property <color> track: high-contrast ? hc-button-text : dark ? #ffffff24 : #00000018;
 
     // Borderless caption button interaction states (Win11 Fluent 2).
     out property <color> caption-hover: high-contrast ? hc-highlight
@@ -97,6 +153,7 @@ export global Theme {
     // Media tile placeholder, hover tint, badges, and modal scrim.
     out property <color> placeholder: high-contrast ? hc-button-face
         : dark ? #383838 : #e8e8e8;
+    out property <color> tile-shade: #00000066;
     out property <color> tile-hover: high-contrast ? hc-highlight.with-alpha(0.20)
         : dark ? #ffffff18 : #00000010;
     out property <color> badge-background: high-contrast ? hc-window
@@ -107,9 +164,6 @@ export global Theme {
         : #ffffff;
     out property <color> scrim: high-contrast ? hc-window.with-alpha(0.85)
         : #00000066;
-    // Higher-opacity scrim for viewer overlay bars (>= 8.5:1 even over Light FollowTheme).
-    out property <color> viewer-chrome-scrim: high-contrast ? hc-window
-        : #000000b3;
 
     // Scrollbar and floating date scrubber tooltip.
     out property <color> scrollbar-track: high-contrast ? hc-window
@@ -132,6 +186,15 @@ export global Theme {
         : dark ? #ff99a4 : #c42b1c;
     out property <color> status-success: high-contrast ? hc-window-text
         : dark ? #6ccb5f : #0f7b0f;
+
+    // Controls on top of a photo. They stay dark whatever the theme or backdrop is.
+    out property <color> glass: high-contrast ? hc-window : #1c1c1ed9;
+    out property <color> glass-hover: high-contrast ? hc-highlight : #ffffff24;
+    out property <color> glass-active: high-contrast ? hc-highlight : #ffffff38;
+    out property <color> glass-border: high-contrast ? hc-window-text : #ffffff1f;
+    out property <color> glass-ink: high-contrast ? hc-window-text : #ffffff;
+    out property <color> glass-ink-muted: high-contrast ? hc-window-text : #ffffffb8;
+    out property <color> favorite: high-contrast ? hc-hotlight : #ff4f6d;
 
     // Independent photo viewer backdrop (ADR 0015).
     out property <color> viewer: high-contrast ? hc-window
@@ -165,8 +228,9 @@ export global Metrics {
     in-out property <length> spacing-sm: 8px;
     in-out property <length> spacing-md: 12px;
     in-out property <length> spacing-lg: 16px;
+    in-out property <length> spacing-xl: 24px;
     in-out property <length> grid-gap: 4px;
-    in-out property <length> grid-padding-x: 16px;
+    in-out property <length> grid-padding-x: 20px;
     in-out property <length> section-header-height: 40px;
     in-out property <length> section-spacing-bottom: 12px;
 
@@ -176,8 +240,10 @@ export global Metrics {
     in-out property <length> badge-height: 20px;
 
     // Corner radii (WinUI 3: ControlCornerRadius=4px, OverlayCornerRadius=8px).
-    in-out property <length> radius-control: 4px;
-    in-out property <length> radius-overlay: 8px;
+    out property <length> radius-control: Theme.style == DesktopStyle.gnome ? 9px
+        : Theme.style == DesktopStyle.plasma ? 5px : 4px;
+    out property <length> radius-overlay: Theme.style == DesktopStyle.gnome ? 12px : 8px;
+    out property <length> radius-tile: Theme.style == DesktopStyle.gnome ? 6px : 4px;
     in-out property <length> radius-pill: 999px;
 
     // Focus ring and selection borders (WinUI 3 high-visibility focus visual:
@@ -194,19 +260,8 @@ export global Metrics {
     in-out property <length> scrollbar-thumb-min-height: 32px;
     in-out property <length> scrollbar-edge-inset: 2px;
 
-    // Motion durations (WinUI 3 Fluent motion ramp; NO infinite idle animations, ADR 0021).
-    // In M1, `reduced-motion` is populated from SPI_GETCLIENTAREAANIMATION / macOS / GTK.
+    // Set from the desktop's accessibility settings. `Motion` turns it into durations.
     in-out property <bool> reduced-motion: false;
-    in-out property <duration> duration-faster: 83ms;
-    in-out property <duration> duration-fast: 167ms;
-    in-out property <duration> duration-normal: 250ms;
-    in-out property <duration> duration-exit: 200ms;
-    in-out property <duration> duration-enter: 300ms;
-    out property <duration> anim-faster: reduced-motion ? 0ms : duration-faster;
-    out property <duration> anim-fast: reduced-motion ? 0ms : duration-fast;
-    out property <duration> anim-normal: reduced-motion ? 0ms : duration-normal;
-    out property <duration> anim-exit: reduced-motion ? 0ms : duration-exit;
-    out property <duration> anim-enter: reduced-motion ? 0ms : duration-enter;
 }
 
 // Shared WinUI 3 high-visibility concentric focus ring (2px outer + 1px inner).

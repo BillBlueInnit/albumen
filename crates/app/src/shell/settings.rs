@@ -1,0 +1,516 @@
+//! Settings view, library folders and the manual updater.
+#![forbid(unsafe_code)]
+
+use std::path::{Path, PathBuf};
+use std::thread;
+
+use albumen_core_api::appearance::ThemeMode;
+use albumen_core_api::paths::pictures_dir;
+use albumen_core_api::settings::{
+    AnimationSetting, AutoScanSetting, FilmstripSetting, ThemeModeSetting, UpdateChannel,
+    ViewerBackdropSetting,
+};
+use albumen_core_api::shell_integration::{
+    FOLDER_DIALOG_NEEDS_UI_THREAD, ShellIntegrationError, pick_library_folder,
+};
+use albumen_core_api::updater::{self, ReleaseInfo};
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+
+use super::{AppShell, on_ui, with_shell};
+use crate::chrome::extract_win32_hwnd;
+use crate::format::UiLocale;
+use crate::settings_controller::{AddedRoot, SettingsController, UpdateUiState};
+use crate::{
+    AppWindow, DiagnosticsState, Library, RootItem, SettingsState, Theme, ViewerBackground,
+    ViewerState,
+};
+
+// The settings page addresses these options by position.
+const THEMES: [ThemeModeSetting; 3] = [
+    ThemeModeSetting::FollowSystem,
+    ThemeModeSetting::Light,
+    ThemeModeSetting::Dark,
+];
+const BACKDROPS: [ViewerBackdropSetting; 4] = [
+    ViewerBackdropSetting::Dark,
+    ViewerBackdropSetting::Black,
+    ViewerBackdropSetting::Grey,
+    ViewerBackdropSetting::FollowTheme,
+];
+const AUTO_SCANS: [AutoScanSetting; 3] = [
+    AutoScanSetting::Live,
+    AutoScanSetting::Startup,
+    AutoScanSetting::Off,
+];
+const CHANNELS: [UpdateChannel; 2] = [UpdateChannel::Stable, UpdateChannel::Beta];
+
+const FILMSTRIPS: [FilmstripSetting; 4] = [
+    FilmstripSetting::Hidden,
+    FilmstripSetting::Small,
+    FilmstripSetting::Medium,
+    FilmstripSetting::Large,
+];
+const ANIMATIONS: [AnimationSetting; 3] = [
+    AnimationSetting::FollowSystem,
+    AnimationSetting::On,
+    AnimationSetting::Reduced,
+];
+
+fn index_of<T: PartialEq>(options: &[T], value: &T) -> i32 {
+    options
+        .iter()
+        .position(|option| option == value)
+        .map_or(0, super::count_i32)
+}
+
+/// Unknown positions select the first option, which is the default.
+fn option_at<T: Copy, const N: usize>(options: &[T; N], index: i32) -> T {
+    usize::try_from(index)
+        .ok()
+        .and_then(|index| options.get(index))
+        .copied()
+        .unwrap_or(options[0])
+}
+
+pub(crate) const fn theme_mode(setting: ThemeModeSetting) -> ThemeMode {
+    match setting {
+        ThemeModeSetting::FollowSystem => ThemeMode::FollowSystem,
+        ThemeModeSetting::Light => ThemeMode::Light,
+        ThemeModeSetting::Dark => ThemeMode::Dark,
+    }
+}
+
+pub(crate) const fn backdrop_to_slint(setting: ViewerBackdropSetting) -> ViewerBackground {
+    match setting {
+        ViewerBackdropSetting::Dark => ViewerBackground::Dark,
+        ViewerBackdropSetting::Black => ViewerBackground::Black,
+        ViewerBackdropSetting::Grey => ViewerBackground::Grey,
+        ViewerBackdropSetting::FollowTheme => ViewerBackground::FollowTheme,
+    }
+}
+
+/// Text and flags the Updates section shows for one [`UpdateUiState`].
+#[derive(Default)]
+struct UpdateView {
+    checking: bool,
+    confirm_visible: bool,
+    ready: bool,
+    status: String,
+    version: String,
+    notes: String,
+}
+
+impl UpdateView {
+    fn new(state: &UpdateUiState, locale: UiLocale) -> Self {
+        match state {
+            UpdateUiState::Idle => Self::default(),
+            UpdateUiState::Checking => Self {
+                checking: true,
+                status: locale
+                    .pick("Checking for updates…", "正在检查更新…")
+                    .to_owned(),
+                ..Self::default()
+            },
+            UpdateUiState::UpToDate => Self {
+                status: locale
+                    .pick("You are up to date.", "已是最新版本。")
+                    .to_owned(),
+                ..Self::default()
+            },
+            UpdateUiState::ConfirmAvailable {
+                version,
+                release_notes,
+                asset_name,
+                size_bytes,
+            } => Self {
+                confirm_visible: true,
+                status: format!("{asset_name} ({:.1} MB)", *size_bytes as f64 / 1_000_000.0),
+                version: version.clone(),
+                notes: release_notes.clone(),
+                ..Self::default()
+            },
+            UpdateUiState::Downloading { version } => Self {
+                checking: true,
+                status: match locale {
+                    UiLocale::ZhCn => format!("正在下载并校验 v{version}…"),
+                    UiLocale::En => format!("Downloading and verifying v{version}…"),
+                },
+                ..Self::default()
+            },
+            UpdateUiState::ReadyToRestart { version } => Self {
+                ready: true,
+                status: match locale {
+                    UiLocale::ZhCn => format!("v{version} 已准备就绪，重启以完成更新。"),
+                    UiLocale::En => format!("v{version} is staged. Restart to finish updating."),
+                },
+                ..Self::default()
+            },
+            UpdateUiState::Error(message) => Self {
+                status: message.clone(),
+                ..Self::default()
+            },
+        }
+    }
+}
+
+impl AppShell {
+    fn update_settings(&self, change: impl FnOnce(&mut SettingsController)) {
+        self.update(
+            &self.settings,
+            |settings| {
+                if let Some(settings) = settings {
+                    change(settings);
+                }
+            },
+            Self::sync_settings,
+        );
+    }
+
+    pub(super) fn sync_settings(&self, ui: &AppWindow) {
+        let state = ui.global::<SettingsState>();
+        state.set_app_version(albumen_core_api::VERSION.into());
+        state.set_updates_supported(updater::UPDATES_SUPPORTED);
+        let Ok(guard) = self.settings.try_borrow() else {
+            return;
+        };
+        let Some(ctrl) = guard.as_ref() else {
+            drop(guard);
+            state.set_integration_supported(false);
+            return;
+        };
+        let settings = ctrl.settings().clone();
+        let paths = ctrl.paths().clone();
+        let shell_status = ctrl.shell_status().clone();
+        let update = UpdateView::new(ctrl.update_state(), self.locale);
+        let read_only = ctrl.is_read_only();
+        let warning = SharedString::from(ctrl.status_message().unwrap_or_default());
+        drop(guard);
+
+        let stale_warning = if shell_status.stale_registered_exe.is_some() {
+            self.locale.pick(
+                "Albumen was moved. Turn this off and on again to update the entry.",
+                "Albumen 换过位置。关闭后重新开启即可更新。",
+            )
+        } else {
+            ""
+        };
+        let dir_label = |en, zh, dir: &Path| -> SharedString {
+            format!("{}  {}", self.locale.pick(en, zh), dir.display()).into()
+        };
+        let roots: Vec<RootItem> = settings
+            .library_roots
+            .iter()
+            .map(|root| RootItem {
+                name: folder_name(root).into(),
+                path: root.to_string_lossy().as_ref().into(),
+            })
+            .collect();
+
+        state.set_data_dir(dir_label("Data", "数据", &paths.data_dir));
+        state.set_cache_dir(dir_label("Cache", "缓存", &paths.cache_dir));
+        state.set_is_portable(paths.is_portable);
+        state.set_read_only(read_only);
+        state.set_warning(warning);
+        state.set_theme_mode(index_of(&THEMES, &settings.theme_mode));
+        state.set_viewer_backdrop(index_of(&BACKDROPS, &settings.viewer_background));
+        state.set_animations(index_of(&ANIMATIONS, &settings.animations));
+        ui.global::<ViewerState>()
+            .set_strip_size(index_of(&FILMSTRIPS, &settings.filmstrip));
+        state.set_auto_scan(index_of(&AUTO_SCANS, &settings.auto_scan));
+        state.set_integration_supported(shell_status.supported);
+        state.set_integration_enabled(settings.shell_integration_enabled);
+        state.set_stale_exe_warning(stale_warning.into());
+        state.set_check_on_startup(settings.check_updates_on_startup);
+        state.set_update_channel(index_of(&CHANNELS, &settings.update_channel));
+        state.set_update_checking(update.checking);
+        state.set_update_available(update.confirm_visible);
+        state.set_update_ready(update.ready);
+        state.set_update_status(update.status.into());
+        state.set_update_version(update.version.into());
+        state.set_update_notes(update.notes.into());
+        let library = ui.global::<Library>();
+        library.set_has_folders(!roots.is_empty());
+        library.set_can_add_folder(!read_only);
+        let pictures = pictures_dir().map(|dir| folder_name(&dir));
+        library.set_pictures_folder(pictures.unwrap_or_default().into());
+        state.set_roots(ModelRc::new(VecModel::from(roots)));
+    }
+
+    fn set_theme(&self, setting: ThemeModeSetting) {
+        let mut saved = false;
+        self.update_settings(|s| saved = s.set_theme_mode(setting).is_ok());
+        if saved {
+            self.with_ui(|shell, ui| shell.chrome.set_theme_mode(ui, theme_mode(setting)));
+        }
+    }
+
+    fn set_animations(&self, setting: AnimationSetting) {
+        let mut saved = false;
+        self.update_settings(|s| saved = s.set_animations(setting).is_ok());
+        if saved {
+            self.with_ui(|shell, ui| shell.chrome.set_animations(ui, setting));
+        }
+    }
+
+    fn set_viewer_backdrop(&self, setting: ViewerBackdropSetting) {
+        let mut saved = false;
+        self.update_settings(|s| saved = s.set_viewer_backdrop(setting).is_ok());
+        if saved {
+            self.with_ui(|_, ui| {
+                ui.global::<Theme>()
+                    .set_viewer_background(backdrop_to_slint(setting));
+            });
+        }
+    }
+
+    fn set_auto_scan(&self, setting: AutoScanSetting) {
+        let mut saved = false;
+        self.update_settings(|s| saved = s.set_auto_scan(setting).is_ok());
+        if saved {
+            self.configure_library();
+        }
+    }
+
+    fn add_folder(&self) {
+        let Some(ui) = self.ui.upgrade() else {
+            return;
+        };
+        if self.picking_folder.replace(true) {
+            return;
+        }
+        let owner = extract_win32_hwnd(ui.window()).unwrap_or_default();
+        if FOLDER_DIALOG_NEEDS_UI_THREAD {
+            // The dialog runs its own message loop, so nothing may be borrowed here.
+            self.folder_picked(pick_library_folder(owner));
+            return;
+        }
+        // Not a tracked task: closing the app must not wait for an open dialog.
+        let started = thread::Builder::new()
+            .name("albumen-folder-dialog".to_owned())
+            .spawn(move || on_ui(Self::folder_picked)(pick_library_folder(owner)));
+        if let Err(err) = started {
+            self.folder_picked(Err(err.into()));
+        }
+    }
+
+    fn folder_picked(&self, picked: Result<Option<PathBuf>, ShellIntegrationError>) {
+        self.picking_folder.set(false);
+        match picked {
+            Ok(None) => {}
+            Ok(Some(root)) => self.add_root(root),
+            Err(_) => self.set_status(self.locale.pick(
+                "The folder dialog could not be opened.",
+                "无法打开文件夹选择窗口。",
+            )),
+        }
+    }
+
+    fn add_root(&self, root: PathBuf) {
+        let mut added = None;
+        self.update_settings(|s| added = s.add_library_root(root).ok());
+        match added {
+            Some(AddedRoot::New) => self.configure_library(),
+            Some(AddedRoot::PartOf(outer)) => {
+                let outer = folder_name(&outer);
+                self.set_status(match self.locale {
+                    UiLocale::ZhCn => format!("这个文件夹已经包含在「{outer}」中"),
+                    UiLocale::En => format!("This folder is already part of “{outer}”"),
+                });
+            }
+            None => self.set_status(
+                self.locale
+                    .pick("Could not add the library folder.", "无法添加图库文件夹。"),
+            ),
+        }
+    }
+
+    fn remove_folder(&self, index: i32) {
+        let mut removed = None;
+        self.update_settings(|s| {
+            let root = usize::try_from(index)
+                .ok()
+                .and_then(|index| s.settings().library_roots.get(index).cloned());
+            removed = root.filter(|root| s.remove_library_root(root).is_ok());
+        });
+        if let Some(root) = removed {
+            self.configure_library();
+            let name = folder_name(&root);
+            self.set_status(match self.locale {
+                UiLocale::ZhCn => format!("已从图库移除「{name}」，照片文件没有改动"),
+                UiLocale::En => format!("“{name}” left the library. Its files are unchanged."),
+            });
+        }
+    }
+
+    fn check_for_updates(&self) {
+        let mut channel = None;
+        self.update_settings(|s| {
+            channel = s
+                .mark_update_checking()
+                .then(|| s.settings().update_channel);
+        });
+        if let Some(channel) = channel {
+            self.spawn_task(
+                "albumen-update-check",
+                move || {
+                    updater::check_for_update(albumen_core_api::VERSION, channel)
+                        .map_err(|e| e.to_string())
+                },
+                |shell, result| shell.update_settings(|s| s.apply_update_check(result)),
+            );
+        }
+    }
+
+    fn download_update(&self) {
+        let Some(exe) = self.exe_path.clone() else {
+            self.update_settings(|s| {
+                s.apply_download_error("Could not resolve executable path".to_owned());
+            });
+            return;
+        };
+        let mut request = None;
+        self.update_settings(|s| {
+            request = s
+                .confirm_download_update()
+                .map(|release| (release, s.paths().cache_dir.clone()));
+        });
+        if let Some((release, cache_dir)) = request {
+            self.spawn_task(
+                "albumen-update-download",
+                move || stage_update(&release, &cache_dir, &exe),
+                |shell, result| {
+                    shell.update_settings(|s| match result {
+                        Ok(version) => s.mark_update_ready(version),
+                        Err(message) => s.apply_download_error(message),
+                    });
+                },
+            );
+        }
+    }
+}
+
+fn folder_name(root: &Path) -> String {
+    let name = root.file_name().unwrap_or(root.as_os_str());
+    name.to_string_lossy().into_owned()
+}
+
+/// Downloads, verifies and swaps in the new executable. Returns its version.
+fn stage_update(release: &ReleaseInfo, cache_dir: &Path, exe: &Path) -> Result<String, String> {
+    let zip = cache_dir.join("updates").join(&release.asset_name);
+    // Extract next to `exe` so the rename stays on one volume (`arch H-03`).
+    let staging = exe
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join(format!(".albumen-update-{}", std::process::id()));
+    let staged = updater::download_and_verify_update(release, &zip)
+        .and_then(|zip| {
+            updater::extract_albumen_exe_safe(&zip, &staging, updater::MAX_EXTRACTED_EXE_BYTES)
+        })
+        .and_then(|new_exe| updater::stage_replace_exe(&new_exe, exe));
+    let _ = std::fs::remove_dir_all(&staging);
+    staged
+        .map(|_| release.version.clone())
+        .map_err(|e| e.to_string())
+}
+
+fn with_settings(change: impl FnOnce(&mut SettingsController)) {
+    with_shell(|shell| shell.update_settings(change));
+}
+
+pub(super) fn wire(ui: &AppWindow) {
+    let library = ui.global::<Library>();
+    library.on_add_folder(|| with_shell(AppShell::add_folder));
+    library.on_add_pictures_folder(|| {
+        with_shell(|shell| {
+            if let Some(dir) = pictures_dir() {
+                shell.add_root(dir);
+            }
+        });
+    });
+    library.on_scan_now(|| with_shell(AppShell::scan_now));
+
+    let state = ui.global::<SettingsState>();
+    state.on_set_theme_mode(|index| {
+        with_shell(|shell| shell.set_theme(option_at(&THEMES, index)));
+    });
+    state.on_set_viewer_backdrop(|index| {
+        with_shell(|shell| shell.set_viewer_backdrop(option_at(&BACKDROPS, index)));
+    });
+    state.on_set_animations(|index| {
+        with_shell(|shell| shell.set_animations(option_at(&ANIMATIONS, index)));
+    });
+    state.on_set_filmstrip(|index| {
+        with_settings(|s| {
+            let _ = s.set_filmstrip(option_at(&FILMSTRIPS, index));
+        });
+    });
+    state.on_set_auto_scan(|index| {
+        with_shell(|shell| shell.set_auto_scan(option_at(&AUTO_SCANS, index)));
+    });
+    state.on_toggle_high_contrast(|| {
+        with_shell(|shell| {
+            shell.with_ui(|shell, ui| {
+                let _ = shell.chrome.toggle_high_contrast(ui);
+            });
+        });
+    });
+    state.on_remove_folder(|index| with_shell(|shell| shell.remove_folder(index)));
+    state.on_enable_integration(|| {
+        with_settings(|s| {
+            let _ = s.enable_shell_integration(false);
+        });
+    });
+    state.on_remove_integration(|| {
+        with_settings(|s| {
+            let _ = s.remove_shell_integration();
+        });
+    });
+    state.on_open_default_apps(|| {
+        with_settings(|s| {
+            let _ = s.launch_default_apps();
+        });
+    });
+    state.on_toggle_check_on_startup(|| {
+        with_settings(|s| {
+            let next = !s.settings().check_updates_on_startup;
+            let _ = s.set_check_updates_on_startup(next);
+        });
+    });
+    state.on_set_update_channel(|index| {
+        with_settings(|s| {
+            let _ = s.set_update_channel(option_at(&CHANNELS, index));
+        });
+    });
+    state.on_check_updates(|| with_shell(AppShell::check_for_updates));
+    state.on_download_update(|| with_shell(AppShell::download_update));
+    state.on_dismiss_update(|| with_settings(SettingsController::dismiss_update_prompt));
+    state.on_restart_to_update(|| {
+        with_shell(|shell| {
+            // The new process starts only after this one closed its IPC server (`arch C-03`).
+            shell.restart_after_exit.set(true);
+            let _ = slint::quit_event_loop();
+        });
+    });
+    state.on_open_diagnostics(|| {
+        with_shell(|shell| {
+            shell.with_ui(|_, ui| ui.global::<DiagnosticsState>().set_open(true));
+        });
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn option_positions_round_trip_and_fall_back_to_the_default() {
+        for (index, backdrop) in BACKDROPS.iter().enumerate() {
+            let index = i32::try_from(index).unwrap();
+            assert_eq!(index_of(&BACKDROPS, backdrop), index);
+            assert_eq!(option_at(&BACKDROPS, index), *backdrop);
+        }
+        assert_eq!(option_at(&THEMES, -1), ThemeModeSetting::FollowSystem);
+        assert_eq!(option_at(&BACKDROPS, 99), ViewerBackdropSetting::Dark);
+        assert_eq!(option_at(&CHANNELS, 1), UpdateChannel::Beta);
+    }
+}

@@ -11,14 +11,14 @@
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::{Arc, Condvar, Mutex};
-use std::thread::{self, JoinHandle};
+use std::sync::Arc;
 
 use albumen_core_api::dedupe::{DedupeService, DuplicateGroupView, KeepBestPolicy};
 use albumen_core_api::model::{FileId, FileStatus};
 use albumen_core_api::similar::{MAX_HAMMING_THRESHOLD, SimilarKeepCluster, SimilarService};
 
 use crate::format::{UiLocale, format_count_number};
+use crate::worker::{JobQueue, Worker};
 
 /// Active tab inside `DedupeView`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -80,8 +80,7 @@ impl GroupState {
 /// Plain-data member DTO pushed to `DedupeView`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DedupeMemberDto {
-    pub group_index: i32,
-    pub member_index: i32,
+    pub file_id: FileId,
     pub file_name: String,
     pub folder_label: String,
     pub dims_label: String,
@@ -98,7 +97,6 @@ pub(crate) struct DedupeMemberDto {
 /// Plain-data group DTO pushed to `DedupeView`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DedupeGroupDto {
-    pub index: i32,
     pub title: String,
     pub summary: String,
     pub reclaimable_label: String,
@@ -193,148 +191,92 @@ enum DedupeJob {
     },
 }
 
+impl DedupeJob {
+    const fn is_scan(&self) -> bool {
+        matches!(self, Self::ScanExact { .. } | Self::ScanSimilar { .. })
+    }
+}
+
+/// Only the latest scan matters. A confirmed recycle still runs on shutdown.
 #[derive(Default)]
-struct DedupeQueue {
-    stop: bool,
-    jobs: VecDeque<DedupeJob>,
+struct DedupeQueue(VecDeque<DedupeJob>);
+
+impl DedupeQueue {
+    fn push(&mut self, job: DedupeJob) {
+        if job.is_scan() {
+            self.0.retain(|queued| !queued.is_scan());
+        }
+        self.0.push_back(job);
+    }
 }
 
-struct DedupeWorkerHandle {
-    state: Arc<(Mutex<DedupeQueue>, Condvar)>,
-    thread: Option<JoinHandle<()>>,
-}
+impl JobQueue for DedupeQueue {
+    type Job = DedupeJob;
 
-impl DedupeWorkerHandle {
-    fn spawn(
-        index_db_path: Option<PathBuf>,
-        locale: UiLocale,
-        on_done: DedupeDoneCallback,
-    ) -> Self {
-        let state = Arc::new((Mutex::new(DedupeQueue::default()), Condvar::new()));
-        let shared = Arc::clone(&state);
-
-        let thread = thread::Builder::new()
-            .name("albumen-dedupe-worker".to_owned())
-            .spawn(move || {
-                loop {
-                    let job = {
-                        let (lock, cv) = &*shared;
-                        let Ok(mut guard) = lock.lock() else {
-                            break;
-                        };
-                        while guard.jobs.is_empty() && !guard.stop {
-                            guard = match cv.wait(guard) {
-                                Ok(g) => g,
-                                Err(_) => return,
-                            };
-                        }
-                        if let Some(j) = guard.jobs.pop_front() {
-                            j
-                        } else if guard.stop {
-                            break;
-                        } else {
-                            continue;
-                        }
-                    };
-
-                    match job {
-                        DedupeJob::ScanExact {
-                            generation,
-                            include_offline,
-                        } => {
-                            let res = match index_db_path.as_deref() {
-                                None => Err(index_unavailable_msg(locale).to_owned()),
-                                Some(p) if !p.is_file() => {
-                                    Err(index_missing_msg(locale).to_owned())
-                                }
-                                Some(p) => DedupeService::find_duplicates(
-                                    p,
-                                    include_offline,
-                                    KeepBestPolicy::HighestResThenShortestCleanPath,
-                                )
-                                .map_err(|_| scan_failed_msg(locale).to_owned()),
-                            };
-                            on_done(DedupeWorkerOutcome::ExactScanned {
-                                generation,
-                                result: res,
-                            });
-                        }
-                        DedupeJob::ScanSimilar {
-                            generation,
-                            include_offline,
-                            threshold,
-                        } => {
-                            let res = match index_db_path.as_deref() {
-                                None => Err(index_unavailable_msg(locale).to_owned()),
-                                Some(p) if !p.is_file() => {
-                                    Err(index_missing_msg(locale).to_owned())
-                                }
-                                Some(p) => run_similar_scan(p, include_offline, threshold, locale),
-                            };
-                            on_done(DedupeWorkerOutcome::SimilarScanned {
-                                generation,
-                                result: res,
-                            });
-                        }
-                        DedupeJob::ResolvePreview { file_id } => {
-                            let res = match index_db_path.as_deref() {
-                                None => Err(index_unavailable_msg(locale).to_owned()),
-                                Some(p) => DedupeService::resolve_member_paths(p, &[file_id])
-                                    .map_err(|_| resolve_failed_msg(locale).to_owned())
-                                    .and_then(|mut list| {
-                                        list.pop()
-                                            .map(|r| (r.path, r.is_cloud_placeholder, r.is_online))
-                                            .ok_or_else(|| resolve_failed_msg(locale).to_owned())
-                                    }),
-                            };
-                            on_done(DedupeWorkerOutcome::ResolvedPreview { result: res });
-                        }
-                        DedupeJob::Recycle { pairs, mode } => {
-                            let outcome =
-                                run_recycle_job(index_db_path.as_deref(), &pairs, mode, locale);
-                            on_done(outcome);
-                        }
-                    }
-                }
-            })
-            .ok();
-
-        Self { state, thread }
+    fn pop(&mut self) -> Option<DedupeJob> {
+        self.0.pop_front()
     }
 
-    fn submit(&self, job: DedupeJob) {
-        let (lock, cv) = &*self.state;
-        if let Ok(mut guard) = lock.lock() {
-            if matches!(
-                job,
-                DedupeJob::ScanExact { .. } | DedupeJob::ScanSimilar { .. }
-            ) {
-                guard.jobs.retain(|j| {
-                    !matches!(
-                        j,
-                        DedupeJob::ScanExact { .. } | DedupeJob::ScanSimilar { .. }
-                    )
-                });
+    fn discard_on_shutdown(&mut self) {
+        self.0
+            .retain(|job| matches!(job, DedupeJob::Recycle { .. }));
+    }
+}
+
+fn execute_dedupe_job(
+    index_db_path: Option<&std::path::Path>,
+    locale: UiLocale,
+    job: DedupeJob,
+) -> DedupeWorkerOutcome {
+    match job {
+        DedupeJob::ScanExact {
+            generation,
+            include_offline,
+        } => {
+            let res = match index_db_path {
+                None => Err(index_unavailable_msg(locale).to_owned()),
+                Some(p) if !p.is_file() => Err(index_missing_msg(locale).to_owned()),
+                Some(p) => DedupeService::find_duplicates(
+                    p,
+                    include_offline,
+                    KeepBestPolicy::HighestResThenShortestCleanPath,
+                )
+                .map_err(|_| scan_failed_msg(locale).to_owned()),
+            };
+            DedupeWorkerOutcome::ExactScanned {
+                generation,
+                result: res,
             }
-            guard.jobs.push_back(job);
-            cv.notify_one();
         }
-    }
-
-    fn shutdown(&mut self) {
-        let (lock, cv) = &*self.state;
-        if let Ok(mut guard) = lock.lock() {
-            guard.stop = true;
-            cv.notify_all();
+        DedupeJob::ScanSimilar {
+            generation,
+            include_offline,
+            threshold,
+        } => {
+            let res = match index_db_path {
+                None => Err(index_unavailable_msg(locale).to_owned()),
+                Some(p) if !p.is_file() => Err(index_missing_msg(locale).to_owned()),
+                Some(p) => run_similar_scan(p, include_offline, threshold, locale),
+            };
+            DedupeWorkerOutcome::SimilarScanned {
+                generation,
+                result: res,
+            }
         }
-        if let Some(handle) = self.thread.take() {
-            let _ = handle.join();
+        DedupeJob::ResolvePreview { file_id } => {
+            let res = match index_db_path {
+                None => Err(index_unavailable_msg(locale).to_owned()),
+                Some(p) => DedupeService::resolve_member_paths(p, &[file_id])
+                    .map_err(|_| resolve_failed_msg(locale).to_owned())
+                    .and_then(|mut list| {
+                        list.pop()
+                            .map(|r| (r.path, r.is_cloud_placeholder, r.is_online))
+                            .ok_or_else(|| resolve_failed_msg(locale).to_owned())
+                    }),
+            };
+            DedupeWorkerOutcome::ResolvedPreview { result: res }
         }
-    }
-}
-impl Drop for DedupeWorkerHandle {
-    fn drop(&mut self) {
-        self.shutdown();
+        DedupeJob::Recycle { pairs, mode } => run_recycle_job(index_db_path, &pairs, mode, locale),
     }
 }
 
@@ -523,7 +465,7 @@ pub(crate) struct DedupeController {
     status_is_error: bool,
     index_db_path: Option<PathBuf>,
     on_done: Option<DedupeDoneCallback>,
-    worker: Option<DedupeWorkerHandle>,
+    worker: Option<Worker<DedupeQueue>>,
 }
 
 impl std::fmt::Debug for DedupeController {
@@ -569,11 +511,11 @@ impl DedupeController {
         if self.worker.is_none()
             && let Some(cb) = self.on_done.clone()
         {
-            self.worker = Some(DedupeWorkerHandle::spawn(
-                self.index_db_path.clone(),
-                self.locale,
-                cb,
-            ));
+            let index = self.index_db_path.clone();
+            let locale = self.locale;
+            self.worker = Some(Worker::spawn("albumen-dedupe-worker", move || {
+                move |job| cb(execute_dedupe_job(index.as_deref(), locale, job))
+            }));
         }
         self.worker.is_some()
     }
@@ -615,6 +557,13 @@ impl DedupeController {
         self.request_scan();
     }
 
+    /// Looks for duplicates when the page is opened for the first time.
+    pub(crate) fn scan_if_needed(&mut self) {
+        if !self.scanning && self.groups.is_empty() {
+            self.request_scan();
+        }
+    }
+
     pub(crate) fn request_scan(&mut self) {
         if !self.ensure_worker() {
             return;
@@ -639,7 +588,7 @@ impl DedupeController {
             },
         };
         if let Some(worker) = self.worker.as_ref() {
-            worker.submit(job);
+            worker.submit(|queue| queue.push(job));
         }
     }
 
@@ -749,7 +698,7 @@ impl DedupeController {
         if self.ensure_worker()
             && let Some(worker) = self.worker.as_ref()
         {
-            worker.submit(DedupeJob::ResolvePreview { file_id: id });
+            worker.submit(|queue| queue.push(DedupeJob::ResolvePreview { file_id: id }));
         }
     }
 
@@ -781,9 +730,11 @@ impl DedupeController {
             && let Some(worker) = self.worker.as_ref()
         {
             self.scanning = true;
-            worker.submit(DedupeJob::Recycle {
-                pairs,
-                mode: self.mode,
+            worker.submit(|queue| {
+                queue.push(DedupeJob::Recycle {
+                    pairs,
+                    mode: self.mode,
+                })
             });
         }
     }
@@ -894,15 +845,13 @@ impl DedupeController {
         let groups: Vec<DedupeGroupDto> = self
             .groups
             .iter()
-            .enumerate()
-            .map(|(gi, group)| {
+            .map(|group| {
                 let reclaim = group.reclaimable_bytes();
                 total_reclaimable = total_reclaimable.saturating_add(reclaim);
                 let members: Vec<DedupeMemberDto> = group
                     .members
                     .iter()
-                    .enumerate()
-                    .map(|(mi, m)| {
+                    .map(|m| {
                         let is_selected =
                             m.can_recycle() && self.selected_file_ids.contains(&m.file_id);
                         if is_selected {
@@ -912,8 +861,7 @@ impl DedupeController {
                             }
                         }
                         DedupeMemberDto {
-                            group_index: gi.min(i32::MAX as usize) as i32,
-                            member_index: mi.min(i32::MAX as usize) as i32,
+                            file_id: m.file_id,
                             file_name: m.file_name.clone(),
                             folder_label: m.folder_label.clone(),
                             dims_label: m.dims_label.clone(),
@@ -929,7 +877,6 @@ impl DedupeController {
                     })
                     .collect();
                 DedupeGroupDto {
-                    index: gi.min(i32::MAX as usize) as i32,
                     title: group.title.clone(),
                     summary: group.summary.clone(),
                     reclaimable_label: if reclaim > 0 {

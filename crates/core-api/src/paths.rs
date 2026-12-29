@@ -19,6 +19,9 @@ pub enum PathsError {
     /// Neither portable mode nor `LOCALAPPDATA` was available.
     #[error("LOCALAPPDATA is unavailable and portable.txt was not found")]
     MissingLocalAppData,
+    /// Linux: neither the XDG variables nor `HOME` name a directory.
+    #[error("HOME is not set and portable.txt was not found")]
+    MissingHome,
     /// Directory creation failed.
     #[error(transparent)]
     Io(#[from] io::Error),
@@ -71,8 +74,33 @@ impl AppPaths {
         })
     }
 
+    /// Resolves the XDG layout: precious files under the data directory, everything
+    /// rebuildable under the cache directory, which backup tools skip.
+    #[cfg(target_os = "linux")]
+    pub fn resolve_from_env(custom_cache_dir: Option<&Path>) -> Result<Self, PathsError> {
+        use albumen_platform_linux::xdg;
+        let exe = std::env::current_exe()?;
+        let portable = exe
+            .parent()
+            .is_some_and(|dir| dir.join(PORTABLE_MARKER_FILE).is_file());
+        if portable {
+            return Self::resolve(&exe, None, custom_cache_dir);
+        }
+        let (data, cache) = xdg::data_home()
+            .zip(xdg::cache_home())
+            .ok_or(PathsError::MissingHome)?;
+        let custom = custom_cache_dir.filter(|dir| !dir.as_os_str().is_empty());
+        Ok(Self {
+            data_dir: data.join("albumen"),
+            cache_dir: custom.map_or_else(|| cache.join("albumen"), Path::to_path_buf),
+            is_portable: false,
+            custom_cache_active: custom.is_some(),
+        })
+    }
+
     /// Resolves directories from `std::env::current_exe()` and `LOCALAPPDATA`
-    /// (falling back to `XDG_DATA_HOME` / `HOME/.local/share` on non-Windows).
+    /// (falling back to `XDG_DATA_HOME` / `HOME/.local/share` on other systems).
+    #[cfg(not(target_os = "linux"))]
     pub fn resolve_from_env(custom_cache_dir: Option<&Path>) -> Result<Self, PathsError> {
         let exe = std::env::current_exe()?;
         let local_app_data = std::env::var_os("LOCALAPPDATA")
@@ -143,6 +171,16 @@ impl AppPaths {
         fs::create_dir_all(self.crashes_dir())?;
         Ok(())
     }
+}
+
+/// The folder in which the desktop keeps the user's pictures.
+pub fn pictures_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    return albumen_platform_win::fs::pictures_dir();
+    #[cfg(target_os = "linux")]
+    return albumen_platform_linux::xdg::pictures_dir();
+    #[cfg(not(any(windows, target_os = "linux")))]
+    None
 }
 
 #[cfg(test)]

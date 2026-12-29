@@ -23,7 +23,6 @@ mod backup;
 pub mod dedupe;
 mod index;
 mod library;
-mod queries;
 mod schema;
 pub mod search;
 mod writer;
@@ -33,15 +32,12 @@ pub use dedupe::{
     DhashCandidate, DuplicateGroup, DuplicateMember, find_exact_duplicates, list_dhash_candidates,
 };
 pub use index::{
-    IndexDb, IndexOpenOutcome, IndexReader, IndexStats, ItemSearchMeta, open_index_reader,
+    FileContents, IndexDb, IndexOpenOutcome, IndexReader, IndexStats, ItemSearchMeta, PendingItem,
+    VideoContents, open_index_reader,
 };
 pub use library::{LibraryDb, probe_library_schema_version};
-pub use queries::{
-    FolderChild, TimelineDayGroup, list_folder_children, query_item_by_id, query_item_by_path,
-    query_items_in_dir, query_timeline_keyset, timeline_day_groups,
-};
 pub use schema::{INDEX_SCHEMA_VERSION, LIBRARY_SCHEMA_VERSION};
-pub use search::{SearchFilter, SearchHit, SearchResult, search_items};
+pub use search::{SearchFilter, search_items};
 pub use writer::{DbWriteCmd, DbWriterHandle};
 
 /// Error returned by database operations (no `rusqlite` types leak publicly,
@@ -138,13 +134,28 @@ mod tests {
         let reader = db.open_reader().unwrap();
         let writer = DbWriterHandle::spawn(db).unwrap();
         writer
-            .send(DbWriteCmd::UpdateVideo {
+            .send(DbWriteCmd::StoreContents {
                 id,
-                width: 320,
-                height: 180,
-                duration_ms: Some(2000),
-                codec: "H264".into(),
-                created_ms: Some(456),
+                contents: Box::new(FileContents {
+                    content_hash: item.entry.content_hash.unwrap(),
+                    size: Some((320, 180)),
+                    orientation: Orientation::IDENTITY,
+                    time: Some(DualTime {
+                        local_wall_ms: 456,
+                        utc_sort_ms: 456,
+                        tz_offset_min: None,
+                        source: TimeSource::Container,
+                    }),
+                    dhash: None,
+                    search: ItemSearchMeta::default(),
+                    grid_thumb: None,
+                    video: Some(VideoContents {
+                        duration_ms: Some(2000),
+                        codec: "H264".into(),
+                        created_ms: Some(456),
+                    }),
+                    status: FileStatus::Online,
+                }),
             })
             .unwrap();
         writer
@@ -231,28 +242,48 @@ mod tests {
         assert!(!rel_uri.starts_with("file:/data/"));
 
         let amp_uri =
-            file_uri_immutable(Path::new(r"C:\Photos & Videos\a+b;c#1%2\library.db")).unwrap();
+            file_uri_immutable(&Path::new("Photos & Videos").join("a+b;c#1%2/library.db")).unwrap();
         assert!(amp_uri.contains("%20%26%20"));
         assert!(amp_uri.contains("a%2Bb%3Bc%231%252"));
 
-        let ext_uri = file_uri_immutable(Path::new(r"\\?\C:\Photos\library.db")).unwrap();
-        assert_eq!(ext_uri, "file:///C:/Photos/library.db?mode=ro&immutable=1");
+        #[cfg(windows)]
+        {
+            let ext_uri = file_uri_immutable(Path::new(r"\\?\C:\Photos\library.db")).unwrap();
+            assert_eq!(ext_uri, "file:///C:/Photos/library.db?mode=ro&immutable=1");
 
-        let unc_uri = file_uri_immutable(Path::new(r"\\server\share\Photos\library.db")).unwrap();
-        assert_eq!(
-            unc_uri,
-            "file:////server/share/Photos/library.db?mode=ro&immutable=1"
-        );
+            let unc_uri =
+                file_uri_immutable(Path::new(r"\\server\share\Photos\library.db")).unwrap();
+            assert_eq!(
+                unc_uri,
+                "file:////server/share/Photos/library.db?mode=ro&immutable=1"
+            );
 
-        let ext_unc_uri =
-            file_uri_immutable(Path::new(r"\\?\UNC\server\share\Photos\library.db")).unwrap();
-        assert_eq!(
-            ext_unc_uri,
-            "file:////server/share/Photos/library.db?mode=ro&immutable=1"
-        );
+            let ext_unc_uri =
+                file_uri_immutable(Path::new(r"\\?\UNC\server\share\Photos\library.db")).unwrap();
+            assert_eq!(
+                ext_unc_uri,
+                "file:////server/share/Photos/library.db?mode=ro&immutable=1"
+            );
+        }
+
+        let chinese = file_uri_immutable(Path::new("照片/library.db")).unwrap();
+        assert!(chinese.ends_with("/照片/library.db?mode=ro&immutable=1"));
 
         // Smoke-check InvalidPath redacts paths.
         assert!(!DbError::InvalidPath.to_string().contains('\\'));
+    }
+
+    #[test]
+    fn library_reopens_under_a_non_ascii_path() {
+        let tmp = TempDir::new().unwrap();
+        let db_path = tmp.path().join("用户/照片 é/library.db");
+        let backups = tmp.path().join("用户/照片 é/backups");
+        let hash = ContentHash([7; 32]);
+        let mut library = LibraryDb::open(&db_path, &backups).unwrap();
+        library.set_favorite(hash, true, 1).unwrap();
+        drop(library);
+        let reopened = LibraryDb::open(&db_path, &backups).expect("second launch");
+        assert_eq!(reopened.list_favorites().unwrap(), [hash]);
     }
 
     #[test]
@@ -400,13 +431,13 @@ mod tests {
     }
 
     #[test]
-    fn fts5_escaping_triggers_and_sibling_dir_deletion_safety() {
+    fn deleting_a_folder_keeps_its_siblings() {
         let tmp = TempDir::new().unwrap();
         let mut db = IndexDb::open(&tmp.path().join("cache/index.db"))
             .unwrap()
             .db;
         let vol = db
-            .upsert_volume("vol-fts", "D:\\", Some("NTFS"), 1000, true)
+            .upsert_volume("vol-dirs", "D:\\", Some("NTFS"), 1000, true)
             .unwrap();
 
         db.upsert_dirs(
@@ -432,12 +463,6 @@ mod tests {
             ])
             .unwrap();
 
-        // Special FTS5 characters must never error or invert results.
-        assert_eq!(db.fts_search("ramen-shop", 10).unwrap().len(), 1);
-        assert_eq!(db.fts_search("ramen-shop.jpg", 10).unwrap().len(), 1);
-        assert!(db.fts_search(r#"unclosed "quote OR (bad):*"#, 10).is_ok());
-        assert!(db.fts_search("   ", 10).unwrap().is_empty());
-
         // `mark_deleted_in_dir` must NOT touch sibling-prefix dir `2026-backup`.
         assert_eq!(db.mark_deleted_in_dir(vol, "2026", &[]).unwrap(), 1);
         assert_eq!(
@@ -457,20 +482,39 @@ mod tests {
         );
         assert_eq!(db.get_dir_mtime(vol, "2026/kyoto/day1").unwrap(), None);
         assert_eq!(db.get_dir_mtime(vol, "2026-backup").unwrap(), Some(40));
+    }
 
-        // Verify FTS5 update & delete triggers stay in sync.
-        db.conn()
-            .execute(
-                "UPDATE files SET file_name = 'sushi_bar.jpg', rel_path = '2026/sushi_bar.jpg' WHERE id = ?1;",
-                [ids[0].0],
-            )
+    #[test]
+    fn timeline_pages_keep_one_snapshot_while_a_scan_commits() {
+        use albumen_model::FileId;
+        let tmp = TempDir::new().unwrap();
+        let mut db = IndexDb::open(&tmp.path().join("index.db")).unwrap().db;
+        let volume = db.upsert_volume("main", "photos", None, 1, true).unwrap();
+        let other = db.upsert_volume("other", "more", None, 1, true).unwrap();
+        let items: Vec<_> = (0..1030)
+            .map(|n| sample_item(volume, &format!("dir{}/image{n}.jpg", n % 3), n, 1))
+            .collect();
+        let original = db.upsert_items(&items).unwrap();
+        db.upsert_items(&[sample_item(other, "other.jpg", 1, 2)])
             .unwrap();
-        assert_eq!(db.fts_search("sushi_bar", 10).unwrap().len(), 1);
-        assert_eq!(db.fts_search("ramen", 10).unwrap().len(), 0);
-        db.conn()
-            .execute("DELETE FROM files WHERE id = ?1;", [ids[0].0])
-            .unwrap();
-        assert_eq!(db.fts_search("sushi_bar", 10).unwrap().len(), 0);
+        let reader = db.open_reader().unwrap();
+        let read_pages = |index: &IndexReader| -> Result<Vec<FileId>, DbError> {
+            let page = index.timeline_batch(volume, FileId(0))?;
+            assert_eq!(page.len(), 1024);
+            let cursor = page.last().unwrap().entry.id;
+            // A different connection commits on both sides of the cursor.
+            db.update_item_status(original[0], FileStatus::Missing)?;
+            db.update_item_status(original[1024], FileStatus::Missing)?;
+            db.upsert_items(&[sample_item(volume, "new.jpg", 0, 3)])?;
+            let next = index.timeline_batch(volume, cursor)?;
+            Ok(page.into_iter().chain(next).map(|r| r.entry.id).collect())
+        };
+        let observed = reader.with_snapshot(read_pages).unwrap();
+        assert_eq!(&observed[..1024], &original[..1024]);
+        assert_eq!(&observed[1024..], &original[1024..]);
+        let next = reader.timeline_batch(volume, original[1023]).unwrap();
+        assert_eq!(next[0].entry.id, original[1025]);
+        assert_eq!(next.last().unwrap().rel_path, "new.jpg");
     }
 
     #[test]
@@ -516,14 +560,13 @@ mod tests {
         assert_eq!(st.grid_thumb_count, 1);
         assert_eq!(st.cloud_placeholder_count, 1);
 
-        let page1 = reader.query_missing_grid_thumbs(vol, None, 1).unwrap();
-        assert_eq!(page1.len(), 1);
-        assert_eq!(page1[0].entry.id, ids[1]);
-        let page2 = reader
-            .query_missing_grid_thumbs(vol, Some(ids[1]), 10)
-            .unwrap();
-        assert_eq!(page2.len(), 1);
-        assert_eq!(page2[0].entry.id, ids[2]);
+        assert_eq!(reader.pending_count(vol).unwrap(), 2);
+        let first = reader.pending_items(vol, None, 1).unwrap();
+        let rest = reader.pending_items(vol, first.last(), 10).unwrap();
+        let mut found: Vec<_> = first.iter().chain(&rest).map(|item| item.id).collect();
+        found.sort_unstable();
+        assert_eq!(found, [ids[1], ids[2]]);
+        assert!(first[0].mtime_ns >= rest[0].mtime_ns);
     }
 
     #[test]
@@ -602,7 +645,6 @@ mod tests {
         writer.shutdown().unwrap();
 
         assert_eq!(reader.item_count().unwrap(), 320);
-        assert_eq!(reader.fts_search("p_0319", 5).unwrap().len(), 1);
     }
 
     #[test]
@@ -640,7 +682,6 @@ mod tests {
         writer.flush().unwrap();
 
         assert_eq!(reader.item_count().unwrap(), 50);
-        assert_eq!(reader.fts_search("photo_042", 5).unwrap().len(), 1);
         assert_eq!(reader.list_volumes().unwrap().len(), 1);
 
         writer.shutdown().unwrap();

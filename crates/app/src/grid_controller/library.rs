@@ -1,0 +1,240 @@
+//! Following the library while it changes.
+//!
+//! A scan moves photos to the place where they belong. What the user is looking at, the
+//! focus and the selection stay with the same photos.
+#![forbid(unsafe_code)]
+
+use std::path::PathBuf;
+
+use albumen_core_api::model::{FileId, VolumeId};
+use albumen_core_api::{AlbumSummary, Collection, CoreHandle, FolderSummary};
+
+use super::*;
+
+/// How many neighbours may take the place of a photo that is gone.
+const NEIGHBOURS: usize = 256;
+
+pub(super) fn section_spans(core: &CoreHandle) -> Vec<SectionSpan> {
+    core.sections()
+        .iter()
+        .map(|section| SectionSpan {
+            section_index: section.section_index,
+            first_item_index: section.first_item_index,
+            item_count: section.item_count,
+        })
+        .collect()
+}
+
+impl GridController {
+    pub(crate) fn is_library(&self) -> bool {
+        self.core.as_ref().is_some_and(CoreHandle::is_library)
+    }
+
+    pub(crate) fn local_path(&self, idx: usize) -> Option<PathBuf> {
+        self.core.as_ref()?.local_path(idx)
+    }
+
+    pub(crate) fn index_of(&self, id: FileId) -> Option<usize> {
+        self.core.as_ref()?.index_of(id)
+    }
+
+    pub(crate) fn send(&self, command: CoreCommand) {
+        if let Some(core) = &self.core {
+            core.send(command);
+        }
+    }
+
+    /// Shows another library from its beginning.
+    pub(crate) fn replace_library(&mut self, core: CoreHandle) {
+        self.core = Some(core);
+        self.thumb_cache.clear();
+        self.start_over(0.0);
+    }
+
+    /// Shows a part of the library. The timeline is found again where it was left.
+    pub(crate) fn open(&mut self, collection: Collection) {
+        let Some(core) = &mut self.core else {
+            return;
+        };
+        let to_timeline = collection == Collection::All;
+        let was_timeline = *core.collection() == Collection::All;
+        if !core.open(collection) {
+            return;
+        }
+        if was_timeline {
+            self.timeline_scroll = self.scroll_y;
+        }
+        self.start_over(if to_timeline {
+            self.timeline_scroll
+        } else {
+            0.0
+        });
+    }
+
+    fn start_over(&mut self, scroll_y: f64) {
+        self.invalidate_slots_for_relayout(true);
+        self.page_cache.clear();
+        self.selected.clear();
+        self.selection_anchor = None;
+        self.focused_index = 0;
+        self.scroll_y = 0.0;
+        self.origin_y = 0.0;
+        self.reflow_anchor = None;
+        if let Some(ui) = self.ui.upgrade() {
+            let state = ui.global::<GridState>();
+            state.set_place(state.get_place().wrapping_add(1));
+        }
+        self.show_sections();
+        if scroll_y > 0.0 {
+            self.on_scroll_by(scroll_y);
+        }
+    }
+
+    pub(crate) fn albums(&self) -> Vec<AlbumSummary> {
+        self.core.as_ref().map_or_else(Vec::new, CoreHandle::albums)
+    }
+
+    pub(crate) fn favorites_count(&self) -> usize {
+        self.core.as_ref().map_or(0, |core| core.favorites().0)
+    }
+
+    pub(crate) fn root_folders(&self) -> Vec<FolderSummary> {
+        let core = self.core.as_ref();
+        core.map_or_else(Vec::new, CoreHandle::root_folders)
+    }
+
+    pub(crate) fn subfolders(&self, root: VolumeId, dir: &str) -> Vec<FolderSummary> {
+        let core = self.core.as_ref();
+        core.map_or_else(Vec::new, |core| core.subfolders(root, dir))
+    }
+
+    pub(crate) fn selected_count(&self) -> usize {
+        self.selected.len()
+    }
+
+    /// Every selected photo, from the newest to the oldest.
+    pub(crate) fn selected_items(&self) -> Vec<TimelineItem> {
+        self.selected
+            .iter()
+            .filter_map(|index| self.item_for_index(index))
+            .collect()
+    }
+
+    /// Position of the selected photo if there is just one.
+    pub(crate) fn only_selected(&self) -> Option<usize> {
+        (self.selected_count() == 1).then(|| self.selected.iter().next())?
+    }
+
+    pub(crate) fn selected_ids(&self) -> Vec<FileId> {
+        let Some(core) = &self.core else {
+            return Vec::new();
+        };
+        self.selected
+            .iter()
+            .flat_map(|index| core.query_item_ids(index, 1))
+            .collect()
+    }
+
+    /// Whether every selected photo is a favorite. Looks at some of a large selection.
+    pub(crate) fn selection_is_favorite(&self) -> bool {
+        let mut some = self.selected.iter().take(2_000);
+        some.all(|index| self.is_favorite(index))
+    }
+
+    pub(crate) fn are_favorites(&self, items: &[FileId]) -> bool {
+        let mut some = items.iter().take(2_000);
+        some.all(|&id| {
+            self.index_of(id)
+                .is_some_and(|index| self.is_favorite(index))
+        })
+    }
+
+    pub(crate) fn is_favorite(&self, index: usize) -> bool {
+        self.item_for_index(index)
+            .is_some_and(|item| item.is_favorite)
+    }
+
+    /// Photos around `index` that can be opened, in the order in which they are shown.
+    pub(crate) fn local_paths_around(&self, index: usize, reach: usize) -> Vec<(FileId, PathBuf)> {
+        let Some(core) = &self.core else {
+            return Vec::new();
+        };
+        let start = index.saturating_sub(reach);
+        core.query_item_ids(start, 2 * reach + 1)
+            .into_iter()
+            .zip(start..)
+            .filter_map(|(id, index)| Some((id, core.local_path(index)?)))
+            .collect()
+    }
+
+    /// Shows the newest state of the library in place.
+    pub(super) fn refresh_library(&mut self) {
+        let Some(core) = &mut self.core else {
+            return;
+        };
+        let scroll = self
+            .reflow_anchor
+            .or_else(|| self.layout.anchor_at(self.scroll_y))
+            // At the top, new photos should come into view.
+            .filter(|_| self.scroll_y > 1.0);
+        let around = |index: usize| core.query_item_ids(index, NEIGHBOURS);
+        let scroll_ids = scroll.map_or_else(Vec::new, |anchor| around(anchor.item));
+        // Nothing was chosen yet, so the focus waits at the first photo.
+        let untouched = self.focused_index == 0 && self.selected.is_empty();
+        let focus_ids = if untouched {
+            Vec::new()
+        } else {
+            around(self.focused_index)
+        };
+        let selection_anchor = self
+            .selection_anchor
+            .and_then(|index| core.query_item_ids(index, 1).pop());
+        let selected: Vec<FileId> = self
+            .selected
+            .iter()
+            .flat_map(|index| core.query_item_ids(index, 1))
+            .collect();
+
+        let Some(change) = core.refresh() else {
+            return;
+        };
+        let find = |ids: &[FileId]| ids.iter().find_map(|&id| core.index_of(id));
+        self.reflow_anchor = scroll
+            .zip(find(&scroll_ids))
+            .map(|(anchor, item)| anchor.moved_to(item));
+        self.focused_index = find(&focus_ids).unwrap_or(0);
+        self.selection_anchor = selection_anchor.and_then(|id| core.index_of(id));
+        self.selected = selected
+            .into_iter()
+            .filter_map(|id| core.index_of(id))
+            .collect();
+        self.thumb_cache.retain(|id| !change.changes_picture(id));
+
+        self.page_cache.clear();
+        // Pictures that were missing before may exist now.
+        self.cancel_pending();
+        self.show_sections();
+    }
+
+    /// Lays out the current sections at the remembered scroll position.
+    fn show_sections(&mut self) {
+        let Some(core) = &self.core else {
+            return;
+        };
+        self.section_spans = section_spans(core);
+        let count = core.item_count();
+        if let Some(ui) = self.ui.upgrade() {
+            ui.global::<GridState>().set_item_count(count_i32(count));
+        }
+        if self.viewport_width > 0.0 && self.viewport_height > 0.0 {
+            let anchor = self.reflow_anchor;
+            if anchor.is_none() {
+                self.scroll_y = 0.0;
+            }
+            self.reflow(true);
+            // Without an anchor of its own, the view starts at the top again.
+            self.reflow_anchor = anchor;
+            self.sync_viewport(true);
+        }
+    }
+}

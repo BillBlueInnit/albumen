@@ -445,6 +445,33 @@ impl LibraryDb {
         tx.commit().map_err(map_sqlite)
     }
 
+    /// Lists the value of one field for every photo that overrides it.
+    pub fn list_field_overrides(
+        &self,
+        field_key: &str,
+    ) -> Result<Vec<(ContentHash, String)>, DbError> {
+        if !self.override_tables_exist()? {
+            return Ok(Vec::new());
+        }
+        let mut stmt = self
+            .conn_ref()
+            .prepare_cached(
+                "SELECT content_hash, value_json FROM user_override_fields WHERE field_key = ?1;",
+            )
+            .map_err(map_sqlite)?;
+        let rows = stmt
+            .query_map([field_key], |row| {
+                Ok((row.get::<_, Vec<u8>>(0)?, row.get(1)?))
+            })
+            .map_err(map_sqlite)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(map_sqlite)?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|(hash, value)| Some((ContentHash(hash.try_into().ok()?), value)))
+            .collect())
+    }
+
     /// Lists all active override fields for `content_hash` sorted by `field_key ASC`.
     pub fn list_overrides(
         &self,

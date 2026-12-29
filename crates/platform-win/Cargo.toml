@@ -9,8 +9,10 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[dependencies]
+thiserror.workspace = true
+
 # Only add `windows` features that a module actively consumes (ADR 0004, 0022).
 [target.'cfg(windows)'.dependencies]
-thiserror.workspace = true
 windows.workspace = true
 windows-core.workspace = true

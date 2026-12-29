@@ -3,6 +3,9 @@
 **/*.rs.bk
 *.pdb
 
+# Project-local toolchain, sysroot and build cache for unprivileged containers
+/.toolchain/
+
 # Local data from running the app in portable mode
 /portable.txt
 /data/
@@ -18,3 +21,6 @@
 *.swp
 Thumbs.db
 .DS_Store
+
+# Conversation between the coding agents that work on this tree
+/COLLAB.md

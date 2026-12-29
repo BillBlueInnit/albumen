@@ -1,114 +1,134 @@
-// Quick / full-screen photo and video viewer with spatial Container Transform (`spring(0)`),
-// Shared Axis X prev/next transitions, independent `Theme.viewer` backdrop,
-// info sidebar slot, and filmstrip stub (M1 WP3, ADR 0014, 0015, 0021, 0023).
-// Every color comes from Theme; zero color literals here.
-// Every static user-visible string goes through @tr().
-// NO linear easing and NO infinite idle animations.
-
+// One photo or video as large as the window. It grows out of its tile and goes back there
+// (docs/MOTION.md). The controls float above it and leave when the pointer rests.
+import { Motion } from "motion.slint";
 import { Theme, Metrics, FocusRing } from "theme.slint";
-import {
-    MetadataEditor,
-    MetadataFilterMode,
-    MetadataSectionItem,
-    MetadataFieldItem,
-} from "metadata-editor.slint";
+import { Glyph } from "glyph.slint";
+import { IconButton, Button, ButtonKind } from "controls.slint";
+import { MetaState, MetadataEditor } from "metadata-editor.slint";
+import { Filmstrip, StripItem } from "filmstrip.slint";
 
-component ViewerActionButton inherits FocusScope {
-    in property <string> label;
-    in property <string> accessibility-name;
-    in property <bool> active: false;
+export global ViewerState {
+    in property <bool> open;
+    in property <bool> has-image;
+    in property <image> image;
+    // The thumbnail stands in until the full image has been decoded.
+    in property <bool> has-preview;
+    in property <image> preview;
+    // Set for zoom steps. Dragging and resizing follow the pointer without delay.
+    in property <bool> animate-zoom;
+    in property <string> filename;
+    in property <string> position;
+    in property <string> zoom-label;
+    in property <string> status;
+    in property <bool> info-open;
+    in property <bool> has-prev;
+    in property <bool> has-next;
+    // Only photos of the library can be favorites.
+    in property <bool> in-library;
+    in property <bool> is-favorite;
 
-    callback clicked();
+    // Tile that the photo grows out of, in window coordinates.
+    in property <length> source-x;
+    in property <length> source-y;
+    in property <length> source-w: 160px;
+    in property <length> source-h: 160px;
+    // Where the photo belongs at the current zoom.
+    in property <length> image-x;
+    in property <length> image-y;
+    in property <length> image-w;
+    in property <length> image-h;
+    // Set for one frame when the next photo is shown, which then slides into place.
+    in property <length> slide-from;
+    in property <bool> fullscreen;
+    // Room for the window buttons that Windows draws at the top right.
+    in property <length> caption-inset;
 
-    height: Metrics.control-height;
-    width: max(36px, action-text.preferred-width + Metrics.spacing-md * 2);
+    in property <bool> is-video;
+    in property <bool> playing;
+    in property <float> progress;
+    in property <string> time;
+    in property <bool> seekable;
+    in property <bool> muted;
+    in property <float> volume: 1;
+    in property <bool> looping;
+    in property <bool> failed;
 
-    accessible-role: button;
-    accessible-label: root.accessibility-name != "" ? root.accessibility-name : root.label;
-    accessible-action-default => {
-        root.clicked();
-    }
-
-    key-pressed(event) => {
-        if event.text == Key.Return || event.text == Key.Space {
-            root.clicked();
-            return EventResult.accept;
-        }
-        EventResult.reject
-    }
-
-    Rectangle {
-        width: parent.width;
-        height: parent.height;
-        border-radius: Metrics.radius-control;
-        background: root.active ? Theme.accent
-            : btn-touch.has-hover ? Theme.badge-background-hover
-            : Theme.badge-background;
-        border-width: Metrics.border-hairline;
-        border-color: root.active ? Theme.selection-border : Theme.control-border;
-
-        animate background, border-color {
-            duration: Metrics.anim-faster;
-            easing: cubic-bezier(0, 0, 0, 1);
-        }
-
-        action-text := Text {
-            text: root.label;
-            color: (root.active || (btn-touch.has-hover && Theme.high-contrast))
-                ? Theme.text-on-accent
-                : Theme.badge-foreground;
-            font-family: Metrics.font-family;
-            font-size: Metrics.font-size-caption;
-            font-weight: Metrics.font-weight-semibold;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-
-            animate color {
-                duration: Metrics.anim-faster;
-                easing: cubic-bezier(0, 0, 0, 1);
-            }
-        }
-    }
-
-    if root.has-focus : FocusRing {}
-
-    btn-touch := TouchArea {
-        width: parent.width;
-        height: parent.height;
-        clicked => {
-            root.clicked();
-        }
-    }
+    callback close();
+    callback go(int /* -1 or 1 */);
+    callback toggle-fullscreen();
+    callback toggle-info();
+    callback toggle-favorite();
+    callback recycle();
+    callback fit();
+    callback actual-size();
+    callback toggle-actual-size();
+    // The next round level: closer or further away.
+    callback zoom-step(bool);
+    // Between the whole photo and its actual size, around a point.
+    callback toggle-zoom(length, length);
+    callback open-elsewhere();
+    callback zoom-by(float, length, length);
+    callback pan-by(length, length);
+    callback resized(length, length);
+    // Small pictures of the photos around the open one.
+    in property <[StripItem]> strip;
+    in property <bool> has-strip;
+    // Hidden, small, medium or large.
+    in property <int> strip-size: 1;
+    in property <int> strip-place;
+    in property <bool> strip-glides;
+    callback open-from-strip(int);
+    callback toggle-play();
+    callback seek(float);
+    callback toggle-mute();
+    callback set-volume(float);
+    callback toggle-loop();
 }
 
-// Keep the thumb under the pointer while the media clock continues to update.
-// Volume changes are live, but dragging the playhead issues just one seek.
-component PlaybackSlider inherits FocusScope {
+// A group of controls on top of the photo.
+component Glass inherits Rectangle {
+    height: 40px;
+    border-radius: Metrics.radius-overlay + 2px;
+    background: Theme.glass;
+    border-width: 1px;
+    border-color: Theme.glass-border;
+    drop-shadow-blur: 12px;
+    drop-shadow-offset-y: 3px;
+    drop-shadow-color: Theme.shadow;
+    TouchArea { enabled: ViewerState.open; scroll-event(event) => { EventResult.accept } }
+}
+
+component GlassText inherits Text {
+    color: Theme.glass-ink;
+    font-family: Metrics.font-family;
+    font-size: 13px;
+    vertical-alignment: center;
+    overflow: elide;
+}
+
+// The thumb stays under the pointer while the video goes on. Volume follows at once,
+// dragging the playhead seeks only when it is let go.
+component Slider inherits FocusScope {
     in property <string> label;
     in property <float> value;
-    in property <bool> live: false;
+    in property <bool> live;
     callback adjust(float);
-
-    height: Metrics.control-height;
-    private property <bool> dragging: false;
-    private property <length> thumb-size: 12px;
-    private property <float> pointer-value: clamp((touch.mouse-x - track.x) / max(1px, track.width), 0, 1);
-    private property <float> displayed: root.dragging ? root.pointer-value : clamp(root.value, 0, 1);
+    height: 32px;
+    private property <bool> dragging;
+    private property <float> pointed: clamp((touch.mouse-x - 6px) / max(1px, root.width - 12px), 0, 1);
+    private property <float> shown: root.dragging ? root.pointed : clamp(root.value, 0, 1);
 
     accessible-role: slider;
     accessible-label: root.label;
     accessible-value-minimum: 0;
     accessible-value-maximum: 100;
     accessible-value-step: 5;
-    accessible-value: Math.round(root.displayed * 100);
+    accessible-value: Math.round(root.shown * 100);
     accessible-action-increment => { root.adjust(min(1, root.value + 0.05)); }
     accessible-action-decrement => { root.adjust(max(0, root.value - 0.05)); }
     accessible-action-set-value(val) => {
-        if val.is-float() {
-            root.adjust(clamp(val.to-float() / 100, 0, 1));
-        }
+        if val.is-float() { root.adjust(clamp(val.to-float() / 100, 0, 1)); }
     }
-
     key-pressed(event) => {
         if event.text == Key.LeftArrow || event.text == Key.DownArrow {
             root.adjust(max(0, root.value - 0.05));
@@ -123,759 +143,492 @@ component PlaybackSlider inherits FocusScope {
         }
         EventResult.accept
     }
-
-    track := Rectangle {
-        x: root.thumb-size / 2;
-        y: (root.height - self.height) / 2;
-        width: max(0px, root.width - root.thumb-size);
-        height: 4px;
-        border-radius: Metrics.radius-pill;
-        background: Theme.control-border;
-
+    private property <length> thick: touch.has-hover || root.dragging ? 6px : 4px;
+    animate thick { duration: Motion.effects-fast; easing: Motion.effects-curve; }
+    Rectangle {
+        x: 6px;
+        width: parent.width - 12px;
+        height: root.thick;
+        border-radius: self.height / 2;
+        background: Theme.glass-active;
         Rectangle {
             x: 0px;
-            width: root.displayed * parent.width;
-            height: parent.height;
-            border-radius: Metrics.radius-pill;
-            background: Theme.accent;
+            width: parent.width * root.shown;
+            border-radius: parent.border-radius;
+            background: Theme.high-contrast ? Theme.accent : Theme.glass-ink;
         }
     }
-    if root.enabled : Rectangle {
-        x: root.displayed * track.width;
-        y: (root.height - self.height) / 2;
-        width: root.thumb-size;
-        height: root.thumb-size;
-        border-radius: Metrics.radius-pill;
-        background: Theme.badge-foreground;
-        border-width: touch.has-hover || root.dragging ? 2px : 1px;
-        border-color: Theme.accent;
+    if root.enabled && (touch.has-hover || root.dragging || root.has-focus) : Rectangle {
+        x: root.shown * (root.width - 12px);
+        width: 12px;
+        height: 12px;
+        border-radius: 6px;
+        background: Theme.glass-ink;
     }
     if root.has-focus : FocusRing {}
-
     touch := TouchArea {
         enabled: root.enabled;
         pointer-event(event) => {
             if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
                 root.focus();
                 root.dragging = true;
-                if root.live { root.adjust(root.pointer-value); }
-            } else if event.kind == PointerEventKind.up && event.button == PointerEventButton.left && root.dragging {
+                if root.live { root.adjust(root.pointed); }
+            } else if event.kind == PointerEventKind.up && root.dragging {
                 root.dragging = false;
-                root.adjust(root.pointer-value);
+                root.adjust(root.pointed);
             } else if event.kind == PointerEventKind.cancel {
                 root.dragging = false;
             }
         }
-        moved => {
-            if root.dragging && root.live { root.adjust(root.pointer-value); }
-        }
+        moved => { if root.dragging && root.live { root.adjust(root.pointed); } }
     }
 }
 
-export component PhotoViewer inherits FocusScope {
-    // Open/close state drives Container Transform (`spring(0)`) or reduced-motion fade.
-    in property <bool> is-open: false;
-    in property <bool> has-image: false;
-    in property <image> current-image;
-    in property <bool> is-video;
-    in property <bool> video-playing;
-    in property <float> video-progress;
-    in property <string> video-time;
-    in property <bool> video-seekable;
-    in property <bool> video-muted;
-    in property <float> video-volume;
-    in property <bool> video-looping;
-    in property <bool> video-failed;
-    callback video-toggle-play();
-    callback video-seek(float);
-    callback video-toggle-mute();
-    callback video-set-volume(float);
-    callback video-toggle-loop();
-    in property <string> filename;
-    in property <string> position-label;
-    in property <string> status-message;
-    in property <bool> info-open: false;
-    in property <string> info-summary;
-    in property <bool> filmstrip-visible: true;
-
-    // Embedded MetadataEditor drawer state (M2 WP-M2-6 / Wave 2c).
-    in-out property <string> meta-search-query;
-    in-out property <MetadataFilterMode> meta-filter-mode: MetadataFilterMode.common;
-    in property <string> meta-title-label;
-    in property <bool> meta-is-format-read-only: false;
-    in property <bool> meta-xmp-sidecar-present: false;
-    in-out property <bool> meta-write-xmp-sidecar: true;
-    in-out property <bool> meta-unsaved-prompt-open: false;
-    in property <[MetadataSectionItem]> meta-sections;
-    in property <[MetadataFieldItem]> meta-fields;
-    in property <int> meta-dirty-count: 0;
-    in property <bool> meta-has-validation-errors: false;
-    in property <bool> meta-saving: false;
-    in property <string> meta-status-message;
-    in property <bool> meta-status-is-error: false;
-
-    // Exact source/target tile rect in viewport coordinates for Container Transform.
-    in property <length> source-x: 0px;
-    in property <length> source-y: 0px;
-    in property <length> source-w: 160px;
-    in property <length> source-h: 160px;
-
-    // Fitted/zoomed destination image rect computed in Rust (`ViewerViewport`).
-    in property <length> image-x: 0px;
-    in property <length> image-y: 0px;
-    in property <length> image-w: 0px;
-    in property <length> image-h: 0px;
-
-    // Shared Axis X offset driven on prev/next navigation (+24px / -24px -> 0px).
-    in property <length> nav-offset-x: 0px;
-    // Reserved right inset in the top overlay bar for native caption buttons (e.g. 138px on Win11).
-    in property <length> top-bar-right-inset: 0px;
-
-    // Reported interactive hit-test spans for `AppChrome::set_client_areas`.
-    out property <length> back-client-x: Metrics.grid-padding-x;
-    out property <length> back-client-w: back-btn.width;
-    out property <length> right-client-w: right-bar-controls.width;
-    out property <length> right-client-x: max(0px, root.width - root.top-bar-right-inset - Metrics.grid-padding-x - root.right-client-w);
-
-    callback close-requested();
-    callback navigate-prev();
-    callback navigate-next();
-    callback toggle-fullscreen();
-    callback toggle-info();
-    callback fit-to-window();
-    callback actual-pixels();
-    callback zoom-by(float /* factor */, length /* cursor-x */, length /* cursor-y */);
-    callback pan-by(length /* dx */, length /* dy */);
-    callback viewport-resized(length, length);
-
-    // Embedded MetadataEditor drawer callbacks.
-    callback meta-search-changed(string);
-    callback meta-filter-changed(MetadataFilterMode);
-    callback meta-toggle-section(string);
-    callback meta-field-edited(string, string);
-    callback meta-reset-field(string);
-    callback meta-toggle-xmp-sidecar(bool);
-    callback meta-rotate-left();
-    callback meta-rotate-right();
-    callback meta-batch-requested();
-    callback meta-time-shift-requested();
-    callback meta-save-requested();
-    callback meta-cancel-requested();
-    callback meta-save-and-continue();
-    callback meta-discard-and-continue();
-    callback meta-keep-editing();
-
-    public function focus-drawer() {
-        if root.is-open && root.info-open {
-            meta-drawer.focus();
-        } else if root.is-open {
-            root.focus();
-        }
-    }
-
-    private property <bool> dragging-pan: false;
-    private property <length> last-drag-x: 0px;
-    private property <length> last-drag-y: 0px;
-
-    // Opacity & spatial geometry animate via `spring(0)` when motion is allowed,
-    // degrading cleanly to opacity cross-fade (`Metrics.anim-fast`) on reduced-motion.
-    private property <bool> use-spatial: !Metrics.reduced-motion && root.source-w > 0px && root.source-h > 0px;
-    private property <length> target-x: root.is-open ? root.image-x : (root.use-spatial ? root.source-x : root.image-x);
-    private property <length> target-y: root.is-open ? root.image-y : (root.use-spatial ? root.source-y : root.image-y);
-    private property <length> target-w: root.is-open ? root.image-w : (root.use-spatial ? root.source-w : root.image-w);
-    private property <length> target-h: root.is-open ? root.image-h : (root.use-spatial ? root.source-h : root.image-h);
-    private property <length> target-radius: (root.is-open || Metrics.reduced-motion)
-        ? 0px
-        : Metrics.radius-control;
-    private property <length> sidebar-width: root.width < 420px
-        ? root.width
-        : min(380px, root.width * 0.85);
-    private property <bool> effective-filmstrip-visible: !root.is-video && root.filmstrip-visible
-        && !(root.info-open && root.height < 360px);
-    private property <bool> compact-video: root.width < 640px;
-    private property <length> playback-height: root.video-failed ? 0px
-        : Metrics.toolbar-height + (root.compact-video ? Metrics.control-height : 0px);
-
-    opacity: root.is-open ? 1.0 : 0.0;
-    visible: self.opacity > 0.01 || root.is-open;
-
-    animate opacity {
-        duration: root.is-open ? Metrics.anim-fast : Metrics.anim-faster;
-        easing: cubic-bezier(0, 0, 0, 1);
-    }
-
-    accessible-role: region;
-    accessible-label: root.filename != "" ? root.filename : root.is-video ? @tr("Video") : @tr("Photo viewer");
-
-    changed is-open => {
-        if self.is-open {
-            self.focus();
-        }
-    }
-    // Navigation can remove the focused button or slider from the item tree.
-    changed is-video => {
-        if self.is-open && !self.info-open { self.focus(); }
-    }
-    changed video-failed => {
-        if self.is-open && self.is-video && self.video-failed { self.focus(); }
-    }
-    changed info-open => {
-        if self.info-open && self.is-open {
-            meta-drawer.focus();
-        } else if self.is-open {
-            self.focus();
-        }
-    }
-
-    changed width => {
-        root.viewport-resized(self.width, self.height);
-    }
-    changed height => {
-        root.viewport-resized(self.width, self.height);
-    }
-
-    init => {
-        root.viewport-resized(self.width, self.height);
-        if root.is-open {
-            root.focus();
-        }
-    }
-
+component ZoomButton inherits FocusScope {
+    width: 54px;
+    accessible-role: button;
+    accessible-label: @tr("Zoom") + " " + ViewerState.zoom-label;
+    accessible-action-default => { ViewerState.toggle-actual-size(); }
     key-pressed(event) => {
-        if !root.is-open {
-            return EventResult.reject;
-        }
-        if event.text == Key.Escape {
-            if root.info-open {
-                root.toggle-info();
-            } else {
-                root.close-requested();
-            }
-            return EventResult.accept;
-        }
-        if event.text == Key.LeftArrow {
-            root.navigate-prev();
-            return EventResult.accept;
-        }
-        if event.text == Key.RightArrow {
-            root.navigate-next();
-            return EventResult.accept;
-        }
-        if event.text == Key.F11 {
-            root.toggle-fullscreen();
-            return EventResult.accept;
-        }
-        if root.is-video {
-            if root.video-failed {
-                return EventResult.reject;
-            }
-            if event.text == Key.Space {
-                root.video-toggle-play();
-            } else if event.text == "m" || event.text == "M" {
-                root.video-toggle-mute();
-            } else if event.text == Key.UpArrow {
-                root.video-set-volume(min(1, root.video-volume + 0.05));
-            } else if event.text == Key.DownArrow {
-                root.video-set-volume(max(0, root.video-volume - 0.05));
-            } else {
-                return EventResult.reject;
-            }
-            return EventResult.accept;
-        }
-        if event.text == "0" {
-            root.fit-to-window();
-            return EventResult.accept;
-        }
-        if event.text == "1" {
-            root.actual-pixels();
-            return EventResult.accept;
-        }
-        if event.text == "+" || event.text == "=" {
-            root.zoom-by(1.25, root.width / 2, root.height / 2);
-            return EventResult.accept;
-        }
-        if event.text == "-" || event.text == "_" {
-            root.zoom-by(0.8, root.width / 2, root.height / 2);
-            return EventResult.accept;
-        }
-        if event.text == Key.F2 || (event.modifiers.control && (event.text == "i" || event.text == "I")) {
-            root.toggle-info();
+        if event.text == Key.Return || event.text == Key.Space {
+            ViewerState.toggle-actual-size();
             return EventResult.accept;
         }
         EventResult.reject
     }
-
-    // Independent viewer backdrop (ADR 0015).
-    Rectangle {
+    Rectangle { border-radius: Metrics.radius-control; background: touch.has-hover ? Theme.glass-hover : transparent; }
+    GlassText {
         width: parent.width;
         height: parent.height;
-        background: Theme.viewer;
-        clip: true;
+        horizontal-alignment: center;
+        text: ViewerState.zoom-label;
+    }
+    if root.has-focus : FocusRing {}
+    touch := TouchArea { enabled: root.enabled; clicked => { ViewerState.toggle-actual-size(); } }
+}
 
-        // Pan & cursor-anchored wheel zoom surface.
-        pan-touch := TouchArea {
-            enabled: !root.is-video;
-            width: parent.width;
-            height: parent.height;
+export component PhotoViewer inherits FocusScope {
+    // Parts of the title bar that react to clicks instead of moving the window.
+    out property <length> left-area-x: left-bar.x;
+    out property <length> left-area-w: left-bar.width;
+    out property <length> right-area-x: right-bar.x;
+    out property <length> right-area-w: right-bar.width;
+
+    public function focus-info() {
+        if ViewerState.open && ViewerState.info-open { info.focus(); } else if ViewerState.open { root.focus(); }
+    }
+
+    private property <bool> is-open: ViewerState.open;
+    private property <bool> dragging;
+    private property <length> drag-x;
+    private property <length> drag-y;
+
+    // `opened` moves the photo between its tile (0) and its place in the window (1).
+    // `shown` fades everything around it. Without a tile, or with reduced motion, the
+    // photo stays in place and fades as well.
+    private property <bool> spatial: !Metrics.reduced-motion && ViewerState.source-w > 0px && ViewerState.source-h > 0px;
+    private property <float> opened: ViewerState.open ? 1 : 0;
+    animate opened {
+        duration: ViewerState.open ? Motion.spatial-slow : Motion.spatial;
+        easing: Motion.spatial-curve;
+    }
+    private property <float> shown: ViewerState.open ? 1 : 0;
+    animate shown {
+        duration: ViewerState.open ? Motion.effects : Motion.spatial;
+        easing: Motion.effects-curve;
+    }
+    // Skip painting the library only while the backdrop completely covers it.
+    out property <bool> covers-library: ViewerState.open && root.shown >= 1 && Theme.viewer.alpha == 255;
+    // Stay on the tile until the photo's size is known.
+    private property <float> morph: !root.spatial ? 1 : ViewerState.image-w > 0px ? root.opened : 0;
+
+    private property <duration> zoom-time: ViewerState.animate-zoom ? Motion.spatial-fast : 0ms;
+    private property <length> fit-x: ViewerState.image-x;
+    private property <length> fit-y: ViewerState.image-y;
+    private property <length> fit-w: ViewerState.image-w;
+    private property <length> fit-h: ViewerState.image-h;
+    animate fit-x, fit-y, fit-w, fit-h { duration: root.zoom-time; easing: Motion.effects-curve; }
+
+    // The next photo starts a little to the side. Only the way back is animated.
+    private property <length> slide: ViewerState.slide-from;
+    animate slide { duration: ViewerState.slide-from == 0px ? Motion.spatial-fast : 0ms; easing: Motion.effects-curve; }
+
+    // The controls leave after a moment without pointer movement.
+    private property <bool> resting;
+    private property <bool> controls-wanted: !root.resting || ViewerState.info-open
+        || (ViewerState.is-video && !ViewerState.playing) || Theme.high-contrast;
+    private property <float> controls: root.controls-wanted ? 1 : 0;
+    animate controls { duration: Motion.effects; easing: Motion.effects-curve; }
+    private property <float> controls-opacity: root.controls * root.shown;
+    private property <bool> over-controls: left-hover.has-hover || right-hover.has-hover || bottom-hover.has-hover || strip.has-hover;
+    function wake() { root.resting = false; rest.restart(); }
+    // Clicking again at the same position does not move the pointer.
+    function navigate(by: int) {
+        root.wake();
+        ViewerState.go(by);
+    }
+    rest := Timer {
+        interval: 2500ms;
+        running: ViewerState.open && !root.resting;
+        triggered => { if !root.over-controls { root.resting = true; } }
+    }
+
+    private property <bool> narrow: root.width < 640px;
+    private property <bool> tiny: root.width < 460px;
+    private property <bool> has-strip: ViewerState.has-strip && ViewerState.strip-size > 0 && !root.tiny && root.height >= 380px;
+    private property <length> strip-height: root.has-strip ? strip.height + 4px : 0px;
+    private property <float> info-grown: MetaState.expanded ? 1 : 0;
+    animate info-grown { duration: Motion.spatial; easing: Motion.effects-curve; }
+    private property <length> info-width: root.width < 420px ? root.width
+        : min(360px, root.width * 0.85) + max(0px, root.width * 0.62 - 360px) * root.info-grown;
+
+    // Both are read while closed. An animated property that was never read would start
+    // at its target when the viewer opens for the first time.
+    visible: ViewerState.open || root.opened > 0.005 || root.shown > 0.01;
+
+    accessible-role: region;
+    accessible-label: ViewerState.filename != "" ? ViewerState.filename : @tr("Photo viewer");
+
+    changed is-open => {
+        if self.is-open { root.wake(); self.focus(); }
+        else { root.dragging = false; }
+    }
+    private property <bool> is-video: ViewerState.is-video;
+    // Going to the next item can remove the focused button from the item tree.
+    changed is-video => { if self.is-open && !ViewerState.info-open { self.focus(); } }
+    private property <bool> info-open: ViewerState.info-open;
+    changed info-open => { root.focus-info(); }
+    changed width => { ViewerState.resized(self.width, self.height); }
+    changed height => { ViewerState.resized(self.width, self.height); }
+    init => {
+        ViewerState.resized(self.width, self.height);
+        if ViewerState.open { root.focus(); }
+    }
+
+    key-pressed(event) => {
+        if !ViewerState.open { return EventResult.reject; }
+        if event.text == Key.Escape {
+            if ViewerState.info-open { ViewerState.toggle-info(); }
+            else if ViewerState.fullscreen { ViewerState.toggle-fullscreen(); }
+            else { ViewerState.close(); }
+        } else if event.text == Key.LeftArrow {
+            root.navigate(-1);
+        } else if event.text == Key.RightArrow {
+            root.navigate(1);
+        } else if event.text == Key.F11 {
+            ViewerState.toggle-fullscreen();
+        } else if event.text == Key.F2 || (event.modifiers.control && (event.text == "i" || event.text == "I")) {
+            ViewerState.toggle-info();
+        } else if (event.text == "f" || event.text == "F") && ViewerState.in-library {
+            ViewerState.toggle-favorite();
+        } else if event.text == Key.Delete && ViewerState.in-library {
+            ViewerState.recycle();
+        } else if ViewerState.is-video && !ViewerState.failed && event.text == Key.Space {
+            ViewerState.toggle-play();
+        } else if ViewerState.is-video && !ViewerState.failed && (event.text == "m" || event.text == "M") {
+            ViewerState.toggle-mute();
+        } else if ViewerState.is-video && !ViewerState.failed && event.text == Key.UpArrow {
+            ViewerState.set-volume(min(1, ViewerState.volume + 0.05));
+        } else if ViewerState.is-video && !ViewerState.failed && event.text == Key.DownArrow {
+            ViewerState.set-volume(max(0, ViewerState.volume - 0.05));
+        } else if ViewerState.is-video {
+            return EventResult.reject;
+        } else if event.text == "0" {
+            ViewerState.fit();
+        } else if event.text == "1" {
+            ViewerState.actual-size();
+        } else if event.text == "+" || event.text == "=" {
+            ViewerState.zoom-step(true);
+        } else if event.text == "-" || event.text == "_" {
+            ViewerState.zoom-step(false);
+        } else {
+            return EventResult.reject;
+        }
+        EventResult.accept
+    }
+
+    Rectangle {
+        clip: true;
+        Rectangle { background: Theme.viewer; opacity: root.shown; }
+
+        // FocusScope.enabled does not disable child hit testing. Hand input
+        // back to the grid as soon as closing starts, even while still visible.
+        surface := TouchArea {
+            enabled: root.enabled;
+            mouse-cursor: root.dragging ? MouseCursor.grabbing : root.controls-wanted ? MouseCursor.default : MouseCursor.none;
+            changed mouse-x => { root.wake(); }
+            changed mouse-y => { root.wake(); }
             scroll-event(event) => {
-                if event.delta-y != 0px {
-                    root.zoom-by(
-                        event.delta-y > 0px ? 1.15 : 0.87,
-                        self.mouse-x,
-                        self.mouse-y
-                    );
-                    return EventResult.accept;
-                }
-                EventResult.reject
+                if ViewerState.is-video || event.delta-y == 0px { return EventResult.reject; }
+                ViewerState.zoom-by(event.delta-y > 0px ? 1.15 : 0.87, self.mouse-x, self.mouse-y);
+                EventResult.accept
             }
             pointer-event(event) => {
                 if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
                     root.focus();
-                    root.dragging-pan = true;
-                    root.last-drag-x = self.mouse-x;
-                    root.last-drag-y = self.mouse-y;
+                    root.dragging = !ViewerState.is-video;
+                    root.drag-x = self.mouse-x;
+                    root.drag-y = self.mouse-y;
                 } else if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel {
-                    root.dragging-pan = false;
+                    root.dragging = false;
+                } else if event.kind == PointerEventKind.down && event.button == PointerEventButton.back {
+                    ViewerState.close();
                 }
             }
             moved => {
-                if root.dragging-pan && self.pressed {
-                    root.pan-by(self.mouse-x - root.last-drag-x, self.mouse-y - root.last-drag-y);
-                    root.last-drag-x = self.mouse-x;
-                    root.last-drag-y = self.mouse-y;
+                if root.dragging && self.pressed {
+                    ViewerState.pan-by(self.mouse-x - root.drag-x, self.mouse-y - root.drag-y);
+                    root.drag-x = self.mouse-x;
+                    root.drag-y = self.mouse-y;
                 }
             }
-            double-clicked => {
-                root.fit-to-window();
-            }
+            clicked => { if ViewerState.is-video && !ViewerState.failed { ViewerState.toggle-play(); } }
+            double-clicked => { if !ViewerState.is-video { ViewerState.toggle-zoom(self.mouse-x, self.mouse-y); } }
         }
 
-        // Container Transform stage (`spring(0)` spatial transition when motion is allowed;
-        // instant snap with zero spring physics under `Metrics.reduced-motion`).
-        if !root.is-video && !Metrics.reduced-motion : Rectangle {
-            private property <length> animated-nav-x: root.nav-offset-x;
-
-            x: root.target-x + self.animated-nav-x;
-            y: root.target-y;
-            width: root.target-w;
-            height: root.target-h;
-            border-radius: root.target-radius;
+        // Cover crops the photo to the square tile at the start and is exact at the end,
+        // where this rectangle has the photo's own proportions.
+        if !ViewerState.is-video : Rectangle {
+            x: ViewerState.source-x + (root.fit-x - ViewerState.source-x) * root.morph + root.slide;
+            y: ViewerState.source-y + (root.fit-y - ViewerState.source-y) * root.morph;
+            width: max(0px, ViewerState.source-w + (root.fit-w - ViewerState.source-w) * root.morph);
+            height: max(0px, ViewerState.source-h + (root.fit-h - ViewerState.source-h) * root.morph);
+            border-radius: max(0px, Metrics.radius-tile * (1 - root.morph));
             clip: true;
-            background: transparent;
-
-            animate x, y, width, height, border-radius {
-                easing: spring(0);
-            }
-            animate animated-nav-x {
-                duration: Metrics.anim-fast;
-                easing: cubic-bezier(0.05, 0.7, 0.1, 1);
-            }
-
-            if root.has-image : Image {
-                source: root.current-image;
+            opacity: (root.spatial ? 1 : root.shown) * (1 - min(0.6, abs(root.slide / 40px)));
+            if ViewerState.has-image || ViewerState.has-preview : Image {
+                source: ViewerState.has-image ? ViewerState.image : ViewerState.preview;
                 width: parent.width;
                 height: parent.height;
-                image-fit: contain;
+                image-fit: cover;
             }
         }
-
-        if !root.is-video && Metrics.reduced-motion : Rectangle {
-            x: root.target-x + root.nav-offset-x;
-            y: root.target-y;
-            width: root.target-w;
-            height: root.target-h;
-            border-radius: 0px;
-            clip: true;
-            background: transparent;
-
-            if root.has-image : Image {
-                source: root.current-image;
-                width: parent.width;
-                height: parent.height;
-                image-fit: contain;
-            }
-        }
-
-        if root.is-video && !root.video-failed : Rectangle {
-            x: 0px;
-            y: Metrics.toolbar-height;
+        if ViewerState.is-video && !ViewerState.failed && ViewerState.has-image : Image {
+            opacity: root.shown;
+            source: ViewerState.image;
             width: parent.width;
-            height: max(0px, parent.height - Metrics.toolbar-height - root.playback-height);
-            if root.has-image : Image {
-                source: root.current-image;
-                width: parent.width;
-                height: parent.height;
-                image-fit: contain;
-            }
-            TouchArea {
-                clicked => {
-                    root.focus();
-                    root.video-toggle-play();
-                }
-            }
+            height: parent.height;
+            image-fit: contain;
         }
 
-        if root.status-message != "" || (root.is-video && root.video-failed) : Rectangle {
-            x: (parent.width - self.width) / 2;
+        if ViewerState.is-video && ViewerState.failed : Button {
+            is-enabled: ViewerState.open;
+            y: parent.height / 2 + 36px;
+            opacity: root.shown;
+            kind: ButtonKind.accent;
+            label: @tr("Open with another app");
+            clicked => { ViewerState.open-elsewhere(); }
+        }
+        if ViewerState.status != "" || (ViewerState.is-video && ViewerState.failed) : Glass {
             y: (parent.height - self.height) / 2;
-            width: status-lbl.preferred-width + Metrics.spacing-lg * 2;
-            height: status-lbl.preferred-height + Metrics.spacing-md * 2;
-            background: Theme.badge-background;
-            border-radius: Metrics.radius-overlay;
-
-            status-lbl := Text {
-                text: root.is-video && root.video-failed ? @tr("Unable to play this video.") : root.status-message;
-                color: Theme.badge-foreground;
-                font-family: Metrics.font-family;
-                font-size: Metrics.font-size-body;
+            width: min(status.preferred-width + 40px, parent.width - 32px);
+            height: 44px;
+            opacity: root.shown;
+            status := GlassText {
+                x: 20px;
+                width: parent.width - 40px;
                 horizontal-alignment: center;
-                vertical-alignment: center;
+                font-size: Metrics.font-size-body;
+                text: ViewerState.is-video && ViewerState.failed ? @tr("Unable to play this video.") : ViewerState.status;
+                accessible-live-region: polite;
             }
         }
 
-        // Minimal top overlay bar (passive shield blocks pan/zoom click-through).
-        Rectangle {
-            x: 0px;
-            y: 0px;
-            width: parent.width;
-            height: Metrics.toolbar-height;
-            background: Theme.viewer-chrome-scrim;
-
-            TouchArea {
-                width: parent.width;
-                height: parent.height;
-                scroll-event(event) => {
-                    EventResult.accept
-                }
+        // Previous and next.
+        for by in [-1, 1] : Glass {
+            private property <bool> possible: by < 0 ? ViewerState.has-prev : ViewerState.has-next;
+            visible: self.possible && !root.tiny && self.opacity > 0.01;
+            opacity: root.controls-opacity;
+            x: by < 0 ? 16px : parent.width - self.width - 16px - (ViewerState.info-open ? root.info-width : 0px);
+            y: (parent.height - self.height) / 2;
+            width: 44px;
+            height: 44px;
+            border-radius: 22px;
+            IconButton {
+                size: 42px;
+                icon-size: 18px;
+                x: 1px;
+                y: 1px;
+                round: true;
+                glass: true;
+                is-enabled: ViewerState.open && parent.possible;
+                icon: by < 0 ? "left" : "right";
+                label: by < 0 ? @tr("Previous") : @tr("Next");
+                clicked => { root.navigate(by); }
             }
+        }
 
-            HorizontalLayout {
-                x: 0px;
-                y: 0px;
-                width: parent.width;
-                height: parent.height;
-                padding-left: Metrics.grid-padding-x;
-                padding-right: Metrics.grid-padding-x + root.top-bar-right-inset;
-                spacing: Metrics.spacing-sm;
-                alignment: space-between;
-
-                HorizontalLayout {
-                    spacing: Metrics.spacing-sm;
-                    horizontal-stretch: 1;
-                    min-width: 0px;
-                    alignment: start;
-
-                    back-btn := ViewerActionButton {
-                        y: (parent.height - self.height) / 2;
-                        label: @tr("Back");
-                        accessibility-name: @tr("Close viewer");
-                        clicked => {
-                            root.close-requested();
-                        }
-                    }
-
-                    Text {
-                        text: root.filename;
-                        color: Theme.badge-foreground;
-                        font-family: Metrics.font-family;
-                        font-size: Metrics.font-size-body;
-                        font-weight: Metrics.font-weight-semibold;
-                        vertical-alignment: center;
-                        overflow: elide;
-                        horizontal-stretch: 1;
-                        min-width: 0px;
-                    }
+        left-bar := Glass {
+            visible: self.opacity > 0.01;
+            opacity: root.controls-opacity;
+            x: 12px;
+            y: 8px;
+            width: min(left-row.preferred-width, max(44px, right-bar.x - 24px));
+            left-hover := TouchArea { enabled: ViewerState.open; }
+            left-row := HorizontalLayout {
+                padding: 4px;
+                padding-right: root.tiny ? 4px : 16px;
+                spacing: 8px;
+                Rectangle {
+                    width: 32px;
+                    IconButton { glass: true; icon: "back"; label: @tr("Close viewer"); keys: "Esc"; is-enabled: ViewerState.open; clicked => { ViewerState.close(); } }
                 }
+                if !root.tiny : GlassText { text: ViewerState.filename; font-weight: 600; min-width: 0px; }
+                if !root.narrow && ViewerState.position != "" : GlassText { text: ViewerState.position; color: Theme.glass-ink-muted; }
+            }
+        }
 
-                right-bar-controls := HorizontalLayout {
-                    spacing: Metrics.spacing-xs;
-                    alignment: end;
-
-                    if root.position-label != "" && root.width >= 480px : Text {
-                        text: root.position-label;
-                        color: Theme.badge-foreground;
-                        font-family: Metrics.font-family;
-                        font-size: Metrics.font-size-caption;
-                        vertical-alignment: center;
-                    }
-
-                    if root.is-video : ViewerActionButton {
-                        y: (parent.height - self.height) / 2;
-                        label: @tr("Prev");
-                        accessibility-name: @tr("Previous item");
-                        clicked => { root.navigate-prev(); }
-                    }
-
-                    if root.is-video : ViewerActionButton {
-                        y: (parent.height - self.height) / 2;
-                        label: @tr("Next");
-                        accessibility-name: @tr("Next item");
-                        clicked => { root.navigate-next(); }
-                    }
-
-                    if !root.is-video && root.width >= 380px && !(root.width < 420px && root.top-bar-right-inset > 0px) : ViewerActionButton {
-                        y: (parent.height - self.height) / 2;
-                        label: @tr("Fit");
-                        accessibility-name: @tr("Fit to window");
-                        clicked => {
-                            root.fit-to-window();
-                        }
-                    }
-
-                    if !root.is-video && root.width >= 380px && !(root.width < 420px && root.top-bar-right-inset > 0px) : ViewerActionButton {
-                        y: (parent.height - self.height) / 2;
-                        label: @tr("1:1");
-                        accessibility-name: @tr("Actual size");
-                        clicked => {
-                            root.actual-pixels();
-                        }
-                    }
-
-                    if !root.is-video : ViewerActionButton {
-                        y: (parent.height - self.height) / 2;
-                        label: @tr("Info");
-                        accessibility-name: @tr("Toggle photo info sidebar");
-                        active: root.info-open;
-                        clicked => {
-                            root.toggle-info();
-                        }
-                    }
+        right-bar := Glass {
+            visible: self.opacity > 0.01;
+            opacity: root.controls-opacity;
+            x: parent.width - self.width - 12px - ViewerState.caption-inset;
+            y: 8px;
+            width: right-row.preferred-width;
+            right-hover := TouchArea { enabled: ViewerState.open; }
+            right-row := HorizontalLayout {
+                padding: 4px;
+                spacing: 2px;
+                if !ViewerState.is-video && !root.narrow : IconButton {
+                    glass: true;
+                    is-enabled: ViewerState.open;
+                    icon: "minus";
+                    label: @tr("Zoom out");
+                    clicked => { ViewerState.zoom-step(false); }
+                }
+                // The whole photo is 100 %. From there, a click shows its actual pixels.
+                if !ViewerState.is-video && !root.narrow : ZoomButton { enabled: ViewerState.open; }
+                if !ViewerState.is-video && !root.narrow : IconButton {
+                    glass: true;
+                    is-enabled: ViewerState.open;
+                    icon: "plus";
+                    label: @tr("Zoom in");
+                    clicked => { ViewerState.zoom-step(true); }
+                }
+                if ViewerState.in-library : IconButton {
+                    glass: true;
+                    is-enabled: ViewerState.open;
+                    icon: ViewerState.is-favorite ? "heart-filled" : "heart";
+                    label: ViewerState.is-favorite ? @tr("Remove from Favorites") : @tr("Add to Favorites");
+                    keys: "F";
+                    clicked => { ViewerState.toggle-favorite(); }
+                }
+                if !ViewerState.is-video : IconButton {
+                    glass: true;
+                    is-enabled: ViewerState.open;
+                    checkable: true;
+                    active: ViewerState.info-open;
+                    icon: "info";
+                    keys: "F2";
+                    label: @tr("Info");
+                    clicked => { ViewerState.toggle-info(); }
+                }
+                if ViewerState.in-library && !root.tiny : IconButton {
+                    glass: true;
+                    is-enabled: ViewerState.open;
+                    icon: "trash";
+                    keys: "Del";
+                    label: @tr("Move to Recycle Bin");
+                    clicked => { ViewerState.recycle(); }
+                }
+                if !root.narrow : IconButton {
+                    glass: true;
+                    is-enabled: ViewerState.open;
+                    icon: "fullscreen";
+                    keys: "F11";
+                    label: ViewerState.fullscreen ? @tr("Leave full screen") : @tr("Full screen");
+                    clicked => { ViewerState.toggle-fullscreen(); }
                 }
             }
         }
 
-        // Right-side MetadataEditor inspector drawer (<= 380px; slides with non-linear
-        // easing and collapses instantaneously under reduced-motion).
-        Rectangle {
-            private property <bool> motion-enabled: !Metrics.reduced-motion;
-
-            x: root.info-open ? parent.width - root.sidebar-width : parent.width;
-            y: Metrics.toolbar-height;
-            width: root.sidebar-width;
-            height: max(0px, parent.height - Metrics.toolbar-height - (root.effective-filmstrip-visible ? 56px : 0px));
-            background: Theme.sidebar-background;
-            visible: !root.is-video && (self.x < parent.width || root.info-open);
-            clip: true;
-
-            animate x {
-                duration: self.motion-enabled ? Metrics.anim-enter : 0ms;
-                easing: cubic-bezier(0.05, 0.7, 0.1, 1);
-            }
-
-            // Shield blocks pan/zoom click-through into PhotoViewer canvas.
-            TouchArea {
-                width: parent.width;
-                height: parent.height;
-                scroll-event(event) => {
-                    EventResult.accept
-                }
-            }
-
-            VerticalLayout {
-                x: Metrics.border-hairline;
-                y: 0px;
-                width: max(0px, parent.width - Metrics.border-hairline);
-                height: parent.height;
-                spacing: 0px;
-
-                if root.meta-fields.length == 0 && root.meta-sections.length == 0 && root.info-summary != "" : Rectangle {
-                    background: Theme.surface;
-                    height: summary-box.preferred-height;
-
-                    summary-box := VerticalLayout {
-                        width: parent.width;
-                        padding-left: Metrics.spacing-sm;
-                        padding-right: Metrics.spacing-sm;
-                        padding-top: Metrics.spacing-xs;
-                        padding-bottom: Metrics.spacing-xs;
-
-                        Text {
-                            text: root.info-summary;
-                            color: Theme.text-secondary;
-                            font-family: Metrics.font-family;
-                            font-size: Metrics.font-size-caption;
-                            wrap: word-wrap;
-                        }
-                    }
-
-                    Rectangle {
-                        x: 0px;
-                        y: parent.height - Metrics.border-hairline;
-                        width: parent.width;
-                        height: Metrics.border-hairline;
-                        background: Theme.divider;
-                    }
-                }
-
-                meta-drawer := MetadataEditor {
-                    vertical-stretch: 1;
-                    width: parent.width;
-                    enabled: root.is-open && root.info-open;
-                    search-query <=> root.meta-search-query;
-                    filter-mode <=> root.meta-filter-mode;
-                    title-label: root.meta-title-label != "" ? root.meta-title-label : root.filename;
-                    is-format-read-only: root.meta-is-format-read-only;
-                    xmp-sidecar-present: root.meta-xmp-sidecar-present;
-                    write-xmp-sidecar <=> root.meta-write-xmp-sidecar;
-                    show-close-button: true;
-                    compact-height: root.height < 360px;
-                    unsaved-prompt-open <=> root.meta-unsaved-prompt-open;
-                    sections: root.meta-sections;
-                    fields: root.meta-fields;
-                    dirty-count: root.meta-dirty-count;
-                    has-validation-errors: root.meta-has-validation-errors;
-                    saving: root.meta-saving;
-                    status-message: root.meta-status-message;
-                    status-is-error: root.meta-status-is-error;
-
-                    search-changed(q) => { root.meta-search-changed(q); }
-                    filter-changed(m) => { root.meta-filter-changed(m); }
-                    toggle-section(k) => { root.meta-toggle-section(k); }
-                    field-edited(id, val) => { root.meta-field-edited(id, val); }
-                    reset-field(id) => { root.meta-reset-field(id); }
-                    toggle-xmp-sidecar(on) => { root.meta-toggle-xmp-sidecar(on); }
-                    rotate-left() => { root.meta-rotate-left(); }
-                    rotate-right() => { root.meta-rotate-right(); }
-                    batch-requested() => { root.meta-batch-requested(); }
-                    time-shift-requested() => { root.meta-time-shift-requested(); }
-                    save-requested() => { root.meta-save-requested(); }
-                    cancel-requested() => { root.meta-cancel-requested(); }
-                    save-and-continue() => { root.meta-save-and-continue(); }
-                    discard-and-continue() => { root.meta-discard-and-continue(); }
-                    keep-editing() => { root.meta-keep-editing(); }
-                    close-requested() => {
-                        root.toggle-info();
-                        root.focus();
-                    }
-                }
-            }
-
-            Rectangle {
-                x: 0px;
-                y: 0px;
-                width: Metrics.border-hairline;
-                height: parent.height;
-                background: Theme.divider;
-            }
+        strip := Filmstrip {
+            private property <length> room: parent.width - (ViewerState.info-open ? root.info-width : 0px);
+            visible: root.has-strip && self.opacity > 0.01;
+            enabled: ViewerState.open;
+            opacity: root.controls-opacity;
+            width: min(self.room - 24px, 1040px);
+            x: (self.room - self.width) / 2;
+            y: parent.height - self.height - 12px + (1 - root.controls) * Motion.rise;
+            items: ViewerState.strip;
+            size-step: ViewerState.strip-size;
+            current: ViewerState.strip-place;
+            glides: ViewerState.strip-glides;
+            chosen(at) => { root.wake(); ViewerState.open-from-strip(at); }
+            step(by) => { root.navigate(by); }
         }
-
-        // Move the seek row above the transport controls on narrow windows.
-        if root.is-video && !root.video-failed : Rectangle {
-            x: 0px;
-            y: parent.height - self.height;
-            width: parent.width;
-            height: root.playback-height;
-            background: Theme.viewer-chrome-scrim;
+        bottom-hover := TouchArea {
+            enabled: ViewerState.open && ViewerState.is-video;
+            y: parent.height - self.height - root.strip-height;
+            height: ViewerState.is-video ? 88px : 0px;
+        }
+        if ViewerState.is-video && !ViewerState.failed : Glass {
+            visible: ViewerState.open;
+            opacity: root.controls-opacity;
+            width: min(720px, parent.width - 24px);
+            height: 48px;
+            x: (parent.width - self.width) / 2;
+            y: parent.height - self.height - 16px - root.strip-height;
             accessible-role: region;
             accessible-label: @tr("Playback controls");
-
-            play := ViewerActionButton {
-                x: Metrics.grid-padding-x;
-                y: parent.height - self.height - Metrics.spacing-sm;
-                width: 72px;
-                label: root.video-playing ? @tr("Pause") : @tr("Play");
-                clicked => { root.video-toggle-play(); }
-            }
-
             HorizontalLayout {
-                x: root.compact-video ? Metrics.grid-padding-x : play.x + play.width + Metrics.spacing-md;
-                y: Metrics.spacing-sm;
-                width: (root.compact-video ? parent.width - Metrics.grid-padding-x : audio.x - Metrics.spacing-md) - self.x;
-                height: Metrics.control-height;
-                spacing: Metrics.spacing-sm;
-
-                PlaybackSlider {
+                padding: 8px;
+                spacing: 6px;
+                IconButton {
+                    glass: true;
+                    tip-above: true;
+                    icon: ViewerState.playing ? "pause" : "play";
+                    label: ViewerState.playing ? @tr("Pause") : @tr("Play");
+                    clicked => { ViewerState.toggle-play(); }
+                }
+                Slider {
                     label: @tr("Playback position");
                     horizontal-stretch: 1;
-                    enabled: root.video-seekable;
-                    value: root.video-progress;
-                    adjust(progress) => { root.video-seek(progress); }
+                    enabled: ViewerState.seekable;
+                    value: ViewerState.progress;
+                    adjust(to) => { ViewerState.seek(to); }
                 }
-                Text {
-                    text: root.video-time;
-                    color: Theme.badge-foreground;
-                    font-family: Metrics.font-family;
-                    font-size: Metrics.font-size-caption;
-                    vertical-alignment: center;
+                GlassText { text: ViewerState.time; }
+                IconButton {
+                    glass: true;
+                    tip-above: true;
+                    icon: ViewerState.muted ? "mute" : "volume";
+                    label: ViewerState.muted ? @tr("Unmute") : @tr("Mute");
+                    clicked => { ViewerState.toggle-mute(); }
                 }
-            }
-
-            audio := HorizontalLayout {
-                x: parent.width - self.width - Metrics.grid-padding-x;
-                y: play.y;
-                width: self.preferred-width;
-                height: Metrics.control-height;
-                spacing: Metrics.spacing-sm;
-
-                ViewerActionButton {
-                    width: 84px;
-                    label: root.video-muted ? @tr("Unmute") : @tr("Mute");
-                    active: root.video-muted;
-                    clicked => { root.video-toggle-mute(); }
-                }
-                PlaybackSlider {
+                if !root.narrow : Slider {
                     label: @tr("Volume");
-                    width: root.compact-video ? 76px : 100px;
-                    value: root.video-volume;
+                    width: 88px;
                     live: true;
-                    adjust(volume) => { root.video-set-volume(volume); }
+                    value: ViewerState.muted ? 0 : ViewerState.volume;
+                    adjust(to) => { ViewerState.set-volume(to); }
                 }
-                ViewerActionButton {
+                IconButton {
+                    glass: true;
+                    tip-above: true;
+                    checkable: true;
+                    active: ViewerState.looping;
+                    icon: "repeat";
                     label: @tr("Loop");
-                    accessibility-name: root.video-looping ? @tr("Disable loop") : @tr("Enable loop");
-                    active: root.video-looping;
-                    clicked => { root.video-toggle-loop(); }
+                    clicked => { ViewerState.toggle-loop(); }
                 }
             }
         }
 
-        // Filmstrip slot stub (populated in later M1 pass; passive shield blocks click-through).
-        if root.effective-filmstrip-visible : Rectangle {
-            x: 0px;
-            y: parent.height - 56px;
-            width: parent.width;
-            height: 56px;
-            background: Theme.viewer-chrome-scrim;
-            accessible-role: region;
-            accessible-label: @tr("Filmstrip");
-
-            TouchArea {
-                width: parent.width;
-                height: parent.height;
-                scroll-event(event) => {
-                    EventResult.accept
-                }
+        Rectangle {
+            private property <float> out: ViewerState.info-open && !ViewerState.is-video ? 1 : 0;
+            animate out { duration: Motion.spatial; easing: Motion.effects-curve; }
+            x: parent.width - root.info-width * self.out;
+            y: Metrics.windows-chrome ? Metrics.toolbar-height : 0px;
+            width: root.info-width;
+            height: parent.height - self.y;
+            visible: ViewerState.open && self.out > 0.001;
+            opacity: root.shown;
+            TouchArea { scroll-event(event) => { EventResult.accept } }
+            info := MetadataEditor {
+                enabled: ViewerState.open && ViewerState.info-open;
+                close-requested => { ViewerState.toggle-info(); }
             }
-
-            HorizontalLayout {
-                x: 0px;
-                y: 0px;
-                width: parent.width;
-                height: parent.height;
-                padding-left: Metrics.grid-padding-x;
-                padding-right: Metrics.grid-padding-x;
-                alignment: space-between;
-
-                ViewerActionButton {
-                    y: (parent.height - self.height) / 2;
-                    label: @tr("Prev");
-                    accessibility-name: @tr("Previous photo");
-                    clicked => {
-                        root.navigate-prev();
-                    }
-                }
-
-                Rectangle { horizontal-stretch: 1; }
-
-                ViewerActionButton {
-                    y: (parent.height - self.height) / 2;
-                    label: @tr("Next");
-                    accessibility-name: @tr("Next photo");
-                    clicked => {
-                        root.navigate-next();
-                    }
-                }
-            }
+            Rectangle { x: 0px; width: 1px; background: Theme.subtle-border; }
         }
     }
 }

@@ -8,11 +8,54 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-/// Crates allowed to contain `unsafe` (`platform-win` OS FFI, `metadata-ffi` C ABI; ADR 0022).
-const UNSAFE_ALLOWED: &[&str] = &["platform-win", "metadata-ffi"];
+/// Crates allowed to contain `unsafe` (`platform-win` and `platform-linux` OS FFI, `metadata-ffi` C ABI; ADR 0022).
+const UNSAFE_ALLOWED: &[&str] = &["platform-win", "platform-linux", "metadata-ffi"];
 
-/// The only internal crate `crates/app` may depend on (ADR 0005).
-const APP_ALLOWED_INTERNAL: &str = "albumen-core-api";
+/// Internal crates each crate may depend on (ADR 0005, ARCHITECTURE.md section 2).
+/// A new crate must be listed here before `cargo xtask lint` accepts it.
+const CRATE_LAYERS: &[(&str, &[&str])] = &[
+    ("app", &["albumen-core-api"]),
+    (
+        "core-api",
+        &[
+            "albumen-db",
+            "albumen-decode",
+            "albumen-jobs",
+            "albumen-media",
+            "albumen-metadata",
+            "albumen-model",
+            "albumen-platform-linux",
+            "albumen-platform-win",
+            "albumen-scan",
+            "albumen-thumb",
+        ],
+    ),
+    ("thumb", &["albumen-decode", "albumen-model"]),
+    (
+        "decode",
+        &[
+            "albumen-model",
+            "albumen-platform-linux",
+            "albumen-platform-win",
+        ],
+    ),
+    ("media", &["albumen-model", "albumen-platform-win"]),
+    (
+        "scan",
+        &[
+            "albumen-model",
+            "albumen-platform-linux",
+            "albumen-platform-win",
+        ],
+    ),
+    ("db", &["albumen-model"]),
+    ("jobs", &["albumen-model"]),
+    ("metadata-ffi", &["albumen-metadata"]),
+    ("metadata", &["albumen-model"]),
+    ("model", &[]),
+    ("platform-linux", &[]),
+    ("platform-win", &[]),
+];
 
 /// Crates that must never appear in Cargo.lock, with the reason.
 const BANNED_PACKAGES: &[(&str, &str)] = &[
@@ -224,7 +267,7 @@ fn lint() -> ExitCode {
     let root = root();
     let mut errors = Vec::new();
     check_crates(&root, &mut errors);
-    check_app_layering(&root, &mut errors);
+    check_layering(&root, &mut errors);
     check_colors(&root, &mut errors);
     check_lockfile(&root, &mut errors);
 
@@ -1064,15 +1107,57 @@ fn strip_rust_strings(code: &str) -> String {
 }
 
 /// The app may depend on `albumen-core-api` only, never on lower crates.
-fn check_app_layering(root: &Path, errors: &mut Vec<String>) {
-    let path = root.join("crates/app/Cargo.toml");
-    let Some(manifest) = read(&path, errors) else {
-        return;
-    };
-    check_app_layering_manifest(&manifest, errors);
+/// Checks every crate against [`CRATE_LAYERS`], so a shortcut between layers fails
+/// the lint instead of waiting for a reviewer to notice it.
+fn check_layering(root: &Path, errors: &mut Vec<String>) {
+    let mut dirs = Vec::new();
+    match fs::read_dir(root.join("crates")) {
+        Ok(entries) => dirs.extend(entries.filter_map(Result::ok).map(|e| e.path())),
+        Err(e) => errors.push(format!("crates/: {e}")),
+    }
+    dirs.retain(|dir| dir.is_dir());
+    dirs.sort();
+    for dir in dirs {
+        let name = dir
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let Some((layer, allowed)) = CRATE_LAYERS.iter().find(|(layer, _)| *layer == name) else {
+            errors.push(format!(
+                "crates/{name}: not listed in `CRATE_LAYERS` (xtask/src/main.rs)"
+            ));
+            continue;
+        };
+        if let Some(manifest) = read(&dir.join("Cargo.toml"), errors) {
+            check_layering_manifest(
+                &Layer {
+                    name: layer,
+                    allowed,
+                },
+                &manifest,
+                errors,
+            );
+        }
+    }
 }
 
-fn check_app_layering_manifest(manifest: &str, errors: &mut Vec<String>) {
+struct Layer<'a> {
+    name: &'a str,
+    allowed: &'a [&'a str],
+}
+
+impl Layer<'_> {
+    fn check(&self, dependency: &str, errors: &mut Vec<String>) {
+        if dependency.starts_with("albumen-") && !self.allowed.contains(&dependency) {
+            errors.push(format!(
+                "crates/{}/Cargo.toml: depends on `{dependency}`; allowed internal crates: {:?} (ADR 0005)",
+                self.name, self.allowed
+            ));
+        }
+    }
+}
+
+fn check_layering_manifest(layer: &Layer<'_>, manifest: &str, errors: &mut Vec<String>) {
     let mut section_is_dep = false;
     for raw_line in manifest.lines() {
         let line = strip_toml_comment(raw_line).trim();
@@ -1090,12 +1175,7 @@ fn check_app_layering_manifest(manifest: &str, errors: &mut Vec<String>) {
             section_is_dep = is_dep_segments(&segs);
             if section_is_dep {
                 for seg in &segs {
-                    let name = unquote_toml(seg);
-                    if name.starts_with("albumen-") && name != APP_ALLOWED_INTERNAL {
-                        errors.push(format!(
-                            "crates/app/Cargo.toml: depends on `{name}`; the app may only use `{APP_ALLOWED_INTERNAL}` (ADR 0005)"
-                        ));
-                    }
+                    layer.check(&unquote_toml(seg), errors);
                 }
             }
             continue;
@@ -1110,33 +1190,24 @@ fn check_app_layering_manifest(manifest: &str, errors: &mut Vec<String>) {
             continue;
         }
         for seg in &key_segs {
-            let name = unquote_toml(seg);
-            if name.starts_with("albumen-") && name != APP_ALLOWED_INTERNAL {
-                errors.push(format!(
-                    "crates/app/Cargo.toml: depends on `{name}`; the app may only use `{APP_ALLOWED_INTERNAL}` (ADR 0005)"
-                ));
-            }
+            layer.check(&unquote_toml(seg), errors);
         }
         let last_key = key_segs.last().map(|s| unquote_toml(s)).unwrap_or_default();
-        check_dep_value(&last_key, rhs.trim(), errors);
+        check_dep_value(layer, &last_key, rhs.trim(), errors);
     }
 }
 
-fn check_dep_value(key: &str, val: &str, errors: &mut Vec<String>) {
+fn check_dep_value(layer: &Layer<'_>, key: &str, val: &str, errors: &mut Vec<String>) {
     if key == "package" {
-        let pkg = unquote_toml(val);
-        if pkg.starts_with("albumen-") && pkg != APP_ALLOWED_INTERNAL {
-            errors.push(format!(
-                "crates/app/Cargo.toml: depends on renamed package `{pkg}`; the app may only use `{APP_ALLOWED_INTERNAL}` (ADR 0005)"
-            ));
-        }
+        layer.check(&unquote_toml(val), errors);
         return;
     }
     if key == "path" {
         let rel = unquote_toml(val).replace('\\', "/");
         if rel == ".." || rel.starts_with("../") || rel.contains("/../") {
             errors.push(format!(
-                "crates/app/Cargo.toml: direct relative path dependency `{rel}` is forbidden; use workspace dependency `{APP_ALLOWED_INTERNAL}` (ADR 0005)"
+                "crates/{}/Cargo.toml: relative path dependency `{rel}` is forbidden; use a workspace dependency (ADR 0005)",
+                layer.name
             ));
         }
         return;
@@ -1148,15 +1219,10 @@ fn check_dep_value(key: &str, val: &str, errors: &mut Vec<String>) {
             };
             let esegs = split_toml_key_segments(ek);
             for seg in &esegs {
-                let name = unquote_toml(seg);
-                if name.starts_with("albumen-") && name != APP_ALLOWED_INTERNAL {
-                    errors.push(format!(
-                        "crates/app/Cargo.toml: depends on `{name}`; the app may only use `{APP_ALLOWED_INTERNAL}` (ADR 0005)"
-                    ));
-                }
+                layer.check(&unquote_toml(seg), errors);
             }
             let elast = esegs.last().map(|s| unquote_toml(s)).unwrap_or_default();
-            check_dep_value(&elast, ev.trim(), errors);
+            check_dep_value(layer, &elast, ev.trim(), errors);
         }
     }
 }
@@ -1858,8 +1924,13 @@ fn f<'a>(s: &'a str) {
 
     #[test]
     fn app_layering_catches_all_bypass_syntaxes() {
+        let app = Layer {
+            name: "app",
+            allowed: &["albumen-core-api"],
+        };
         let mut ok_errors = Vec::new();
-        check_app_layering_manifest(
+        check_layering_manifest(
+            &app,
             "[dependencies]\nalbumen-core-api.workspace = true\nslint.workspace = true\n",
             &mut ok_errors,
         );
@@ -1876,8 +1947,21 @@ fn f<'a>(s: &'a str) {
             "[target.'cfg(windows)'.dependencies.albumen-platform-win]\nworkspace = true\n",
         ] {
             let mut errs = Vec::new();
-            check_app_layering_manifest(bad, &mut errs);
+            check_layering_manifest(&app, bad, &mut errs);
             assert!(!errs.is_empty(), "expected layering error for:\n{bad}");
+        }
+    }
+
+    #[test]
+    fn crate_layers_have_no_cycles() {
+        // Every allowed dependency must itself be a layer listed further down.
+        for (index, (name, allowed)) in CRATE_LAYERS.iter().enumerate() {
+            for dependency in *allowed {
+                let below = CRATE_LAYERS[index + 1..]
+                    .iter()
+                    .any(|(layer, _)| dependency.strip_prefix("albumen-") == Some(*layer));
+                assert!(below, "{name} -> {dependency}");
+            }
         }
     }
 

@@ -1,938 +1,204 @@
-// Instant Search view (M3 WP-M3-6): SQLite FTS5 text search + collapsible
-// structured filters + responsive result cards.
-// Every color comes strictly from Theme (ADR 0015); zero color literals or bare names.
-// Every visible/accessible string goes through @tr() (ADR 0023).
-// Zero linear easing and zero infinite idle animations (ADR 0021).
-// Zero Unicode arrow/symbol glyphs that tofu in Microsoft YaHei UI — uses vector Path icons.
-
-import { Theme, Metrics, FocusRing } from "theme.slint";
+// The search page: a field where the title bar has none, filters, and above the results
+// what they are filtered by. The results themselves are shown by the photo grid.
+import { Motion } from "motion.slint";
+import { Theme, Metrics } from "theme.slint";
 import { Glyph } from "glyph.slint";
-import { LibraryButton, LibraryEmpty, LibraryTab } from "library-controls.slint";
+import {
+    Button, ButtonKind, Chip, Choice, CheckBox, TextField, Card, Caption, IconButton, EmptyState,
+} from "controls.slint";
+import { GridState } from "timeline-grid.slint";
 
-export struct SearchResultTile {
-    index: int,
-    file-id: int,
-    file-name: string,
-    folder-label: string,
-    date-label: string,
-    camera-label: string,
-    rating: int,
-    is-offline: bool,
-    is-cloud: bool,
-    has-thumb: bool,
-    thumb: image,
-}
-
-export component SearchTextField inherits Rectangle {
-    in property <bool> enabled-field: true;
-    in-out property <string> text;
-    in property <string> placeholder;
-    in property <string> accessibility-name;
-    in property <bool> compact: false;
-    in property <bool> search: false;
-    private property <length> left-inset: root.search ? 36px : Metrics.spacing-sm;
-
-    callback edited(string);
-    callback accepted(string);
-
-    forward-focus: input;
-
-    height: root.compact ? 28px : Metrics.control-height;
-    border-radius: Metrics.radius-control;
-    background: Theme.control-fill;
-    border-width: Metrics.border-hairline;
-    border-color: input.has-focus ? Theme.nav-active : Theme.subtle-border;
-
-    animate border-color {
-        duration: Metrics.anim-faster;
-        easing: cubic-bezier(0, 0, 0, 1);
-    }
-
-    if root.search : Glyph {
-        x: 11px;
-        y: (parent.height - self.height) / 2;
-        width: 16px;
-        height: 16px;
-        name: "search";
-        ink: Theme.text-secondary;
-    }
-
-    if root.text == "" && root.placeholder != "" : Text {
-        x: root.left-inset;
-        y: 0px;
-        width: max(0px, parent.width - root.left-inset - Metrics.spacing-sm);
-        height: parent.height;
-        text: root.placeholder;
-        color: Theme.text-secondary;
-        font-family: Metrics.font-family;
-        font-size: root.search ? Metrics.font-size-body : Metrics.font-size-caption;
-        vertical-alignment: center;
-        overflow: elide;
-    }
-
-    input := TextInput {
-        enabled: root.enabled-field && root.visible;
-        x: root.left-inset;
-        y: 0px;
-        width: max(0px, parent.width - root.left-inset - Metrics.spacing-sm);
-        height: parent.height;
-        text <=> root.text;
-        color: Theme.text-primary;
-        font-family: Metrics.font-family;
-        font-size: root.search ? Metrics.font-size-body : Metrics.font-size-caption;
-        vertical-alignment: center;
-        single-line: true;
-        accessible-role: text-input;
-        accessible-label: root.accessibility-name != "" ? root.accessibility-name : root.placeholder;
-        edited => { root.edited(self.text); }
-        accepted => { root.accepted(self.text); }
-    }
-
-    Rectangle {
-        x: 2px;
-        y: parent.height - self.height;
-        width: max(0px, parent.width - 4px);
-        height: input.has-focus ? 2px : 1px;
-        background: input.has-focus ? Theme.accent : Theme.control-border;
-    }
-    if input.has-focus && Theme.high-contrast : FocusRing {}
-}
-
-component FilterChevron inherits Rectangle {
-    in property <bool> expanded: false;
-    in property <color> tint: Theme.text-secondary;
-
-    width: 10px;
-    height: 10px;
-    background: transparent;
-
-    if !root.expanded : Path {
-        width: parent.width;
-        height: parent.height;
-        viewbox-width: 10;
-        viewbox-height: 10;
-        fill: root.tint;
-        MoveTo { x: 3; y: 1.5; }
-        LineTo { x: 7.5; y: 5; }
-        LineTo { x: 3; y: 8.5; }
-        Close {}
-    }
-
-    if root.expanded : Path {
-        width: parent.width;
-        height: parent.height;
-        viewbox-width: 10;
-        viewbox-height: 10;
-        fill: root.tint;
-        MoveTo { x: 1.5; y: 3; }
-        LineTo { x: 8.5; y: 3; }
-        LineTo { x: 5; y: 7.5; }
-        Close {}
-    }
-}
-
-component StarIcon inherits Rectangle {
-    in property <color> fill-color: Theme.accent-text;
-
-    width: 10px;
-    height: 10px;
-    background: transparent;
-
-    Path {
-        width: parent.width;
-        height: parent.height;
-        viewbox-width: 10;
-        viewbox-height: 10;
-        fill: root.fill-color;
-        MoveTo { x: 5; y: 0.6; }
-        LineTo { x: 6.3; y: 3.4; }
-        LineTo { x: 9.4; y: 3.8; }
-        LineTo { x: 7.1; y: 5.9; }
-        LineTo { x: 7.7; y: 9.0; }
-        LineTo { x: 5; y: 7.5; }
-        LineTo { x: 2.3; y: 9.0; }
-        LineTo { x: 2.9; y: 5.9; }
-        LineTo { x: 0.6; y: 3.8; }
-        LineTo { x: 3.7; y: 3.4; }
-        Close {}
-    }
-}
-
-export component SearchView inherits FocusScope {
-    in property <bool> external-search;
-    callback focus-title-search();
-    // Search bar & filter drawer state.
+export global SearchState {
     in-out property <string> query;
-    in-out property <bool> filters-open: false;
+    in-out property <bool> filters-open;
     in-out property <string> date-from;
     in-out property <string> date-to;
-    in-out property <string> camera-make;
-    in-out property <string> camera-model;
-    in-out property <string> lens-model;
-    in-out property <string> folder-prefix;
-    in-out property <int> min-rating: 0; // 0=All, 1..=5=1+..5+
-    in-out property <int> media-kind-index: 0; // 0=All, 1=Image, 2=Video, 3=Live
-    in-out property <int> time-confidence-index: 0; // 0=Any, 1=EXIF+, 2=Exact Offset
+    in-out property <string> camera;
+    in-out property <string> lens;
+    in-out property <string> folder;
+    in-out property <int> min-rating; // 0 = any
+    in-out property <int> media-kind; // any, photos, videos, live photos
+    in-out property <int> time-trust; // any, from the camera, with time zone
     in-out property <bool> include-offline: true;
-    in property <int> active-filter-count: 0;
 
-    // Results & status state.
-    in property <int> total-count: 0;
-    in property <bool> searching: false;
-    in property <string> status-message;
-    in property <bool> status-is-error: false;
-    in property <[SearchResultTile]> results;
-    in property <bool> has-more: false;
-    in property <bool> compact-height: false;
+    in property <int> filter-count;
+    in property <bool> searching;
+    // There is something to search for.
+    in property <bool> active;
+    in property <string> error;
 
     callback query-changed(string);
     callback filters-changed();
     callback clear-filters();
-    callback result-clicked(int /* index */);
-    callback load-more();
+}
 
-    public function focus-search() {
-        if root.external-search { root.focus-title-search(); }
-        else { search-input.focus(); }
+component Field inherits VerticalLayout {
+    in property <string> caption;
+    spacing: 4px;
+    Caption { text: root.caption; height: 18px; }
+    @children
+}
+
+component FilterPanel inherits Card {
+    private property <bool> stacked: root.width < 560px;
+    private property <int> columns: root.width < 380px ? 1 : root.stacked ? 2 : 3;
+    private property <length> cell: (root.width - 32px - (root.columns - 1) * 12px) / root.columns;
+    private property <length> line: 66px;
+    function place-x(index: int) -> length { 16px + mod(index, root.columns) * (root.cell + 12px) }
+    function place-y(index: int) -> length { 12px + floor(index / root.columns) * root.line }
+    height: 12px + ceil(8 / root.columns) * root.line + 52px;
+
+    Field {
+        x: root.place-x(0); y: root.place-y(0); width: root.cell; height: 54px;
+        caption: @tr("From");
+        TextField { placeholder: "2026-01-31"; name: @tr("From"); text <=> SearchState.date-from; edited => { SearchState.filters-changed(); } }
     }
-
-    private property <bool> is-compact: root.width < 560px;
-
-    forward-focus: filter-toggle;
-    accessible-role: search;
-    accessible-label: @tr("Search");
-
-    key-pressed(event) => {
-        if event.modifiers.control && (event.text == "f" || event.text == "F") {
-            root.focus-search();
-            return EventResult.accept;
-        }
-        if event.text == Key.Escape && root.filters-open {
-            root.filters-open = false;
-            root.focus-search();
-            return EventResult.accept;
-        }
-        EventResult.reject
+    Field {
+        x: root.place-x(1); y: root.place-y(1); width: root.cell; height: 54px;
+        caption: @tr("To");
+        TextField { placeholder: "2026-12-31"; name: @tr("To"); text <=> SearchState.date-to; edited => { SearchState.filters-changed(); } }
     }
-
-    Rectangle {
-        width: parent.width;
-        height: parent.height;
-        background: Theme.canvas;
-
-        VerticalLayout {
-            x: 0px;
-            y: 0px;
+    Field {
+        x: root.place-x(2); y: root.place-y(2); width: root.cell; height: 54px;
+        caption: @tr("Media type");
+        Choice {
             width: parent.width;
-            height: parent.height;
+            label: @tr("Media type");
+            options: [@tr("All"), @tr("Photos"), @tr("Videos"), @tr("Live Photos")];
+            current: SearchState.media-kind;
+            chosen(index) => { SearchState.media-kind = index; SearchState.filters-changed(); }
+        }
+    }
+    Field {
+        x: root.place-x(3); y: root.place-y(3); width: root.cell; height: 54px;
+        caption: @tr("Camera");
+        TextField { name: @tr("Camera"); text <=> SearchState.camera; edited => { SearchState.filters-changed(); } }
+    }
+    Field {
+        x: root.place-x(4); y: root.place-y(4); width: root.cell; height: 54px;
+        caption: @tr("Lens");
+        TextField { name: @tr("Lens"); text <=> SearchState.lens; edited => { SearchState.filters-changed(); } }
+    }
+    Field {
+        x: root.place-x(5); y: root.place-y(5); width: root.cell; height: 54px;
+        caption: @tr("Folder");
+        TextField { name: @tr("Folder"); text <=> SearchState.folder; edited => { SearchState.filters-changed(); } }
+    }
+    Field {
+        x: root.place-x(6); y: root.place-y(6); width: root.cell; height: 54px;
+        caption: @tr("Rating");
+        HorizontalLayout {
             spacing: 0px;
-
-            // Fixed search header bar.
-            Rectangle {
-                background: Theme.canvas;
-                clip: true;
-                height: min(header-stack.preferred-height, max(0px, root.height - 48px));
-
-                Flickable {
-                    width: parent.width;
-                    height: parent.height;
-                    content-width: self.width;
-                    content-height: header-stack.preferred-height;
-                header-stack := VerticalLayout {
-                    width: parent.width;
-                    padding: root.compact-height ? Metrics.spacing-sm : Metrics.spacing-lg;
-                    spacing: root.compact-height ? Metrics.spacing-xs : Metrics.spacing-sm;
-
-                    // Search bar + filter toggle + Clear button.
-                    HorizontalLayout {
-                        spacing: Metrics.spacing-xs;
-
-                        if root.external-search : Rectangle { horizontal-stretch: 1; }
-                        search-input := SearchTextField {
-                            visible: !root.external-search;
-
-                            search: true;
-                            horizontal-stretch: 1;
-                            min-width: 0px;
-                            compact: root.compact-height;
-                            text <=> root.query;
-                            placeholder: root.is-compact ? @tr("Search photos") : @tr("Search filenames, camera, lens, tags, or notes");
-                            accessibility-name: @tr("Search photos");
-                            edited(q) => { root.query-changed(q); }
-                            accepted(q) => { root.query-changed(q); }
-                        }
-
-                        filter-toggle := FocusScope {
-                            height: root.compact-height ? 28px : Metrics.control-height;
-                            width: filter-btn-row.preferred-width + Metrics.spacing-md * 2;
-                            accessible-role: button;
-                            accessible-expanded: root.filters-open;
-                            accessible-label: root.active-filter-count > 0
-                                ? @tr("Filters ({})", root.active-filter-count)
-                                : @tr("Filters");
-                            accessible-action-default => {
-                                root.filters-open = !root.filters-open;
-                            }
-
-                            key-pressed(event) => {
-                                if event.text == Key.Return || event.text == Key.Space {
-                                    root.filters-open = !root.filters-open;
-                                    return EventResult.accept;
-                                }
-                                EventResult.reject
-                            }
-
-                            Rectangle {
-                                width: parent.width;
-                                height: parent.height;
-                                border-radius: Metrics.radius-control;
-                                background: root.filters-open ? Theme.nav-selected
-                                    : ft-touch.has-hover ? Theme.surface-hover
-                                    : Theme.control-fill;
-                                border-width: Metrics.border-hairline;
-                                border-color: root.filters-open
-                                    ? Theme.nav-active
-                                    : Theme.subtle-border;
-
-                                animate background, border-color {
-                                    duration: Metrics.anim-faster;
-                                    easing: cubic-bezier(0, 0, 0, 1);
-                                }
-
-                                filter-btn-row := HorizontalLayout {
-                                    x: Metrics.spacing-md;
-                                    y: 0px;
-                                    width: max(0px, parent.width - Metrics.spacing-md * 2);
-                                    height: parent.height;
-                                    spacing: Metrics.spacing-xs;
-                                    alignment: center;
-
-                                    FilterChevron {
-                                        y: (parent.height - self.height) / 2;
-                                        expanded: root.filters-open;
-                                        tint: root.filters-open ? Theme.nav-active
-                                            : ft-touch.has-hover ? Theme.text-on-hover
-                                            : Theme.text-secondary;
-                                    }
-
-                                    Text {
-                                        text: root.active-filter-count > 0
-                                            ? @tr("Filters ({})", root.active-filter-count)
-                                            : @tr("Filters");
-                                        color: root.filters-open ? Theme.nav-active
-                                            : ft-touch.has-hover ? Theme.text-on-hover
-                                            : Theme.text-primary;
-                                        font-family: Metrics.font-family;
-                                        font-size: Metrics.font-size-caption;
-                                        font-weight: root.filters-open
-                                            ? Metrics.font-weight-semibold
-                                            : Metrics.font-weight-regular;
-                                        vertical-alignment: center;
-                                    }
-                                }
-                            }
-
-                            if self.has-focus : FocusRing {}
-
-                            ft-touch := TouchArea {
-                                width: parent.width;
-                                height: parent.height;
-                                clicked => { root.filters-open = !root.filters-open; }
-                            }
-                        }
-
-                        if !root.is-compact && (root.query != "" || root.active-filter-count > 0) : LibraryButton {
-                            label: @tr("Clear Filters");
-                            compact: root.compact-height;
-                            clicked => { root.clear-filters(); }
-                        }
-                    }
-
-                    // Short windows scroll the header so all filters remain reachable.
-                    if root.filters-open : VerticalLayout {
-                        spacing: Metrics.spacing-xs;
-
-                        // Date range + camera/lens inputs (stacked compactly below 560px).
-                        if !root.is-compact : HorizontalLayout {
-                            spacing: Metrics.spacing-xs;
-
-                            VerticalLayout {
-                                horizontal-stretch: 1;
-                                min-width: 0px;
-                                spacing: 2px;
-                                Text {
-                                    text: @tr("From date");
-                                    color: Theme.text-secondary;
-                                    font-family: Metrics.font-family;
-                                    font-size: Metrics.font-size-caption;
-                                }
-                                SearchTextField {
-                                    compact: true;
-                                    text <=> root.date-from;
-                                    placeholder: "YYYY-MM-DD";
-                                    accessibility-name: @tr("From date");
-                                    edited(v) => { root.filters-changed(); }
-                                }
-                            }
-                            VerticalLayout {
-                                horizontal-stretch: 1;
-                                min-width: 0px;
-                                spacing: 2px;
-                                Text {
-                                    text: @tr("To date");
-                                    color: Theme.text-secondary;
-                                    font-family: Metrics.font-family;
-                                    font-size: Metrics.font-size-caption;
-                                }
-                                SearchTextField {
-                                    compact: true;
-                                    text <=> root.date-to;
-                                    placeholder: "YYYY-MM-DD";
-                                    accessibility-name: @tr("To date");
-                                    edited(v) => { root.filters-changed(); }
-                                }
-                            }
-                            VerticalLayout {
-                                horizontal-stretch: 1;
-                                min-width: 0px;
-                                spacing: 2px;
-                                Text {
-                                    text: @tr("Camera make");
-                                    color: Theme.text-secondary;
-                                    font-family: Metrics.font-family;
-                                    font-size: Metrics.font-size-caption;
-                                }
-                                SearchTextField {
-                                    compact: true;
-                                    text <=> root.camera-make;
-                                    placeholder: @tr("Any make");
-                                    accessibility-name: @tr("Camera make");
-                                    edited(v) => { root.filters-changed(); }
-                                }
-                            }
-                            VerticalLayout {
-                                horizontal-stretch: 1;
-                                min-width: 0px;
-                                spacing: 2px;
-                                Text {
-                                    text: @tr("Camera model");
-                                    color: Theme.text-secondary;
-                                    font-family: Metrics.font-family;
-                                    font-size: Metrics.font-size-caption;
-                                }
-                                SearchTextField {
-                                    compact: true;
-                                    text <=> root.camera-model;
-                                    placeholder: @tr("Any model");
-                                    accessibility-name: @tr("Camera model");
-                                    edited(v) => { root.filters-changed(); }
-                                }
-                            }
-                        }
-
-                        if !root.is-compact : HorizontalLayout {
-                            spacing: Metrics.spacing-xs;
-
-                            VerticalLayout {
-                                horizontal-stretch: 1;
-                                min-width: 0px;
-                                spacing: 2px;
-                                Text {
-                                    text: @tr("Lens model");
-                                    color: Theme.text-secondary;
-                                    font-family: Metrics.font-family;
-                                    font-size: Metrics.font-size-caption;
-                                }
-                                SearchTextField {
-                                    compact: true;
-                                    text <=> root.lens-model;
-                                    placeholder: @tr("Any lens");
-                                    accessibility-name: @tr("Lens model");
-                                    edited(v) => { root.filters-changed(); }
-                                }
-                            }
-                            VerticalLayout {
-                                horizontal-stretch: 1;
-                                min-width: 0px;
-                                spacing: 2px;
-                                Text {
-                                    text: @tr("Folder prefix");
-                                    color: Theme.text-secondary;
-                                    font-family: Metrics.font-family;
-                                    font-size: Metrics.font-size-caption;
-                                }
-                                SearchTextField {
-                                    compact: true;
-                                    text <=> root.folder-prefix;
-                                    placeholder: @tr("e.g. 2026/Trips");
-                                    accessibility-name: @tr("Folder prefix");
-                                    edited(v) => { root.filters-changed(); }
-                                }
-                            }
-                        }
-
-                        if root.is-compact : VerticalLayout {
-                            spacing: Metrics.spacing-xs;
-
-                            HorizontalLayout {
-                                spacing: Metrics.spacing-xs;
-                                SearchTextField {
-                                    horizontal-stretch: 1;
-                                    min-width: 0px;
-                                    compact: true;
-                                    text <=> root.date-from;
-                                    placeholder: @tr("From date");
-                                    edited(v) => { root.filters-changed(); }
-                                }
-                                SearchTextField {
-                                    horizontal-stretch: 1;
-                                    min-width: 0px;
-                                    compact: true;
-                                    text <=> root.date-to;
-                                    placeholder: @tr("To date");
-                                    edited(v) => { root.filters-changed(); }
-                                }
-                            }
-                            HorizontalLayout {
-                                spacing: Metrics.spacing-xs;
-                                SearchTextField {
-                                    horizontal-stretch: 1;
-                                    min-width: 0px;
-                                    compact: true;
-                                    text <=> root.camera-model;
-                                    placeholder: @tr("Camera model");
-                                    edited(v) => { root.filters-changed(); }
-                                }
-                                SearchTextField {
-                                    horizontal-stretch: 1;
-                                    min-width: 0px;
-                                    compact: true;
-                                    text <=> root.folder-prefix;
-                                    placeholder: @tr("Folder prefix");
-                                    edited(v) => { root.filters-changed(); }
-                                }
-                            }
-                            HorizontalLayout {
-                                spacing: Metrics.spacing-xs;
-                                SearchTextField {
-                                    horizontal-stretch: 1;
-                                    min-width: 0px;
-                                    compact: true;
-                                    text <=> root.camera-make;
-                                    placeholder: @tr("Camera make");
-                                    edited(v) => { root.filters-changed(); }
-                                }
-                                SearchTextField {
-                                    horizontal-stretch: 1;
-                                    min-width: 0px;
-                                    compact: true;
-                                    text <=> root.lens-model;
-                                    placeholder: @tr("Lens model");
-                                    edited(v) => { root.filters-changed(); }
-                                }
-                            }
-                        }
-
-                        // Rating pills (scrollable horizontal strip anchored flush left).
-                        rating-flick := Flickable {
-                            height: 28px;
-                            content-width: max(self.width, rating-row.preferred-width);
-                            content-height: 28px;
-
-                            rating-row := HorizontalLayout {
-                                x: 0px;
-                                y: 0px;
-                                width: self.preferred-width;
-                                height: rating-flick.height;
-                                spacing: Metrics.spacing-xs;
-                                alignment: start;
-                                accessible-role: tab-list;
-                                accessible-label: @tr("Minimum rating");
-
-                                Text {
-                                    text: @tr("Rating");
-                                    color: Theme.text-secondary;
-                                    font-family: Metrics.font-family;
-                                    font-size: Metrics.font-size-caption;
-                                    vertical-alignment: center;
-                                }
-                                LibraryTab {
-                                    label: @tr("All");
-                                    active: root.min-rating == 0;
-                                    clicked => { root.min-rating = 0; root.filters-changed(); }
-                                }
-                                LibraryTab {
-                                    label: "1+";
-                                    active: root.min-rating == 1;
-                                    clicked => { root.min-rating = 1; root.filters-changed(); }
-                                }
-                                LibraryTab {
-                                    label: "2+";
-                                    active: root.min-rating == 2;
-                                    clicked => { root.min-rating = 2; root.filters-changed(); }
-                                }
-                                LibraryTab {
-                                    label: "3+";
-                                    active: root.min-rating == 3;
-                                    clicked => { root.min-rating = 3; root.filters-changed(); }
-                                }
-                                LibraryTab {
-                                    label: "4+";
-                                    active: root.min-rating == 4;
-                                    clicked => { root.min-rating = 4; root.filters-changed(); }
-                                }
-                                LibraryTab {
-                                    label: "5+";
-                                    active: root.min-rating == 5;
-                                    clicked => { root.min-rating = 5; root.filters-changed(); }
-                                }
-                            }
-                        }
-
-                        // Media kind + Time confidence + Include Offline pills (scrollable).
-                        opts-flick := Flickable {
-                            height: 28px;
-                            content-width: max(self.width, opts-row.preferred-width);
-                            content-height: 28px;
-
-                            opts-row := HorizontalLayout {
-                                x: 0px;
-                                y: 0px;
-                                width: self.preferred-width;
-                                height: opts-flick.height;
-                                spacing: Metrics.spacing-xs;
-                                alignment: start;
-
-                                LibraryTab {
-                                    label: @tr("All Media");
-                                    active: root.media-kind-index == 0;
-                                    clicked => { root.media-kind-index = 0; root.filters-changed(); }
-                                }
-                                LibraryTab {
-                                    label: @tr("Image");
-                                    active: root.media-kind-index == 1;
-                                    clicked => { root.media-kind-index = 1; root.filters-changed(); }
-                                }
-                                LibraryTab {
-                                    label: @tr("Video");
-                                    active: root.media-kind-index == 2;
-                                    clicked => { root.media-kind-index = 2; root.filters-changed(); }
-                                }
-                                LibraryTab {
-                                    label: @tr("Live");
-                                    active: root.media-kind-index == 3;
-                                    clicked => { root.media-kind-index = 3; root.filters-changed(); }
-                                }
-
-                                Rectangle { width: Metrics.spacing-xs; background: transparent; }
-
-                                LibraryTab {
-                                    label: @tr("Any Time");
-                                    active: root.time-confidence-index == 0;
-                                    clicked => { root.time-confidence-index = 0; root.filters-changed(); }
-                                }
-                                LibraryTab {
-                                    label: @tr("EXIF+");
-                                    active: root.time-confidence-index == 1;
-                                    clicked => { root.time-confidence-index = 1; root.filters-changed(); }
-                                }
-                                LibraryTab {
-                                    label: @tr("Exact Offset");
-                                    active: root.time-confidence-index == 2;
-                                    clicked => { root.time-confidence-index = 2; root.filters-changed(); }
-                                }
-
-                                Rectangle { width: Metrics.spacing-xs; background: transparent; }
-
-                                LibraryButton {
-                                    label: root.include-offline
-                                        ? @tr("Include Offline: On")
-                                        : @tr("Include Offline: Off");
-                                    compact: true;
-                                    checkable: true;
-                                    active: root.include-offline;
-                                    clicked => {
-                                        root.include-offline = !root.include-offline;
-                                        root.filters-changed();
-                                    }
-                                }
-
-                            }
-                        }
-                    }
-
-                    // The empty state already reports zero results or errors.
-                    if root.results.length > 0 || (root.is-compact && (root.query != "" || root.active-filter-count > 0)) : HorizontalLayout {
-                        spacing: Metrics.spacing-sm;
-                        alignment: space-between;
-
-                        if root.is-compact && (root.query != "" || root.active-filter-count > 0) : LibraryButton {
-                            label: @tr("Clear Filters");
-                            compact: true;
-                            clicked => { root.clear-filters(); }
-                        }
-                        Rectangle {
-                            horizontal-stretch: 1;
-                            min-width: 0px;
-                            height: 18px;
-                            background: transparent;
-                            accessible-role: text;
-                            accessible-live-region: polite;
-                            accessible-label: root.searching
-                                ? @tr("Searching...")
-                                : @tr("{} matching item(s)", root.total-count);
-
-                            Text {
-                                width: parent.width;
-                                height: parent.height;
-                                text: root.searching
-                                    ? @tr("Searching...")
-                                    : @tr("{} matching item(s)", root.total-count);
-                                color: Theme.text-secondary;
-                                font-family: Metrics.font-family;
-                                font-size: Metrics.font-size-caption;
-                                vertical-alignment: center;
-                                overflow: elide;
-                            }
-                        }
-
-                        if root.status-message != "" && root.results.length > 0 : Text {
-                            text: root.status-message;
-                            color: root.status-is-error ? Theme.status-error : Theme.status-success;
-                            font-family: Metrics.font-family;
-                            font-size: Metrics.font-size-caption;
-                            vertical-alignment: center;
-                            overflow: elide;
-                        }
-                    }
-                }
-                }
-
-                Rectangle {
-                    x: 0px;
-                    y: parent.height - Metrics.border-hairline;
-                    width: parent.width;
-                    height: Metrics.border-hairline;
-                    background: Theme.subtle-border;
-                }
-            }
-
-            // Permanent stretch host so hiding/uninstantiating conditional children never
-            // collapses `SearchView.layoutinfo_v.max` in AppWindow.
-            Rectangle {
-                vertical-stretch: 1;
-                min-height: 0px;
-                max-height: 1000000px;
-                clip: true;
-
-                if root.results.length == 0 : LibraryEmpty {
-                    icon: "search";
-                    is-error: root.status-is-error;
-                    message: root.searching ? @tr("Searching...")
-                        : root.status-message != "" ? root.status-message
-                        : root.query == "" && root.active-filter-count == 0 ? @tr("Search your library")
-                        : @tr("No results");
-                }
-
-                if root.results.length > 0 : Flickable {
-                    x: 0px;
-                    y: 0px;
-                    width: parent.width;
-                    height: parent.height;
-                    content-height: results-list.preferred-height;
-
-                    results-list := VerticalLayout {
-                        width: parent.width;
-                        padding: root.is-compact ? Metrics.spacing-sm : Metrics.spacing-md;
-                        spacing: Metrics.spacing-xs;
-                        alignment: start;
-
-                        for item in root.results : FocusScope {
-                            height: root.is-compact ? 56px : 64px;
-                            accessible-role: list-item;
-                            accessible-label: item.file-name;
-                            accessible-action-default => {
-                                root.result-clicked(item.index);
-                            }
-
-                            key-pressed(event) => {
-                                if event.text == Key.Return || event.text == Key.Space {
-                                    root.result-clicked(item.index);
-                                    return EventResult.accept;
-                                }
-                                EventResult.reject
-                            }
-
-                            Rectangle {
-                                width: parent.width;
-                                height: parent.height;
-                                border-radius: Metrics.radius-control;
-                                background: row-touch.has-hover ? Theme.surface-hover : Theme.surface;
-                                border-width: Theme.high-contrast ? Metrics.border-hairline : 0px;
-                                border-color: Theme.subtle-border;
-
-                                animate background {
-                                    duration: Metrics.anim-faster;
-                                    easing: cubic-bezier(0, 0, 0, 1);
-                                }
-
-                                HorizontalLayout {
-                                    padding: Metrics.spacing-xs;
-                                    spacing: Metrics.spacing-sm;
-
-                                    Rectangle {
-                                        y: (parent.height - self.height) / 2;
-                                        width: root.is-compact ? 44px : 52px;
-                                        height: root.is-compact ? 44px : 52px;
-                                        border-radius: Metrics.radius-control;
-                                        clip: true;
-                                        background: Theme.placeholder;
-                                        border-width: Theme.high-contrast ? Metrics.border-hairline : 0px;
-                                        border-color: Theme.subtle-border;
-
-                                        if item.has-thumb : Image {
-                                            source: item.thumb;
-                                            width: parent.width;
-                                            height: parent.height;
-                                            image-fit: cover;
-                                        }
-                                    }
-
-                                    VerticalLayout {
-                                        horizontal-stretch: 1;
-                                        min-width: 0px;
-                                        alignment: center;
-                                        spacing: 2px;
-
-                                        Text {
-                                            text: item.file-name;
-                                            color: row-touch.has-hover
-                                                ? Theme.text-on-hover
-                                                : Theme.text-primary;
-                                            font-family: Metrics.font-family;
-                                            font-size: Metrics.font-size-body;
-                                            font-weight: Metrics.font-weight-semibold;
-                                            overflow: elide;
-                                        }
-
-                                        HorizontalLayout {
-                                            spacing: Metrics.spacing-sm;
-                                            alignment: start;
-
-                                            if item.date-label != "" : Text {
-                                                text: item.date-label;
-                                                color: row-touch.has-hover
-                                                    ? Theme.text-on-hover
-                                                    : Theme.text-secondary;
-                                                font-family: Metrics.font-family;
-                                                font-size: Metrics.font-size-caption;
-                                                overflow: elide;
-                                            }
-                                            if !root.is-compact && item.camera-label != "" : Text {
-                                                text: item.camera-label;
-                                                color: row-touch.has-hover
-                                                    ? Theme.text-on-hover
-                                                    : Theme.text-secondary;
-                                                font-family: Metrics.font-family;
-                                                font-size: Metrics.font-size-caption;
-                                                overflow: elide;
-                                            }
-                                            if !root.is-compact && item.folder-label != "" : Text {
-                                                text: item.folder-label;
-                                                color: row-touch.has-hover
-                                                    ? Theme.text-on-hover
-                                                    : Theme.text-secondary;
-                                                font-family: Metrics.font-family;
-                                                font-size: Metrics.font-size-caption;
-                                                overflow: elide;
-                                                horizontal-stretch: 1;
-                                                min-width: 0px;
-                                            }
-                                        }
-                                    }
-
-                                    HorizontalLayout {
-                                        spacing: Metrics.spacing-xs;
-                                        alignment: end;
-
-                                        if item.rating > 0 : HorizontalLayout {
-                                            spacing: 2px;
-                                            alignment: center;
-
-                                            StarIcon {
-                                                y: (parent.height - self.height) / 2;
-                                                fill-color: row-touch.has-hover
-                                                    ? Theme.text-on-hover
-                                                    : Theme.accent-text;
-                                            }
-                                            Text {
-                                                text: item.rating;
-                                                color: row-touch.has-hover
-                                                    ? Theme.text-on-hover
-                                                    : Theme.text-primary;
-                                                font-family: Metrics.font-family;
-                                                font-size: Metrics.font-size-caption;
-                                                vertical-alignment: center;
-                                            }
-                                        }
-
-                                        if item.is-offline : Rectangle {
-                                            y: (parent.height - self.height) / 2;
-                                            height: Metrics.badge-height;
-                                            width: off-lbl.preferred-width + Metrics.spacing-xs * 2;
-                                            border-radius: Metrics.radius-control;
-                                            background: Theme.badge-background;
-                                            off-lbl := Text {
-                                                text: @tr("Offline");
-                                                color: Theme.badge-foreground;
-                                                font-family: Metrics.font-family;
-                                                font-size: Metrics.font-size-caption;
-                                                horizontal-alignment: center;
-                                                vertical-alignment: center;
-                                            }
-                                        }
-
-                                        if item.is-cloud : Rectangle {
-                                            y: (parent.height - self.height) / 2;
-                                            height: Metrics.badge-height;
-                                            width: cld-lbl.preferred-width + Metrics.spacing-xs * 2;
-                                            border-radius: Metrics.radius-control;
-                                            background: Theme.badge-background;
-                                            cld-lbl := Text {
-                                                text: @tr("Cloud");
-                                                color: Theme.badge-foreground;
-                                                font-family: Metrics.font-family;
-                                                font-size: Metrics.font-size-caption;
-                                                horizontal-alignment: center;
-                                                vertical-alignment: center;
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            if self.has-focus : FocusRing {}
-
-                            row-touch := TouchArea {
-                                width: parent.width;
-                                height: parent.height;
-                                clicked => { root.result-clicked(item.index); }
-                            }
-                        }
-
-                        if root.has-more : HorizontalLayout {
-                            alignment: center;
-                            padding-top: Metrics.spacing-sm;
-
-                            LibraryButton {
-                                label: @tr("Load More");
-                                is-enabled: !root.searching;
-                                clicked => { root.load-more(); }
-                            }
-                        }
-                    }
+            alignment: start;
+            for star in 5 : IconButton {
+                size: 28px;
+                height: 32px;
+                icon: star < SearchState.min-rating ? "star-filled" : "star";
+                tint: star < SearchState.min-rating ? Theme.accent-text : Theme.text-secondary;
+                label: @tr("{} or more stars", star + 1);
+                clicked => {
+                    SearchState.min-rating = SearchState.min-rating == star + 1 ? 0 : star + 1;
+                    SearchState.filters-changed();
                 }
             }
         }
     }
+    Field {
+        x: root.place-x(7); y: root.place-y(7); width: root.cell; height: 54px;
+        caption: @tr("Capture time");
+        Choice {
+            width: parent.width;
+            label: @tr("Capture time");
+            options: [@tr("Any source"), @tr("From the camera"), @tr("With time zone")];
+            current: SearchState.time-trust;
+            chosen(index) => { SearchState.time-trust = index; SearchState.filters-changed(); }
+        }
+    }
+    CheckBox {
+        x: 10px;
+        y: parent.height - 44px;
+        label: @tr("Include offline drives");
+        checked: SearchState.include-offline;
+        clicked => { SearchState.include-offline = !SearchState.include-offline; SearchState.filters-changed(); }
+    }
+    Button {
+        x: parent.width - self.width - 16px;
+        y: parent.height - 44px;
+        kind: ButtonKind.subtle;
+        label: @tr("Reset");
+        is-enabled: SearchState.filter-count > 0;
+        clicked => { SearchState.clear-filters(); }
+    }
+}
+
+export component SearchBar inherits Rectangle {
+    // The title bar has a search field, so this page needs none.
+    in property <bool> external-field;
+    out property <length> needed-height: rows.preferred-height;
+    public function focus-field() { field.focus(); }
+    rows := VerticalLayout {
+        padding-left: Metrics.grid-padding-x;
+        padding-right: Metrics.grid-padding-x;
+        padding-bottom: 12px;
+        spacing: 10px;
+        alignment: start;
+        field := TextField {
+            visible: !root.external-field;
+            height: root.external-field ? 0px : 36px;
+            is-enabled: !root.external-field;
+            icon: "search";
+            round: true;
+            clearable: true;
+            placeholder: @tr("Search photos");
+            text <=> SearchState.query;
+            edited(q) => { SearchState.query-changed(q); }
+        }
+        chips := Flickable {
+            height: 32px;
+            content-width: max(self.width, chip-row.preferred-width);
+            content-height: self.height;
+            chip-row := HorizontalLayout {
+                x: 0px;
+                width: self.preferred-width;
+                spacing: 8px;
+                Chip {
+                    icon: "filter";
+                    label: SearchState.filter-count > 0 ? @tr("Filters") + " · " + SearchState.filter-count : @tr("Filters");
+                    active: SearchState.filters-open;
+                    clicked => { SearchState.filters-open = !SearchState.filters-open; }
+                }
+                Chip {
+                    label: @tr("Photos");
+                    active: SearchState.media-kind == 1;
+                    clicked => { SearchState.media-kind = SearchState.media-kind == 1 ? 0 : 1; SearchState.filters-changed(); }
+                }
+                Chip {
+                    label: @tr("Videos");
+                    active: SearchState.media-kind == 2;
+                    clicked => { SearchState.media-kind = SearchState.media-kind == 2 ? 0 : 2; SearchState.filters-changed(); }
+                }
+                Chip {
+                    label: @tr("4 or more stars");
+                    active: SearchState.min-rating == 4;
+                    clicked => { SearchState.min-rating = SearchState.min-rating == 4 ? 0 : 4; SearchState.filters-changed(); }
+                }
+                if SearchState.filter-count > 0 : Button {
+                    kind: ButtonKind.subtle;
+                    label: @tr("Reset");
+                    clicked => { SearchState.clear-filters(); }
+                }
+            }
+        }
+        if SearchState.filters-open : FilterPanel {}
+    }
+}
+
+export component SearchHint inherits EmptyState {
+    icon: "search";
+    title: SearchState.error != "" ? SearchState.error
+        : !SearchState.active ? @tr("Find a photo")
+        : SearchState.searching ? @tr("Searching…") : @tr("No photos match");
+    message: SearchState.error != "" ? ""
+        : !SearchState.active ? @tr("Search for names, folders, cameras, lenses, titles and keywords.")
+        : SearchState.searching ? "" : @tr("Try fewer or other words, or reset the filters.");
 }

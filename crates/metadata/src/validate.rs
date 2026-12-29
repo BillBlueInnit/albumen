@@ -1261,20 +1261,21 @@ mod tests {
         assert!(temp_file_name_for("../evil.jpg", 1).is_err());
         assert!(temp_file_name_for("a\\b.jpg", 1).is_err());
 
-        assert!(
-            validate_same_directory(
-                Path::new("C:\\photos\\a.jpg"),
-                Path::new("C:\\photos\\.a.jpg.albumen-tmp-1")
+        let (photo, sibling, elsewhere) = if cfg!(windows) {
+            (
+                r"C:\photos\a.jpg",
+                r"C:\photos\.a.jpg.albumen-tmp-1",
+                r"D:\temp\.a.jpg.albumen-tmp-1",
             )
-            .is_ok()
-        );
-        assert!(
-            validate_same_directory(
-                Path::new("C:\\photos\\a.jpg"),
-                Path::new("D:\\temp\\.a.jpg.albumen-tmp-1")
+        } else {
+            (
+                "/photos/a.jpg",
+                "/photos/.a.jpg.albumen-tmp-1",
+                "/tmp/.a.jpg.albumen-tmp-1",
             )
-            .is_err()
-        );
+        };
+        assert!(validate_same_directory(Path::new(photo), Path::new(sibling)).is_ok());
+        assert!(validate_same_directory(Path::new(photo), Path::new(elsewhere)).is_err());
         assert!(
             validate_same_directory(Path::new("a.jpg"), Path::new(".a.jpg.albumen-tmp-1")).is_ok()
         );

@@ -16,6 +16,7 @@
 pub mod albums;
 pub mod appearance;
 pub mod batch_time;
+mod capture_time;
 pub mod cloud;
 pub mod dedupe;
 pub mod diag_bundle;
@@ -23,7 +24,6 @@ pub mod diagnostics;
 pub mod engine;
 pub mod grid;
 pub mod ipc;
-pub mod library;
 pub mod metadata_api;
 pub mod paths;
 pub mod playback;
@@ -37,11 +37,14 @@ pub mod viewer;
 pub use albumen_db::LibraryDb;
 pub use albumen_model as model;
 pub use albumen_scan::SelfWriteSuppressor;
+pub use capture_time::{local_time_of_day, local_today};
 pub use engine::{
-    EngineConfig, EngineError, EnginePaths, EngineStats, HeadlessEngine, ScanSummary,
+    EngineConfig, EngineError, EnginePaths, EngineStats, HeadlessEngine, ScanScope, ScanSummary,
 };
 pub use grid::{
-    CoreCommand, CoreEvent, CoreHandle, SyntheticConfig, ThumbnailErrorKind, ThumbnailPixels,
+    AlbumSummary, COVER_GENERATION, Collection, CoreCommand, CoreEvent, CoreHandle, EditError,
+    EditOutcome, EditReport, FolderSummary, LibraryChange, LibraryConfig, LibraryEdit,
+    LibraryFolders, STRIP_GENERATION, SyntheticConfig, ThumbnailErrorKind, ThumbnailPixels,
     TimelineItem, TimelineSection,
 };
 

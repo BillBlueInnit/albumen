@@ -1,1647 +1,474 @@
-// Shared desktop layout. Window controls, typography and symbols follow the host.
-// Every user-visible string goes through @tr() (ADR 0023).
-// Every color comes from Theme (ADR 0015); zero color literals or bare named colors here.
-// Zero linear easing and zero infinite idle animations (ADR 0021).
-
-import { Theme, Metrics, ViewerBackground, FocusRing } from "theme.slint";
-import { TimelineGrid, TileData, HeaderData, MediaBadgeKind } from "timeline-grid.slint";
+// Puts the parts of the window together. What they show lives in one global per feature
+// (`Library`, `GridState`, `ViewerState`, ...), which Rust fills in `src/shell/`.
+//
+// Strings go through @tr() (ADR 0023), colors come from `Theme` (ADR 0015), and nothing
+// moves while nothing happens (ADR 0021).
+import { Motion, Page, Entrance } from "motion.slint";
+import { Theme, Metrics, ViewerBackground, DesktopStyle } from "theme.slint";
+import { Tip, IconButton, TextField, EmptyState, Label, Caption, MenuPanel, MenuEntry } from "controls.slint";
+import { TimelineGrid, GridState, TileData, HeaderData, MediaBadgeKind } from "timeline-grid.slint";
+import { Library, LibraryDialog, AppView, CardItem, NavItem, CollectionOverview, FolderStrip } from "library.slint";
 import { TitleBar } from "title-bar.slint";
-import { NavButton, ActionButton, LibraryStart } from "library-shell.slint";
-import { FoldersView, FolderRootItem, FolderCrumbItem, FolderRowItem } from "folders-view.slint";
-import { SettingsView } from "settings-view.slint";
-import { DiagnosticsPanel } from "diagnostics-panel.slint";
-import { PhotoViewer } from "viewer.slint";
-import { HydrationOverlay, HydrationOverlayPhase } from "hydration-overlay.slint";
+import { Pane } from "pane.slint";
+import { Header } from "header.slint";
+import { SearchState, SearchBar, SearchHint } from "search-view.slint";
+import { SettingsState, SettingsView, RootItem } from "settings-view.slint";
+import { DedupeState, DedupeView, DedupeMode, DedupeMemberItem, DedupeGroupItem } from "dedupe-view.slint";
+import { MetaState, MetadataEditor, InfoLine, MetadataFilterMode, MetadataSectionItem, MetadataFieldItem } from "metadata-editor.slint";
+import { ViewerState, PhotoViewer } from "viewer.slint";
+import { StripItem } from "filmstrip.slint";
 import {
-    MetadataEditor,
-    MetadataFilterMode,
-    MetadataSectionItem,
-    MetadataFieldItem,
-} from "metadata-editor.slint";
-import { AlbumsView, AlbumItem, AlbumPreviewTile } from "albums-view.slint";
-import { BatchTimeDialog, TimeShiftDiffItem } from "batch-time-dialog.slint";
-import { SearchTextField, SearchView, SearchResultTile } from "search-view.slint";
-import { DedupeView, DedupeMode, DedupeMemberItem, DedupeGroupItem } from "dedupe-view.slint";
+    LibraryDialogs, CloudDialog, CloudState, HydrationOverlayPhase, TimeShiftDialog, TimeShiftState, TimeShiftDiffItem,
+    DiagnosticsDialog, DiagnosticsState,
+} from "dialogs.slint";
 
 export {
-    Theme,
-    Metrics,
-    ViewerBackground,
-    TileData,
-    HeaderData,
-    MediaBadgeKind,
-    FolderRootItem,
-    FolderCrumbItem,
-    FolderRowItem,
-    HydrationOverlayPhase,
-    MetadataFilterMode,
-    MetadataSectionItem,
-    MetadataFieldItem,
-    AlbumItem,
-    AlbumPreviewTile,
-    TimeShiftDiffItem,
-    SearchResultTile,
-    DedupeMode,
-    DedupeMemberItem,
-    DedupeGroupItem,
-}
-
-export enum AppView {
-    timeline,
-    folders,
-    settings,
-}
-
-component ToolbarButton inherits FocusScope {
-    in property <string> label;
-    in property <string> accessibility-name;
-    in property <bool> active: false;
-    in property <bool> checkable: false;
-    in property <length> min-button-width: 32px;
-
-    callback clicked();
-
-    height: Metrics.control-height;
-    width: max(root.min-button-width, btn-text.preferred-width + Metrics.spacing-sm * 2);
-
-    accessible-role: button;
-    accessible-label: root.accessibility-name != "" ? root.accessibility-name : root.label;
-    accessible-checkable: root.checkable;
-    accessible-checked: root.checkable && root.active;
-    accessible-action-default => {
-        root.clicked();
-    }
-
-    key-pressed(event) => {
-        if event.text == Key.Return || event.text == Key.Space {
-            root.clicked();
-            return EventResult.accept;
-        }
-        EventResult.reject
-    }
-
-    Rectangle {
-        width: parent.width;
-        height: parent.height;
-        border-radius: Metrics.radius-control;
-        background: root.active ? Theme.accent
-            : btn-touch.has-hover ? Theme.surface-hover
-            : Theme.control-fill;
-        border-width: Metrics.border-hairline;
-        border-color: root.active ? Theme.selection-border : Theme.control-border;
-
-        animate background, border-color {
-            duration: Metrics.anim-faster;
-            easing: cubic-bezier(0, 0, 0, 1);
-        }
-
-        btn-text := Text {
-            text: root.label;
-            color: root.active ? Theme.text-on-accent
-                : btn-touch.has-hover ? Theme.text-on-hover
-                : Theme.text-primary;
-            font-family: Metrics.font-family;
-            font-size: Metrics.font-size-caption;
-            font-weight: Metrics.font-weight-semibold;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-            overflow: elide;
-
-            animate color {
-                duration: Metrics.anim-faster;
-                easing: cubic-bezier(0, 0, 0, 1);
-            }
-        }
-    }
-
-    // High-visibility WinUI 3 focus ring when keyboard focused.
-    if root.has-focus : FocusRing {}
-
-    btn-touch := TouchArea {
-        width: parent.width;
-        height: parent.height;
-        clicked => {
-            root.clicked();
-        }
-    }
+    Theme, Metrics, ViewerBackground, DesktopStyle, Library, LibraryDialog, AppView, CardItem, NavItem, GridState,
+    TileData, HeaderData, MediaBadgeKind, SearchState, SettingsState, RootItem, DedupeState, DedupeMode,
+    DedupeMemberItem, DedupeGroupItem, MetaState, InfoLine, MetadataFilterMode, MetadataSectionItem, MetadataFieldItem,
+    ViewerState, StripItem, CloudState, HydrationOverlayPhase, TimeShiftState, TimeShiftDiffItem, DiagnosticsState,
 }
 
 export component AppWindow inherits Window {
     title: @tr("Albumen");
+    icon: @image-url("../assets/albumen-256.png");
     // Let winit calculate the undecorated client size from the first frame.
     // The native subclass still owns hit testing, resize and Snap Layouts.
     no-frame: Metrics.windows-chrome;
-    preferred-width: 1080px;
-    preferred-height: 680px;
-    out property <length> layout-width: root.width;
-    out property <length> layout-height: root.height;
+    preferred-width: 1160px;
+    preferred-height: 760px;
     min-width: 360px;
     min-height: 240px;
     background: Theme.window-background;
     default-font-family: Metrics.font-family;
     default-font-size: Metrics.font-size-body;
-    forward-focus: grid;
+    out property <length> layout-width: root.width;
+    out property <length> layout-height: root.height;
 
-    // Borderless frame state (`slint-borderless` / `AppChrome`).
-    in property <int> caption-hover: 0;
-    in property <bool> is-maximized: false;
-    in property <bool> is-fullscreen: false;
-    in property <length> viewer-top-bar-right-inset: 0px;
+    // Window frame (`src/chrome.rs`).
+    in property <int> caption-hover;
+    in property <bool> is-maximized;
+    in property <bool> is-fullscreen;
+    // Areas of the title bar that take clicks instead of moving the window.
+    out property <length> client-left-x: ViewerState.open ? viewer.left-area-x : menu-btn.x;
+    out property <length> client-left-w: ViewerState.open ? viewer.left-area-w : menu-btn.width;
+    out property <length> client-right-x: ViewerState.open ? viewer.right-area-x : root.wide-search ? search-field.x : search-btn.x;
+    out property <length> client-right-w: ViewerState.open ? viewer.right-area-w : root.wide-search ? search-field.width : search-btn.width;
+    callback client-areas-changed();
+    changed client-left-x => { root.client-areas-changed(); }
+    changed client-left-w => { root.client-areas-changed(); }
+    changed client-right-x => { root.client-areas-changed(); }
+    changed client-right-w => { root.client-areas-changed(); }
 
-    // NavigationView Auto breakpoints in logical pixels. Never resize the
-    // library grid when opening an overlay on a small or medium window.
-    private property <bool> expanded: root.width >= 1008px;
+    // Messages leave by themselves after a while.
+    in-out property <string> status-text;
+    changed status-text => { if self.status-text != "" { self.toast-text = self.status-text; toast-timer.restart(); } }
+    private property <string> toast-text;
+    toast-timer := Timer {
+        interval: 5s;
+        running: root.status-text != "";
+        triggered => { root.status-text = ""; }
+    }
+
+    in-out property <bool> info-open;
+    private property <length> info-width: min(340px, root.width - root.sidebar-width);
+    private property <bool> info-docked: root.width - root.sidebar-width - root.info-width >= 480px;
+    callback info-toggled(bool);
+    function toggle-info() {
+        root.info-open = !root.info-open;
+        root.info-toggled(root.info-open);
+        if root.info-open { info.focus(); } else { root.focus-page(); }
+    }
+
+    // Where there is room, navigation is docked. Opening it above the content never
+    // resizes the photo grid.
+    private property <bool> roomy: root.width >= 1008px;
     private property <bool> minimal: root.width < 641px;
     private property <bool> wide-search: !root.minimal;
-    private property <length> pane-width: 232px;
-    private property <bool> pane-open: root.expanded;
-    private property <bool> overlay-pane: root.pane-open && !root.expanded;
-    out property <length> sidebar-width: root.expanded && root.pane-open ? root.pane-width
-        : root.minimal ? 0px : 48px;
-    changed expanded => { root.pane-open = root.expanded; }
-    changed minimal => { root.pane-open = root.expanded; }
-    private property <length> nav-height: root.height < 340px ? 40px : 56px;
-    out property <length> content-top: Metrics.toolbar-height + root.nav-height;
-    out property <length> titlebar-client-left-x: root.viewer-open ? viewer.back-client-x : menu-btn.x;
-    out property <length> titlebar-client-left-w: root.viewer-open ? viewer.back-client-w : menu-btn.width;
-    out property <length> titlebar-client-right-w: root.viewer-open ? viewer.right-client-w
-        : root.wide-search ? title-search.width : search-btn.width;
-    out property <length> titlebar-client-right-x: root.viewer-open ? viewer.right-client-x
-        : root.wide-search ? title-search.x : search-btn.x;
-    callback titlebar-client-rects-changed(length, length, length, length);
+    private property <bool> pane-open: root.roomy;
+    private property <bool> floating: root.pane-open && !root.roomy;
+    private property <length> pane-width: 248px;
+    private property <float> flyout: root.floating ? 1 : 0;
+    animate flyout { duration: Motion.spatial; easing: Motion.effects-curve; }
+    changed roomy => { root.edge-moves = false; root.pane-open = root.roomy; }
+    changed minimal => { root.pane-open = root.roomy; }
+    out property <length> sidebar-width: root.roomy && root.pane-open ? root.pane-width : root.minimal ? 0px : 48px;
+    // The content slides along with the edge of the pane. It gets its final width at once.
+    private property <length> pane-edge: root.sidebar-width;
+    private property <bool> edge-moves;
+    animate pane-edge { duration: root.edge-moves ? Motion.spatial : 0ms; easing: Motion.effects-curve; }
+    private property <length> header-height: root.height < 360px ? 44px : 56px;
+    // Where the photo grid starts, so that Rust can place the opening photo on its tile.
+    out property <length> content-top: Metrics.toolbar-height + root.header-height + body.grid-y;
 
-    changed titlebar-client-left-x => {
-        root.titlebar-client-rects-changed(
-            root.titlebar-client-left-x,
-            root.titlebar-client-left-w,
-            root.titlebar-client-right-x,
-            root.titlebar-client-right-w
-        );
-    }
-    changed titlebar-client-left-w => {
-        root.titlebar-client-rects-changed(
-            root.titlebar-client-left-x,
-            root.titlebar-client-left-w,
-            root.titlebar-client-right-x,
-            root.titlebar-client-right-w
-        );
-    }
-    changed titlebar-client-right-x => {
-        root.titlebar-client-rects-changed(
-            root.titlebar-client-left-x,
-            root.titlebar-client-left-w,
-            root.titlebar-client-right-x,
-            root.titlebar-client-right-w
-        );
-    }
-    changed titlebar-client-right-w => {
-        root.titlebar-client-rects-changed(
-            root.titlebar-client-left-x,
-            root.titlebar-client-left-w,
-            root.titlebar-client-right-x,
-            root.titlebar-client-right-w
-        );
+    private property <bool> asking: Library.dialog != LibraryDialog.none || DedupeState.confirm-open
+        || TimeShiftState.open || DiagnosticsState.open || CloudState.phase != HydrationOverlayPhase.hidden;
+    private property <bool> covered: root.asking || ViewerState.open;
+    changed covered => { if !self.covered { root.focus-page(); } }
+    // A dialog above the viewer gives the keyboard back to the viewer.
+    changed asking => { if !self.asking { root.focus-page(); } }
+    private property <AppView> view: Library.view;
+    changed view => { root.focus-page(); }
+
+    init => { root.focus-page(); }
+
+    function focus-page() {
+        if root.covered { if ViewerState.open && !root.asking { viewer.focus-info(); } return; }
+        if Library.view == AppView.search { if root.wide-search { search-field.focus(); } else { search-bar.focus-field(); } }
+        else if Library.shows-grid { grid.focus(); }
+        else { page.focus(); }
     }
 
-    init => {
-        root.titlebar-client-rects-changed(
-            root.titlebar-client-left-x,
-            root.titlebar-client-left-w,
-            root.titlebar-client-right-x,
-            root.titlebar-client-right-w
-        );
-    }
-
-    // Active top-level view (default: Timeline).
-    in-out property <AppView> active-view: AppView.timeline;
-    in-out property <bool> albums-open: false;
-    in-out property <bool> search-open: false;
-    in-out property <bool> dedupe-open: false;
-    in-out property <bool> metadata-editor-open: false;
-    callback view-selected(AppView);
-    callback albums-view-selected(bool);
-    callback search-view-selected(bool);
-    callback dedupe-view-selected(bool);
-    callback metadata-editor-toggled(bool);
-
-    private property <bool> timeline-active: !root.albums-open
-        && !root.search-open
-        && !root.dedupe-open
-        && !root.metadata-editor-open
-        && root.active-view == AppView.timeline;
-    private property <bool> folders-active: !root.albums-open
-        && !root.search-open
-        && !root.dedupe-open
-        && !root.metadata-editor-open
-        && root.active-view == AppView.folders;
-    private property <bool> albums-active: root.albums-open
-        && !root.search-open
-        && !root.dedupe-open
-        && !root.metadata-editor-open;
-    private property <bool> search-active: root.search-open
-        && !root.metadata-editor-open;
-    private property <bool> dedupe-active: root.dedupe-open
-        && !root.search-open
-        && !root.metadata-editor-open;
-    private property <bool> settings-active: !root.albums-open
-        && !root.search-open
-        && !root.dedupe-open
-        && !root.metadata-editor-open
-        && root.active-view == AppView.settings;
-
-    private property <bool> modal-active: root.dedupe-confirm-open || root.overlay-active;
-    private property <bool> shortcuts-blocked: root.modal-active || root.album-confirm-open
-        || root.album-name-prompt-open || root.meta-unsaved-prompt-open || root.update-confirm-visible;
-    private property <bool> overlay-active: root.viewer-open
-        || (root.hydration-shown && root.hydration-phase != HydrationOverlayPhase.hidden)
-        || root.diag-panel-open
-        || root.batch-time-open;
-
-    changed viewer-open => {
-        if !self.viewer-open && !self.modal-active {
-            if self.metadata-editor-open {
-                meta-full.focus();
-            } else if self.timeline-active {
-                grid.focus();
-            }
-        }
-    }
-    changed hydration-shown => {
-        if !self.hydration-shown && !self.modal-active {
-            if self.metadata-editor-open {
-                meta-full.focus();
-            } else if self.timeline-active {
-                grid.focus();
-            }
-        }
-    }
-    changed diag-panel-open => {
-        if !self.diag-panel-open && !self.modal-active {
-            if self.metadata-editor-open {
-                meta-full.focus();
-            } else if self.timeline-active {
-                grid.focus();
-            }
-        }
-    }
-    changed batch-time-open => {
-        if !self.batch-time-open && self.viewer-open {
-            viewer.focus-drawer();
-        } else if !self.batch-time-open && !self.modal-active {
-            if self.metadata-editor-open {
-                meta-full.focus();
-            } else if self.timeline-active {
-                grid.focus();
-            } else if self.folders-active {
-                folders-scope.focus();
-            } else if self.albums-active {
-                albums-scope.focus();
-            } else if self.search-active {
-                search-view.focus-search();
-            } else if self.dedupe-active {
-                dedupe-view.focus();
-            } else if self.settings-active {
-                settings-scope.focus();
-            }
-        }
-    }
-
-    // Header / status metadata formatted in Rust (`src/format.rs`).
-    in property <string> item-count-label;
-    in property <string> selection-count-label;
-    in property <string> status-text;
-    in property <bool> indexing;
-    in property <bool> library-enabled;
-    private property <bool> can-add: root.library-enabled && !root.read-only-config;
-    in property <int> total-items: 0;
-
-    // Virtualized grid bindings passed directly to TimelineGrid.
-    in property <[TileData]> visible-tiles;
-    in property <[HeaderData]> visible-headers;
-    in property <HeaderData> sticky-header;
-    in property <bool> show-sticky-header: false;
-    in property <length> viewport-shift-y: 0px;
-    in property <length> tile-size: 160px;
-    in property <float> scroll-ratio: 0.0;
-    in property <float> thumb-ratio: 1.0;
-    in property <bool> scrollbar-needed: false;
-    in property <bool> is-scrubbing: false;
-    in property <string> scrub-date-label;
-
-    // Grid interaction callbacks.
-    callback scroll-by(length);
-    callback viewport-resized(length, length);
-    callback scrub-to(float);
-    callback scrub-state-changed(bool);
-    callback tile-clicked(int, bool, bool);
-    callback tile-double-clicked(int);
-    callback move-focus(int, int, bool, bool);
-    callback page-focus(int, bool, bool);
-    callback home-focus(bool, bool);
-    callback end-focus(bool, bool);
-    callback activate-focused();
-    callback toggle-select-focused();
-    callback clear-selection();
-    callback zoom-density(int);
-
-    // Header quick controls (Light/Dark/High-Contrast + density).
-    callback toggle-high-contrast();
-
-    // Folders view state and callbacks (M1 WP4).
-    in property <[FolderRootItem]> folder-roots;
-    in property <[FolderCrumbItem]> folder-breadcrumbs;
-    in property <[FolderRowItem]> folder-rows;
-    in property <bool> folder-root-offline: false;
-    callback folder-select-root(int);
-    callback folder-open(string);
-    callback folder-navigate-breadcrumb(string);
-
-    // Settings view & embedded Diagnostics panel state and callbacks (M1 WP5 / WP6).
-    in-out property <int> settings-active-section: 0;
-    in property <string> app-version: "";
-    in property <string> data-dir-label;
-    in property <string> cache-dir-label;
-    in property <bool> is-portable: false;
-    in property <bool> read-only-config: false;
-    in property <string> config-warning-text;
-    in property <int> theme-mode-index: 0;
-    in property <int> viewer-backdrop-index: 0;
-    in property <bool> check-updates-on-startup: true;
-    in property <int> update-channel-index: 0;
-    in property <bool> shell-integration-supported: true;
-    in property <bool> shell-integration-enabled: false;
-    in property <string> stale-exe-warning;
-    in property <string> update-status-text;
-    in property <bool> update-checking: false;
-    in property <bool> update-confirm-visible: false;
-    in property <string> update-available-version;
-    in property <string> update-release-notes;
-    in property <bool> update-ready-to-restart: false;
-    in property <[string]> library-roots;
-    callback settings-select-section(int);
-    callback settings-set-theme-mode(int);
-    callback settings-set-viewer-backdrop(int);
-    callback settings-toggle-startup-update-check();
-    callback settings-set-update-channel(int);
-    callback settings-add-folder();
-    callback settings-remove-folder(int);
-    callback settings-enable-shell-integration();
-    callback settings-remove-shell-integration();
-    callback settings-open-default-apps();
-    callback settings-check-updates-now();
-    callback settings-confirm-update-download();
-    callback settings-dismiss-update-prompt();
-    callback settings-restart-to-apply-update();
-
-    in-out property <bool> diag-panel-open: false;
-    in-out property <bool> diag-include-minidump: true;
-    in property <bool> diag-exporting: false;
-    in property <string> diag-status-text;
-    in property <bool> diag-status-is-error: false;
-    callback diag-export-requested(bool);
-    callback diag-open-logs-requested();
-    callback diag-toggle-include-minidump(bool);
-
-    // Quick Viewer overlay state and callbacks (M1 WP3).
-    in property <bool> viewer-open: false;
-    in property <bool> viewer-has-image: false;
-    in property <image> viewer-image;
-    in property <bool> viewer-video;
-    in property <bool> video-playing;
-    in property <float> video-progress;
-    in property <string> video-time;
-    in property <bool> video-seekable;
-    in property <bool> video-muted;
-    in property <float> video-volume: 1.0;
-    in property <bool> video-looping;
-    in property <bool> video-failed;
-    callback video-toggle-play();
-    callback video-seek(float);
-    callback video-toggle-mute();
-    callback video-set-volume(float);
-    callback video-toggle-loop();
-    in property <string> viewer-filename;
-    in property <string> viewer-position-label;
-    in property <string> viewer-status-message;
-    in property <bool> viewer-info-open: false;
-    in property <string> viewer-info-summary;
-    in property <bool> viewer-filmstrip-visible: true;
-    in property <length> viewer-source-x: 0px;
-    in property <length> viewer-source-y: 0px;
-    in property <length> viewer-source-w: 160px;
-    in property <length> viewer-source-h: 160px;
-    in property <length> viewer-image-x: 0px;
-    in property <length> viewer-image-y: 0px;
-    in property <length> viewer-image-w: 0px;
-    in property <length> viewer-image-h: 0px;
-    in property <length> viewer-nav-offset-x: 0px;
-    callback viewer-close-requested();
-    callback viewer-navigate-prev();
-    callback viewer-navigate-next();
-    callback viewer-toggle-fullscreen();
-    callback viewer-toggle-info();
-    callback viewer-fit-to-window();
-    callback viewer-actual-pixels();
-    callback viewer-zoom-by(float, length, length);
-    callback viewer-pan-by(length, length);
-    callback viewer-viewport-resized(length, length);
-
-    // Explicit cloud-placeholder hydration confirmation overlay state and callbacks (M1 WP2).
-    in property <bool> hydration-shown: false;
-    in property <HydrationOverlayPhase> hydration-phase: HydrationOverlayPhase.hidden;
-    in property <string> hydration-size-label;
-    in property <bool> hydration-has-progress: false;
-    in property <int> hydration-progress-pct: 0;
-    in property <string> hydration-error-reason;
-    callback hydration-confirm-download();
-    callback hydration-cancel-download();
-    callback hydration-dismiss();
-
-    // Albums & Favorites state and callbacks (M2 WP-M2-6 / Wave 2c).
-    in property <[AlbumItem]> album-items;
-    in property <int> album-selected-id: -1;
-    in property <string> album-selected-name;
-    in property <int> album-selected-count: 0;
-    in property <bool> album-selected-is-favorites: false;
-    in property <int> album-favorites-count: 0;
-    in property <int> album-selected-item-count: 0;
-    in property <[AlbumPreviewTile]> album-preview-tiles;
-    in property <string> album-status-message;
-    in property <bool> album-status-is-error: false;
-    in-out property <bool> album-name-prompt-open: false;
-    in-out property <bool> album-name-prompt-is-rename: false;
-    in-out property <string> album-name-prompt-text;
-    in-out property <bool> album-confirm-open: false;
-    in-out property <bool> album-confirm-is-recycle-bin: false;
-    in property <string> album-confirm-target-label;
-    callback album-select-favorites();
-    callback album-select(int);
-    callback album-create-submitted(string);
-    callback album-rename-submitted(int, string);
-    callback album-delete-requested(int);
-    callback album-remove-selected();
-    callback album-move-selected-to-recycle-bin();
-    callback album-preview-tile-clicked(int);
-
-    // Metadata inspector & full-view editor state and callbacks (M2 WP-M2-6 / Wave 2c).
-    in-out property <string> meta-search-query;
-    in-out property <MetadataFilterMode> meta-filter-mode: MetadataFilterMode.common;
-    in property <string> meta-title-label;
-    in property <bool> meta-is-format-read-only: false;
-    in property <bool> meta-xmp-sidecar-present: false;
-    in-out property <bool> meta-write-xmp-sidecar: true;
-    in-out property <bool> meta-unsaved-prompt-open: false;
-    in property <[MetadataSectionItem]> meta-sections;
-    in property <[MetadataFieldItem]> meta-fields;
-    in property <int> meta-dirty-count: 0;
-    in property <bool> meta-has-validation-errors: false;
-    in property <bool> meta-saving: false;
-    in property <string> meta-status-message;
-    in property <bool> meta-status-is-error: false;
-    callback meta-search-changed(string);
-    callback meta-filter-changed(MetadataFilterMode);
-    callback meta-toggle-section(string);
-    callback meta-field-edited(string, string);
-    callback meta-reset-field(string);
-    callback meta-toggle-xmp-sidecar(bool);
-    callback meta-rotate-left();
-    callback meta-rotate-right();
-    callback meta-batch-requested();
-    callback meta-time-shift-requested();
-    callback meta-save-requested();
-    callback meta-cancel-requested();
-    callback meta-save-and-continue();
-    callback meta-discard-and-continue();
-    callback meta-keep-editing();
-
-    // Batch Time Shift modal state and callbacks (M2 WP-M2-6 / Wave 2c).
-    in-out property <bool> batch-time-open: false;
-    in-out property <bool> batch-time-positive: true;
-    in-out property <string> batch-time-hours: "0";
-    in-out property <string> batch-time-minutes: "0";
-    in-out property <bool> batch-time-reassign-tz: false;
-    in-out property <string> batch-time-tz-offset: "+00:00";
-    in property <[TimeShiftDiffItem]> batch-time-preview-rows;
-    in property <string> batch-time-validation-error;
-    in property <bool> batch-time-can-undo: false;
-    in property <bool> batch-time-applying: false;
-    callback batch-time-params-changed(bool, string, string, bool, string);
-    callback batch-time-undo-requested();
-    callback batch-time-cancel-requested();
-    callback batch-time-apply-requested();
-
-    // Instant Search view state and callbacks (M3 WP-M3-6 / Wave 2b).
-    in-out property <string> search-query;
-    in-out property <bool> search-filters-open: false;
-    in-out property <string> search-date-from;
-    in-out property <string> search-date-to;
-    in-out property <string> search-camera-make;
-    in-out property <string> search-camera-model;
-    in-out property <string> search-lens-model;
-    in-out property <string> search-folder-prefix;
-    in-out property <int> search-min-rating: 0;
-    in-out property <int> search-media-kind-index: 0;
-    in-out property <int> search-time-confidence-index: 0;
-    in-out property <bool> search-include-offline: true;
-    in property <int> search-active-filter-count: 0;
-    in property <int> search-total-count: 0;
-    in property <bool> search-searching: false;
-    in property <string> search-status-message;
-    in property <bool> search-status-is-error: false;
-    in property <[SearchResultTile]> search-results;
-    in property <bool> search-has-more: false;
-    callback search-query-changed(string);
-    callback search-filters-changed();
-    callback search-clear-filters();
-    callback search-result-clicked(int);
-    callback search-load-more();
-
-    // Exact Duplicate & Visually Similar view state and callbacks (M3 WP-M3-6 / Wave 2b).
-    in-out property <DedupeMode> dedupe-mode: DedupeMode.exact;
-    in-out property <int> dedupe-threshold: 6;
-    in-out property <bool> dedupe-include-offline: false;
-    in property <bool> dedupe-scanning: false;
-    in property <int> dedupe-total-groups: 0;
-    in property <int> dedupe-selected-recycle-count: 0;
-    in property <string> dedupe-total-reclaimable-label;
-    in property <string> dedupe-status-message;
-    in property <bool> dedupe-status-is-error: false;
-    in property <[DedupeGroupItem]> dedupe-groups;
-    in-out property <bool> dedupe-confirm-open: false;
-    in property <string> dedupe-confirm-target-label;
-    callback dedupe-mode-changed(DedupeMode);
-    callback dedupe-threshold-changed(int);
-    callback dedupe-include-offline-changed(bool);
-    callback dedupe-scan-requested();
-    callback dedupe-keep-member-clicked(int, int);
-    callback dedupe-toggle-recycle-clicked(int, int);
-    callback dedupe-auto-select-duplicates();
-    callback dedupe-clear-selection();
-    callback dedupe-recycle-selected-confirmed();
-    callback dedupe-member-preview-clicked(int, int);
-
-    function toggle-editor() {
-        root.metadata-editor-open = !root.metadata-editor-open;
-        root.metadata-editor-toggled(root.metadata-editor-open);
-        if root.metadata-editor-open { meta-full.focus(); }
-        else if root.timeline-active { grid.focus(); }
-        else if root.folders-active { folders-scope.focus(); }
-        else if root.albums-active { albums-scope.focus(); }
-        else if root.search-active { search-view.focus-search(); }
-        else if root.dedupe-active { dedupe-view.focus(); }
-        else { settings-scope.focus(); }
-    }
-
-    function dismiss-pane() {
-        if root.overlay-pane { root.pane-open = false; }
-    }
-    function open-folder-root(index: int) {
-        root.open-page(1);
-        if root.folders-active { root.folder-select-root(index); }
-    }
-
-    function open-page(page: int) {
-        if root.shortcuts-blocked { return; }
-        if root.metadata-editor-open {
-            root.metadata-editor-open = false;
-            root.metadata-editor-toggled(false);
-            if root.metadata-editor-open { return; }
-        }
-        root.dismiss-pane();
-        root.albums-open = page == 2;
-        root.search-open = page == 3;
-        root.dedupe-open = page == 4;
-        root.active-view = page == 1 ? AppView.folders : page == 5 ? AppView.settings : AppView.timeline;
-        root.albums-view-selected(root.albums-open);
-        root.search-view-selected(root.search-open);
-        root.dedupe-view-selected(root.dedupe-open);
-        if page == 0 || page == 1 || page == 5 { root.view-selected(root.active-view); }
-        if page == 0 { grid.focus(); }
-        else if page == 1 { folders-scope.focus(); }
-        else if page == 2 { albums-scope.focus(); }
-        else if page == 3 { search-view.focus-search(); }
-        else if page == 4 { dedupe-view.focus(); }
-        else { settings-scope.focus(); }
-    }
-
-    // Main chrome + views stack (tab stops disabled while any modal overlay is open).
-    shell-scope := FocusScope {
-        width: parent.width;
-        height: parent.height;
-        enabled: !root.overlay-active;
-
+    shell := FocusScope {
+        visible: !viewer.covers-library;
+        enabled: !root.covered;
         key-pressed(event) => {
-            if event.text == Key.Escape && root.overlay-pane {
-                root.dismiss-pane();
-                menu-btn.focus();
+            if event.text == Key.Escape {
+                if root.floating { root.pane-open = false; menu-btn.focus(); }
+                else if root.info-open { root.toggle-info(); }
+                else if Library.is-open || Library.view != AppView.timeline { Library.go-back(); }
+                else { return EventResult.reject; }
                 return EventResult.accept;
             }
-            if !root.shortcuts-blocked && event.text == Key.Escape && (root.search-active || root.settings-active) {
-                root.open-page(0);
+            if event.modifiers.alt && event.text == Key.LeftArrow {
+                Library.go-back();
                 return EventResult.accept;
             }
-            if !root.shortcuts-blocked && event.modifiers.control && (event.text == "f" || event.text == "F") {
-                root.open-page(3);
+            if event.modifiers.control && (event.text == "f" || event.text == "F") {
+                Library.open-view(AppView.search);
                 return EventResult.accept;
             }
-            if !root.shortcuts-blocked && (event.text == Key.F2
-                || (event.modifiers.control && (event.text == "i" || event.text == "I"))) {
-                root.toggle-editor();
+            if event.text == Key.F5 {
+                Library.scan-now();
                 return EventResult.accept;
+            }
+            if event.text == Key.F2 || (event.modifiers.control && (event.text == "i" || event.text == "I")) {
+                root.toggle-info();
+                return EventResult.accept;
+            }
+            if Library.shows-grid && GridState.selected-count > 0 {
+                if event.text == Key.Delete { Library.recycle(false); return EventResult.accept; }
+                if event.text == "f" || event.text == "F" { Library.toggle-favorite(false); return EventResult.accept; }
             }
             EventResult.reject
         }
 
         title-bar := TitleBar {
-            x: 0px;
             y: 0px;
-            width: parent.width;
-            caption-hover: root.caption-hover;
-            is-maximized: root.is-maximized;
-            show-caption-buttons: Metrics.windows-chrome && !root.is-fullscreen;
-
-            menu-btn := ActionButton {
+            hovered-button: root.caption-hover;
+            maximized: root.is-maximized;
+            show-window-buttons: Metrics.windows-chrome && !root.is-fullscreen;
+            show-name: root.width >= 460px;
+            menu-btn := IconButton {
                 x: 4px;
-                y: (parent.height - self.height)/2;
-                width: 40px;
+                size: 40px;
+                icon-size: 18px;
                 icon: "menu";
                 label: root.pane-open ? @tr("Close navigation") : @tr("Open navigation");
                 clicked => {
-                    if !root.shortcuts-blocked {
-                        root.pane-open = !root.pane-open;
-                        if root.overlay-pane { timeline-tab.focus(); }
-                        else { menu-btn.focus(); }
-                    }
+                    root.edge-moves = root.roomy;
+                    root.pane-open = !root.pane-open;
+                    if root.floating { pane.focus-first(); }
                 }
             }
-            title-search := SearchTextField {
-                width: root.wide-search ? min(480px, root.width - 400px) : 0px;
-                height: 32px;
-                x: (root.width - self.width)/2;
-                y: (parent.height - self.height)/2;
+            search-field := TextField {
                 visible: root.wide-search;
-                enabled-field: !root.shortcuts-blocked;
-                search: true;
+                is-enabled: root.wide-search;
+                width: root.wide-search ? min(460px, root.width - 400px) : 0px;
+                height: 34px;
+                x: (root.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                round: Theme.style == DesktopStyle.gnome;
+                icon: "search";
+                clearable: true;
                 placeholder: @tr("Search photos");
-                accessibility-name: @tr("Search photos");
-                text <=> root.search-query;
+                text <=> SearchState.query;
                 edited(q) => {
-                    if !root.search-active { root.open-page(3); }
-                    if root.search-active { root.search-query-changed(q); }
+                    if Library.view != AppView.search { Library.open-view(AppView.search); }
+                    SearchState.query-changed(q);
                 }
-                accepted(q) => {
-                    if !root.search-active { root.open-page(3); }
-                    if root.search-active { root.search-query-changed(q); }
-                }
+                accepted(q) => { if Library.view != AppView.search { Library.open-view(AppView.search); } }
             }
-
-            search-btn := ActionButton {
-                x: parent.width - title-bar.caption-area-width - self.width - 8px;
-                y: (parent.height - self.height)/2;
+            // A click already leads to the filters, before anything is typed.
+            if root.wide-search && Library.view != AppView.search : TouchArea {
+                x: search-field.x;
+                y: search-field.y;
+                width: search-field.width;
+                height: search-field.height;
+                mouse-cursor: text;
+                clicked => { Library.open-view(AppView.search); }
+            }
+            search-btn := IconButton {
                 visible: !root.wide-search;
+                enabled: !root.wide-search;
+                x: parent.width - title-bar.buttons-width - self.width - 8px;
+                size: 40px;
+                icon-size: 18px;
                 icon: "search";
                 label: @tr("Search photos");
-                active: root.search-active;
-                clicked => { root.open-page(3); }
+                active: Library.view == AppView.search;
+                clicked => { Library.open-view(AppView.search); }
             }
         }
 
-        nav := Rectangle {
-            x: root.sidebar-width;
+        // The content is one sheet on top of the window.
+        sheet := Rectangle {
+            x: root.pane-edge;
             y: Metrics.toolbar-height;
-            width: parent.width - self.x;
-            height: root.nav-height + 8px;
+            width: parent.width - root.sidebar-width - (root.info-open && root.info-docked ? root.info-width : 0px);
+            height: parent.height - self.y;
             background: Theme.canvas;
-            border-radius: Metrics.radius-overlay;
-            Text {
-                x: 16px;
-                width: parent.width - 72px;
-                height: root.nav-height;
-                text: root.metadata-editor-open ? @tr("Metadata")
-                    : root.settings-active ? @tr("Settings") : root.dedupe-active ? @tr("Duplicates")
-                    : root.search-active ? @tr("Search") : root.albums-active ? @tr("Albums")
-                    : root.folders-active ? @tr("Folders") : @tr("Timeline");
-                font-size: root.height < 340px ? 16px : Metrics.font-size-subtitle;
-                font-weight: Metrics.font-weight-semibold;
-                color: Theme.text-primary;
-                vertical-alignment: center;
-                overflow: elide;
-            }
-            if root.timeline-active && root.total-items > 0 : HorizontalLayout {
-                x: parent.width - self.width - (root.width < 540px ? 4px : 16px);
-                y: (root.nav-height - self.height)/2;
-                height: 32px;
-                width: self.preferred-width;
-                spacing: 4px;
-                if root.width >= 900px : Text {
-                    text: root.selection-count-label != "" ? root.selection-count-label : root.item-count-label;
-                    color: Theme.text-secondary;
-                    vertical-alignment: center;
-                    font-size: Metrics.font-size-caption;
-                }
-                if root.width >= 680px : ActionButton {
-                    icon: "minus";
-                    label: @tr("Smaller thumbnails");
-                    clicked => { root.zoom-density(-1); }
-                }
-                if root.width >= 680px : ActionButton {
-                    icon: "plus";
-                    label: @tr("Larger thumbnails");
-                    clicked => { root.zoom-density(1); }
-                }
-                if root.width >= 680px : ActionButton {
-                    icon: "info";
-                    label: @tr("Toggle metadata editor (Ctrl+I)");
-                    clicked => { root.toggle-editor(); }
-                }
-                if root.can-add && root.width >= 680px : ActionButton {
-                    icon: "addfolder";
-                    label: @tr("Add Folder");
-                    show-label: root.width >= 840px;
-                    clicked => { root.settings-add-folder(); }
-                }
-                if root.width < 680px : ActionButton {
-                    icon: "more";
-                    label: @tr("More options");
-                    clicked => { overflow-menu.show(); }
-                }
-            }
-            if root.metadata-editor-open : ActionButton {
-                x: parent.width - self.width - 8px;
-                y: (root.nav-height - self.height)/2;
-                icon: "close";
-                label: @tr("Close metadata inspector");
-                clicked => { root.toggle-editor(); }
-            }
-        }
-
-        overflow-menu := PopupWindow {
-            width: 224px;
-            x: root.width - self.width - 8px;
-            y: root.content-top;
-            Rectangle {
-                background: Theme.surface;
-                border-color: Theme.subtle-border;
-                border-width: 1px;
-                border-radius: Metrics.radius-overlay;
-            }
-            VerticalLayout {
-                padding: 6px;
-                alignment: start;
-                ActionButton {
-                    icon: "minus";
-                    label: @tr("Smaller thumbnails");
-                    show-label: true;
-                    clicked => { overflow-menu.close(); root.zoom-density(-1); }
-                }
-                ActionButton {
-                    icon: "plus";
-                    label: @tr("Larger thumbnails");
-                    show-label: true;
-                    clicked => { overflow-menu.close(); root.zoom-density(1); }
-                }
-                ActionButton {
-                    icon: "info";
-                    label: @tr("Info");
-                    show-label: true;
-                    clicked => { overflow-menu.close(); root.toggle-editor(); }
-                }
-                if root.can-add : ActionButton {
-                    icon: "addfolder";
-                    label: @tr("Add Folder");
-                    show-label: true;
-                    clicked => { overflow-menu.close(); root.settings-add-folder(); }
-                }
-            }
-        }
-
-        content := Rectangle {
-            x: root.sidebar-width;
-            y: root.content-top;
-            width: parent.width - self.x;
-            height: parent.height - self.y - (root.status-text == "" ? 0px : 28px);
+            border-top-left-radius: root.sidebar-width > 0px ? Metrics.radius-overlay : 0px;
+            border-top-right-radius: root.info-open && root.info-docked ? Metrics.radius-overlay : 0px;
+            border-width: 0px;
             clip: true;
-            background: Theme.canvas;
 
-            FocusScope {
-                width: parent.width;
-                height: parent.height;
-                enabled: !root.overlay-pane;
-            // Dedupe confirmation modal disables siblings while keeping `dedupe-scope` active.
-            grid := TimelineGrid {
-                width: parent.width;
-                height: parent.height;
-                enabled: root.timeline-active && !root.modal-active;
-                opacity: 0.0;
-                visible: self.opacity > 0.01 || root.timeline-active;
-                visible-tiles: root.visible-tiles;
-                visible-headers: root.visible-headers;
-                sticky-header: root.sticky-header;
-                show-sticky-header: root.show-sticky-header;
-                viewport-shift-y: root.viewport-shift-y;
-                tile-size: root.tile-size;
-                scroll-ratio: root.scroll-ratio;
-                thumb-ratio: root.thumb-ratio;
-                scrollbar-needed: root.scrollbar-needed;
-                is-scrubbing: root.is-scrubbing;
-                scrub-date-label: root.scrub-date-label;
-
-                states [
-                    active when root.timeline-active : {
-                        opacity: 1.0;
-                        in {
-                            animate opacity {
-                                duration: Metrics.anim-fast;
-                                easing: cubic-bezier(0, 0, 0, 1);
-                            }
-                        }
-                        out {
-                            animate opacity {
-                                duration: Metrics.anim-faster;
-                                easing: cubic-bezier(0.3, 0, 1, 1);
-                            }
-                        }
-                    }
-                ]
-
-                scroll-by(delta) => { root.scroll-by(delta); }
-                viewport-resized(w, h) => { root.viewport-resized(w, h); }
-                scrub-to(ratio) => { root.scrub-to(ratio); }
-                scrub-state-changed(dragging) => { root.scrub-state-changed(dragging); }
-                tile-clicked(idx, ctrl, shift) => { root.tile-clicked(idx, ctrl, shift); }
-                tile-double-clicked(idx) => { root.tile-double-clicked(idx); }
-                move-focus(dx, dy, ctrl, shift) => { root.move-focus(dx, dy, ctrl, shift); }
-                page-focus(dir, ctrl, shift) => { root.page-focus(dir, ctrl, shift); }
-                home-focus(ctrl, shift) => { root.home-focus(ctrl, shift); }
-                end-focus(ctrl, shift) => { root.end-focus(ctrl, shift); }
-                activate-focused() => { root.activate-focused(); }
-                toggle-select-focused() => { root.toggle-select-focused(); }
-                clear-selection() => { root.clear-selection(); }
-                zoom-density(delta) => { root.zoom-density(delta); }
+            Header {
+                y: 0px;
+                height: root.header-height;
+                info-open: root.info-open;
+                interactive: !root.covered && !root.floating;
+                toggle-info => { root.toggle-info(); }
             }
 
-            if root.timeline-active && root.total-items == 0 : LibraryStart {
-                width: parent.width;
-                height: parent.height;
-                can-add: root.can-add && !root.modal-active;
-                configured: root.library-roots.length > 0;
-                indexing: root.indexing;
-                add-folder => { root.settings-add-folder(); }
-            }
+            body := FocusScope {
+                enabled: !root.floating;
+                y: root.header-height;
+                height: parent.height - self.y;
+                private property <bool> searching: Library.view == AppView.search;
+                private property <bool> strip: Library.view == AppView.folders && Library.shows-grid && Library.cards.length > 0;
+                out property <length> grid-y: self.searching ? search-bar.needed-height : self.strip ? 48px : 0px;
 
-            // Folders tree view (M1 WP4).
-            folders-scope := FocusScope {
-                width: parent.width;
-                height: parent.height;
-                enabled: root.folders-active && !root.modal-active;
-                opacity: 0.0;
-                visible: self.opacity > 0.01 || root.folders-active;
-
-                states [
-                    active when root.folders-active : {
-                        opacity: 1.0;
-                        in {
-                            animate opacity {
-                                duration: Metrics.anim-fast;
-                                easing: cubic-bezier(0, 0, 0, 1);
-                            }
-                        }
-                        out {
-                            animate opacity {
-                                duration: Metrics.anim-faster;
-                                easing: cubic-bezier(0.3, 0, 1, 1);
-                            }
-                        }
-                    }
-                ]
-
-                FoldersView {
-                    width: parent.width;
-                    height: parent.height;
-                    inline-navigation: root.sidebar-width != root.pane-width;
-                    roots: root.folder-roots;
-                    can-add: root.can-add;
-                    add-folder => { root.settings-add-folder(); }
-                    breadcrumbs: root.folder-breadcrumbs;
-                    folders: root.folder-rows;
-                    current-root-offline: root.folder-root-offline;
-
-                    select-root(vol) => { root.folder-select-root(vol); }
-                    open-folder(dir) => { root.folder-open(dir); }
-                    navigate-breadcrumb(dir) => { root.folder-navigate-breadcrumb(dir); }
+                search-bar := SearchBar {
+                    visible: body.searching;
+                    y: 0px;
+                    height: self.needed-height;
+                    external-field: root.wide-search;
                 }
-            }
+                if body.strip : FolderStrip { y: 0px; }
 
-            // Albums & Favorites view (M2 WP-M2-6 / Wave 2c).
-            albums-scope := FocusScope {
-                width: parent.width;
-                height: parent.height;
-                enabled: root.albums-active && !root.modal-active;
-                opacity: 0.0;
-                visible: self.opacity > 0.01 || root.albums-active;
-
-                states [
-                    active when root.albums-active : {
-                        opacity: 1.0;
-                        in {
-                            animate opacity {
-                                duration: Metrics.anim-fast;
-                                easing: cubic-bezier(0, 0, 0, 1);
-                            }
-                        }
-                        out {
-                            animate opacity {
-                                duration: Metrics.anim-faster;
-                                easing: cubic-bezier(0.3, 0, 1, 1);
-                            }
-                        }
-                    }
-                ]
-
-                AlbumsView {
-                    width: parent.width;
-                    height: parent.height;
-                    inline-navigation: root.sidebar-width != root.pane-width;
-                    albums: root.album-items;
-                    selected-album-id: root.album-selected-id;
-                    selected-album-name: root.album-selected-name;
-                    selected-album-count: root.album-selected-count;
-                    selected-is-favorites: root.album-selected-is-favorites;
-                    favorites-count: root.album-favorites-count;
-                    selected-item-count: root.album-selected-item-count;
-                    preview-tiles: root.album-preview-tiles;
-                    status-message: root.album-status-message;
-                    status-is-error: root.album-status-is-error;
-                    name-prompt-open <=> root.album-name-prompt-open;
-                    name-prompt-is-rename <=> root.album-name-prompt-is-rename;
-                    name-prompt-text <=> root.album-name-prompt-text;
-                    confirm-dialog-open <=> root.album-confirm-open;
-                    confirm-is-recycle-bin <=> root.album-confirm-is-recycle-bin;
-                    confirm-target-label: root.album-confirm-target-label;
-
-                    select-favorites() => { root.album-select-favorites(); }
-                    select-album(id) => { root.album-select(id); }
-                    create-album-submitted(name) => { root.album-create-submitted(name); }
-                    rename-album-submitted(id, name) => { root.album-rename-submitted(id, name); }
-                    delete-album-requested(id) => { root.album-delete-requested(id); }
-                    remove-selected-from-album() => { root.album-remove-selected(); }
-                    move-selected-to-recycle-bin() => { root.album-move-selected-to-recycle-bin(); }
-                    preview-tile-clicked(idx) => { root.album-preview-tile-clicked(idx); }
-                }
-            }
-
-            // Full-view MetadataEditor (toggled via Info button, Ctrl+I, or F2).
-            meta-full-wrap := FocusScope {
-                width: parent.width;
-                height: parent.height;
-                enabled: root.metadata-editor-open && !root.modal-active;
-                opacity: 0.0;
-                visible: self.opacity > 0.01 || root.metadata-editor-open;
-
-                states [
-                    active when root.metadata-editor-open : {
-                        opacity: 1.0;
-                        in {
-                            animate opacity {
-                                duration: Metrics.anim-fast;
-                                easing: cubic-bezier(0, 0, 0, 1);
-                            }
-                        }
-                        out {
-                            animate opacity {
-                                duration: Metrics.anim-faster;
-                                easing: cubic-bezier(0.3, 0, 1, 1);
-                            }
-                        }
-                    }
-                ]
-
-                meta-full := MetadataEditor {
-                    width: parent.width;
-                    height: parent.height;
-                    search-query <=> root.meta-search-query;
-                    filter-mode <=> root.meta-filter-mode;
-                    title-label: root.meta-title-label;
-                    is-format-read-only: root.meta-is-format-read-only;
-                    xmp-sidecar-present: root.meta-xmp-sidecar-present;
-                    write-xmp-sidecar <=> root.meta-write-xmp-sidecar;
-                    show-close-button: true;
-                    compact-height: parent.height < 320px;
-                    unsaved-prompt-open <=> root.meta-unsaved-prompt-open;
-                    sections: root.meta-sections;
-                    fields: root.meta-fields;
-                    dirty-count: root.meta-dirty-count;
-                    has-validation-errors: root.meta-has-validation-errors;
-                    saving: root.meta-saving;
-                    status-message: root.meta-status-message;
-                    status-is-error: root.meta-status-is-error;
-
-                    search-changed(q) => { root.meta-search-changed(q); }
-                    filter-changed(m) => { root.meta-filter-changed(m); }
-                    toggle-section(k) => { root.meta-toggle-section(k); }
-                    field-edited(id, val) => { root.meta-field-edited(id, val); }
-                    reset-field(id) => { root.meta-reset-field(id); }
-                    toggle-xmp-sidecar(on) => { root.meta-toggle-xmp-sidecar(on); }
-                    rotate-left() => { root.meta-rotate-left(); }
-                    rotate-right() => { root.meta-rotate-right(); }
-                    batch-requested() => { root.meta-batch-requested(); }
-                    time-shift-requested() => {
-                        root.batch-time-open = true;
-                        root.meta-time-shift-requested();
-                    }
-                    save-requested() => { root.meta-save-requested(); }
-                    cancel-requested() => { root.meta-cancel-requested(); }
-                    save-and-continue() => { root.meta-save-and-continue(); }
-                    discard-and-continue() => { root.meta-discard-and-continue(); }
-                    keep-editing() => { root.meta-keep-editing(); }
-                    close-requested() => {
-                        root.metadata-editor-open = false;
-                        root.metadata-editor-toggled(false);
-                        if root.timeline-active {
-                            grid.focus();
-                        } else if root.folders-active {
-                            folders-scope.focus();
-                        } else if root.albums-active {
-                            albums-scope.focus();
-                        } else if root.search-active {
-                            search-view.focus-search();
-                        } else if root.dedupe-active {
-                            dedupe-view.focus();
-                        } else if root.settings-active {
-                            settings-scope.focus();
-                        }
+                Page {
+                    active: Library.shows-grid;
+                    enabled: Library.shows-grid && !root.covered;
+                    grid := TimelineGrid {
+                        enabled: Library.shows-grid && !root.covered;
+                        y: body.grid-y;
+                        height: max(0px, parent.height - body.grid-y);
+                        menu-requested(x, y) => { photo-menu.place-x = x; photo-menu.place-y = y; menu.show(); }
                     }
                 }
-            }
-
-            // Instant Search view (M3 WP-M3-6 / Wave 2b, Ctrl+F).
-            search-scope := FocusScope {
-                width: parent.width;
-                height: parent.height;
-                enabled: root.search-active && !root.modal-active;
-                opacity: 0.0;
-                visible: self.opacity > 0.01 || root.search-active;
-
-                states [
-                    active when root.search-active : {
-                        opacity: 1.0;
-                        in {
-                            animate opacity {
-                                duration: Metrics.anim-fast;
-                                easing: cubic-bezier(0, 0, 0, 1);
-                            }
-                        }
-                        out {
-                            animate opacity {
-                                duration: Metrics.anim-faster;
-                                easing: cubic-bezier(0.3, 0, 1, 1);
-                            }
-                        }
-                    }
-                ]
-
-                search-view := SearchView {
-                    width: parent.width;
-                    height: parent.height;
-                    external-search: root.wide-search;
-                    focus-title-search => { title-search.focus(); }
-                    query <=> root.search-query;
-                    filters-open <=> root.search-filters-open;
-                    date-from <=> root.search-date-from;
-                    date-to <=> root.search-date-to;
-                    camera-make <=> root.search-camera-make;
-                    camera-model <=> root.search-camera-model;
-                    lens-model <=> root.search-lens-model;
-                    folder-prefix <=> root.search-folder-prefix;
-                    min-rating <=> root.search-min-rating;
-                    media-kind-index <=> root.search-media-kind-index;
-                    time-confidence-index <=> root.search-time-confidence-index;
-                    include-offline <=> root.search-include-offline;
-                    active-filter-count: root.search-active-filter-count;
-                    total-count: root.search-total-count;
-                    searching: root.search-searching;
-                    status-message: root.search-status-message;
-                    status-is-error: root.search-status-is-error;
-                    results: root.search-results;
-                    has-more: root.search-has-more;
-                    compact-height: parent.height < 320px;
-
-                    query-changed(q) => { root.search-query-changed(q); }
-                    filters-changed() => { root.search-filters-changed(); }
-                    clear-filters() => { root.search-clear-filters(); }
-                    result-clicked(idx) => { root.search-result-clicked(idx); }
-                    load-more() => { root.search-load-more(); }
+                if Library.shows-grid && GridState.item-count == 0 && !body.searching : EmptyState {
+                    y: body.grid-y;
+                    height: parent.height - self.y;
+                    icon: Library.view == AppView.favorites ? "heart" : Library.view == AppView.albums ? "albums"
+                        : Library.has-folders ? "timeline" : "add-folder";
+                    busy: Library.scan-active && Library.view == AppView.timeline;
+                    ratio: Library.scan-ratio;
+                    title: Library.view == AppView.favorites ? @tr("No favorites yet")
+                        : Library.view == AppView.albums ? @tr("This album is empty")
+                        : Library.view == AppView.folders ? @tr("No photos in this folder")
+                        : Library.scan-active ? Library.scan-status
+                        : Library.has-folders ? @tr("No photos or videos were found in these folders.")
+                        : @tr("Bring your photos together");
+                    message: Library.view == AppView.favorites ? @tr("Select photos and press the heart to find them here.")
+                        : Library.view == AppView.albums ? @tr("Select photos in the timeline and add them to this album.")
+                        : Library.view != AppView.timeline || Library.scan-active ? ""
+                        : Library.has-folders ? "" : @tr("Choose the folders with your photos. They stay where they are and are never changed without asking.");
+                    private property <bool> can-add: Library.view == AppView.timeline && Library.can-add-folder && !Library.scan-active;
+                    private property <bool> offers-pictures: self.can-add && !Library.has-folders && Library.pictures-folder != "";
+                    action: self.offers-pictures ? @tr("Add “{}”", Library.pictures-folder) : self.can-add ? @tr("Add Folder") : "";
+                    action-icon: "add-folder";
+                    second-action: self.offers-pictures ? @tr("Choose another folder") : "";
+                    clicked => { if self.offers-pictures { Library.add-pictures-folder(); } else { Library.add-folder(); } }
+                    second-clicked => { Library.add-folder(); }
                 }
-            }
-
-            // Exact Duplicate & Visually Similar Finder view (M3 WP-M3-6 / Wave 2b).
-            dedupe-scope := FocusScope {
-                width: parent.width;
-                height: parent.height;
-                enabled: root.dedupe-active && !root.overlay-active;
-                opacity: 0.0;
-                visible: self.opacity > 0.01 || root.dedupe-active;
-
-                states [
-                    active when root.dedupe-active : {
-                        opacity: 1.0;
-                        in {
-                            animate opacity {
-                                duration: Metrics.anim-fast;
-                                easing: cubic-bezier(0, 0, 0, 1);
-                            }
-                        }
-                        out {
-                            animate opacity {
-                                duration: Metrics.anim-faster;
-                                easing: cubic-bezier(0.3, 0, 1, 1);
-                            }
-                        }
-                    }
-                ]
-
-                dedupe-view := DedupeView {
-                    width: parent.width;
-                    height: parent.height;
-                    mode <=> root.dedupe-mode;
-                    threshold <=> root.dedupe-threshold;
-                    include-offline <=> root.dedupe-include-offline;
-                    scanning: root.dedupe-scanning;
-                    total-groups: root.dedupe-total-groups;
-                    selected-recycle-count: root.dedupe-selected-recycle-count;
-                    total-reclaimable-label: root.dedupe-total-reclaimable-label;
-                    status-message: root.dedupe-status-message;
-                    status-is-error: root.dedupe-status-is-error;
-                    groups: root.dedupe-groups;
-                    confirm-open <=> root.dedupe-confirm-open;
-                    confirm-target-label: root.dedupe-confirm-target-label;
-                    compact-height: parent.height < 320px;
-
-                    mode-changed(m) => { root.dedupe-mode-changed(m); }
-                    threshold-changed(t) => { root.dedupe-threshold-changed(t); }
-                    include-offline-changed(on) => { root.dedupe-include-offline-changed(on); }
-                    scan-requested() => { root.dedupe-scan-requested(); }
-                    keep-member-clicked(g, m) => { root.dedupe-keep-member-clicked(g, m); }
-                    toggle-recycle-clicked(g, m) => { root.dedupe-toggle-recycle-clicked(g, m); }
-                    auto-select-duplicates() => { root.dedupe-auto-select-duplicates(); }
-                    clear-selection() => { root.dedupe-clear-selection(); }
-                    recycle-selected-confirmed() => { root.dedupe-recycle-selected-confirmed(); }
-                    member-preview-clicked(g, m) => { root.dedupe-member-preview-clicked(g, m); }
+                if body.searching && GridState.item-count == 0 : SearchHint {
+                    y: body.grid-y;
+                    height: parent.height - self.y;
                 }
-            }
 
-            // Settings view (M1 WP5).
-            settings-scope := FocusScope {
-                width: parent.width;
-                height: parent.height;
-                enabled: root.settings-active && !root.modal-active;
-                opacity: 0.0;
-                visible: self.opacity > 0.01 || root.settings-active;
-
-                states [
-                    active when root.settings-active : {
-                        opacity: 1.0;
-                        in {
-                            animate opacity {
-                                duration: Metrics.anim-fast;
-                                easing: cubic-bezier(0, 0, 0, 1);
-                            }
-                        }
-                        out {
-                            animate opacity {
-                                duration: Metrics.anim-faster;
-                                easing: cubic-bezier(0.3, 0, 1, 1);
-                            }
-                        }
+                page := Page {
+                    active: !Library.shows-grid;
+                    enabled: !Library.shows-grid && !root.covered;
+                    if Library.view == AppView.albums : CollectionOverview {
+                        empty-icon: "albums";
+                        empty-title: @tr("No albums yet");
+                        empty-message: @tr("An album collects photos from different folders without moving them.");
+                        empty-action: @tr("New Album");
+                        empty-action-icon: "plus";
+                        empty-clicked => { Library.new-album(); }
                     }
-                ]
-
-                SettingsView {
-                    width: parent.width;
-                    height: parent.height;
-                    active-section <=> root.settings-active-section;
-                    app-version: root.app-version;
-                    data-dir-label: root.data-dir-label;
-                    cache-dir-label: root.cache-dir-label;
-                    is-portable: root.is-portable;
-                    read-only-config: root.read-only-config;
-                    config-warning-text: root.config-warning-text;
-                    theme-mode-index: root.theme-mode-index;
-                    viewer-backdrop-index: root.viewer-backdrop-index;
-                    check-updates-on-startup: root.check-updates-on-startup;
-                    update-channel-index: root.update-channel-index;
-                    shell-integration-supported: root.shell-integration-supported;
-                    shell-integration-enabled: root.shell-integration-enabled;
-                    stale-exe-warning: root.stale-exe-warning;
-                    update-status-text: root.update-status-text;
-                    update-checking: root.update-checking;
-                    update-confirm-visible: root.update-confirm-visible;
-                    update-available-version: root.update-available-version;
-                    update-release-notes: root.update-release-notes;
-                    update-ready-to-restart: root.update-ready-to-restart;
-                    library-roots: root.library-roots;
-
-                    select-section(idx) => {
-                        root.diag-panel-open = false;
-                        root.settings-select-section(idx);
-                    }
-                    toggle-high-contrast => { root.toggle-high-contrast(); }
-                    set-theme-mode(idx) => { root.settings-set-theme-mode(idx); }
-                    set-viewer-backdrop(idx) => { root.settings-set-viewer-backdrop(idx); }
-                    toggle-startup-update-check => { root.settings-toggle-startup-update-check(); }
-                    set-update-channel(idx) => { root.settings-set-update-channel(idx); }
-                    add-folder-clicked => { root.settings-add-folder(); }
-                    remove-folder-clicked(idx) => { root.settings-remove-folder(idx); }
-                    enable-shell-integration => { root.settings-enable-shell-integration(); }
-                    remove-shell-integration => { root.settings-remove-shell-integration(); }
-                    open-default-apps => { root.settings-open-default-apps(); }
-                    check-updates-now => { root.settings-check-updates-now(); }
-                    confirm-update-download => { root.settings-confirm-update-download(); }
-                    dismiss-update-prompt => { root.settings-dismiss-update-prompt(); }
-                    restart-to-apply-update => { root.settings-restart-to-apply-update(); }
-                    open-diagnostics => {
-                        root.diag-panel-open = true;
-                    }
+                    if Library.view == AppView.duplicates : DedupeView {}
+                    if Library.view == AppView.settings : SettingsView {}
                 }
-            }
             }
         }
 
-        if root.status-text != "" : Rectangle {
-            x: root.sidebar-width;
-            y: parent.height - self.height;
-            width: parent.width - self.x;
-            height: 28px;
-            background: Theme.canvas;
-            accessible-role: content-info;
-            accessible-label: @tr("Status bar");
-            Text {
-                x: Metrics.grid-padding-x;
-                width: parent.width - 2 * self.x;
-                height: parent.height;
-                text: root.status-text;
-                color: Theme.text-secondary;
-                font-size: Metrics.font-size-caption;
-                vertical-alignment: center;
-                overflow: elide;
-            }
-        }
-        // A floating pane leaves the viewport and scroll anchor unchanged.
-        if root.overlay-pane : TouchArea {
+        // Information about the selected photos: a column of its own from top to bottom, or
+        // above the photos if the window is too narrow for both.
+        Rectangle {
+            private property <float> out: root.info-open ? 1 : 0;
+            animate out { duration: Motion.spatial; easing: Motion.effects-curve; }
+            private property <float> grown: MetaState.expanded ? 1 : 0;
+            animate grown { duration: Motion.spatial; easing: Motion.effects-curve; }
+            private property <length> room: parent.width - root.sidebar-width;
+            width: root.minimal ? parent.width : root.info-width + (self.room - root.info-width) * self.grown;
+            x: parent.width - self.width * self.out;
             y: Metrics.toolbar-height;
-            width: parent.width;
+            height: parent.height - self.y;
+            visible: self.out > 0.001;
+            drop-shadow-blur: root.info-docked ? 0px : 20px;
+            drop-shadow-color: root.info-docked ? transparent : Theme.shadow;
+            background: Theme.sidebar-background;
+            TouchArea { scroll-event(event) => { EventResult.accept } }
+            info := MetadataEditor {
+                enabled: root.info-open && !root.covered;
+                close-requested => { root.toggle-info(); }
+            }
+            if !root.info-docked : Rectangle { x: 0px; width: 1px; background: Theme.subtle-border; }
+        }
+
+        if root.floating : TouchArea {
+            y: Metrics.toolbar-height;
             height: parent.height - self.y;
             clicked => { root.pane-open = false; menu-btn.focus(); }
         }
-
-        pane := Rectangle {
-            visible: root.sidebar-width > 0px || root.overlay-pane;
+        pane := Pane {
+            visible: root.sidebar-width > 0px || root.flyout > 0.01;
             x: 0px;
             y: Metrics.toolbar-height;
-            width: root.pane-open ? root.pane-width : root.sidebar-width;
+            width: root.roomy ? root.pane-edge
+                : root.sidebar-width + (root.pane-width - root.sidebar-width) * clamp(root.flyout, 0, 1);
             height: parent.height - self.y;
-            background: root.overlay-pane ? Theme.surface : Theme.window-background;
-            clip: true;
-            accessible-role: tab-list;
-            accessible-label: @tr("Views");
-            // Hide the zero-width pane from keyboard navigation.
-            private property <bool> interactive: self.visible && !root.shortcuts-blocked;
-            private property <bool> compact: !root.pane-open;
-            TouchArea {}
-            Flickable {
-                x: 4px;
-                y: 4px;
-                width: max(0px, parent.width - 8px);
-                height: max(0px, settings-tab.y - self.y - 6px);
-                content-width: self.width;
-                content-height: items.preferred-height;
-                items := VerticalLayout {
-                    width: parent.width;
-                    height: self.preferred-height;
-                    spacing: pane.height < 230px ? 1px : 4px;
-                    alignment: start;
-                    timeline-tab := NavButton {
-                        height: pane.height < 230px ? 30px : 36px;
-                        compact: pane.compact;
-                        icon: "timeline";
-                        label: @tr("Timeline");
-                        selected: root.timeline-active;
-                        enabled: pane.interactive;
-                        clicked => { root.open-page(0); }
-                        step(dir) => {
-                            if dir > 0 { albums-tab.focus(); }
-                            else { settings-tab.focus(); }
-                        }
-                    }
-                    albums-tab := NavButton {
-                        height: timeline-tab.height;
-                        compact: pane.compact;
-                        icon: "albums";
-                        label: @tr("Albums");
-                        selected: root.albums-active && (pane.compact || (!root.album-selected-is-favorites && root.album-selected-id < 0));
-                        enabled: pane.interactive;
-                        clicked => { root.open-page(2); }
-                        step(dir) => {
-                            if dir > 0 { folder-tab.focus(); }
-                            else { timeline-tab.focus(); }
-                        }
-                    }
-                    if root.albums-active && !pane.compact : VerticalLayout {
-                        spacing: 4px;
-                        NavButton {
-                            icon: "favorite";
-                            label: @tr("Favorites");
-                            nested: true;
-                            hint: root.album-favorites-count > 0 ? "\{root.album-favorites-count}" : "";
-                            selected: root.album-selected-is-favorites;
-                            enabled: pane.interactive;
-                            clicked => { root.album-select-favorites(); root.dismiss-pane(); }
-                        }
-                        for item in root.album-items : NavButton {
-                            icon: "albums";
-                            label: item.name;
-                            nested: true;
-                            hint: "\{item.item-count}";
-                            selected: !root.album-selected-is-favorites && item.id == root.album-selected-id;
-                            enabled: pane.interactive;
-                            clicked => { root.album-select(item.id); root.dismiss-pane(); }
-                        }
-                    }
-                    folder-tab := NavButton {
-                        height: timeline-tab.height;
-                        compact: pane.compact;
-                        icon: "folder";
-                        label: @tr("Folders");
-                        selected: root.folders-active && (pane.compact || root.folder-roots.length == 0);
-                        enabled: pane.interactive;
-                        clicked => { root.open-page(1); }
-                        step(dir) => {
-                            if dir > 0 { duplicates-tab.focus(); }
-                            else { albums-tab.focus(); }
-                        }
-                    }
-                    if !pane.compact && root.folder-roots.length > 0 : VerticalLayout {
-                        spacing: 4px;
-                        for entry in root.folder-roots : NavButton {
-                            icon: "folder";
-                            label: entry.label;
-                            nested: true;
-                            hint: entry.is-offline ? @tr("Offline") : "";
-                            selected: root.folders-active && entry.selected;
-                            enabled: pane.interactive;
-                            clicked => {
-                                root.open-folder-root(entry.volume-id);
-                            }
-                        }
-                    }
-                    Rectangle {
-                        height: pane.height < 230px ? 4px : 9px;
-                        Rectangle {
-                            x: 12px;
-                            y: parent.height / 2;
-                            height: 1px;
-                            width: max(0px, parent.width - 24px);
-                            background: Theme.subtle-border;
-                        }
-                    }
-                    duplicates-tab := NavButton {
-                        height: timeline-tab.height;
-                        compact: pane.compact;
-                        icon: "duplicates";
-                        label: @tr("Duplicates");
-                        selected: root.dedupe-active;
-                        enabled: pane.interactive;
-                        clicked => { root.open-page(4); }
-                        step(dir) => {
-                            if dir > 0 { settings-tab.focus(); }
-                            else { folder-tab.focus(); }
-                        }
-                    }
-                }
-            }
-            settings-tab := NavButton {
-                x: 4px;
-                y: parent.height - self.height - 6px;
-                width: max(0px, parent.width - 8px);
-                compact: pane.compact;
-                icon: "settings";
-                label: @tr("Settings");
-                selected: root.settings-active;
-                enabled: pane.interactive;
-                clicked => { root.open-page(5); }
-                step(dir) => {
-                    if dir > 0 { timeline-tab.focus(); }
-                    else { duplicates-tab.focus(); }
-                }
-            }
-            if root.overlay-pane : Rectangle {
-                x: parent.width - 1px;
-                height: parent.height;
-                width: 1px;
-                background: Theme.subtle-border;
-            }
-        }
-    }
-    // Embedded Diagnostics modal when opened from Settings -> About (keyboard trapped + Esc).
-    if root.diag-panel-open : diag-modal := FocusScope {
-        x: 0px;
-        y: 0px;
-        width: parent.width;
-        height: parent.height;
-        accessible-role: region;
-        accessible-label: @tr("Diagnostics");
-
-        init => {
-            self.focus();
-        }
-
-        key-pressed(event) => {
-            if event.text == Key.Escape {
-                root.diag-panel-open = false;
-                return EventResult.accept;
-            }
-            EventResult.reject
-        }
-
-        Rectangle {
-            width: parent.width;
-            height: parent.height;
-            background: Theme.scrim;
-        }
-
-        TouchArea {
-            width: parent.width;
-            height: parent.height;
-            clicked => { root.diag-panel-open = false; }
-            scroll-event(event) => {
-                EventResult.accept
-            }
-        }
-
-        diag-card := VerticalLayout {
-            width: min(560px, max(280px, parent.width - Metrics.spacing-lg * 2));
-            height: self.preferred-height;
-            x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
-            spacing: Metrics.spacing-xs;
-
-            DiagnosticsPanel {
-                available-height: max(100px, root.height - 68px);
-                include-minidump <=> root.diag-include-minidump;
-                exporting: root.diag-exporting;
-                status-text: root.diag-status-text;
-                status-is-error: root.diag-status-is-error;
-
-                export-requested(inc) => { root.diag-export-requested(inc); }
-                open-logs-requested => { root.diag-open-logs-requested(); }
-                toggle-include-minidump(inc) => { root.diag-toggle-include-minidump(inc); }
-            }
-
-            HorizontalLayout {
-                alignment: end;
-                ToolbarButton {
-                    label: @tr("Close");
-                    accessibility-name: @tr("Close diagnostics");
-                    min-button-width: 72px;
-                    clicked => { root.diag-panel-open = false; }
-                }
-            }
+            compact: !root.pane-open;
+            floating: root.floating;
+            interactive: (root.sidebar-width > 0px || root.floating) && !root.covered;
+            chosen => { if root.floating { root.pane-open = false; } }
         }
     }
 
-    // Quick Viewer overlay layer (M1 WP3, Container Transform via `spring(0)`).
     viewer := PhotoViewer {
-        x: 0px;
-        y: 0px;
-        width: parent.width;
-        height: parent.height;
-        enabled: root.viewer-open
-            && !root.batch-time-open
-            && !root.dedupe-confirm-open
-            && !(root.hydration-shown && root.hydration-phase != HydrationOverlayPhase.hidden)
-            && !root.diag-panel-open;
-        top-bar-right-inset: root.viewer-top-bar-right-inset;
-        is-open: root.viewer-open;
-        has-image: root.viewer-has-image;
-        current-image: root.viewer-image;
-        is-video: root.viewer-video;
-        video-playing: root.video-playing;
-        video-progress: root.video-progress;
-        video-time: root.video-time;
-        video-seekable: root.video-seekable;
-        video-muted: root.video-muted;
-        video-volume: root.video-volume;
-        video-looping: root.video-looping;
-        video-failed: root.video-failed;
-        video-toggle-play => { root.video-toggle-play(); }
-        video-seek(progress) => { root.video-seek(progress); }
-        video-toggle-mute => { root.video-toggle-mute(); }
-        video-set-volume(volume) => { root.video-set-volume(volume); }
-        video-toggle-loop => { root.video-toggle-loop(); }
-        filename: root.viewer-filename;
-        position-label: root.viewer-position-label;
-        status-message: root.viewer-status-message;
-        info-open: root.viewer-info-open && !root.viewer-video;
-        info-summary: root.viewer-info-summary;
-        filmstrip-visible: root.viewer-filmstrip-visible;
-        meta-search-query <=> root.meta-search-query;
-        meta-filter-mode <=> root.meta-filter-mode;
-        meta-title-label: root.meta-title-label;
-        meta-is-format-read-only: root.meta-is-format-read-only;
-        meta-xmp-sidecar-present: root.meta-xmp-sidecar-present;
-        meta-write-xmp-sidecar <=> root.meta-write-xmp-sidecar;
-        meta-unsaved-prompt-open <=> root.meta-unsaved-prompt-open;
-        meta-sections: root.meta-sections;
-        meta-fields: root.meta-fields;
-        meta-dirty-count: root.meta-dirty-count;
-        meta-has-validation-errors: root.meta-has-validation-errors;
-        meta-saving: root.meta-saving;
-        meta-status-message: root.meta-status-message;
-        meta-status-is-error: root.meta-status-is-error;
-        source-x: root.viewer-source-x;
-        source-y: root.viewer-source-y;
-        source-w: root.viewer-source-w;
-        source-h: root.viewer-source-h;
-        image-x: root.viewer-image-x;
-        image-y: root.viewer-image-y;
-        image-w: root.viewer-image-w;
-        image-h: root.viewer-image-h;
-        nav-offset-x: root.viewer-nav-offset-x;
-
-        close-requested => { root.viewer-close-requested(); }
-        navigate-prev => { root.viewer-navigate-prev(); }
-        navigate-next => { root.viewer-navigate-next(); }
-        toggle-fullscreen => { root.viewer-toggle-fullscreen(); }
-        toggle-info => { root.viewer-toggle-info(); }
-        fit-to-window => { root.viewer-fit-to-window(); }
-        actual-pixels => { root.viewer-actual-pixels(); }
-        zoom-by(factor, cx, cy) => { root.viewer-zoom-by(factor, cx, cy); }
-        pan-by(dx, dy) => { root.viewer-pan-by(dx, dy); }
-        viewport-resized(w, h) => { root.viewer-viewport-resized(w, h); }
-        meta-search-changed(q) => { root.meta-search-changed(q); }
-        meta-filter-changed(m) => { root.meta-filter-changed(m); }
-        meta-toggle-section(k) => { root.meta-toggle-section(k); }
-        meta-field-edited(id, val) => { root.meta-field-edited(id, val); }
-        meta-reset-field(id) => { root.meta-reset-field(id); }
-        meta-toggle-xmp-sidecar(on) => { root.meta-toggle-xmp-sidecar(on); }
-        meta-rotate-left() => { root.meta-rotate-left(); }
-        meta-rotate-right() => { root.meta-rotate-right(); }
-        meta-batch-requested() => { root.meta-batch-requested(); }
-        meta-time-shift-requested() => {
-            root.batch-time-open = true;
-            root.meta-time-shift-requested();
-        }
-        meta-save-requested() => { root.meta-save-requested(); }
-        meta-cancel-requested() => { root.meta-cancel-requested(); }
-        meta-save-and-continue() => { root.meta-save-and-continue(); }
-        meta-discard-and-continue() => { root.meta-discard-and-continue(); }
-        meta-keep-editing() => { root.meta-keep-editing(); }
+        enabled: ViewerState.open && !root.asking;
     }
 
-    // Modal Batch Time Shift & Timezone Reassignment overlay (M2 WP-M2-6 / Wave 2c).
-    // Positioned above PhotoViewer so Time Shift works from both full editor and viewer drawer.
-    BatchTimeDialog {
+    LibraryDialogs { visible: Library.dialog != LibraryDialog.none || DedupeState.confirm-open; }
+    if TimeShiftState.open : TimeShiftDialog {}
+    if DiagnosticsState.open : DiagnosticsDialog {}
+    CloudDialog { visible: CloudState.phase != HydrationOverlayPhase.hidden; }
+
+    // What can be done with a photo, opened with the right mouse button.
+    photo-menu := Rectangle {
+        in-out property <length> place-x;
+        in-out property <length> place-y;
         x: 0px;
         y: 0px;
-        width: parent.width;
-        height: parent.height;
-        is-open: root.batch-time-open;
-        shift-positive <=> root.batch-time-positive;
-        hours-text <=> root.batch-time-hours;
-        minutes-text <=> root.batch-time-minutes;
-        reassign-tz <=> root.batch-time-reassign-tz;
-        tz-offset-text <=> root.batch-time-tz-offset;
-        preview-rows: root.batch-time-preview-rows;
-        validation-error: root.batch-time-validation-error;
-        can-undo: root.batch-time-can-undo;
-        applying: root.batch-time-applying;
-
-        params-changed(pos, h, m, tz-on, tz) => {
-            root.batch-time-params-changed(pos, h, m, tz-on, tz);
+        width: 0px;
+        height: 0px;
+        // Closing gives the focus back, so it has to come before an action that moves it.
+        menu := PopupWindow {
+            close-policy: PopupClosePolicy.close-on-click-outside;
+            private property <length> menu-height: entries.preferred-height;
+            x: clamp(photo-menu.place-x, 6px, max(6px, root.width - self.width - 6px));
+            y: clamp(photo-menu.place-y, 6px, max(6px, root.height - self.menu-height - 6px));
+            width: 232px;
+            height: self.menu-height;
+            MenuPanel {
+                width: menu.width;
+                height: menu.height;
+                entries := VerticalLayout {
+                    padding: 4px;
+                    if Library.menu-is-single : MenuEntry {
+                        icon: "fullscreen";
+                        label: @tr("Open");
+                        is-enabled: Library.menu-is-local;
+                        clicked => { menu.close(); Library.open-from-menu(); }
+                    }
+                    if Library.menu-is-single : MenuEntry {
+                        icon: "check";
+                        label: @tr("Select");
+                        clicked => { menu.close(); Library.select-from-menu(); }
+                    }
+                    MenuEntry {
+                        icon: Library.menu-is-favorite ? "heart-filled" : "heart";
+                        label: Library.menu-is-favorite ? @tr("Remove from Favorites") : @tr("Add to Favorites");
+                        hint: "F";
+                        clicked => { menu.close(); Library.toggle-favorite(true); }
+                    }
+                    MenuEntry {
+                        icon: "add-album";
+                        label: @tr("Add to Album");
+                        clicked => { menu.close(); Library.choose-album(true); }
+                    }
+                    if Library.is-custom-album : MenuEntry {
+                        icon: "remove";
+                        label: @tr("Remove from Album");
+                        clicked => { menu.close(); Library.remove-from-album(true); }
+                    }
+                    if Library.menu-is-single : MenuEntry {
+                        icon: "folder";
+                        label: @tr("Show in Folder");
+                        is-enabled: Library.menu-is-local;
+                        clicked => { menu.close(); Library.show-in-folder(); }
+                    }
+                    MenuEntry {
+                        icon: "trash";
+                        label: @tr("Move to Recycle Bin");
+                        hint: "Del";
+                        danger: true;
+                        is-enabled: Library.menu-is-local;
+                        clicked => { menu.close(); Library.recycle(true); }
+                    }
+                }
+            }
         }
-        undo-requested() => { root.batch-time-undo-requested(); }
-        cancel-requested() => {
-            root.batch-time-open = false;
-            root.batch-time-cancel-requested();
-        }
-        apply-requested() => { root.batch-time-apply-requested(); }
     }
 
-    // Explicit cloud-placeholder hydration confirmation overlay (M1 WP2, ADR 0007).
-    HydrationOverlay {
-        x: 0px;
-        y: 0px;
-        width: parent.width;
-        height: parent.height;
-        shown: root.hydration-shown && root.hydration-phase != HydrationOverlayPhase.hidden;
-        phase: root.hydration-phase;
-        size-label: root.hydration-size-label;
-        has-progress: root.hydration-has-progress;
-        progress-pct: root.hydration-progress-pct;
-        error-reason: root.hydration-error-reason;
+    // What just happened.
+    Rectangle {
+        private property <float> shown: root.status-text != "" ? 1 : 0;
+        animate shown { duration: Motion.effects; easing: Motion.effects-curve; }
+        visible: self.shown > 0.01;
+        opacity: self.shown;
+        x: (parent.width - self.width) / 2;
+        y: parent.height - self.height - 20px + (1 - self.shown) * Motion.rise;
+        width: min(message.preferred-width + 36px, parent.width - 32px);
+        height: 40px;
+        border-radius: Metrics.radius-overlay;
+        background: Theme.glass;
+        border-width: 1px;
+        border-color: Theme.glass-border;
+        drop-shadow-blur: 16px;
+        drop-shadow-offset-y: 4px;
+        drop-shadow-color: Theme.shadow;
+        message := Label {
+            x: 18px;
+            width: parent.width - 36px;
+            text: root.status-text != "" ? root.status-text : root.toast-text;
+            color: Theme.glass-ink;
+            horizontal-alignment: center;
+            accessible-role: text;
+            accessible-live-region: polite;
+        }
+    }
 
-        confirm-download => { root.hydration-confirm-download(); }
-        cancel-download => { root.hydration-cancel-download(); }
-        dismiss => { root.hydration-dismiss(); }
+    // The label of an icon button the pointer rests on.
+    if Tip.text != "" : Rectangle {
+        private property <float> shown: 0;
+        animate shown { duration: Motion.effects-fast; easing: Motion.effects-curve; }
+        init => { if self.shown == 0 { self.shown = 1; } }
+        opacity: self.shown;
+        width: tip.preferred-width + 18px + (Tip.keys == "" ? 0px : keys.preferred-width + 10px);
+        height: 30px;
+        x: clamp(Tip.x - self.width / 2, 6px, max(6px, parent.width - self.width - 6px));
+        y: clamp(Tip.y, 6px, max(6px, parent.height - self.height - 6px));
+        border-radius: Metrics.radius-control;
+        background: Theme.tooltip-background;
+        border-width: 1px;
+        border-color: Theme.tooltip-border;
+        drop-shadow-blur: 8px;
+        drop-shadow-offset-y: 2px;
+        drop-shadow-color: Theme.shadow;
+        tip := Label { x: 9px; text: Tip.text; font-size: Metrics.font-size-caption; color: Theme.tooltip-text; }
+        keys := Caption { x: parent.width - self.width - 9px; text: Tip.keys; }
     }
 }

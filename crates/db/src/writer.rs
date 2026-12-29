@@ -6,10 +6,10 @@ use rusqlite::Connection;
 
 use crate::DbError;
 use crate::index::{
-    IndexDb, ItemSearchMeta, mark_deleted_in_dir_conn, mark_poisoned_batch_conn,
-    mark_poisoned_conn, mark_subdir_deleted_conn, mark_volume_online_conn, update_item_dhash_conn,
-    update_item_search_meta_conn, update_item_status_conn, update_thumb_location_conn,
-    upsert_dirs_conn, upsert_items_conn, upsert_volume_conn,
+    FileContents, IndexDb, mark_deleted_in_dir_conn, mark_poisoned_batch_conn, mark_poisoned_conn,
+    mark_subdir_deleted_conn, mark_volume_online_conn, store_contents_conn, update_item_dhash_conn,
+    update_item_status_conn, update_thumb_location_conn, upsert_dirs_conn, upsert_items_conn,
+    upsert_volume_conn,
 };
 
 const MAX_BATCH_COMMANDS: usize = 256;
@@ -62,17 +62,9 @@ pub enum DbWriteCmd {
         id: FileId,
         dhash: u64,
     },
-    UpdateVideo {
+    StoreContents {
         id: FileId,
-        width: u32,
-        height: u32,
-        duration_ms: Option<i64>,
-        codec: String,
-        created_ms: Option<i64>,
-    },
-    UpdateItemSearchMeta {
-        id: FileId,
-        meta: ItemSearchMeta,
+        contents: Box<FileContents>,
     },
     MarkPoisoned {
         volume_id: VolumeId,
@@ -342,25 +334,9 @@ fn execute_non_reply_cmd(conn: &Connection, cmd: &DbWriteCmd) -> Result<(), DbEr
         DbWriteCmd::UpdateItemStatus { file_id, status } => {
             update_item_status_conn(conn, *file_id, *status)
         }
-        DbWriteCmd::UpdateVideo {
-            id,
-            width,
-            height,
-            duration_ms,
-            codec,
-            created_ms,
-        } => {
-            conn.execute("UPDATE files SET width=?2,height=?3,duration_ms=?4,video_codec=?5,video_created_ms=?6,
-                local_wall_ms=COALESCE(?6,local_wall_ms),utc_sort_ms=COALESCE(?6,utc_sort_ms),
-                time_source=CASE WHEN ?6 IS NULL THEN time_source ELSE ?7 END WHERE id=?1",
-                rusqlite::params![id.0,width,height,duration_ms,codec,created_ms,crate::schema::time_source_to_i64(albumen_model::TimeSource::Container)]).map_err(crate::map_sqlite)?;
-            Ok(())
-        }
+        DbWriteCmd::StoreContents { id, contents } => store_contents_conn(conn, *id, contents),
         DbWriteCmd::UpdateItemDhash { id, dhash } => {
             update_item_dhash_conn(conn, *id, Some(*dhash))
-        }
-        DbWriteCmd::UpdateItemSearchMeta { id, meta } => {
-            update_item_search_meta_conn(conn, *id, meta)
         }
         DbWriteCmd::MarkPoisoned {
             volume_id,

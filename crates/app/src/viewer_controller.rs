@@ -5,9 +5,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
-use std::thread::{self, JoinHandle};
+use std::sync::Arc;
 
 use albumen_core_api::metadata_api::probe_is_cloud_placeholder;
 use albumen_core_api::viewer::{
@@ -17,6 +15,7 @@ use albumen_core_api::viewer::{
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 
 use crate::format::UiLocale;
+use crate::worker::{Generation, JobQueue, Worker};
 
 /// Source/target rect in window logical coordinates for the Container Transform
 /// zoom animation (`spring(0)`).
@@ -33,8 +32,16 @@ pub(crate) struct SourceRect {
 #[derive(Debug, Clone)]
 pub(crate) struct CachedViewerFrame {
     pub image: Image,
+    /// Size of the photo. The image has fewer pixels if the screen needs no more.
     pub width: u32,
     pub height: u32,
+}
+
+impl CachedViewerFrame {
+    fn has_every_pixel(&self) -> bool {
+        let size = self.image.size();
+        (size.width, size.height) == (self.width, self.height)
+    }
 }
 
 /// Kind of background decode request handled by the single persistent worker.
@@ -50,7 +57,33 @@ pub(crate) struct WorkerResult {
     pub generation: u64,
     pub kind: WorkerJobKind,
     pub path: PathBuf,
-    pub result: Result<ViewerFrame, ViewerError>,
+    pub result: Result<DecodedPhoto, ViewerError>,
+}
+
+/// Pixels in the form that the interface uses, made on the worker thread because copying
+/// them takes longer than a frame.
+pub(crate) struct DecodedPhoto {
+    pixels: SharedPixelBuffer<Rgba8Pixel>,
+    size: (u32, u32),
+}
+
+impl From<ViewerFrame> for DecodedPhoto {
+    fn from(frame: ViewerFrame) -> Self {
+        Self {
+            pixels: SharedPixelBuffer::clone_from_slice(&frame.rgba8, frame.width, frame.height),
+            size: frame.full_size,
+        }
+    }
+}
+
+impl From<DecodedPhoto> for CachedViewerFrame {
+    fn from(photo: DecodedPhoto) -> Self {
+        Self {
+            image: Image::from_rgba8_premultiplied(photo.pixels),
+            width: photo.size.0,
+            height: photo.size.1,
+        }
+    }
 }
 
 impl std::fmt::Debug for WorkerResult {
@@ -66,167 +99,64 @@ impl std::fmt::Debug for WorkerResult {
 /// Callback invoked on the worker thread when a decode finishes.
 pub(crate) type WorkerDoneCallback = Arc<dyn Fn(WorkerResult) + Send + Sync + 'static>;
 
-struct ActiveRequest {
+struct DecodeJob {
     generation: u64,
     kind: WorkerJobKind,
     path: PathBuf,
+    /// Enough pixels on the shorter side, or all of them.
+    short_edge: Option<u32>,
 }
 
+/// The displayed photo always decodes before its neighbors.
 #[derive(Default)]
-struct WorkerQueue {
-    stop: bool,
-    active: Option<ActiveRequest>,
-    prefetch: VecDeque<(u64, PathBuf)>,
+struct DecodeQueue {
+    active: Option<DecodeJob>,
+    prefetch: VecDeque<DecodeJob>,
 }
 
-struct WorkerHandle {
-    state: Arc<(Mutex<WorkerQueue>, Condvar)>,
-    latest_gen: Arc<AtomicU64>,
-    thread: Option<JoinHandle<()>>,
-}
+impl JobQueue for DecodeQueue {
+    type Job = DecodeJob;
 
-impl std::fmt::Debug for WorkerHandle {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("WorkerHandle")
-            .field("latest_gen", &self.latest_gen.load(Ordering::Acquire))
-            .field("running", &self.thread.is_some())
-            .finish_non_exhaustive()
+    fn pop(&mut self) -> Option<DecodeJob> {
+        self.active.take().or_else(|| self.prefetch.pop_front())
+    }
+
+    fn discard_on_shutdown(&mut self) {
+        *self = Self::default();
     }
 }
 
-impl WorkerHandle {
-    fn spawn(poison_journal: Option<PathBuf>, on_done: WorkerDoneCallback) -> Self {
-        let state = Arc::new((Mutex::new(WorkerQueue::default()), Condvar::new()));
-        let latest_gen = Arc::new(AtomicU64::new(0));
-        let state_bg = Arc::clone(&state);
-        let gen_bg = Arc::clone(&latest_gen);
-
-        let thread = thread::Builder::new()
-            .name("albumen-viewer-worker".to_string())
-            .spawn(move || {
-                loop {
-                    let (job_kind, job_gen, path) = {
-                        let (lock, cvar) = &*state_bg;
-                        let Ok(mut q) = lock.lock() else {
-                            break;
-                        };
-                        while !q.stop && q.active.is_none() && q.prefetch.is_empty() {
-                            match cvar.wait(q) {
-                                Ok(guard) => q = guard,
-                                Err(_) => return,
-                            }
-                        }
-                        if q.stop {
-                            break;
-                        }
-                        if let Some(req) = q.active.take() {
-                            (req.kind, req.generation, req.path)
-                        } else if let Some((g, p)) = q.prefetch.pop_front() {
-                            (WorkerJobKind::Prefetch, g, p)
-                        } else {
-                            continue;
-                        }
-                    };
-
-                    if job_gen < gen_bg.load(Ordering::Acquire) {
-                        continue;
-                    }
-
-                    // Probe cloud placeholder attributes BEFORE opening or hydrating (ADR 0007).
-                    let result = match probe_is_cloud_placeholder(&path) {
-                        Ok(true) => Err(ViewerError::CloudPlaceholderBlocked),
-                        Ok(false) => fast_open_image(
-                            &path,
-                            DEFAULT_VIEWER_MAX_PIXELS,
-                            poison_journal.as_deref(),
-                        ),
-                        Err(_) => Err(ViewerError::CloudPlaceholderBlocked),
-                    };
-
-                    if job_gen < gen_bg.load(Ordering::Acquire) {
-                        continue;
-                    }
-
-                    on_done(WorkerResult {
-                        generation: job_gen,
-                        kind: job_kind,
-                        path,
-                        result,
-                    });
-                }
-            })
-            .ok();
-
-        Self {
-            state,
-            latest_gen,
-            thread,
-        }
+/// Returns `None` when the user has already moved on to another photo.
+fn execute_decode(
+    poison_journal: Option<&Path>,
+    latest: &Generation,
+    job: DecodeJob,
+) -> Option<WorkerResult> {
+    if latest.is_stale(job.generation) {
+        return None;
     }
-
-    fn bump_generation(&self) -> u64 {
-        self.latest_gen.fetch_add(1, Ordering::AcqRel) + 1
+    // Probe cloud placeholder attributes BEFORE opening or hydrating (ADR 0007).
+    let result = match probe_is_cloud_placeholder(&job.path) {
+        Ok(false) => fast_open_image(
+            &job.path,
+            DEFAULT_VIEWER_MAX_PIXELS,
+            job.short_edge,
+            poison_journal,
+        ),
+        Ok(true) | Err(_) => Err(ViewerError::CloudPlaceholderBlocked),
+    };
+    // Esc or navigation may have superseded a decode while it was running.
+    // Avoid allocating and copying another full RGBA buffer for a discarded frame.
+    if latest.is_stale(job.generation) {
+        return None;
     }
-
-    fn current_generation(&self) -> u64 {
-        self.latest_gen.load(Ordering::Acquire)
-    }
-
-    fn submit_active(&self, generation: u64, kind: WorkerJobKind, path: PathBuf) {
-        let (lock, cvar) = &*self.state;
-        if let Ok(mut q) = lock.lock() {
-            q.prefetch.clear();
-            q.active = Some(ActiveRequest {
-                generation,
-                kind,
-                path,
-            });
-            cvar.notify_one();
-        }
-    }
-
-    fn submit_prefetch(&self, generation: u64, paths: Vec<PathBuf>) {
-        if paths.is_empty() {
-            return;
-        }
-        let (lock, cvar) = &*self.state;
-        if let Ok(mut q) = lock.lock() {
-            q.prefetch.clear();
-            for p in paths {
-                q.prefetch.push_back((generation, p));
-            }
-            cvar.notify_one();
-        }
-    }
-
-    fn cancel_pending(&self) {
-        self.bump_generation();
-        let (lock, _cvar) = &*self.state;
-        if let Ok(mut q) = lock.lock() {
-            q.active = None;
-            q.prefetch.clear();
-        }
-    }
-
-    fn shutdown(&mut self) {
-        self.bump_generation();
-        let (lock, cvar) = &*self.state;
-        if let Ok(mut q) = lock.lock() {
-            q.stop = true;
-            q.active = None;
-            q.prefetch.clear();
-            cvar.notify_all();
-        }
-        if let Some(handle) = self.thread.take() {
-            let _ = handle.join();
-        }
-    }
-}
-
-impl Drop for WorkerHandle {
-    fn drop(&mut self) {
-        self.shutdown();
-    }
+    let result = result.map(DecodedPhoto::from);
+    (!latest.is_stale(job.generation)).then_some(WorkerResult {
+        generation: job.generation,
+        kind: job.kind,
+        path: job.path,
+        result,
+    })
 }
 
 /// Formats a viewer error for local UI status without leaking raw directory paths (`SAF-L9`).
@@ -277,8 +207,12 @@ pub(crate) struct ViewerController {
     info_open: bool,
     frame_cache: HashMap<PathBuf, CachedViewerFrame>,
     poison_journal: Option<PathBuf>,
-    worker: Option<WorkerHandle>,
+    latest: Generation,
+    worker: Option<Worker<DecodeQueue>>,
     active_gen: u64,
+    scale_factor: f64,
+    /// The photo that is being decoded because the user is about to open it.
+    expected: Option<PathBuf>,
 }
 
 impl std::fmt::Debug for ViewerController {
@@ -305,27 +239,38 @@ impl ViewerController {
             info_open: false,
             frame_cache: HashMap::new(),
             poison_journal,
+            latest: Generation::default(),
             worker: None,
             active_gen: 0,
+            scale_factor: 1.0,
+            expected: None,
         }
     }
 
     /// Attaches the single persistent background decode/prefetch worker.
     pub(crate) fn attach_worker(&mut self, on_done: WorkerDoneCallback) {
         if self.worker.is_none() {
-            self.worker = Some(WorkerHandle::spawn(self.poison_journal.clone(), on_done));
+            let journal = self.poison_journal.clone();
+            let latest = self.latest.clone();
+            self.worker = Some(Worker::spawn("albumen-viewer-worker", move || {
+                move |job| {
+                    if let Some(result) = execute_decode(journal.as_deref(), &latest, job) {
+                        on_done(result);
+                    }
+                }
+            }));
         }
     }
 
     /// Cleanly cancels pending jobs and joins the persistent worker thread.
     pub(crate) fn shutdown(&mut self) {
+        self.latest.bump();
         if let Some(mut worker) = self.worker.take() {
             worker.shutdown();
         }
         self.frame_cache.clear();
     }
 
-    #[cfg(test)]
     pub(crate) fn is_open(&self) -> bool {
         self.is_open
     }
@@ -344,6 +289,20 @@ impl ViewerController {
 
     pub(crate) fn viewport(&self) -> ViewerViewport {
         self.viewport
+    }
+
+    /// The photo that `navigate_async` would go to.
+    pub(crate) fn sibling(&self, delta: isize) -> Option<&Path> {
+        let index = self.current_index.checked_add_signed(delta)?;
+        self.siblings.get(index).map(PathBuf::as_path)
+    }
+
+    /// How far away a photo is from the open one.
+    pub(crate) fn distance_to(&self, path: &Path) -> Option<isize> {
+        let index = self.siblings.iter().position(|known| known == path)?;
+        isize::try_from(index)
+            .ok()?
+            .checked_sub_unsigned(self.current_index)
     }
 
     pub(crate) fn sibling_count(&self) -> usize {
@@ -380,25 +339,17 @@ impl ViewerController {
         match fast_open_image(
             &path,
             DEFAULT_VIEWER_MAX_PIXELS,
+            None,
             self.poison_journal.as_deref(),
         ) {
             Ok(frame) => {
-                let image = frame_to_slint_image(&frame);
+                let frame = CachedViewerFrame::from(DecodedPhoto::from(frame));
+                let image = frame.image.clone();
                 self.viewport =
                     ViewerViewport::new(frame.width, frame.height, viewport_w, viewport_h);
                 self.frame_cache.clear();
-                self.frame_cache.insert(
-                    path,
-                    CachedViewerFrame {
-                        image: image.clone(),
-                        width: frame.width,
-                        height: frame.height,
-                    },
-                );
-                self.active_gen = self.worker.as_ref().map_or(
-                    self.active_gen.wrapping_add(1),
-                    WorkerHandle::bump_generation,
-                );
+                self.frame_cache.insert(path, frame);
+                self.active_gen = self.latest.bump();
                 self.kick_neighbor_prefetch();
                 Ok(image)
             }
@@ -410,31 +361,95 @@ impl ViewerController {
         }
     }
 
+    /// Starts decoding a photo that the mouse was pressed on, which wins about a tenth of
+    /// a second before it opens.
+    pub(crate) fn expect(&mut self, path: &Path, viewport_w: f64, viewport_h: f64) {
+        if self.is_open || is_video(path) || self.frame_cache.contains_key(path) {
+            return;
+        }
+        self.frame_cache.clear();
+        self.viewport = ViewerViewport::new(0, 0, viewport_w, viewport_h);
+        self.expected = Some(path.to_path_buf());
+        self.submit_active(
+            WorkerJobKind::Active,
+            path.to_path_buf(),
+            self.screen_edge(),
+        );
+    }
+
+    pub(crate) fn set_scale_factor(&mut self, scale_factor: f32) {
+        self.scale_factor = f64::from(scale_factor).max(1.0);
+    }
+
+    /// The shorter side of a photo that fits the window is never longer than this.
+    fn screen_edge(&self) -> Option<u32> {
+        let edge = self
+            .viewport
+            .viewport_width
+            .min(self.viewport.viewport_height);
+        let edge = (edge * self.scale_factor).ceil();
+        (edge >= 1.0).then_some(edge as u32)
+    }
+
+    /// Decodes the whole photo once it is drawn larger than the pixels at hand allow.
+    pub(crate) fn sharpen(&mut self) {
+        let Some(path) = self.current_path.clone().filter(|_| self.is_open) else {
+            return;
+        };
+        let Some(frame) = self.frame_cache.get(&path) else {
+            return;
+        };
+        let drawn = f64::from(frame.width) * self.viewport.zoom * self.scale_factor;
+        let is_enough = drawn <= f64::from(frame.image.size().width) * 1.02;
+        let is_coming = self.expected.as_ref() == Some(&path);
+        if !is_enough && !is_coming && !frame.has_every_pixel() {
+            self.expected = Some(path.clone());
+            self.submit_active(WorkerJobKind::ActivePreserveView, path, None);
+        }
+    }
+
     /// Begins an asynchronous open on the persistent worker thread so the UI
     /// thread never blocks on 128 MP decodes or directory enumeration (`arch H-08`).
+    /// Returns the photo if it is there already.
     pub(crate) fn begin_open_async(
         &mut self,
         path: PathBuf,
+        siblings: Vec<PathBuf>,
         source_rect: SourceRect,
+        image_size: Option<(u32, u32)>,
         viewport_w: f64,
         viewport_h: f64,
-    ) {
+    ) -> Option<Image> {
         self.source_rect = source_rect;
         self.is_open = true;
         self.current_path = Some(path.clone());
-        self.set_siblings_with_current(&path);
-        self.reset_viewport_empty(viewport_w, viewport_h);
-        self.frame_cache.clear();
+        match siblings.iter().position(|sibling| *sibling == path) {
+            Some(index) => {
+                self.current_index = index;
+                self.siblings = siblings;
+            }
+            None => self.set_siblings_with_current(&path),
+        }
+        // A known size lets the opening transition start before the photo is decoded.
+        let (width, height) = image_size.unwrap_or_default();
+        self.viewport = ViewerViewport::new(width, height, viewport_w, viewport_h);
+        self.frame_cache.retain(|known, _| *known == path);
+        let is_coming = self.expected.take().as_ref() == Some(&path);
 
         if is_video(&path) {
             self.cancel_image_jobs();
-            return;
+            return None;
         }
-        if let Some(worker) = self.worker.as_ref() {
-            let next_gen = worker.bump_generation();
-            self.active_gen = next_gen;
-            worker.submit_active(next_gen, WorkerJobKind::Active, path);
+        if let Some(frame) = self.frame_cache.get(&path) {
+            self.viewport = ViewerViewport::new(frame.width, frame.height, viewport_w, viewport_h);
+            let image = frame.image.clone();
+            self.kick_neighbor_prefetch();
+            return Some(image);
         }
+        if !is_coming {
+            self.submit_active(WorkerJobKind::Active, path, self.screen_edge());
+        }
+        None
     }
 
     /// Reloads the active photo in place after lossless rotation without clearing
@@ -446,15 +461,12 @@ impl ViewerController {
         if !self.is_open || is_video(&path) {
             return false;
         }
-        self.frame_cache.remove(&path);
-        if let Some(worker) = self.worker.as_ref() {
-            let next_gen = worker.bump_generation();
-            self.active_gen = next_gen;
-            worker.submit_active(next_gen, WorkerJobKind::ActivePreserveView, path);
-            true
-        } else {
-            false
-        }
+        let was_whole = self
+            .frame_cache
+            .remove(&path)
+            .is_some_and(|frame| frame.has_every_pixel());
+        let short_edge = self.screen_edge().filter(|_| !was_whole);
+        self.submit_active(WorkerJobKind::ActivePreserveView, path, short_edge)
     }
 
     /// Evicts recycled or deleted paths from `frame_cache` and `siblings`.
@@ -489,9 +501,8 @@ impl ViewerController {
             self.source_rect = rect;
         }
         self.is_open = false;
-        if let Some(worker) = self.worker.as_ref() {
-            worker.cancel_pending();
-        }
+        self.expected = None;
+        self.cancel_image_jobs();
         self.frame_cache.clear();
         self.source_rect
     }
@@ -513,6 +524,18 @@ impl ViewerController {
         self.viewport.actual_pixels_1to1();
     }
 
+    pub(crate) fn zoom_step(&mut self, closer: bool) {
+        self.viewport.zoom_step(closer);
+    }
+
+    pub(crate) fn toggle_actual_size(&mut self) {
+        self.viewport.toggle_actual_size();
+    }
+
+    pub(crate) fn toggle_zoom(&mut self, x: f64, y: f64) {
+        self.viewport.toggle_zoom(x, y);
+    }
+
     pub(crate) fn zoom_at_cursor(&mut self, factor: f64, cursor_x: f64, cursor_y: f64) {
         self.viewport.zoom_at_cursor(factor, cursor_x, cursor_y);
     }
@@ -524,7 +547,14 @@ impl ViewerController {
     /// Steps to the previous (`-1`) or next (`+1`) sibling photo. Cache hits
     /// return immediately (with rebuilt `viewport` dimensions!); cache misses
     /// enqueue onto the persistent worker thread without freezing the UI.
-    pub(crate) fn navigate_async(&mut self, delta: isize) -> NavigateAction {
+    ///
+    /// With `size`, a stand-in for the photo can be shown at its final place meanwhile.
+    /// Without it, the photo that is shown now stays where it is.
+    pub(crate) fn navigate_async(
+        &mut self,
+        delta: isize,
+        size: Option<(u32, u32)>,
+    ) -> NavigateAction {
         if self.siblings.is_empty() || delta == 0 {
             return NavigateAction::NoChange;
         }
@@ -535,6 +565,7 @@ impl ViewerController {
             return NavigateAction::NoChange;
         }
         self.current_index = next;
+        self.expected = None;
         let path = self.siblings[next].clone();
         self.current_path = Some(path.clone());
 
@@ -550,19 +581,17 @@ impl ViewerController {
                 self.viewport.viewport_width,
                 self.viewport.viewport_height,
             );
-            self.active_gen = self.worker.as_ref().map_or(
-                self.active_gen.wrapping_add(1),
-                WorkerHandle::bump_generation,
-            );
+            self.active_gen = self.latest.bump();
             self.kick_neighbor_prefetch();
             return NavigateAction::Ready(cached.image);
         }
 
-        self.reset_viewport_empty(self.viewport.viewport_width, self.viewport.viewport_height);
-        if let Some(worker) = self.worker.as_ref() {
-            let next_gen = worker.bump_generation();
-            self.active_gen = next_gen;
-            worker.submit_active(next_gen, WorkerJobKind::Active, path);
+        if let Some((width, height)) = size {
+            let (viewport_w, viewport_h) =
+                (self.viewport.viewport_width, self.viewport.viewport_height);
+            self.viewport = ViewerViewport::new(width, height, viewport_w, viewport_h);
+        }
+        if self.submit_active(WorkerJobKind::Active, path, self.screen_edge()) {
             NavigateAction::Loading
         } else {
             NavigateAction::NoChange
@@ -575,19 +604,27 @@ impl ViewerController {
         &mut self,
         res: WorkerResult,
     ) -> Option<Result<Image, ViewerError>> {
-        if res.generation < self.active_gen || !self.is_open {
+        if res.generation < self.active_gen {
+            return None;
+        }
+        if self.expected.as_ref() == Some(&res.path) {
+            self.expected = None;
+            // Decoded faster than the mouse button was released.
+            if !self.is_open {
+                if let Ok(photo) = res.result {
+                    self.frame_cache.insert(res.path, photo.into());
+                }
+                return None;
+            }
+        }
+        if !self.is_open {
             return None;
         }
 
         match res.kind {
             WorkerJobKind::Prefetch => {
-                if let Ok(frame) = res.result {
-                    let entry = CachedViewerFrame {
-                        image: frame_to_slint_image(&frame),
-                        width: frame.width,
-                        height: frame.height,
-                    };
-                    self.keep_window_cache(res.path, entry);
+                if let Ok(photo) = res.result {
+                    self.keep_window_cache(res.path, photo.into());
                 }
                 None
             }
@@ -596,8 +633,9 @@ impl ViewerController {
                     return None;
                 }
                 match res.result {
-                    Ok(frame) => {
-                        let image = frame_to_slint_image(&frame);
+                    Ok(photo) => {
+                        let frame = CachedViewerFrame::from(photo);
+                        let image = frame.image.clone();
                         let preserve = res.kind == WorkerJobKind::ActivePreserveView;
                         if preserve && !self.viewport.fitted {
                             // Preserve zoom/pan ratio after in-place rotation (swapping W/H).
@@ -623,14 +661,7 @@ impl ViewerController {
                                 self.viewport.viewport_height,
                             );
                         }
-                        self.keep_window_cache(
-                            res.path,
-                            CachedViewerFrame {
-                                image: image.clone(),
-                                width: frame.width,
-                                height: frame.height,
-                            },
-                        );
+                        self.keep_window_cache(res.path, frame);
                         self.kick_neighbor_prefetch();
                         Some(Ok(image))
                     }
@@ -646,10 +677,34 @@ impl ViewerController {
         }
     }
 
+    /// Replaces all queued decodes with `path`. Returns `false` without a worker.
+    fn submit_active(
+        &mut self,
+        kind: WorkerJobKind,
+        path: PathBuf,
+        short_edge: Option<u32>,
+    ) -> bool {
+        let Some(worker) = &self.worker else {
+            return false;
+        };
+        let generation = self.latest.bump();
+        self.active_gen = generation;
+        worker.submit(|queue| {
+            queue.prefetch.clear();
+            queue.active = Some(DecodeJob {
+                generation,
+                kind,
+                path,
+                short_edge,
+            });
+        });
+        true
+    }
+
     fn cancel_image_jobs(&mut self) {
+        self.active_gen = self.latest.bump();
         if let Some(worker) = &self.worker {
-            worker.cancel_pending();
-            self.active_gen = worker.current_generation();
+            worker.submit(|queue| *queue = DecodeQueue::default());
         }
     }
 
@@ -711,7 +766,22 @@ impl ViewerController {
         {
             targets.push(next.clone());
         }
-        worker.submit_prefetch(worker.current_generation(), targets);
+        if targets.is_empty() {
+            return;
+        }
+        let generation = self.latest.current();
+        let short_edge = self.screen_edge();
+        worker.submit(|queue| {
+            queue.prefetch = targets
+                .into_iter()
+                .map(|path| DecodeJob {
+                    generation,
+                    kind: WorkerJobKind::Prefetch,
+                    path,
+                    short_edge,
+                })
+                .collect();
+        });
     }
 }
 
@@ -721,15 +791,74 @@ impl Drop for ViewerController {
     }
 }
 
-fn frame_to_slint_image(frame: &ViewerFrame) -> Image {
-    let buf =
-        SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&frame.rgba8, frame.width, frame.height);
-    Image::from_rgba8_premultiplied(buf)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn photo(width: u32, height: u32, size: (u32, u32)) -> DecodedPhoto {
+        DecodedPhoto {
+            pixels: SharedPixelBuffer::new(width, height),
+            size,
+        }
+    }
+
+    #[test]
+    fn a_photo_can_be_ready_before_it_is_opened() {
+        let path = PathBuf::from("/photos/a.jpg");
+        let mut vc = ViewerController::new(None);
+        vc.set_scale_factor(1.5);
+        vc.expect(&path, 800.0, 600.0);
+        assert_eq!(vc.screen_edge(), Some(900));
+        let arrived = WorkerResult {
+            generation: vc.active_gen,
+            kind: WorkerJobKind::Active,
+            path: path.clone(),
+            result: Ok(photo(1200, 900, (4000, 3000))),
+        };
+        assert!(vc.apply_worker_result(arrived).is_none());
+
+        let around = vec![path.clone()];
+        let tile = SourceRect::default();
+        let image = vc.begin_open_async(path.clone(), around, tile, None, 800.0, 600.0);
+        assert_eq!(image.expect("ready").size().width, 1200);
+        // The zoom counts in pixels of the photo, not of the smaller image.
+        assert_eq!(vc.viewport().image_width, 4000.0);
+
+        // The whole window needs no more, a closer look does.
+        vc.sharpen();
+        assert_eq!(vc.expected, None);
+        vc.zoom_step(true);
+        vc.sharpen();
+        assert_eq!(vc.expected.as_ref(), Some(&path));
+        let zoom = vc.viewport().zoom;
+        let whole = WorkerResult {
+            generation: vc.active_gen,
+            kind: WorkerJobKind::ActivePreserveView,
+            path,
+            result: Ok(photo(4000, 3000, (4000, 3000))),
+        };
+        assert!(vc.apply_worker_result(whole).is_some());
+        assert_eq!(vc.viewport().zoom, zoom);
+        vc.zoom_step(true);
+        vc.sharpen();
+        assert_eq!(vc.expected, None);
+    }
+
+    #[test]
+    fn a_photo_keeps_its_place_until_the_next_one_is_known() {
+        let paths: Vec<PathBuf> = ["a.jpg", "b.jpg", "c.jpg"].map(PathBuf::from).into();
+        let mut vc = ViewerController::new(None);
+        let tile = SourceRect::default();
+        let size = Some((400, 200));
+        vc.begin_open_async(paths[0].clone(), paths, tile, size, 800.0, 600.0);
+        let place = vc.viewport().image_rect();
+        assert_eq!(vc.sibling(1), Some(Path::new("b.jpg")));
+        vc.navigate_async(1, None);
+        assert_eq!(vc.viewport().image_rect(), place);
+        vc.navigate_async(1, Some((200, 400)));
+        assert_eq!(vc.viewport().image_rect(), (300.0, 100.0, 200.0, 400.0));
+        assert_eq!(vc.sibling(1), None);
+    }
 
     #[test]
     fn mixed_navigation_skips_image_decoder_for_videos() {
@@ -747,10 +876,16 @@ mod tests {
                 height: 480,
             },
         );
-        assert!(matches!(vc.navigate_async(1), NavigateAction::Loading));
+        assert!(matches!(
+            vc.navigate_async(1, None),
+            NavigateAction::Loading
+        ));
         assert_eq!(vc.current_path(), Some(movie.as_path()));
         assert!(!vc.reload_current_image_preserving_view());
-        assert!(matches!(vc.navigate_async(-1), NavigateAction::Ready(_)));
+        assert!(matches!(
+            vc.navigate_async(-1, None),
+            NavigateAction::Ready(_)
+        ));
         assert_eq!(vc.viewport().image_width, 640.);
     }
 
@@ -813,7 +948,7 @@ mod tests {
             },
         );
 
-        let action = vc.navigate_async(1);
+        let action = vc.navigate_async(1, None);
         assert!(matches!(action, NavigateAction::Ready(_)));
         assert_eq!(vc.viewport().image_width, 1000.0);
         assert_eq!(vc.viewport().image_height, 3000.0);

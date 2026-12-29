@@ -1,0 +1,239 @@
+// What the library shows and what can be done with it. Rust owns the state
+// (`src/shell/library.rs`, `src/shell/browse.rs`), the pages only present it.
+import { Motion } from "motion.slint";
+import { Theme, Metrics, FocusRing } from "theme.slint";
+import { Glyph } from "glyph.slint";
+import { Label, Caption, Badge, EmptyState } from "controls.slint";
+
+export enum AppView { timeline, favorites, albums, folders, duplicates, search, settings }
+
+export enum LibraryDialog { none, choose-album, new-album, rename-album, delete-album, recycle }
+
+// An album or folder with one of its photos.
+export struct CardItem {
+    label: string,
+    count: string,
+    icon: string,
+    has-cover: bool,
+    cover: image,
+    is-offline: bool,
+}
+
+export struct NavItem {
+    label: string,
+    count: string,
+    is-offline: bool,
+    selected: bool,
+}
+
+export global Library {
+    in-out property <AppView> view;
+    // The photo grid is shown. Otherwise the page offers albums or folders to open.
+    in property <bool> shows-grid: true;
+    in property <string> title;
+    in property <string> count-label;
+    // An album or folder is open, and `go-back` leaves it.
+    in property <bool> is-open;
+    in property <bool> is-custom-album;
+    in property <[string]> crumbs;
+    in property <[CardItem]> cards;
+    in property <[NavItem]> nav-albums;
+    in property <[NavItem]> nav-roots;
+    in property <string> favorites-count;
+    // Folders are configured. Without any, the app asks for the first one.
+    in property <bool> has-folders;
+    in property <bool> can-add-folder;
+    // The desktop's folder for pictures, offered as the first one.
+    in property <string> pictures-folder;
+
+    in property <string> selection-label;
+    in property <bool> selection-is-favorite;
+    // The photos that the open menu is about.
+    in property <string> menu-label;
+    in property <bool> menu-is-single;
+    in property <bool> menu-is-favorite;
+    in property <bool> menu-is-local;
+
+    in-out property <LibraryDialog> dialog;
+    in-out property <string> dialog-text;
+
+    in property <bool> scan-active;
+    in property <float> scan-ratio: -1;
+    in property <string> scan-status;
+
+    callback open-view(AppView);
+    callback open-album(int);
+    callback open-root(int);
+    callback open-card(int);
+    callback open-crumb(int);
+    callback go-back();
+    callback add-folder();
+    callback add-pictures-folder();
+    callback scan-now();
+    // With `true` these act on the photos of the menu, otherwise on the selection. An
+    // action never has to guess which photos are meant.
+    callback toggle-favorite(bool);
+    callback choose-album(bool);
+    callback remove-from-album(bool);
+    // Asks first, then `confirm-dialog` moves the files.
+    callback recycle(bool);
+    callback open-from-menu();
+    callback select-from-menu();
+    callback show-in-folder();
+    // Answers the album chooser: a position in `nav-albums`, or -1 for a new album.
+    callback add-to-album(int);
+    // Asks for the name of an empty album.
+    callback new-album();
+    callback confirm-dialog();
+}
+
+export component CollectionCard inherits FocusScope {
+    in property <CardItem> item;
+    callback clicked();
+    private property <bool> hovered: touch.has-hover;
+    accessible-role: button;
+    accessible-label: item.count == "" ? item.label : item.label + ", " + item.count;
+    accessible-action-default => { root.clicked(); }
+    key-pressed(event) => {
+        if event.text == Key.Return || event.text == Key.Space {
+            root.clicked();
+            return EventResult.accept;
+        }
+        EventResult.reject
+    }
+    changed has-focus => { if self.has-focus { self.ensure-visible(ScrollBehavior.instant); } }
+
+    Rectangle {
+        y: 0px;
+        width: parent.width;
+        height: parent.width;
+        border-radius: Metrics.radius-overlay;
+        background: Theme.high-contrast ? Theme.canvas : Theme.placeholder;
+        border-width: Theme.high-contrast ? 1px : 0px;
+        border-color: Theme.subtle-border;
+        drop-shadow-blur: root.hovered ? 14px : 0px;
+        drop-shadow-offset-y: root.hovered ? 5px : 0px;
+        drop-shadow-color: root.hovered ? Theme.shadow : transparent;
+        animate drop-shadow-blur, drop-shadow-offset-y { duration: Motion.effects; easing: Motion.effects-curve; }
+        Rectangle {
+            border-radius: parent.border-radius;
+            clip: true;
+            if !item.has-cover : Glyph {
+                width: 44px;
+                height: 44px;
+                name: item.is-offline ? "offline" : item.icon;
+                ink: Theme.text-disabled;
+            }
+            Image {
+                visible: item.has-cover;
+                source: item.cover;
+                image-fit: cover;
+                width: parent.width;
+                height: parent.height;
+                opacity: item.has-cover ? 1 : 0;
+                animate opacity { duration: Motion.effects; easing: Motion.effects-curve; }
+            }
+        }
+        if root.has-focus : FocusRing { ring-radius: Metrics.radius-overlay; }
+    }
+    Label {
+        y: root.width + 8px;
+        height: 20px;
+        width: parent.width;
+        text: item.label;
+        font-weight: 600;
+    }
+    Caption {
+        y: root.width + 28px;
+        height: 18px;
+        width: parent.width;
+        text: item.count;
+    }
+    touch := TouchArea { clicked => { root.focus(); root.clicked(); } }
+}
+
+// Albums or folders as a grid of covers.
+export component CollectionOverview inherits Rectangle {
+    in property <string> empty-icon;
+    in property <string> empty-title;
+    in property <string> empty-message;
+    in property <string> empty-action;
+    in property <string> empty-action-icon;
+    callback empty-clicked();
+
+    private property <length> pad: root.width < 480px ? 12px : Metrics.grid-padding-x;
+    private property <length> gap: root.width < 480px ? 12px : 20px;
+    private property <int> columns: max(2, floor((root.width - 2 * root.pad + root.gap) / (168px + root.gap)));
+    private property <length> card-width: (root.width - 2 * root.pad - (root.columns - 1) * root.gap) / root.columns;
+    private property <length> row-height: root.card-width + 50px + 14px;
+
+    if Library.cards.length == 0 : EmptyState {
+        icon: root.empty-icon;
+        title: root.empty-title;
+        message: root.empty-message;
+        action: root.empty-action;
+        action-icon: root.empty-action-icon;
+        clicked => { root.empty-clicked(); }
+    }
+    if Library.cards.length > 0 : Flickable {
+        content-width: self.width;
+        content-height: ceil(Library.cards.length / root.columns) * root.row-height + 24px;
+        for item[index] in Library.cards : CollectionCard {
+            x: root.pad + mod(index, root.columns) * (root.card-width + root.gap);
+            y: 8px + floor(index / root.columns) * root.row-height;
+            width: root.card-width;
+            height: root.card-width + 50px;
+            item: item;
+            clicked => { Library.open-card(index); }
+        }
+    }
+}
+
+// Subfolders above the photos of a folder.
+export component FolderStrip inherits Flickable {
+    height: 48px;
+    content-width: max(self.width, row.preferred-width);
+    content-height: self.height;
+    row := HorizontalLayout {
+        x: 0px;
+        width: self.preferred-width;
+        height: parent.height;
+        padding-left: Metrics.grid-padding-x;
+        padding-right: Metrics.grid-padding-x;
+        padding-bottom: 12px;
+        spacing: 8px;
+        for item[index] in Library.cards : FocusScope {
+            width: min(240px, entry.preferred-width);
+            accessible-role: button;
+            accessible-label: item.label;
+            accessible-action-default => { Library.open-card(index); }
+            key-pressed(event) => {
+                if event.text == Key.Return || event.text == Key.Space {
+                    Library.open-card(index);
+                    return EventResult.accept;
+                }
+                EventResult.reject
+            }
+            Rectangle {
+                border-radius: Metrics.radius-control;
+                background: touch.has-hover ? Theme.card-hover : Theme.card;
+                border-width: 1px;
+                border-color: Theme.subtle-border;
+                animate background { duration: Motion.effects-fast; easing: Motion.effects-curve; }
+            }
+            entry := HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 12px;
+                spacing: 8px;
+                Rectangle {
+                    width: 16px;
+                    Glyph { width: 16px; height: 16px; name: "folder"; ink: touch.has-hover ? Theme.text-on-hover : Theme.accent-text; }
+                }
+                Label { text: item.label; color: touch.has-hover ? Theme.text-on-hover : Theme.text-primary; }
+                Caption { text: item.count; color: touch.has-hover && Theme.high-contrast ? Theme.text-on-hover : Theme.text-secondary; }
+            }
+            if self.has-focus : FocusRing {}
+            touch := TouchArea { clicked => { Library.open-card(index); } }
+        }
+    }
+}

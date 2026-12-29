@@ -22,7 +22,8 @@ impl DecoderRegistry {
         }
     }
 
-    /// Creates the default registry: pure-Rust JPEG/PNG/WebP/GIF plus WIC on Windows.
+    /// Creates the default registry: pure-Rust JPEG/PNG/WebP/GIF plus the system's
+    /// HEIF codecs (WIC on Windows, `libheif` on Linux).
     pub fn default_registry() -> Self {
         let mut reg = Self::new();
         reg.register(Box::new(JpegDecoder));
@@ -31,6 +32,8 @@ impl DecoderRegistry {
         reg.register(Box::new(GifDecoder));
         #[cfg(windows)]
         reg.register(Box::new(crate::WicDecoder));
+        #[cfg(target_os = "linux")]
+        reg.register(Box::new(crate::HeifDecoder));
         reg
     }
 
@@ -108,7 +111,7 @@ mod tests {
         assert!(reg.supports(ImageFormat::Png));
         assert!(reg.supports(ImageFormat::WebP));
         assert!(reg.supports(ImageFormat::Gif));
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         {
             assert!(reg.supports(ImageFormat::Heif));
             assert!(reg.supports(ImageFormat::Avif));

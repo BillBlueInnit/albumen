@@ -1,0 +1,304 @@
+//! UI-thread composition root. [`AppShell`] owns one controller per feature and
+//! connects them to the Slint window.
+//!
+//! Each submodule covers one feature with three parts: `wire` registers its Slint
+//! callbacks, `sync_*` pushes controller state to the window, and `*_done` receives
+//! worker results. Callbacks reach the shell through [`with_shell`], so the window
+//! never holds a reference that would keep the controllers alive.
+#![forbid(unsafe_code)]
+
+mod batch_time;
+mod browse;
+mod dedupe;
+mod diagnostics;
+mod hydration;
+mod library;
+mod metadata;
+mod search;
+mod settings;
+mod strip;
+mod timeline;
+mod video;
+mod viewer;
+mod window;
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::thread::{self, JoinHandle};
+
+use albumen_core_api::SelfWriteSuppressor;
+use albumen_core_api::cloud::CloudHydrationController;
+use albumen_core_api::metadata_api::TagLocale;
+use albumen_core_api::model::FileId;
+use albumen_core_api::paths::AppPaths;
+use slint::{SharedString, Timer};
+
+use crate::AppWindow;
+use crate::batch_time_controller::BatchTimeController;
+use crate::chrome::AppChrome;
+use crate::dedupe_controller::DedupeController;
+use crate::diag_ui::DiagnosticsController;
+use crate::event_bridge::EventBridge;
+use crate::format::UiLocale;
+use crate::grid_controller::GridController;
+use crate::metadata_controller::MetadataController;
+use crate::search_controller::SearchController;
+use crate::settings_controller::SettingsController;
+use crate::video_controller::VideoController;
+use crate::viewer_controller::ViewerController;
+
+pub(crate) use settings::{backdrop_to_slint, theme_mode};
+pub(crate) use viewer::decode_done;
+
+thread_local! {
+    static ACTIVE_SHELL: RefCell<Option<Rc<AppShell>>> = const { RefCell::new(None) };
+}
+
+/// Runs `f` with the live shell. Does nothing before startup, after shutdown, or
+/// on any thread other than the UI thread.
+pub(crate) fn with_shell(f: impl FnOnce(&AppShell)) {
+    let shell = ACTIVE_SHELL.with(|slot| slot.try_borrow().ok()?.clone());
+    if let Some(shell) = shell {
+        f(&shell);
+    }
+}
+
+/// Builds the callback a worker uses to hand its result to the UI thread.
+fn on_ui<T: Send + 'static>(done: fn(&AppShell, T)) -> Arc<dyn Fn(T) + Send + Sync> {
+    Arc::new(move |result| {
+        let _ = slint::invoke_from_event_loop(move || with_shell(|shell| done(shell, result)));
+    })
+}
+
+/// Everything startup resolved before the feature controllers exist.
+pub(crate) struct ShellInit {
+    pub grid: Rc<RefCell<GridController>>,
+    pub bridge: Arc<EventBridge>,
+    pub viewer: ViewerController,
+    pub settings: Option<SettingsController>,
+    pub chrome: Rc<AppChrome>,
+    pub paths: Option<AppPaths>,
+    pub exe_path: Option<PathBuf>,
+    pub renderer: &'static str,
+    pub locale: UiLocale,
+}
+
+pub(crate) struct AppShell {
+    ui: slint::Weak<AppWindow>,
+    locale: UiLocale,
+    paths: Option<AppPaths>,
+    exe_path: Option<PathBuf>,
+    chrome: Rc<AppChrome>,
+    restart_after_exit: Cell<bool>,
+    picking_folder: Cell<bool>,
+
+    grid: Rc<RefCell<GridController>>,
+    bridge: Arc<EventBridge>,
+    library_events: RefCell<Option<JoinHandle<()>>>,
+    scan: RefCell<library::ScanReport>,
+    browse: browse::Browse,
+
+    viewer: RefCell<ViewerController>,
+    video: VideoController,
+    /// Photos of the library that the open viewer can go to.
+    viewer_items: RefCell<HashMap<PathBuf, FileId>>,
+    strip: strip::Strip,
+    viewer_clear_timer: Timer,
+    viewer_nav_timer: Timer,
+
+    settings: RefCell<Option<SettingsController>>,
+    diag: RefCell<Option<DiagnosticsController>>,
+    hydration: RefCell<CloudHydrationController>,
+    metadata: RefCell<MetadataController>,
+    batch_time: RefCell<BatchTimeController>,
+    search: RefCell<SearchController>,
+    dedupe: RefCell<DedupeController>,
+    dedupe_rows: RefCell<dedupe::Rows>,
+
+    tasks: RefCell<Vec<JoinHandle<()>>>,
+}
+
+impl AppShell {
+    /// Creates the controllers, registers every callback and pushes initial state.
+    /// No worker thread starts until its feature is first used.
+    pub(crate) fn install(ui: &AppWindow, init: ShellInit) {
+        let ShellInit {
+            grid,
+            bridge,
+            viewer,
+            settings,
+            chrome,
+            paths,
+            exe_path,
+            renderer,
+            locale,
+        } = init;
+        let library_db = paths.as_ref().map(AppPaths::library_db_path);
+        let backups = paths.as_ref().map(AppPaths::backups_dir);
+        let index_db = paths.as_ref().map(AppPaths::index_db_path);
+        let journal = paths.as_ref().map(AppPaths::poison_journal_path);
+
+        let mut metadata = MetadataController::new(match locale {
+            UiLocale::ZhCn => TagLocale::ZhCn,
+            UiLocale::En => TagLocale::En,
+        });
+        metadata.configure_worker(
+            library_db,
+            backups,
+            Arc::new(SelfWriteSuppressor::new()),
+            on_ui(Self::metadata_done),
+        );
+        let mut search = SearchController::new(locale, index_db.clone());
+        search.configure_worker(on_ui(Self::search_done));
+        let mut dedupe = DedupeController::new(locale, index_db);
+        dedupe.configure_worker(on_ui(Self::dedupe_done));
+        let diag = paths.as_ref().map(|paths| {
+            DiagnosticsController::new(
+                paths.logs_dir(),
+                paths.crashes_dir(),
+                Some(paths.config_path()),
+                renderer,
+            )
+        });
+
+        ACTIVE_SHELL.set(Some(Rc::new(Self {
+            ui: slint::ComponentHandle::as_weak(ui),
+            locale,
+            paths,
+            exe_path,
+            chrome,
+            restart_after_exit: Cell::new(false),
+            picking_folder: Cell::new(false),
+            grid,
+            bridge,
+            library_events: RefCell::new(None),
+            scan: RefCell::default(),
+            browse: browse::Browse::default(),
+            viewer: RefCell::new(viewer),
+            video: VideoController::new(journal, video::wake_ui),
+            viewer_items: RefCell::default(),
+            strip: strip::Strip::default(),
+            viewer_clear_timer: Timer::default(),
+            viewer_nav_timer: Timer::default(),
+            settings: RefCell::new(settings),
+            diag: RefCell::new(diag),
+            hydration: RefCell::new(CloudHydrationController::new()),
+            metadata: RefCell::new(metadata),
+            batch_time: RefCell::new(BatchTimeController::new(locale)),
+            search: RefCell::new(search),
+            dedupe: RefCell::new(dedupe),
+            dedupe_rows: RefCell::default(),
+            tasks: RefCell::new(Vec::new()),
+        })));
+        with_shell(|shell| shell.sync_all(ui));
+        wire(ui);
+        #[cfg(target_os = "linux")]
+        Self::follow_desktop_appearance();
+    }
+
+    fn sync_all(&self, ui: &AppWindow) {
+        self.sync_settings(ui);
+        self.sync_scan();
+        self.sync_diag(ui);
+        self.sync_hydration(ui);
+        self.sync_metadata(ui);
+        self.sync_batch_time(ui);
+        self.sync_search(ui);
+        self.sync_dedupe(ui);
+        self.sync_client_areas(ui);
+        self.chrome.sync_maximized_state(ui);
+    }
+
+    /// Stops every worker and detaches the shell. Returns the executable to start
+    /// next when the user asked to restart into an update.
+    pub(crate) fn close() -> Option<PathBuf> {
+        let shell = ACTIVE_SHELL.take()?;
+        for task in shell.tasks.take() {
+            let _ = task.join();
+        }
+        shell.viewer_clear_timer.stop();
+        shell.viewer_nav_timer.stop();
+        shell.dedupe.borrow_mut().shutdown();
+        shell.search.borrow_mut().shutdown();
+        shell.metadata.borrow_mut().shutdown();
+        shell.viewer.borrow_mut().shutdown();
+        shell.video.shutdown();
+        shell.chrome.detach();
+        shell.grid.borrow_mut().shutdown();
+        if let Some(events) = shell.library_events.take() {
+            let _ = events.join();
+        }
+        shell
+            .restart_after_exit
+            .get()
+            .then(|| shell.exe_path.clone())
+            .flatten()
+    }
+
+    /// Changes one controller, then pushes its state to the window. The borrow ends
+    /// first because Slint setters can call back into the shell.
+    fn update<C>(
+        &self,
+        controller: &RefCell<C>,
+        change: impl FnOnce(&mut C),
+        sync: impl FnOnce(&Self, &AppWindow),
+    ) {
+        if let Ok(mut controller) = controller.try_borrow_mut() {
+            change(&mut controller);
+        }
+        self.with_ui(sync);
+    }
+
+    fn with_ui(&self, f: impl FnOnce(&Self, &AppWindow)) {
+        if let Some(ui) = self.ui.upgrade() {
+            f(self, &ui);
+        }
+    }
+
+    fn set_status(&self, text: impl Into<SharedString>) {
+        self.with_ui(|_, ui| ui.set_status_text(text.into()));
+    }
+
+    /// Runs `work` on its own thread and `done` with its result on the UI thread.
+    /// [`Self::close`] waits for tasks that are still running.
+    fn spawn_task<T: Send + 'static>(
+        &self,
+        name: &str,
+        work: impl FnOnce() -> T + Send + 'static,
+        done: impl FnOnce(&Self, T) + Send + 'static,
+    ) {
+        let task = thread::Builder::new().name(name.to_owned()).spawn(move || {
+            let result = work();
+            let _ = slint::invoke_from_event_loop(move || with_shell(|shell| done(shell, result)));
+        });
+        if let Ok(task) = task {
+            let mut tasks = self.tasks.borrow_mut();
+            tasks.retain(|t| !t.is_finished());
+            tasks.push(task);
+        }
+    }
+}
+
+fn wire(ui: &AppWindow) {
+    window::wire(ui);
+    timeline::wire(ui);
+    browse::wire(ui);
+    settings::wire(ui);
+    diagnostics::wire(ui);
+    strip::wire(ui);
+    viewer::wire(ui);
+    video::wire(ui);
+    hydration::wire(ui);
+    metadata::wire(ui);
+    batch_time::wire(ui);
+    search::wire(ui);
+    dedupe::wire(ui);
+}
+
+/// Slint `int` properties are 32-bit.
+fn count_i32(count: usize) -> i32 {
+    i32::try_from(count).unwrap_or(i32::MAX)
+}

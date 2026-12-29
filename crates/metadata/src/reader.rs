@@ -193,6 +193,23 @@ pub fn read_bytes_metadata(
     bytes: &[u8],
     format: ImageFormat,
 ) -> Result<MetadataSnapshot, MetadataError> {
+    let mut snap = read_embedded_fields(bytes, format);
+    if matches!(
+        snap.format,
+        ImageFormat::Jpeg | ImageFormat::Png | ImageFormat::WebP
+    ) && let Ok(digest) = extract_bitstream_digest(bytes, snap.format)
+    {
+        snap.image_data_hash = Some(digest);
+        snap.entries
+            .insert("composite.image_data_hash".to_owned(), encode_hex(&digest));
+    }
+    populate_composite_entries(&mut snap);
+    Ok(snap)
+}
+
+/// Reads only what the file states about itself. Leaves out the digest of the pixel data
+/// and the fields derived from others, which indexing thousands of files does not need.
+pub fn read_embedded_fields(bytes: &[u8], format: ImageFormat) -> MetadataSnapshot {
     let resolved_format = if format == ImageFormat::Unknown {
         detect_format_from_bytes(bytes)
     } else {
@@ -225,19 +242,7 @@ pub fn read_bytes_metadata(
         snap.xmp = Some(doc);
     }
 
-    if matches!(
-        resolved_format,
-        ImageFormat::Jpeg | ImageFormat::Png | ImageFormat::WebP
-    ) && let Ok(digest) = extract_bitstream_digest(bytes, resolved_format)
-    {
-        snap.image_data_hash = Some(digest);
-        snap.entries
-            .insert("composite.image_data_hash".to_owned(), encode_hex(&digest));
-    }
-
-    populate_composite_entries(&mut snap);
-
-    Ok(snap)
+    snap
 }
 
 /// Computes the canonical BLAKE3 digest over the compressed pixel-bearing
@@ -259,7 +264,8 @@ pub fn extract_bitstream_digest(
     crate::writer::bitstream_blake3(bytes, format)
 }
 
-fn detect_format_from_bytes(bytes: &[u8]) -> ImageFormat {
+/// The format of a file according to its first bytes. Many files carry the wrong extension.
+pub fn detect_format_from_bytes(bytes: &[u8]) -> ImageFormat {
     if is_jpeg_container(bytes) {
         ImageFormat::Jpeg
     } else if is_png_container(bytes) {

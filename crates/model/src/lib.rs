@@ -98,19 +98,44 @@ impl MediaKind {
 /// Thumbnail tier stored in append-only pack files (ADR 0010).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ThumbTier {
-    /// Small grid thumbnail (~320 px long edge).
+    /// Grid thumbnail. Tiles are square, so its shorter side decides how sharp they are.
     Grid,
     /// Fast viewer preview (~1600 px long edge).
     Preview,
 }
 
 impl ThumbTier {
-    /// Target maximum long-edge dimension in pixels for this tier.
-    pub const fn max_edge(self) -> u32 {
-        match self {
-            Self::Grid => 320,
-            Self::Preview => 1600,
+    /// Shorter side of a grid thumbnail: a tile of 192 px on a screen with scale 2.
+    pub const GRID_SHORT_EDGE: u32 = 384;
+    /// Decoders may return a grid image with a slightly shorter side if that is much
+    /// cheaper. An eighth of a 12 MP photo has 375 px.
+    pub const GRID_DECODE_EDGE: u32 = 352;
+    const GRID_LONG_EDGE: u32 = 1536;
+    const PREVIEW_LONG_EDGE: u32 = 1600;
+
+    /// Size of the thumbnail for an image of the given size. Never larger than the image.
+    pub fn target_size(self, width: u32, height: u32) -> (u32, u32) {
+        let (long, short) = (width.max(height), width.min(height));
+        let (from, to) = match self {
+            Self::Grid if short > Self::GRID_SHORT_EDGE => {
+                let long_after = u64::from(long) * u64::from(Self::GRID_SHORT_EDGE);
+                if long_after / u64::from(short) > u64::from(Self::GRID_LONG_EDGE) {
+                    (long, Self::GRID_LONG_EDGE)
+                } else {
+                    (short, Self::GRID_SHORT_EDGE)
+                }
+            }
+            Self::Grid => (long, Self::GRID_LONG_EDGE),
+            Self::Preview => (long, Self::PREVIEW_LONG_EDGE),
+        };
+        if from <= to {
+            return (width, height);
         }
+        let scaled = |side: u32| {
+            let side = (u64::from(side) * u64::from(to) + u64::from(from) / 2) / u64::from(from);
+            u32::try_from(side.max(1)).unwrap_or(u32::MAX)
+        };
+        (scaled(width), scaled(height))
     }
 
     /// Filename prefix used for pack files of this tier.
@@ -322,9 +347,13 @@ mod tests {
 
     #[test]
     fn thumb_tier_metadata() {
-        assert_eq!(ThumbTier::Grid.max_edge(), 320);
+        assert_eq!(ThumbTier::Grid.target_size(4000, 3000), (512, 384));
+        assert_eq!(ThumbTier::Grid.target_size(3000, 4000), (384, 512));
+        assert_eq!(ThumbTier::Grid.target_size(500, 375), (500, 375));
+        assert_eq!(ThumbTier::Grid.target_size(12_000, 1_000), (1536, 128));
+        assert_eq!(ThumbTier::Grid.target_size(5_000, 100), (1536, 31));
         assert_eq!(ThumbTier::Grid.prefix(), "grid");
-        assert_eq!(ThumbTier::Preview.max_edge(), 1600);
+        assert_eq!(ThumbTier::Preview.target_size(4000, 2000), (1600, 800));
         assert_eq!(ThumbTier::Preview.prefix(), "prev");
     }
 }

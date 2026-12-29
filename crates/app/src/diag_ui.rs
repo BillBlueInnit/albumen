@@ -69,8 +69,8 @@ impl DiagnosticsController {
         &self.logs_dir
     }
 
-    /// Updates whether the latest crash minidump is included in exported zips.
-    pub(crate) fn set_include_minidump(&mut self, include: bool) {
+    #[cfg(test)]
+    fn set_include_minidump(&mut self, include: bool) {
         self.state.include_minidump = include;
     }
 

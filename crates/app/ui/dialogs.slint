@@ -1,0 +1,281 @@
+// Questions and small tasks that need an answer before anything else happens.
+import { Motion } from "motion.slint";
+import { Theme, Metrics } from "theme.slint";
+import { Glyph } from "glyph.slint";
+import {
+    Dialog, TextField, Button, ButtonKind, IconButton, SegmentBar, Segment, Switch, CheckBox, Label, Caption, Hairline,
+    ProgressLine, MenuEntry,
+} from "controls.slint";
+import { Library, LibraryDialog } from "library.slint";
+import { DedupeState } from "dedupe-view.slint";
+
+export enum HydrationOverlayPhase { hidden, confirm, downloading, ready, failed, cancelled }
+
+export struct TimeShiftDiffItem {
+    item-name: string,
+    before-time: string,
+    after-time: string,
+    destination: string,
+}
+
+export global CloudState {
+    in property <HydrationOverlayPhase> phase: HydrationOverlayPhase.hidden;
+    in property <string> size-label;
+    in property <bool> has-progress;
+    in property <int> percent;
+    in property <string> error;
+    callback download();
+    callback cancel();
+    callback dismiss();
+}
+
+export global TimeShiftState {
+    in-out property <bool> open;
+    in-out property <bool> forward: true;
+    in-out property <string> hours: "0";
+    in-out property <string> minutes: "0";
+    in-out property <bool> set-zone;
+    in-out property <string> zone: "+00:00";
+    in property <[TimeShiftDiffItem]> rows;
+    in property <string> error;
+    in property <bool> can-undo;
+    in property <bool> applying;
+    callback changed-input();
+    callback undo();
+    callback cancel();
+    callback apply();
+}
+
+export global DiagnosticsState {
+    in-out property <bool> open;
+    in-out property <bool> include-dump: true;
+    in property <bool> exporting;
+    in property <string> status;
+    in property <bool> status-is-error;
+    callback export();
+    callback open-logs();
+}
+
+component Paragraph inherits Text {
+    color: Theme.text-secondary;
+    font-family: Metrics.font-family;
+    font-size: 13px;
+    wrap: word-wrap;
+}
+
+component NameDialog inherits Dialog {
+    has-input: true;
+    can-confirm: !field.blank;
+    init => { field.focus(); field.select-all(); }
+    confirmed => { Library.confirm-dialog(); }
+    dismissed => { Library.dialog = LibraryDialog.none; }
+    field := TextField {
+        private property <bool> blank: Library.dialog-text == "";
+        placeholder: @tr("Album name");
+        text <=> Library.dialog-text;
+        accepted => { if !self.blank { Library.confirm-dialog(); } }
+    }
+}
+
+component AlbumChooser inherits Dialog {
+    title: @tr("Add to Album");
+    has-input: true;
+    init => { create.focus(); }
+    dismissed => { Library.dialog = LibraryDialog.none; }
+    Rectangle {
+        height: min(324px, 36px + Library.nav-albums.length * 36px);
+        create := MenuEntry {
+            y: 0px;
+            icon: "plus";
+            label: @tr("New Album");
+            clicked => { Library.add-to-album(-1); }
+        }
+        Flickable {
+            y: 36px;
+            height: parent.height - 36px;
+            content-width: self.width;
+            content-height: Library.nav-albums.length * 36px;
+            for item[index] in Library.nav-albums : MenuEntry {
+                y: index * 36px;
+                width: parent.width;
+                icon: "albums";
+                label: item.label;
+                hint: item.count;
+                clicked => { Library.dialog = LibraryDialog.none; Library.add-to-album(index); }
+            }
+        }
+    }
+}
+
+export component LibraryDialogs inherits Rectangle {
+    if Library.dialog == LibraryDialog.choose-album : AlbumChooser {}
+    if Library.dialog == LibraryDialog.new-album : NameDialog {
+        title: @tr("New Album");
+        message: Library.menu-label != "" ? @tr("{} will be added to it.", Library.menu-label) : "";
+        confirm: @tr("Create");
+    }
+    if Library.dialog == LibraryDialog.rename-album : NameDialog {
+        title: @tr("Rename Album");
+        confirm: @tr("Rename");
+    }
+    if Library.dialog == LibraryDialog.delete-album : Dialog {
+        title: @tr("Delete Album?");
+        message: @tr("“{}” is removed. Its photos stay in your library.", Library.title);
+        confirm: @tr("Delete Album");
+        danger: true;
+        confirmed => { Library.confirm-dialog(); }
+        dismissed => { Library.dialog = LibraryDialog.none; }
+    }
+    if Library.dialog == LibraryDialog.recycle : Dialog {
+        title: @tr("Move to Recycle Bin?");
+        message: @tr("The files leave your folders. You can get them back from the recycle bin.");
+        confirm: @tr("Move to Recycle Bin");
+        danger: true;
+        prefer-confirm: true;
+        confirmed => { Library.confirm-dialog(); }
+        dismissed => { Library.dialog = LibraryDialog.none; }
+        Label { text: Library.dialog-text; }
+    }
+    if DedupeState.confirm-open : Dialog {
+        title: @tr("Move duplicates to Recycle Bin?");
+        message: @tr("One copy of each photo stays, with its albums and favorites. You can get the others back from the recycle bin.");
+        confirm: @tr("Move to Recycle Bin");
+        danger: true;
+        confirmed => { DedupeState.confirm-open = false; DedupeState.recycle-selected(); }
+        dismissed => { DedupeState.confirm-open = false; }
+        Label { text: DedupeState.confirm-detail; }
+    }
+}
+
+export component CloudDialog inherits Rectangle {
+    private property <HydrationOverlayPhase> phase: CloudState.phase;
+    if root.phase == HydrationOverlayPhase.confirm : Dialog {
+        title: @tr("Download from cloud?");
+        message: CloudState.size-label != ""
+            ? @tr("This item is stored online only ({}). Download it to view the original?", CloudState.size-label)
+            : @tr("This item is stored online only. Download it to view the original?");
+        confirm: @tr("Download");
+        confirmed => { CloudState.download(); }
+        dismissed => { CloudState.dismiss(); }
+    }
+    if root.phase == HydrationOverlayPhase.downloading : Dialog {
+        title: @tr("Downloading original...");
+        dismissed => { CloudState.cancel(); }
+        ProgressLine { ratio: CloudState.has-progress ? CloudState.percent / 100 : -1; }
+        Paragraph {
+            text: CloudState.has-progress ? @tr("{}% downloaded", clamp(CloudState.percent, 0, 100)) : @tr("Waiting for cloud provider...");
+            accessible-live-region: polite;
+        }
+    }
+    if root.phase == HydrationOverlayPhase.ready || root.phase == HydrationOverlayPhase.failed || root.phase == HydrationOverlayPhase.cancelled : Dialog {
+        title: root.phase == HydrationOverlayPhase.ready ? @tr("Ready to view")
+            : root.phase == HydrationOverlayPhase.failed ? @tr("Could not download file") : @tr("Download cancelled");
+        message: root.phase == HydrationOverlayPhase.failed
+            ? (CloudState.error != "" ? CloudState.error : @tr("The cloud provider could not complete this download."))
+            : root.phase == HydrationOverlayPhase.cancelled ? @tr("The file remains online only and was not downloaded.") : "";
+        cancel: @tr("Close");
+        dismissed => { CloudState.dismiss(); }
+    }
+}
+
+export component TimeShiftDialog inherits Dialog {
+    title: @tr("Shift Capture Time");
+    message: @tr("Corrects a camera clock that was set wrong. The photo files stay as they are.");
+    confirm: TimeShiftState.applying ? @tr("Applying...") : @tr("Apply");
+    card-width: 520px;
+    can-confirm: TimeShiftState.error == "" && TimeShiftState.rows.length > 0 && !TimeShiftState.applying;
+    confirmed => { TimeShiftState.apply(); }
+    dismissed => { TimeShiftState.cancel(); }
+
+    HorizontalLayout {
+        spacing: 10px;
+        alignment: start;
+        SegmentBar {
+            Segment {
+                label: @tr("Later");
+                active: TimeShiftState.forward;
+                clicked => { TimeShiftState.forward = true; TimeShiftState.changed-input(); }
+            }
+            Segment {
+                label: @tr("Earlier");
+                active: !TimeShiftState.forward;
+                clicked => { TimeShiftState.forward = false; TimeShiftState.changed-input(); }
+            }
+        }
+        TextField { width: 60px; name: @tr("Hours"); text <=> TimeShiftState.hours; edited => { TimeShiftState.changed-input(); } }
+        Caption { text: @tr("Hours"); }
+        TextField { width: 60px; name: @tr("Minutes"); text <=> TimeShiftState.minutes; edited => { TimeShiftState.changed-input(); } }
+        Caption { text: @tr("Minutes"); }
+    }
+    HorizontalLayout {
+        spacing: 10px;
+        VerticalLayout {
+            alignment: center;
+            Switch {
+                name: @tr("Set the time zone");
+                checked: TimeShiftState.set-zone;
+                clicked => { TimeShiftState.set-zone = !TimeShiftState.set-zone; TimeShiftState.changed-input(); }
+            }
+        }
+        Label { horizontal-stretch: 1; text: @tr("Set the time zone"); }
+        TextField {
+            width: 100px;
+            is-enabled: TimeShiftState.set-zone;
+            name: @tr("UTC offset");
+            text <=> TimeShiftState.zone;
+            edited => { TimeShiftState.changed-input(); }
+        }
+    }
+    Paragraph { text: @tr("Uses a fixed UTC offset (no automatic DST adjustment)."); }
+    if TimeShiftState.error != "" : Paragraph { text: TimeShiftState.error; color: Theme.status-error; accessible-live-region: polite; }
+    if TimeShiftState.error == "" && TimeShiftState.rows.length == 0 : Paragraph { text: @tr("No items selected for time shift."); }
+    if TimeShiftState.rows.length > 0 : Rectangle {
+        height: min(184px, TimeShiftState.rows.length * 46px);
+        border-radius: Metrics.radius-control;
+        background: Theme.track.with-alpha(0.05);
+        clip: true;
+        Flickable {
+            content-width: self.width;
+            content-height: TimeShiftState.rows.length * 46px;
+            for row[index] in TimeShiftState.rows : Rectangle {
+                y: index * 46px;
+                height: 46px;
+                if index > 0 : Hairline { y: 0px; }
+                Label { x: 12px; y: 5px; height: 18px; width: parent.width - 24px; text: row.item-name; font-size: 13px; }
+                Caption { x: 12px; y: 23px; height: 18px; width: parent.width - 24px; text: row.before-time + "  →  " + row.after-time; }
+            }
+        }
+    }
+    if TimeShiftState.can-undo : HorizontalLayout {
+        alignment: start;
+        Button { kind: ButtonKind.subtle; icon: "undo"; label: @tr("Undo Last"); is-enabled: !TimeShiftState.applying; clicked => { TimeShiftState.undo(); } }
+    }
+}
+
+export component DiagnosticsDialog inherits Dialog {
+    title: @tr("Diagnostics");
+    message: @tr("Zero telemetry. Logs redact paths and exclude GPS.");
+    cancel: @tr("Close");
+    confirm: DiagnosticsState.exporting ? @tr("Exporting...") : @tr("Export Diagnostic Zip");
+    can-confirm: !DiagnosticsState.exporting;
+    confirmed => { DiagnosticsState.export(); }
+    dismissed => { DiagnosticsState.open = false; }
+    HorizontalLayout {
+        alignment: start;
+        CheckBox {
+            label: @tr("Include latest crash minidump");
+            checked: DiagnosticsState.include-dump;
+            clicked => { DiagnosticsState.include-dump = !DiagnosticsState.include-dump; }
+        }
+    }
+    Paragraph { text: @tr("Crash minidumps may contain snippets of in-memory state; inspect the zip before sharing."); }
+    if DiagnosticsState.status != "" : Paragraph {
+        text: DiagnosticsState.status;
+        color: DiagnosticsState.status-is-error ? Theme.status-error : Theme.status-success;
+        accessible-live-region: polite;
+    }
+    HorizontalLayout {
+        alignment: start;
+        Button { icon: "folder"; label: @tr("Open Logs Folder"); clicked => { DiagnosticsState.open-logs(); } }
+    }
+}

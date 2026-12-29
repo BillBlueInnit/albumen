@@ -31,6 +31,12 @@ pub trait DirReader: Send + Sync {
     /// Lists direct children of `path` without opening any files.
     fn read_dir(&self, path: &Path) -> io::Result<Vec<RawDirEntry>>;
 
+    /// Like [`Self::read_dir`], but may leave out files. Used for unchanged directories,
+    /// where asking for the details of every file would be most of the work.
+    fn read_subdirs(&self, path: &Path) -> io::Result<Vec<RawDirEntry>> {
+        self.read_dir(path)
+    }
+
     /// Reads the directory's own modification time in Unix nanoseconds, if available.
     fn dir_mtime_ns(&self, path: &Path) -> Option<i64> {
         #[cfg(windows)]
@@ -67,28 +73,56 @@ impl DirReader for PlatformDirReader {
         }
         #[cfg(not(windows))]
         {
-            let mut out = Vec::new();
-            for item in fs::read_dir(path)? {
-                let item = item?;
-                let ft = item.file_type()?;
-                let meta = fs::symlink_metadata(item.path())?;
-                let mtime_ns = meta
-                    .modified()
-                    .ok()
-                    .and_then(system_time_to_unix_ns)
-                    .unwrap_or(0);
-                out.push(RawDirEntry {
-                    name: item.file_name(),
-                    is_dir: ft.is_dir(),
-                    is_symlink_or_junction: ft.is_symlink(),
-                    is_cloud_placeholder: false,
-                    file_size: if ft.is_dir() { 0 } else { meta.len() },
-                    mtime_ns,
-                });
-            }
-            Ok(out)
+            let entries: Vec<fs::DirEntry> = fs::read_dir(path)?.collect::<io::Result<_>>()?;
+            // One system call per file. On a cold disk each of them has to wait.
+            entries
+                .par_iter()
+                .with_min_len(128)
+                .map(raw_entry)
+                .filter(|entry| !is_gone(entry))
+                .collect()
         }
     }
+
+    #[cfg(not(windows))]
+    fn read_subdirs(&self, path: &Path) -> io::Result<Vec<RawDirEntry>> {
+        let mut dirs = Vec::new();
+        for entry in fs::read_dir(path)? {
+            let entry = entry?;
+            // The type comes with the listing, without a look at the file itself.
+            if entry.file_type()?.is_dir() {
+                let entry = raw_entry(&entry);
+                if !is_gone(&entry) {
+                    dirs.push(entry?);
+                }
+            }
+        }
+        Ok(dirs)
+    }
+}
+
+/// Deleted between listing the folder and looking at the entry.
+#[cfg(not(windows))]
+fn is_gone(entry: &io::Result<RawDirEntry>) -> bool {
+    matches!(entry, Err(err) if err.kind() == io::ErrorKind::NotFound)
+}
+
+#[cfg(not(windows))]
+fn raw_entry(entry: &fs::DirEntry) -> io::Result<RawDirEntry> {
+    let kind = entry.file_type()?;
+    let meta = entry.metadata()?;
+    Ok(RawDirEntry {
+        name: entry.file_name(),
+        is_dir: kind.is_dir(),
+        is_symlink_or_junction: kind.is_symlink(),
+        is_cloud_placeholder: false,
+        file_size: if kind.is_dir() { 0 } else { meta.len() },
+        mtime_ns: meta
+            .modified()
+            .ok()
+            .and_then(system_time_to_unix_ns)
+            .unwrap_or(0),
+    })
 }
 
 /// Scan configuration flags.
@@ -283,7 +317,12 @@ fn process_dir(
             .zip(dir_mtime)
             .is_some_and(|(cached, current)| cached == current);
 
-    let entries = match reader.read_dir(dir_path) {
+    let listing = if pruned {
+        reader.read_subdirs(dir_path)
+    } else {
+        reader.read_dir(dir_path)
+    };
+    let entries = match listing {
         Ok(entries) => entries,
         Err(_) => {
             stats.dirs_errored = 1;

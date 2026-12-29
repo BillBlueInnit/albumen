@@ -12,11 +12,9 @@
 //! * Never logs raw user paths or GPS coordinates (ADR 0020).
 #![forbid(unsafe_code)]
 
-use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
-use std::thread::{self, JoinHandle};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use albumen_core_api::metadata_api::{
@@ -27,6 +25,8 @@ use albumen_core_api::metadata_api::{
 };
 use albumen_core_api::model::{ContentHash, DualTime, ImageFormat, Orientation};
 use albumen_core_api::{LibraryDb, SelfWriteSuppressor};
+
+use crate::worker::{Generation, JobQueue, Worker};
 
 /// Canonical section ordering matching `metadata-editor.slint`.
 const SECTION_ORDER: &[&str] = &[
@@ -43,21 +43,23 @@ const SECTION_ORDER: &[&str] = &[
     "composite",
 ];
 
-/// Sections collapsed by default on initial open (all remain searchable).
-const DEFAULT_COLLAPSED_SECTIONS: &[&str] =
-    &["color", "image", "location", "container", "composite"];
+/// Heights in `metadata-editor.slint`.
+const SECTION_HEIGHT: f32 = 40.0;
+const FIELD_HEIGHT: f32 = 62.0;
+const SECTION_GAP: f32 = 6.0;
 
 /// Plain-data section header passed to Slint.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct MetaSectionDto {
     pub key: String,
     pub label: String,
     pub count: usize,
     pub collapsed: bool,
+    pub y: f32,
 }
 
 /// Plain-data field row passed to Slint.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct MetaFieldDto {
     pub tag_id: String,
     pub label: String,
@@ -70,10 +72,12 @@ pub(crate) struct MetaFieldDto {
     pub is_dirty: bool,
     pub validation_error: String,
     pub is_enum: bool,
+    pub column: usize,
+    pub y: f32,
 }
 
 /// Plain-data UI snapshot extracted before calling any Slint `set_*` setter.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct MetadataUiSnapshot {
     pub title_label: String,
     pub is_format_read_only: bool,
@@ -84,6 +88,8 @@ pub(crate) struct MetadataUiSnapshot {
     pub filter_mode: MetadataFilterMode,
     pub sections: Vec<MetaSectionDto>,
     pub fields: Vec<MetaFieldDto>,
+    /// Height of all sections and fields together.
+    pub fields_height: f32,
     pub dirty_count: usize,
     pub has_validation_errors: bool,
     pub saving: bool,
@@ -253,275 +259,203 @@ pub(crate) struct OutcomeFollowUp {
 
 pub(crate) type MetaDoneCallback = Arc<dyn Fn(MetaWorkerOutcome) + Send + Sync + 'static>;
 
+/// Saves run in order and survive shutdown. Only the newest load is kept.
 #[derive(Debug, Default)]
-struct MetaWorkerQueue {
-    stop: bool,
-    pending_load: Option<MetaJob>,
+struct MetaQueue {
+    load: Option<MetaJob>,
     mutations: VecDeque<MetaJob>,
 }
 
-struct MetaWorkerHandle {
-    state: Arc<(Mutex<MetaWorkerQueue>, Condvar)>,
-    latest_gen: Arc<AtomicU64>,
-    thread: Option<JoinHandle<()>>,
-}
+impl JobQueue for MetaQueue {
+    type Job = MetaJob;
 
-impl std::fmt::Debug for MetaWorkerHandle {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("MetaWorkerHandle")
-            .field("latest_gen", &self.latest_gen.load(Ordering::Acquire))
-            .field("running", &self.thread.is_some())
-            .finish_non_exhaustive()
+    fn pop(&mut self) -> Option<MetaJob> {
+        self.mutations.pop_front().or_else(|| self.load.take())
+    }
+
+    fn discard_on_shutdown(&mut self) {
+        self.load = None;
     }
 }
 
-impl MetaWorkerHandle {
-    fn spawn(
+/// Lives on the worker thread and keeps `library.db` open between jobs.
+struct MetaRunner {
+    library: Option<LibraryDb>,
+    library_error: Option<&'static str>,
+    hooks: PlatformMetadataHooks,
+    latest: Generation,
+}
+
+impl MetaRunner {
+    fn open(
         library_db_path: Option<PathBuf>,
         backups_dir: Option<PathBuf>,
         suppressor: Arc<SelfWriteSuppressor>,
-        on_done: MetaDoneCallback,
+        latest: Generation,
     ) -> Self {
-        let state = Arc::new((Mutex::new(MetaWorkerQueue::default()), Condvar::new()));
-        let latest_gen = Arc::new(AtomicU64::new(0));
-        let state_bg = Arc::clone(&state);
-        let gen_bg = Arc::clone(&latest_gen);
-
-        let thread = thread::Builder::new()
-            .name("albumen-meta-worker".to_string())
-            .spawn(move || {
-                let (mut library, lib_open_err) = match (library_db_path, backups_dir) {
-                    (Some(db), Some(bk)) => match LibraryDb::open(&db, &bk) {
-                        Ok(l) => (Some(l), None),
-                        Err(_) => (None, Some("library_open_failed")),
-                    },
-                    _ => (None, Some("library_unavailable")),
-                };
-                let hooks = PlatformMetadataHooks::new(suppressor);
-
-                loop {
-                    let job = {
-                        let (lock, cvar) = &*state_bg;
-                        let Ok(mut q) = lock.lock() else {
-                            break;
-                        };
-                        while !q.stop && q.mutations.is_empty() && q.pending_load.is_none() {
-                            match cvar.wait(q) {
-                                Ok(guard) => q = guard,
-                                Err(_) => return,
-                            }
-                        }
-                        // Drain queued mutations strictly before exiting on shutdown (`arch L-07`).
-                        if let Some(mut_job) = q.mutations.pop_front() {
-                            mut_job
-                        } else if q.stop {
-                            break;
-                        } else if let Some(load) = q.pending_load.take() {
-                            load
-                        } else {
-                            continue;
-                        }
-                    };
-
-                    match job {
-                        MetaJob::Load {
-                            generation,
-                            target,
-                            locale,
-                        } => {
-                            if generation < gen_bg.load(Ordering::Acquire) {
-                                continue;
-                            }
-                            let res = (|| -> Result<
-                                (MetadataSnapshotView, Option<ContentHash>, bool, Option<DualTime>),
-                                String,
-                            > {
-                                let probed_cloud = probe_is_cloud_placeholder(&target.path)
-                                    .map_err(|e| format_meta_api_error(locale, &e))?;
-                                let is_cloud = target.is_cloud_placeholder || probed_cloud;
-                                if is_cloud {
-                                    return Err(format_meta_api_error(
-                                        locale,
-                                        &MetadataApiError::CloudPlaceholderBlocked,
-                                    ));
-                                }
-                                let hash = match target.content_hash {
-                                    Some(h) => Some(h),
-                                    None => {
-                                        compute_local_content_hash(&target.path, false).ok()
-                                    }
-                                };
-                                let snap = MetadataService::load_snapshot(
-                                    &target.path,
-                                    target.format,
-                                    hash,
-                                    false,
-                                    locale,
-                                    library.as_ref(),
-                                )
-                                .map_err(|e| format_meta_api_error(locale, &e))?;
-                                let dual_time = resolve_snapshot_dual_time(&snap, &target.path);
-                                Ok((snap, hash, is_cloud, dual_time))
-                            })();
-                            if generation < gen_bg.load(Ordering::Acquire) {
-                                continue;
-                            }
-                            on_done(MetaWorkerOutcome::Loaded {
-                                generation,
-                                target,
-                                result: res,
-                            });
-                        }
-                        MetaJob::Save {
-                            generation,
-                            target,
-                            edits,
-                            write_xmp_sidecar,
-                            locale,
-                        } => {
-                            let res = (|| -> Result<
-                                (
-                                    WriteDestination,
-                                    Option<ContentHash>,
-                                    MetadataSnapshotView,
-                                    Option<DualTime>,
-                                ),
-                                String,
-                            > {
-                                let Some(lib) = library.as_mut() else {
-                                    return Err(lib_unavailable_msg(locale, lib_open_err));
-                                };
-                                let req = ApplyEditsRequest {
-                                    target: &target.path,
-                                    format: target.format,
-                                    is_cloud_placeholder: target.is_cloud_placeholder,
-                                    content_hash: target.content_hash,
-                                    edits: &edits,
-                                    write_xmp_sidecar,
-                                    now_ms: unix_now_ms(),
-                                };
-                                let (dest, new_hash) =
-                                    MetadataService::apply_edits_with_rekey(&req, lib, &hooks)
-                                        .map_err(|e| format_meta_api_error(locale, &e))?;
-                                let effective_hash = new_hash.or(target.content_hash);
-                                let snap = MetadataService::load_snapshot(
-                                    &target.path,
-                                    target.format,
-                                    effective_hash,
-                                    target.is_cloud_placeholder,
-                                    locale,
-                                    Some(lib),
-                                )
-                                .map_err(|e| format_meta_api_error(locale, &e))?;
-                                let dual_time = resolve_snapshot_dual_time(&snap, &target.path);
-                                Ok((dest, effective_hash, snap, dual_time))
-                            })();
-                            on_done(MetaWorkerOutcome::Saved {
-                                generation,
-                                target,
-                                result: res,
-                            });
-                        }
-                        MetaJob::Rotate {
-                            generation,
-                            target,
-                            step,
-                            locale,
-                        } => {
-                            let res = (|| -> Result<RotateOutcome, String> {
-                                let Some(lib) = library.as_mut() else {
-                                    return Err(lib_unavailable_msg(locale, lib_open_err));
-                                };
-                                let (orientation, dest, new_hash) =
-                                    MetadataService::rotate_item_with_rekey(
-                                        &target.path,
-                                        target.content_hash,
-                                        target.format,
-                                        step,
-                                        target.is_cloud_placeholder,
-                                        unix_now_ms(),
-                                        lib,
-                                        &hooks,
-                                    )
-                                    .map_err(|e| format_meta_api_error(locale, &e))?;
-                                let effective_hash = new_hash.or(target.content_hash);
-                                let snap = MetadataService::load_snapshot(
-                                    &target.path,
-                                    target.format,
-                                    effective_hash,
-                                    target.is_cloud_placeholder,
-                                    locale,
-                                    Some(lib),
-                                )
-                                .map_err(|e| format_meta_api_error(locale, &e))?;
-                                let dual_time = resolve_snapshot_dual_time(&snap, &target.path);
-                                Ok(RotateOutcome {
-                                    _orientation: orientation,
-                                    dest,
-                                    new_hash: effective_hash,
-                                    snap,
-                                    dual_time,
-                                })
-                            })();
-                            on_done(MetaWorkerOutcome::Rotated {
-                                generation,
-                                target,
-                                result: res,
-                            });
-                        }
-                    }
-                }
-            })
-            .ok();
-
+        let (library, library_error) = match (library_db_path, backups_dir) {
+            (Some(db), Some(bk)) => match LibraryDb::open(&db, &bk) {
+                Ok(l) => (Some(l), None),
+                Err(_) => (None, Some("library_open_failed")),
+            },
+            _ => (None, Some("library_unavailable")),
+        };
         Self {
-            state,
-            latest_gen,
-            thread,
+            library,
+            library_error,
+            hooks: PlatformMetadataHooks::new(suppressor),
+            latest,
         }
     }
 
-    fn bump_gen(&self) -> u64 {
-        self.latest_gen.fetch_add(1, Ordering::AcqRel) + 1
-    }
-
-    fn submit_load(&self, generation: u64, target: ActiveMetaTarget, locale: TagLocale) {
-        let (lock, cvar) = &*self.state;
-        if let Ok(mut q) = lock.lock() {
-            q.pending_load = Some(MetaJob::Load {
+    /// Returns `None` when a newer request made this load pointless.
+    fn run(&mut self, job: MetaJob) -> Option<MetaWorkerOutcome> {
+        match job {
+            MetaJob::Load {
                 generation,
                 target,
                 locale,
-            });
-            cvar.notify_one();
+            } => {
+                if self.latest.is_stale(generation) {
+                    return None;
+                }
+                let res = (|| -> Result<
+                    (MetadataSnapshotView, Option<ContentHash>, bool, Option<DualTime>),
+                    String,
+                > {
+                    let probed_cloud = probe_is_cloud_placeholder(&target.path)
+                        .map_err(|e| format_meta_api_error(locale, &e))?;
+                    let is_cloud = target.is_cloud_placeholder || probed_cloud;
+                    if is_cloud {
+                        return Err(format_meta_api_error(
+                            locale,
+                            &MetadataApiError::CloudPlaceholderBlocked,
+                        ));
+                    }
+                    let hash = match target.content_hash {
+                        Some(h) => Some(h),
+                        None => {
+                            compute_local_content_hash(&target.path, false).ok()
+                        }
+                    };
+                    let snap = MetadataService::load_snapshot(
+                        &target.path,
+                        target.format,
+                        hash,
+                        false,
+                        locale,
+                        self.library.as_ref(),
+                    )
+                    .map_err(|e| format_meta_api_error(locale, &e))?;
+                    let dual_time = resolve_snapshot_dual_time(&snap, &target.path);
+                    Ok((snap, hash, is_cloud, dual_time))
+                })();
+                if self.latest.is_stale(generation) {
+                    return None;
+                }
+                Some(MetaWorkerOutcome::Loaded {
+                    generation,
+                    target,
+                    result: res,
+                })
+            }
+            MetaJob::Save {
+                generation,
+                target,
+                edits,
+                write_xmp_sidecar,
+                locale,
+            } => {
+                let res = (|| -> Result<
+                    (
+                        WriteDestination,
+                        Option<ContentHash>,
+                        MetadataSnapshotView,
+                        Option<DualTime>,
+                    ),
+                    String,
+                > {
+                    let Some(lib) = self.library.as_mut() else {
+                        return Err(lib_unavailable_msg(locale, self.library_error));
+                    };
+                    let req = ApplyEditsRequest {
+                        target: &target.path,
+                        format: target.format,
+                        is_cloud_placeholder: target.is_cloud_placeholder,
+                        content_hash: target.content_hash,
+                        edits: &edits,
+                        write_xmp_sidecar,
+                        now_ms: unix_now_ms(),
+                    };
+                    let (dest, new_hash) =
+                        MetadataService::apply_edits_with_rekey(&req, lib, &self.hooks)
+                            .map_err(|e| format_meta_api_error(locale, &e))?;
+                    let effective_hash = new_hash.or(target.content_hash);
+                    let snap = MetadataService::load_snapshot(
+                        &target.path,
+                        target.format,
+                        effective_hash,
+                        target.is_cloud_placeholder,
+                        locale,
+                        Some(lib),
+                    )
+                    .map_err(|e| format_meta_api_error(locale, &e))?;
+                    let dual_time = resolve_snapshot_dual_time(&snap, &target.path);
+                    Ok((dest, effective_hash, snap, dual_time))
+                })();
+                Some(MetaWorkerOutcome::Saved {
+                    generation,
+                    target,
+                    result: res,
+                })
+            }
+            MetaJob::Rotate {
+                generation,
+                target,
+                step,
+                locale,
+            } => {
+                let res = (|| -> Result<RotateOutcome, String> {
+                    let Some(lib) = self.library.as_mut() else {
+                        return Err(lib_unavailable_msg(locale, self.library_error));
+                    };
+                    let (orientation, dest, new_hash) = MetadataService::rotate_item_with_rekey(
+                        &target.path,
+                        target.content_hash,
+                        target.format,
+                        step,
+                        target.is_cloud_placeholder,
+                        unix_now_ms(),
+                        lib,
+                        &self.hooks,
+                    )
+                    .map_err(|e| format_meta_api_error(locale, &e))?;
+                    let effective_hash = new_hash.or(target.content_hash);
+                    let snap = MetadataService::load_snapshot(
+                        &target.path,
+                        target.format,
+                        effective_hash,
+                        target.is_cloud_placeholder,
+                        locale,
+                        Some(lib),
+                    )
+                    .map_err(|e| format_meta_api_error(locale, &e))?;
+                    let dual_time = resolve_snapshot_dual_time(&snap, &target.path);
+                    Ok(RotateOutcome {
+                        _orientation: orientation,
+                        dest,
+                        new_hash: effective_hash,
+                        snap,
+                        dual_time,
+                    })
+                })();
+                Some(MetaWorkerOutcome::Rotated {
+                    generation,
+                    target,
+                    result: res,
+                })
+            }
         }
-    }
-
-    fn submit_mutation(&self, job: MetaJob) {
-        let (lock, cvar) = &*self.state;
-        if let Ok(mut q) = lock.lock() {
-            q.mutations.push_back(job);
-            cvar.notify_one();
-        }
-    }
-
-    fn shutdown(&mut self) {
-        self.bump_gen();
-        let (lock, cvar) = &*self.state;
-        if let Ok(mut q) = lock.lock() {
-            q.stop = true;
-            q.pending_load = None;
-            cvar.notify_all();
-        }
-        if let Some(h) = self.thread.take() {
-            let _ = h.join();
-        }
-    }
-}
-
-impl Drop for MetaWorkerHandle {
-    fn drop(&mut self) {
-        self.shutdown();
     }
 }
 
@@ -583,6 +517,7 @@ pub(crate) struct MetadataController {
     search_query: String,
     filter_mode: MetadataFilterMode,
     collapsed_sections: HashSet<String>,
+    columns: usize,
     dirty_edits: BTreeMap<String, String>,
     validation_errors: BTreeMap<String, String>,
     pinned_tag_id: Option<String>,
@@ -594,7 +529,8 @@ pub(crate) struct MetadataController {
     status_message: String,
     status_is_error: bool,
     generation: u64,
-    worker: Option<MetaWorkerHandle>,
+    latest: Generation,
+    worker: Option<Worker<MetaQueue>>,
     worker_cfg: Option<MetaWorkerConfig>,
 }
 
@@ -615,18 +551,15 @@ impl std::fmt::Debug for MetadataController {
 
 impl MetadataController {
     pub(crate) fn new(locale: TagLocale) -> Self {
-        let collapsed_sections = DEFAULT_COLLAPSED_SECTIONS
-            .iter()
-            .map(|s| (*s).to_owned())
-            .collect();
         Self {
             locale,
             active_target: None,
             active_dual_time: None,
             snapshot: None,
             search_query: String::new(),
-            filter_mode: MetadataFilterMode::Common,
-            collapsed_sections,
+            filter_mode: MetadataFilterMode::All,
+            collapsed_sections: HashSet::new(),
+            columns: 1,
             dirty_edits: BTreeMap::new(),
             validation_errors: BTreeMap::new(),
             pinned_tag_id: None,
@@ -638,6 +571,7 @@ impl MetadataController {
             status_message: String::new(),
             status_is_error: false,
             generation: 0,
+            latest: Generation::default(),
             worker: None,
             worker_cfg: None,
         }
@@ -660,22 +594,27 @@ impl MetadataController {
         });
     }
 
-    fn ensure_worker(&mut self) -> Option<&MetaWorkerHandle> {
+    fn ensure_worker(&mut self) -> Option<&Worker<MetaQueue>> {
         if self.worker.is_none()
             && let Some(cfg) = self.worker_cfg.clone()
         {
-            self.worker = Some(MetaWorkerHandle::spawn(
-                cfg.library_db_path,
-                cfg.backups_dir,
-                cfg.suppressor,
-                cfg.on_done,
-            ));
+            let latest = self.latest.clone();
+            self.worker = Some(Worker::spawn("albumen-meta-worker", move || {
+                let mut runner =
+                    MetaRunner::open(cfg.library_db_path, cfg.backups_dir, cfg.suppressor, latest);
+                move |job| {
+                    if let Some(outcome) = runner.run(job) {
+                        (cfg.on_done)(outcome);
+                    }
+                }
+            }));
         }
         self.worker.as_ref()
     }
 
     /// Cleanly drains pending mutations and joins the worker thread.
     pub(crate) fn shutdown(&mut self) {
+        self.latest.bump();
         if let Some(mut w) = self.worker.take() {
             w.shutdown();
         }
@@ -751,21 +690,22 @@ impl MetadataController {
         self.snapshot = None;
 
         let locale = self.locale;
-        if self.ensure_worker().is_some()
-            && let Some(next_gen) = self.worker.as_ref().map(MetaWorkerHandle::bump_gen)
-        {
-            self.generation = next_gen;
-            if let Some(worker) = self.worker.as_ref() {
-                worker.submit_load(next_gen, target, locale);
-            }
+        let generation = self.latest.bump();
+        if let Some(worker) = self.ensure_worker() {
+            worker.submit(|queue| {
+                queue.load = Some(MetaJob::Load {
+                    generation,
+                    target,
+                    locale,
+                });
+            });
+            self.generation = generation;
         }
     }
 
     /// Clears the inspected target (e.g. when viewing a synthetic item or after recycle).
     pub(crate) fn clear_target(&mut self, notice: &str) {
-        if let Some(worker) = self.worker.as_ref() {
-            self.generation = worker.bump_gen();
-        }
+        self.generation = self.latest.bump();
         self.active_target = None;
         self.active_dual_time = None;
         self.snapshot = None;
@@ -782,6 +722,15 @@ impl MetadataController {
 
     pub(crate) fn set_search_query(&mut self, query: String) {
         self.search_query = query;
+    }
+
+    pub(crate) fn snapshot(&self) -> Option<&MetadataSnapshotView> {
+        self.snapshot.as_ref()
+    }
+
+    /// Number of columns that the fields are placed in.
+    pub(crate) fn set_columns(&mut self, columns: usize) {
+        self.columns = columns.max(1);
     }
 
     pub(crate) fn set_filter_mode(&mut self, mode: MetadataFilterMode) {
@@ -903,12 +852,14 @@ impl MetadataController {
                 TagLocale::En => "Saving…".to_owned(),
             };
             if let Some(worker) = self.worker.as_ref() {
-                worker.submit_mutation(MetaJob::Save {
-                    generation,
-                    target,
-                    edits,
-                    write_xmp_sidecar,
-                    locale,
+                worker.submit(|queue| {
+                    queue.mutations.push_back(MetaJob::Save {
+                        generation,
+                        target,
+                        edits,
+                        write_xmp_sidecar,
+                        locale,
+                    })
                 });
             }
             true
@@ -930,11 +881,13 @@ impl MetadataController {
             self.saving = true;
             self.status_is_error = false;
             if let Some(worker) = self.worker.as_ref() {
-                worker.submit_mutation(MetaJob::Rotate {
-                    generation,
-                    target,
-                    step,
-                    locale,
+                worker.submit(|queue| {
+                    queue.mutations.push_back(MetaJob::Rotate {
+                        generation,
+                        target,
+                        step,
+                        locale,
+                    })
                 });
             }
             true
@@ -1184,32 +1137,45 @@ impl MetadataController {
                         .cloned()
                         .unwrap_or_default(),
                     is_enum: field.is_enum,
+                    column: 0,
+                    y: 0.0,
                 });
             }
         }
 
+        let mut keys: Vec<&str> = SECTION_ORDER.to_vec();
+        keys.extend(
+            section_counts
+                .keys()
+                .map(String::as_str)
+                .filter(|key| !SECTION_ORDER.contains(key)),
+        );
         let mut sections = Vec::with_capacity(section_counts.len());
-        let mut seen = BTreeSet::new();
-        for &key in SECTION_ORDER {
-            if let Some((label, count)) = section_counts.get(key) {
-                seen.insert(key.to_owned());
-                sections.push(MetaSectionDto {
-                    key: key.to_owned(),
-                    label: label.clone(),
-                    count: *count,
-                    collapsed: !searching && self.collapsed_sections.contains(key),
+        let mut fields = Vec::with_capacity(visible_fields.len());
+        let mut y = SECTION_GAP;
+        for key in keys {
+            let Some((label, count)) = section_counts.get(key) else {
+                continue;
+            };
+            sections.push(MetaSectionDto {
+                key: key.to_owned(),
+                label: label.clone(),
+                count: *count,
+                collapsed: !searching && self.collapsed_sections.contains(key),
+                y,
+            });
+            y += SECTION_HEIGHT;
+            let mut placed = 0;
+            for field in visible_fields.extract_if(.., |field| field.category == key) {
+                let line = placed / self.columns;
+                fields.push(MetaFieldDto {
+                    column: placed % self.columns,
+                    y: y + line as f32 * FIELD_HEIGHT,
+                    ..field
                 });
+                placed += 1;
             }
-        }
-        for (key, (label, count)) in section_counts {
-            if !seen.contains(&key) {
-                sections.push(MetaSectionDto {
-                    collapsed: !searching && self.collapsed_sections.contains(&key),
-                    key,
-                    label,
-                    count,
-                });
-            }
+            y += placed.div_ceil(self.columns) as f32 * FIELD_HEIGHT + SECTION_GAP;
         }
 
         MetadataUiSnapshot {
@@ -1221,7 +1187,8 @@ impl MetadataController {
             search_query: self.search_query.clone(),
             filter_mode: self.filter_mode,
             sections,
-            fields: visible_fields,
+            fields,
+            fields_height: y,
             dirty_count: self.dirty_edits.len(),
             has_validation_errors: !self.validation_errors.is_empty(),
             saving: self.saving,
@@ -1288,6 +1255,7 @@ mod tests {
             height: Some(3000),
             orientation: Orientation::IDENTITY,
             image_data_hash: None,
+            file_size: None,
             fields: vec![
                 MetadataFieldView {
                     tag_id: "ifd0.artist".to_owned(),

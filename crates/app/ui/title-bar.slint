@@ -1,80 +1,51 @@
-// The caption buttons remain non-client targets for resize, Snap Layouts
-// and native presses. Only the search field and actions register client spans.
+// The top of the window: navigation, the name of the app and search. On Windows it is
+// also the title bar, where the system draws nothing of its own.
+import { Motion } from "motion.slint";
 import { Theme, Metrics } from "theme.slint";
 import { Glyph } from "glyph.slint";
 
-component CaptionSlot inherits Rectangle {
-    in property <string> icon;
-    in property <string> label;
-    in property <bool> hovered;
-    in property <bool> danger;
-    accessible-role: button;
-    accessible-label: root.label;
-    background: !root.hovered ? transparent : root.danger ? Theme.caption-close-hover : Theme.caption-hover;
-    Glyph {
-        width: 10px;
-        height: 10px;
-        x: (parent.width - self.width)/2;
-        y: (parent.height - self.height)/2;
-        name: root.icon;
-        ink: root.hovered && (root.danger || Theme.high-contrast)
-            ? Theme.caption-close-foreground : Theme.text-primary;
-    }
-}
-
 export component TitleBar inherits Rectangle {
-    in property <int> caption-hover;
-    in property <bool> is-maximized;
-    in property <bool> show-caption-buttons: true;
-    in property <length> caption-button-width: 46px;
-    out property <length> caption-area-width: root.show-caption-buttons ? root.caption-button-width * 3 : 0px;
+    // 0 none, 1 minimize, 2 maximize, 3 close (`slint-borderless`).
+    in property <int> hovered-button;
+    in property <bool> maximized;
+    in property <bool> show-window-buttons: true;
+    in property <bool> show-name: true;
+    out property <length> buttons-width: root.show-window-buttons ? 138px : 0px;
+
     height: Metrics.toolbar-height;
-    background: Theme.window-background;
-    accessible-role: banner;
-    accessible-label: @tr("Window title bar");
+    background: transparent;
 
-    Glyph {
-        name: "timeline";
-        ink: Theme.high-contrast ? Theme.text-primary : Theme.accent;
-        x: 54px;
-        y: (parent.height - self.height)/2;
-        width: 16px;
-        height: 16px;
+    if root.show-name : HorizontalLayout {
+        x: 52px;
+        width: self.preferred-width;
+        spacing: 10px;
+        Rectangle {
+            width: 20px;
+            Image { width: 20px; height: 20px; source: @image-url("../assets/albumen.svg"); }
+        }
+        Text {
+            text: @tr("Albumen");
+            color: Theme.text-primary;
+            font-family: Metrics.font-family;
+            font-size: 13px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
     }
-    Text {
-        x: 78px;
-        height: parent.height;
-        text: @tr("Albumen");
-        font-family: Metrics.windows-chrome ? "Segoe UI" : Metrics.font-family;
-        font-size: Metrics.font-size-caption;
-        color: Theme.text-primary;
-        vertical-alignment: center;
-    }
-
     @children
-
-    if root.show-caption-buttons : HorizontalLayout {
-        x: parent.width - self.width;
-        width: root.caption-area-width;
-        height: parent.height;
-        CaptionSlot {
-            width: root.caption-button-width;
-            icon: "minimize";
-            label: @tr("Minimize");
-            hovered: root.caption-hover == 1;
-        }
-        CaptionSlot {
-            width: root.caption-button-width;
-            icon: root.is-maximized ? "restore" : "maximize";
-            label: root.is-maximized ? @tr("Restore") : @tr("Maximize");
-            hovered: root.caption-hover == 2;
-        }
-        CaptionSlot {
-            width: root.caption-button-width;
-            icon: "close";
-            label: @tr("Close");
-            danger: true;
-            hovered: root.caption-hover == 3;
+    if root.show-window-buttons : HorizontalLayout {
+        x: parent.width - 138px;
+        width: 138px;
+        for name[index] in ["minimize", root.maximized ? "restore" : "maximize", "close"] : Rectangle {
+            private property <bool> hovered: root.hovered-button == index + 1;
+            width: 46px;
+            background: self.hovered ? (index == 2 ? Theme.caption-close-hover : Theme.caption-hover) : transparent;
+            Glyph {
+                width: 10px;
+                height: 10px;
+                name: name;
+                ink: parent.hovered && (index == 2 || Theme.high-contrast) ? Theme.caption-close-foreground : Theme.text-primary;
+            }
         }
     }
 }

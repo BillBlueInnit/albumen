@@ -43,6 +43,9 @@ const WIN_ERROR_SHARING_VIOLATION: i32 = 32;
 /// Maximum number of bytes read from `poison.journal` during startup replay.
 pub const MAX_JOURNAL_BYTES: u64 = 16 * 1024 * 1024;
 
+/// Size at which a journal drops the attempts that ended.
+const ROTATE_BYTES: u64 = 1024 * 1024;
+
 static COMPACT_SEQ: AtomicU64 = AtomicU64::new(0);
 static HANDLE_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -123,6 +126,35 @@ impl PoisonKey {
 struct JournalState {
     file: File,
     pending_manual: HashMap<PoisonKey, VecDeque<u64>>,
+    /// Attempts of this handle that have not ended.
+    active: HashMap<u64, PoisonKey>,
+    /// Length when the journal was opened. Records of earlier runs are kept until
+    /// [`compact_journal`] removes them.
+    base_len: u64,
+    len: u64,
+}
+
+impl JournalState {
+    fn append(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.file.write_all(bytes)?;
+        self.len += bytes.len() as u64;
+        Ok(())
+    }
+
+    /// Drops the records of finished attempts, so that a long scan cannot push an active
+    /// one past [`MAX_JOURNAL_BYTES`], where a restart would not find it.
+    fn forget_finished(&mut self) -> io::Result<()> {
+        self.file.set_len(self.base_len)?;
+        self.len = self.base_len;
+        let mut records = Vec::new();
+        for (&attempt_id, &key) in &self.active {
+            let mut buf = StackBuf::new();
+            format_v2_record(&mut buf, OP_BEGIN_V2, attempt_id, key);
+            records.extend_from_slice(buf.as_bytes());
+        }
+        self.append(&records)?;
+        self.file.sync_data()
+    }
 }
 
 /// Thread-safe handle to an append-only `poison.journal` file.
@@ -145,6 +177,7 @@ impl PoisonJournal {
             fs::create_dir_all(parent)?;
         }
         let file = OpenOptions::new().create(true).append(true).open(&path)?;
+        let len = file.metadata()?.len();
         Ok(Self {
             path,
             attempt_prefix: build_attempt_prefix(),
@@ -152,6 +185,9 @@ impl PoisonJournal {
             state: Mutex::new(JournalState {
                 file,
                 pending_manual: HashMap::new(),
+                active: HashMap::new(),
+                base_len: len,
+                len,
             }),
         })
     }
@@ -184,8 +220,9 @@ impl PoisonJournal {
         let mut buf = StackBuf::new();
         format_v2_record(&mut buf, OP_BEGIN_V2, attempt_id, key);
         let mut state = self.state.lock().map_err(|_| JobsError::LockPoisoned)?;
-        state.file.write_all(buf.as_bytes())?;
+        state.append(buf.as_bytes())?;
         state.file.sync_data()?;
+        state.active.insert(attempt_id, key);
         state
             .pending_manual
             .entry(key)
@@ -214,7 +251,8 @@ impl PoisonJournal {
         }
         let mut buf = StackBuf::new();
         format_v2_record(&mut buf, OP_END_V2, attempt_id, key);
-        state.file.write_all(buf.as_bytes())?;
+        state.active.remove(&attempt_id);
+        state.append(buf.as_bytes())?;
         Ok(())
     }
 
@@ -223,6 +261,20 @@ impl PoisonJournal {
     /// (skipped on panic unwind or process crash/abort).
     pub fn guard(&self, key: PoisonKey) -> Result<PoisonGuard<'_>, JobsError> {
         let attempt_id = self.begin_attempt(key)?;
+        Ok(PoisonGuard {
+            journal: self,
+            attempt_id,
+            key,
+            completed: false,
+        })
+    }
+
+    /// Like [`Self::guard`] without waiting for the disk. A crash of this process keeps
+    /// the record, because the system still writes it. A crash of the whole system may
+    /// lose it, so this is for decoders that cannot cause one: ours, in safe Rust.
+    pub fn guard_without_sync(&self, key: PoisonKey) -> Result<PoisonGuard<'_>, JobsError> {
+        let attempt_id = self.alloc_attempt_id();
+        self.append_v2_record(OP_BEGIN_V2, attempt_id, key, false)?;
         Ok(PoisonGuard {
             journal: self,
             attempt_id,
@@ -246,9 +298,17 @@ impl PoisonJournal {
         let mut buf = StackBuf::new();
         format_v2_record(&mut buf, op, attempt_id, key);
         let mut state = self.state.lock().map_err(|_| JobsError::LockPoisoned)?;
-        state.file.write_all(buf.as_bytes())?;
+        state.append(buf.as_bytes())?;
         if sync {
             state.file.sync_data()?;
+        }
+        if op == OP_BEGIN_V2 {
+            state.active.insert(attempt_id, key);
+        } else {
+            state.active.remove(&attempt_id);
+            if state.len - state.base_len > ROTATE_BYTES {
+                state.forget_finished()?;
+            }
         }
         Ok(())
     }
@@ -905,5 +965,31 @@ mod tests {
         assert!(
             matches!(parse_record(text), Some(ParsedRecord::BeginV2(u64::MAX, parsed)) if parsed == key)
         );
+    }
+
+    #[test]
+    fn long_runs_keep_the_journal_small_without_losing_open_attempts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("poison.journal");
+        let key = |n: u64| PoisonKey::from_volume_and_path("vol", &n.to_string(), n, 1);
+        // Left over from an earlier run that crashed.
+        PoisonJournal::open(&path)
+            .unwrap()
+            .begin_attempt(key(1))
+            .unwrap();
+
+        let journal = PoisonJournal::open(&path).unwrap();
+        let open = journal.guard_without_sync(key(2)).unwrap();
+        for n in 10..5_000 {
+            journal
+                .guard_without_sync(key(n))
+                .unwrap()
+                .finish()
+                .unwrap();
+        }
+        assert!(fs::metadata(&path).unwrap().len() < 2 * ROTATE_BYTES);
+        assert_eq!(read_unmatched_begins(&path).unwrap(), [key(1), key(2)]);
+        open.finish().unwrap();
+        assert_eq!(read_unmatched_begins(&path).unwrap(), [key(1)]);
     }
 }

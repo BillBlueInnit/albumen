@@ -4,7 +4,15 @@
 //! Keeps Win32/DWM/registry types completely out of `crates/app`.
 #![forbid(unsafe_code)]
 
-use crate::{HighContrastPalette, PlatformAppearance};
+#[cfg(target_os = "linux")]
+mod desktop;
+
+#[cfg(target_os = "linux")]
+pub use desktop::{on_change as on_desktop_change, query_os_appearance};
+
+#[cfg(any(windows, test))]
+use crate::HighContrastPalette;
+use crate::PlatformAppearance;
 
 /// User-selected application theme mode (ADR 0015).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -95,8 +103,8 @@ pub fn query_os_appearance() -> PlatformAppearance {
     map_os_appearance(albumen_platform_win::window::query_os_appearance())
 }
 
-/// Non-Windows OS appearance stub.
-#[cfg(not(windows))]
+/// Fallback for platforms without an appearance backend.
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn query_os_appearance() -> PlatformAppearance {
     PlatformAppearance::default()
 }

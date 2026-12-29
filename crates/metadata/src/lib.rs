@@ -29,8 +29,8 @@ use std::path::Path;
 pub use albumen_model::ImageFormat;
 
 pub use reader::{
-    MetadataSnapshot, extract_bitstream_digest, read_bytes_metadata, read_file_metadata,
-    read_metadata,
+    MetadataSnapshot, detect_format_from_bytes, extract_bitstream_digest, read_bytes_metadata,
+    read_embedded_fields, read_file_metadata, read_metadata,
 };
 pub use rotate::{RotationStep, compose_orientation, invert_orientation, rotate_orientation};
 pub use tags::{

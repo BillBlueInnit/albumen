@@ -1,11 +1,23 @@
 //! Debounced live directory watcher filtering self-writes (M1 WP4, ADR 0006, ADR 0009).
 
+#[cfg(any(windows, target_os = "linux", test))]
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::mpsc::{self, RecvTimeoutError, Sender};
-use std::thread::{self, JoinHandle};
+use std::sync::mpsc::Sender;
+#[cfg(any(windows, target_os = "linux", test))]
+use std::sync::mpsc::{self, RecvTimeoutError};
+#[cfg(any(windows, target_os = "linux", test))]
+use std::thread;
+use std::thread::JoinHandle;
 use std::time::Duration;
+#[cfg(any(windows, target_os = "linux", test))]
+use std::time::Instant;
+
+#[cfg(target_os = "linux")]
+use albumen_platform_linux::watch as os;
+#[cfg(windows)]
+use albumen_platform_win::watch as os;
 
 use crate::ScanError;
 use crate::suppress::SelfWriteSuppressor;
@@ -21,10 +33,16 @@ pub enum DirtyNotification {
     RootOffline,
 }
 
+#[cfg(any(windows, target_os = "linux", test))]
+const MAX_DELAY: Duration = Duration::from_secs(5);
+
 #[derive(Debug)]
 enum RawWatchMsg {
+    #[cfg(any(windows, target_os = "linux", test))]
     Changed(PathBuf),
+    #[cfg(any(windows, target_os = "linux", test))]
     Overflow,
+    #[cfg(any(windows, target_os = "linux", test))]
     RootUnavailable,
     Stop,
 }
@@ -35,14 +53,14 @@ enum RawWatchMsg {
 pub struct DirectoryWatcher {
     tx: Sender<RawWatchMsg>,
     thread: Option<JoinHandle<()>>,
-    #[cfg(windows)]
-    os_watch: Option<albumen_platform_win::watch::WatchHandle>,
+    #[cfg(any(windows, target_os = "linux"))]
+    os_watch: Option<os::WatchHandle>,
 }
 
 impl DirectoryWatcher {
     /// Starts watching `root`, suppressing self-writes listed in `suppressor`,
     /// coalescing bursts over `debounce`, and invoking `on_dirty`.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     pub fn start(
         root: &Path,
         suppressor: Arc<SelfWriteSuppressor>,
@@ -51,13 +69,11 @@ impl DirectoryWatcher {
     ) -> Result<Self, ScanError> {
         let (tx, rx) = mpsc::channel();
         let os_tx = tx.clone();
-        let os_watch = albumen_platform_win::watch::WatchHandle::start(root, move |ev| {
+        let os_watch = os::WatchHandle::start(root, move |ev| {
             let msg = match ev {
-                albumen_platform_win::watch::WatchEvent::Changed(p) => RawWatchMsg::Changed(p),
-                albumen_platform_win::watch::WatchEvent::Overflow => RawWatchMsg::Overflow,
-                albumen_platform_win::watch::WatchEvent::RootUnavailable => {
-                    RawWatchMsg::RootUnavailable
-                }
+                os::WatchEvent::Changed(p) => RawWatchMsg::Changed(p),
+                os::WatchEvent::Overflow => RawWatchMsg::Overflow,
+                os::WatchEvent::RootUnavailable => RawWatchMsg::RootUnavailable,
             };
             let _ = os_tx.send(msg);
         })?;
@@ -71,8 +87,8 @@ impl DirectoryWatcher {
         })
     }
 
-    /// Non-Windows stub returning `ErrorKind::Unsupported`.
-    #[cfg(not(windows))]
+    /// Returns `ErrorKind::Unsupported` on other systems.
+    #[cfg(not(any(windows, target_os = "linux")))]
     pub fn start(
         _root: &Path,
         _suppressor: Arc<SelfWriteSuppressor>,
@@ -81,7 +97,7 @@ impl DirectoryWatcher {
     ) -> Result<Self, ScanError> {
         Err(ScanError::Io(std::io::Error::new(
             std::io::ErrorKind::Unsupported,
-            "directory watching is only available on Windows",
+            "directory watching is not available on this system",
         )))
     }
 
@@ -91,10 +107,8 @@ impl DirectoryWatcher {
     }
 
     fn shutdown_inner(&mut self) {
-        #[cfg(windows)]
-        if let Some(os_watch) = self.os_watch.take() {
-            os_watch.stop();
-        }
+        #[cfg(any(windows, target_os = "linux"))]
+        drop(self.os_watch.take());
         let _ = self.tx.send(RawWatchMsg::Stop);
         if let Some(handle) = self.thread.take() {
             let _ = handle.join();
@@ -108,6 +122,7 @@ impl Drop for DirectoryWatcher {
     }
 }
 
+#[cfg(any(windows, target_os = "linux", test))]
 fn debounce_loop(
     rx: mpsc::Receiver<RawWatchMsg>,
     suppressor: &SelfWriteSuppressor,
@@ -116,11 +131,16 @@ fn debounce_loop(
 ) {
     let mut pending: HashSet<PathBuf> = HashSet::new();
     let mut saw_overflow = false;
+    let mut waiting_since = None;
     loop {
         let msg = if pending.is_empty() && !saw_overflow {
+            waiting_since = None;
             rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
         } else {
-            rx.recv_timeout(debounce)
+            // Report from time to time even if the changes never pause, for example
+            // while a card full of photos is being copied.
+            let since = *waiting_since.get_or_insert_with(Instant::now);
+            rx.recv_timeout(debounce.min(MAX_DELAY.saturating_sub(since.elapsed())))
         };
 
         match msg {

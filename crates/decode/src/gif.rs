@@ -102,6 +102,7 @@ fn decode_stream<R: Read>(reader: R, max_pixels: u64) -> Result<DecodedImage, De
     Ok(DecodedImage {
         width: canvas_w,
         height: canvas_h,
+        source_size: (canvas_w, canvas_h),
         rgba,
         orientation: Orientation::IDENTITY,
         icc_profile,

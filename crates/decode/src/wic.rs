@@ -25,12 +25,13 @@ impl Decoder for WicDecoder {
             )
         })?;
 
-        let img = decode_file_wic(path, req.max_edge, req.max_pixels).map_err(map_wic_error)?;
+        let img = decode_file_wic(path, req.short_edge, req.max_pixels).map_err(map_wic_error)?;
         let icc_profile = cap_icc_profile(img.icc_profile);
         let color_hint = derive_color_hint(icc_profile.as_deref(), false);
         Ok(DecodedImage {
             width: img.width,
             height: img.height,
+            source_size: (img.source_width, img.source_height),
             rgba: img.rgba8,
             orientation: Orientation::from_exif(img.orientation.unwrap_or(1)),
             icc_profile,

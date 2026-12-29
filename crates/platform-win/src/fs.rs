@@ -4,7 +4,7 @@
 use std::ffi::OsString;
 use std::fs::File;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// `FILE_ATTRIBUTE_OFFLINE` (`0x0000_1000`).
 pub const FILE_ATTRIBUTE_OFFLINE: u32 = 0x0000_1000;
@@ -738,6 +738,29 @@ pub fn resolve_volume(_path: &Path) -> io::Result<ResolvedVolume> {
         io::ErrorKind::Unsupported,
         "resolve_volume is only available on Windows",
     ))
+}
+
+/// The user's Pictures folder, wherever it was moved to.
+#[cfg(windows)]
+pub fn pictures_dir() -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{FOLDERID_Pictures, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
+
+    // SAFETY: the folder ID is a static constant, and no access token means the current user.
+    let raw = unsafe { SHGetKnownFolderPath(&FOLDERID_Pictures, KF_FLAG_DEFAULT, None) }.ok()?;
+    // SAFETY: on success the function returns a NUL-terminated string.
+    let path = PathBuf::from(OsString::from_wide(unsafe { raw.as_wide() }));
+    // SAFETY: the caller has to free the string with `CoTaskMemFree`, exactly once.
+    unsafe { CoTaskMemFree(Some(raw.as_ptr().cast())) };
+    path.is_dir().then_some(path)
+}
+
+/// Always `None`: only Windows answers here.
+#[cfg(not(windows))]
+pub fn pictures_dir() -> Option<PathBuf> {
+    None
 }
 
 #[cfg(test)]

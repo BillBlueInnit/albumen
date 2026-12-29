@@ -31,7 +31,9 @@ flowchart TD
     media["crates/media<br/>VideoBackend (IMFMediaEngine) + Live/Motion Photo"]
     db["crates/db<br/>rusqlite WAL: library.db + index.db"]
     model["crates/model<br/>IDs, ContentHash, DualTime, MediaKind (zero I/O)"]
-    pwin["crates/platform-win<br/>ONLY crate allowing unsafe: Win32 / COM wrappers"]
+    pwin["crates/platform-win<br/>unsafe allowed: Win32 / COM wrappers"]
+    plin["crates/platform-linux<br/>unsafe allowed: libheif, Wayland activation;<br/>portals, socket, trash, file associations"]
+    ffi["crates/metadata-ffi<br/>unsafe allowed: C ABI over metadata"]
     xtask["xtask<br/>Architecture, unsafe, layering, color & lockfile lints"]
 
     app --> api
@@ -57,18 +59,41 @@ flowchart TD
     scan -. "cfg(windows)" .-> pwin
     decode -. "cfg(windows)" .-> pwin
     media -. "cfg(windows)" .-> pwin
+    api -. "cfg(linux)" .-> plin
+    scan -. "cfg(linux)" .-> plin
+    decode -. "cfg(linux)" .-> plin
+    ffi --> meta
 ```
 
-*(Note: `core-api` depends on `platform-win` on Windows solely for EcoQoS `BackgroundThreadGuard` support on background worker threads.)*
+*(`core-api` calls the platform crates for services that have no domain crate of their own: single-instance IPC, shell registration, window appearance, file replacement, Recycle Bin, crash dumps and EcoQoS threads.)*
 
 ### Layering Invariants (Enforced by `cargo xtask lint`)
 
 | Rule | Why |
 |------|-----|
 | `crates/app` may **only** depend on `albumen-core-api` among workspace crates | Prevents UI coupling to SQLite, decoders, or Win32; keeps incremental UI builds fast; allows swapping or testing UI independently (ADR 0005). |
-| Only `crates/platform-win` (and future `platform-mac` / `platform-linux`) may omit `#![forbid(unsafe_code)]` | Isolates all Win32/COM memory and threading hazards behind safe Rust APIs with mandatory `// SAFETY:` comments and `#![deny(unsafe_op_in_unsafe_fn)]` (ADR 0022). *(One narrow exception: `crates/app/src/main.rs` uses `#![deny(unsafe_code)]` with a single scoped `#[allow(unsafe_code, ...)]` on `mod slint_ui { slint::include_modules!(); }` required by Slint `1.19.1`'s `ItemTreeVTable_static!` macro.)* |
+| Only `crates/platform-win`, `crates/platform-linux` and `crates/metadata-ffi` (and a future `platform-mac`) may omit `#![forbid(unsafe_code)]` | Isolates all Win32/COM memory and threading hazards behind safe Rust APIs with mandatory `// SAFETY:` comments and `#![deny(unsafe_op_in_unsafe_fn)]` (ADR 0022). *(One narrow exception: `crates/app/src/main.rs` uses `#![deny(unsafe_code)]` with a single scoped `#[allow(unsafe_code, ...)]` on `mod slint_ui { slint::include_modules!(); }` required by Slint `1.19.1`'s `ItemTreeVTable_static!` macro.)* |
+| Every crate may use only the internal crates listed for it in `CRATE_LAYERS` (`xtask/src/main.rs`) | Keeps the graph above true. A new crate or edge has to be added to the table on purpose (ADR 0005). |
 | `crates/model` has **zero I/O and minimal dependencies** | Sits at the root of the crate graph; keeping it tiny avoids full-workspace rebuild cascades (ADR 0004). |
 | `core-api` exposes concrete types, channels, and commands — **no Slint types, no async futures, no heavy generics** | Enables headless CLI benchmarks in M0 and prevents monomorphization bloat (ADR 0004, ADR 0005, ADR 0012). |
+
+### Inside `crates/app`
+
+| Module | Responsibility |
+|--------|----------------|
+| `main.rs` | Slint include and module list only. |
+| `cli.rs`, `launch.rs` | Options, then startup and shutdown in the order that protects cold start. |
+| `shell/` | `AppShell`, the UI-thread composition root. One submodule per feature wires Slint callbacks, pushes state to the window and receives worker results. |
+| `*_controller.rs` | Feature state and jobs, without Slint window access (the grid and video controllers are the exceptions). |
+| `worker.rs` | The background thread every controller shares. A `JobQueue` sets priority and coalescing. |
+| `event_bridge.rs` | Coalesces `CoreEvent`s into at most one pending UI wakeup. |
+| `harness.rs` | `--smoke-*` and `--bench-grid`. |
+
+Rules for a new feature:
+
+- Database, file and decode work goes through a `Worker` or `AppShell::spawn_task`, never a Slint callback.
+- Release a controller borrow before calling Slint setters. `AppShell::update` does this.
+- `JobQueue::discard_on_shutdown` drops refreshes only. Changes the user asked for still run when the app closes.
 
 ---
 
@@ -86,7 +111,7 @@ flowchart LR
         Coord["Coordinator / Watcher<br/>ReadDirectoryChangesW + Command Router"]
         Pool["Worker Pool (rayon / MTA)<br/>Walk, Hash, Decode, ICC, Scale"]
         DBW["Single DB Writer Thread<br/>library.db + index.db (WAL)"]
-        DBR["Read Connections (pooled)<br/>Paged timeline & FTS5 queries"]
+        DBR["Read Connections (pooled)<br/>Paged timeline and substring search"]
         Upd["On-demand Updater Thread<br/>ureq + native-tls"]
     end
 
@@ -101,7 +126,7 @@ flowchart LR
 Every background job belongs to one of three priority lanes:
 1. **`Visible`** — thumbnails or full-res decode for items currently on screen.
 2. **`Prefetch`** — 1–2 viewports ahead of scroll direction or adjacent viewer neighbors (`prev` / `next`).
-3. **`Background`** — library scan, BLAKE3 content hashing, bulk thumbnail generation, perceptual hashing (runs with `THREAD_MODE_BACKGROUND_BEGIN` / EcoQoS; throttles on battery or full-screen apps).
+3. **`Background`** — library scan, hashing and thumbnail generation. Requested and bulk scans yield to interactive threads. Small automatic scans use fewer workers and request Windows background mode and EcoQoS where available (ADR 0021).
 
 Every UI viewport update increments a `generation: u64` (or cancels tokens for off-screen slots). Workers check cancellation **before** starting I/O/decode so fast scrolling through 100k items never builds a backlog.
 
@@ -112,7 +137,7 @@ Before invoking any decoder (especially OS WIC / Media Foundation C++ codecs) on
 
 ## 4. Storage Layout & Durability Split
 
-Default root: `%LOCALAPPDATA%\Albumen\` (or `<exe_dir>\` when `<exe_dir>\portable.txt` exists; see ADR 0016).
+On Linux, `data/` is `~/.local/share/albumen` and `cache/` is `~/.cache/albumen` (ADR 0024). On Windows the default root is `%LOCALAPPDATA%\Albumen\` (or `<exe_dir>\` when `<exe_dir>\portable.txt` exists; see ADR 0016).
 
 ```text
 <root>/
@@ -121,27 +146,31 @@ Default root: `%LOCALAPPDATA%\Albumen\` (or `<exe_dir>\` when `<exe_dir>\portabl
 │   ├── library.db              # Albums, favorites, tags, manual time overrides, pending HEIF edits
 │   └── backups/                # Automatic pre-migration snapshots of library.db
 └── cache/                      # REBUILDABLE — safe to delete or relocate to another drive
-    ├── index.db                # File table, volume table, EXIF columns, FTS5, phash, pack offsets
+    ├── index.db                # File table, volume table, EXIF and search columns, dHash, pack offsets
     ├── poison.journal          # Unclosed decode markers for crash-loop protection
     ├── logs/                   # Rolling size-capped tracing logs (paths & GPS redacted)
     ├── crashes/                # Local .dmp minidumps
     └── thumbs/
-        ├── grid-0001.pack      # Append-only ~256 MB pack (~320 px sRGB JPEG/WebP), read via mmap
-        └── prev-0001.pack      # Append-only ~256 MB pack (~1600 px sRGB JPEG/WebP), read via mmap
+        ├── grid-0001.pack      # Append-only ~256 MB pack (384 px short edge, sRGB JPEG), positioned reads
+        └── prev-0001.pack      # Reserved preview tier. The scanner writes grid packs only.
 ```
 
 ### Why Two Databases + Pack Files?
 - **`library.db` vs `index.db` (ADR 0010, ADR 0018):** If `index.db` or `thumbs/*.pack` gets corrupted, Albumen drops and rebuilds them automatically. `library.db` links user albums/favorites to photos via **`ContentHash` (BLAKE3)** plus last-known `(volume_id, rel_path)` so moving or renaming folders does not destroy albums. If an older Albumen binary sees a newer `PRAGMA user_version` on `library.db`, it refuses to mutate it instead of corrupting user data.
-- **Pack files vs 100k loose files vs SQLite BLOBs (ADR 0010):** 100,000 loose files thrash NTFS metadata and Windows Defender real-time scanning; storing 3 GB of BLOBs inside SQLite bloats page caches and makes `VACUUM` painful. Append-only 256 MB pack files with `(pack_id, offset, len)` in `index.db` give single-handle `mmap` reads and periodic background compaction when dead space exceeds ~30 %.
+- **Pack files vs 100k loose files vs SQLite BLOBs (ADR 0010):** 100,000 loose files thrash NTFS metadata and Windows Defender real-time scanning; storing 3 GB of BLOBs inside SQLite bloats page caches and makes `VACUUM` painful. Append-only 256 MB pack files with `(pack_id, offset, len)` in `index.db` give positioned reads via `seek_read` on Windows and `read_at` on Unix.
 
 ---
+
+### Timeline and search
+
+The library worker reads 1,024 records per page in file ID order within one SQLite read transaction. Once the transaction ends it sorts the snapshot by day, time and ID. The UI selects a collection from that snapshot without opening SQLite. Search uses parameterized substring matches against file paths and metadata, then maps the resulting IDs back to timeline order.
 
 ## 5. End-to-End Pipelines
 
 ### 5.1 File Discovery & Cloud / Volume Safety (ADR 0006, ADR 0007)
 1. Resolve each configured library root to `(volume_guid_or_serial, volume_relative_path)`.
 2. **Offline check:** If a volume is currently unmounted, mark all its items `online = false` in memory/query view. **Never delete offline rows.** Keep cached thumbnails browseable.
-3. **Incremental walk (Tier 0):** Parallel `FindFirstFileExW` (`FIND_FIRST_EX_LARGE_FETCH`, `FindExInfoBasic`). Compare directory `mtime` against `index.db`: skip unchanged directory entries' metadata re-parse where safe, while descending subtrees as needed; watch live mutations via `ReadDirectoryChangesW`.
+3. **Incremental walk (Tier 0):** Parallel `FindFirstFileExW` (`FIND_FIRST_EX_LARGE_FETCH`, `FindExInfoBasic`). Compare directory `mtime` against `index.db`: skip unchanged directory entries' metadata re-parse where safe, while descending subtrees as needed; watch live mutations via `ReadDirectoryChangesW` on Windows or inotify on Linux. Automatic scanning can run continuously, at startup only, or only on demand.
 4. **Cloud placeholder guard:** Check `dwFileAttributes` from `WIN32_FIND_DATAW` (zero extra syscall) for `FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS` (`0x00400000`) or `FILE_ATTRIBUTE_RECALL_ON_OPEN` (`0x00040000`) or `FILE_ATTRIBUTE_OFFLINE`. If set:
    - Record path, size, mtime, and `is_cloud_placeholder = true`.
    - **Do NOT open the file for BLAKE3 hashing, EXIF parsing, or pixel decoding.**
@@ -154,7 +183,7 @@ Each item stores:
 - `tz_offset_min: Option<i16>` and `time_source: TimeSource` (`UserOverride` > `ExifWithOffset` > `ExifWithGpsOffset` > `ExifLocalOnly` > `Container` > `FileName` > `FileMtime`).
 
 ### 5.3 Decode, Color & Thumbnail Pipeline (ADR 0008, ADR 0014)
-1. **Select decoder:** Pure Rust (`zune-jpeg`, `png`/`zune-png`, `image-webp`, `gif`) for common web/camera formats; Windows WIC (`IWICImagingFactory`) for HEIF/AVIF/RAW (delegating HEVC hardware decode & patent licensing to Microsoft's HEVC extension; detect missing codec and show a non-intrusive install guide).
+1. **Select decoder:** Pure Rust (`zune-jpeg` for full JPEGs, `jpeg-decoder` for reduced JPEGs, `png`, `image-webp`, `gif`) for common web/camera formats; the system's `libheif` on Linux (ADR 0024) and Windows WIC (`IWICImagingFactory`) for HEIF/AVIF/RAW (delegating HEVC hardware decode & patent licensing to Microsoft's HEVC extension; detect missing codec and show a non-intrusive install guide).
 2. **Color transform:** Extract ICC profile (or CICP / EXIF `ColorSpace` tag). Convert wide-gamut (e.g., Apple Display P3) to **sRGB** once using pure-Rust `moxcms` before caching thumbnails and before handing 8-bit RGBA buffers to Slint's FemtoVG renderer.
 3. **Orientation:** Apply EXIF `Orientation` (1..=8) so stored thumbnails are always upright.
 4. **Viewer fast path (`albumen.exe C:\path\photo.jpg`):** Immediately open the window, decode & display the target file on the `Visible` lane **before** opening `library.db`/`index.db`, then lazily enumerate sibling files in the folder for Left/Right navigation (target: < 300 ms cold start). If an Albumen instance is already running, forward the path over the single-instance named pipe and focus the window.

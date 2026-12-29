@@ -2,16 +2,37 @@
 //!
 //! All public types are concrete, non-generic, `Debug`, and free of UI/OS/async types.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::fmt;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use albumen_model as model;
-mod live;
+use albumen_db::{DbError, IndexReader, LibraryDb};
+use albumen_decode::{DecodeRequest, DecoderRegistry};
+use albumen_model::{self as model, ThumbTier};
+use albumen_scan::read_local_file;
+use albumen_thumb::PackReader;
+
+mod edit;
+mod service;
+#[cfg(test)]
+mod service_tests;
+mod snapshot;
+mod view;
+
+use edit::EditJob;
+pub use edit::{EditError, EditOutcome, EditReport, LibraryEdit};
+pub use service::{LibraryConfig, LibraryFolders};
+use service::{Request, Service};
+use snapshot::{Snapshot, ThumbSource};
+use view::View;
+pub use view::{AlbumSummary, Collection, FolderSummary};
+
+use crate::engine::ScanScope;
 
 /// Anchor civil date (`2026-12-27`) for synthetic newest-first timelines.
 const ANCHOR_DAY_INDEX: i64 = days_from_civil(2026, 12, 27);
@@ -22,6 +43,16 @@ const SLEEP_SLICE_MS: u64 = 2;
 const EVENT_CHANNEL_CAPACITY: usize = 32;
 const MAX_VISIBLE_QUEUE: usize = 512;
 const MAX_PREFETCH_QUEUE: usize = 512;
+
+/// Marks pictures that stay wanted when the timeline moves on.
+pub const COVER_GENERATION: u64 = u64::MAX;
+/// Marks the small pictures below an open photo.
+pub const STRIP_GENERATION: u64 = u64::MAX - 1;
+/// More than any stored thumbnail has.
+const MAX_STORED_PIXELS: u64 = 4_000_000;
+/// Larger photos are too slow to decode while scrolling.
+const MAX_ORIGINAL_PIXELS: u64 = 64_000_000;
+const MAX_ORIGINAL_BYTES: u64 = 64 << 20;
 
 /// Realistic camera/phone aspect ratios: `(width, height)`.
 const ASPECT_PRESETS: [(u32, u32); 8] = [
@@ -90,7 +121,7 @@ pub enum ThumbnailErrorKind {
 pub enum CoreCommand {
     RequestThumbnails {
         generation: u64,
-        tier: model::ThumbTier,
+        tier: ThumbTier,
         target_px: u16,
         visible: Vec<model::FileId>,
         prefetch: Vec<model::FileId>,
@@ -98,16 +129,41 @@ pub enum CoreCommand {
     CancelThumbnails {
         min_generation: u64,
     },
+    /// Looks for new, changed and deleted files. Does nothing for a synthetic library.
+    Rescan(ScanScope),
+    /// Uses other folders from now on, and stops a scan of the previous ones.
+    Configure(LibraryFolders),
+    /// Changes favorites, albums or files. Answered with [`CoreEvent::EditFinished`].
+    Edit(LibraryEdit),
+    /// Shows changes that were made to the databases without a [`LibraryEdit`].
+    Reload,
+    /// Loads pictures that do not depend on what the timeline shows. They arrive with
+    /// `generation`, which is [`COVER_GENERATION`] or [`STRIP_GENERATION`]. Their shorter
+    /// side has `px` pixels.
+    LoadPictures {
+        items: Vec<model::FileId>,
+        px: u16,
+        generation: u64,
+    },
     Shutdown,
 }
 
 /// Events emitted by the core worker pipeline back to the UI.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CoreEvent {
-    LibraryLoaded {
+    /// [`CoreHandle::refresh`] has something new.
+    LibraryChanged,
+    /// Files read so far. `total` is 0 while the folders are still being listed.
+    ScanProgress {
+        done: usize,
+        total: usize,
+    },
+    ScanFinished {
+        /// Some folders could not be read, for example on a missing drive.
         incomplete: bool,
     },
     LibraryFailed,
+    EditFinished(Box<EditReport>),
     ThumbnailReady(ThumbnailPixels),
     ThumbnailFailed {
         item_id: model::FileId,
@@ -246,11 +302,32 @@ struct QueueState {
     prefetch: VecDeque<ThumbJob>,
 }
 
+/// Reads the pictures of a real library.
+struct LibraryThumbs {
+    packs: PackReader,
+    decoders: DecoderRegistry,
+}
+
+/// What the published library consists of.
+#[derive(Default)]
+struct Visible {
+    online: HashSet<model::VolumeId>,
+    configured: HashSet<PathBuf>,
+}
+
 struct SharedState {
-    library: std::sync::OnceLock<live::Library>,
+    thumbs: Option<LibraryThumbs>,
+    /// The newest state of the library. Pictures always come from this one, whatever the
+    /// interface shows, because items keep their ID.
+    newest: Mutex<Arc<Snapshot>>,
+    /// Held while a snapshot is loaded and published. Two threads do that, and the later
+    /// snapshot must not contain the older data.
+    visible: Mutex<Visible>,
     latest_generation: AtomicU64,
     stale_dropped_count: AtomicU64,
     shutdown_flag: AtomicBool,
+    /// Ends the running scan early. Set along with `shutdown_flag`.
+    interrupt: AtomicBool,
     simulated_decode_ms: u16,
     queue: Mutex<QueueState>,
     cv: Condvar,
@@ -261,6 +338,57 @@ impl SharedState {
         match self.queue.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+
+    fn newest(&self) -> Arc<Snapshot> {
+        Arc::clone(&self.newest.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// Publishes the library as it is in the databases. Returns `false` if nothing changed.
+    fn publish(
+        &self,
+        visible: &Visible,
+        index: &IndexReader,
+        library: &LibraryDb,
+    ) -> Result<bool, DbError> {
+        let snapshot = Snapshot::load(index, library, &visible.online, &visible.configured)?;
+        let mut newest = self.newest.lock().unwrap_or_else(PoisonError::into_inner);
+        let changed = **newest != snapshot;
+        if changed {
+            *newest = Arc::new(snapshot);
+        }
+        Ok(changed)
+    }
+
+    /// Like [`Self::publish`] with connections of its own.
+    fn republish(&self, paths: &crate::EnginePaths) -> Result<bool, DbError> {
+        let visible = self.visible.lock().unwrap_or_else(PoisonError::into_inner);
+        let index = albumen_db::open_index_reader(&paths.index_db_path())?;
+        let library = LibraryDb::open(&paths.library_db_path(), &paths.backups_dir())?;
+        self.publish(&visible, &index, &library)
+    }
+
+    /// Delivers `event` unless the library is closing or `generation` is outdated.
+    /// Returns `false` when nobody is listening any more.
+    fn emit(&self, tx: &SyncSender<CoreEvent>, event: CoreEvent, generation: Option<u64>) -> bool {
+        let mut event = event;
+        loop {
+            if self.shutdown_flag.load(Ordering::Acquire) {
+                return false;
+            }
+            if generation.is_some_and(|generation| self.is_stale(generation)) {
+                self.stale_dropped_count.fetch_add(1, Ordering::Relaxed);
+                return true;
+            }
+            match tx.try_send(event) {
+                Ok(()) => return true,
+                Err(TrySendError::Full(returned)) => {
+                    event = returned;
+                    thread::sleep(Duration::from_millis(SLEEP_SLICE_MS));
+                }
+                Err(TrySendError::Disconnected(_)) => return false,
+            }
         }
     }
 
@@ -283,10 +411,28 @@ impl SharedState {
     }
 }
 
-/// Handle to the synthetic Gate 1 timeline and thumbnail worker pool.
+/// What [`CoreHandle::refresh`] replaced.
+#[derive(Debug)]
+pub struct LibraryChange {
+    before: Arc<Snapshot>,
+    after: Arc<Snapshot>,
+}
+
+impl LibraryChange {
+    /// Whether a picture of this item that was loaded before is outdated.
+    pub fn changes_picture(&self, id: model::FileId) -> bool {
+        self.before.thumb_source(id) != self.after.thumb_source(id)
+    }
+}
+
+/// Handle to a timeline and the threads that fill it.
 pub struct CoreHandle {
     sections: Vec<TimelineSection>,
     items: Vec<SyntheticItemMeta>,
+    /// What the interface shows, until [`Self::refresh`].
+    library: Option<View>,
+    requests: Option<Sender<Request>>,
+    edits: Option<Sender<EditJob>>,
     shared: Arc<SharedState>,
     workers: Vec<JoinHandle<()>>,
 }
@@ -294,8 +440,8 @@ pub struct CoreHandle {
 impl fmt::Debug for CoreHandle {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("CoreHandle")
-            .field("item_count", &self.items.len())
-            .field("section_count", &self.sections.len())
+            .field("item_count", &self.item_count())
+            .field("section_count", &self.sections().len())
             .field("latest_generation", &self.latest_generation())
             .field("stale_dropped_count", &self.stale_dropped_count())
             .field("worker_count", &self.workers.len())
@@ -311,24 +457,22 @@ impl CoreHandle {
         Self::start(config, None)
     }
 
-    /// Scan configured folders off the UI thread and publish an immutable timeline.
-    pub fn start_library(
-        paths: crate::EnginePaths,
-        roots: Vec<std::path::PathBuf>,
-    ) -> (Self, Receiver<CoreEvent>) {
+    /// Opens the library in the configured folders. Everything happens on other threads,
+    /// which announce new photos with [`CoreEvent::LibraryChanged`].
+    pub fn start_library(config: LibraryConfig) -> (Self, Receiver<CoreEvent>) {
         Self::start(
             SyntheticConfig {
                 item_count: 0,
                 simulated_decode_ms: 0,
                 ..Default::default()
             },
-            Some((paths, roots)),
+            Some(config),
         )
     }
 
     fn start(
         config: SyntheticConfig,
-        library: Option<(crate::EnginePaths, Vec<std::path::PathBuf>)>,
+        library: Option<LibraryConfig>,
     ) -> (Self, Receiver<CoreEvent>) {
         assert!(
             u32::try_from(config.item_count).is_ok(),
@@ -337,10 +481,16 @@ impl CoreHandle {
         let (sections, items) = generate_timeline(config.item_count, config.seed, config.days_span);
 
         let shared = Arc::new(SharedState {
-            library: std::sync::OnceLock::new(),
+            thumbs: library.as_ref().map(|library| LibraryThumbs {
+                packs: PackReader::new(library.paths.thumbs_dir(), ThumbTier::Grid),
+                decoders: DecoderRegistry::default_registry(),
+            }),
+            newest: Mutex::default(),
+            visible: Mutex::default(),
             latest_generation: AtomicU64::new(0),
             stale_dropped_count: AtomicU64::new(0),
             shutdown_flag: AtomicBool::new(false),
+            interrupt: AtomicBool::new(false),
             simulated_decode_ms: config.simulated_decode_ms,
             queue: Mutex::new(QueueState {
                 shutdown: false,
@@ -367,64 +517,135 @@ impl CoreHandle {
             !workers.is_empty(),
             "failed to spawn any thumbnail worker thread"
         );
-        if let Some((paths, roots)) = library {
-            let state = Arc::clone(&shared);
-            let events = tx.clone();
+        let shown = library.is_some().then(View::default);
+        let edits = library.as_ref().map(|config| {
+            let (edits, inbox) = mpsc::channel();
+            let (paths, state, events) = (config.paths.clone(), Arc::clone(&shared), tx.clone());
+            let spawned = thread::Builder::new()
+                .name("albumen-edits".into())
+                .spawn(move || edit::run(&paths, &state, &events, &inbox));
+            workers.extend(spawned);
+            edits
+        });
+        let requests = library.map(|config| {
+            let (requests, inbox) = mpsc::channel();
+            let service = Service {
+                paths: config.paths,
+                folders: config.folders,
+                shared: Arc::clone(&shared),
+                events: tx.clone(),
+                requests: requests.clone(),
+            };
             match thread::Builder::new()
                 .name("albumen-library".into())
-                .spawn(move || {
-                    let event = match live::Library::scan(paths, roots, &state.shutdown_flag) {
-                        Ok((data, incomplete)) => {
-                            let _ = state.library.set(data);
-                            CoreEvent::LibraryLoaded { incomplete }
-                        }
-                        Err(_) => CoreEvent::LibraryFailed,
-                    };
-                    let _ = events.try_send(event);
-                }) {
+                .spawn(move || service.run(&inbox))
+            {
                 Ok(worker) => workers.push(worker),
                 Err(_) => {
                     let _ = tx.try_send(CoreEvent::LibraryFailed);
                 }
             }
-        }
+            requests
+        });
         drop(tx);
 
         let handle = Self {
             sections,
             items,
+            library: shown,
+            requests,
+            edits,
             shared,
             workers,
         };
         (handle, rx)
     }
 
+    /// Shows the newest state of the library. Returns `None` if it is already shown.
+    /// Indexes of items may change, their IDs do not.
+    pub fn refresh(&mut self) -> Option<LibraryChange> {
+        let after = self.shared.newest();
+        let shown = self.library.as_mut()?;
+        if Arc::ptr_eq(&shown.snapshot, &after) {
+            return None;
+        }
+        let collection = std::mem::take(&mut shown.collection);
+        let before = Arc::clone(&shown.snapshot);
+        *shown = View::new(Arc::clone(&after), collection);
+        Some(LibraryChange { before, after })
+    }
+
+    /// Shows another part of the library. Returns `false` if it is already shown.
+    pub fn open(&mut self, collection: Collection) -> bool {
+        let Some(shown) = &mut self.library else {
+            return false;
+        };
+        if shown.collection == collection {
+            return false;
+        }
+        *shown = View::new(Arc::clone(&shown.snapshot), collection);
+        true
+    }
+
+    /// The part of the library that is shown.
+    pub fn collection(&self) -> &Collection {
+        self.library
+            .as_ref()
+            .map_or(&Collection::All, |library| &library.collection)
+    }
+
+    /// The albums of the library, in the order in which they were created.
+    pub fn albums(&self) -> Vec<AlbumSummary> {
+        self.snapshot().map_or_else(Vec::new, Snapshot::albums)
+    }
+
+    /// Number of favorites and the newest one.
+    pub fn favorites(&self) -> (usize, Option<model::FileId>) {
+        self.snapshot().map_or((0, None), Snapshot::favorites)
+    }
+
+    /// The configured folders.
+    pub fn root_folders(&self) -> Vec<FolderSummary> {
+        self.snapshot()
+            .map_or_else(Vec::new, Snapshot::root_folders)
+    }
+
+    /// Folders directly below `dir` that contain photos.
+    pub fn subfolders(&self, root: model::VolumeId, dir: &str) -> Vec<FolderSummary> {
+        self.snapshot()
+            .map_or_else(Vec::new, |library| library.subfolders(root, dir))
+    }
+
+    fn snapshot(&self) -> Option<&Snapshot> {
+        Some(&*self.library.as_ref()?.snapshot)
+    }
+
     /// Total number of items in the current timeline.
     pub fn item_count(&self) -> usize {
-        self.shared
-            .library
-            .get()
-            .map_or(self.items.len(), |lib| lib.items.len())
+        self.library.as_ref().map_or(self.items.len(), View::len)
     }
 
     /// All Year/Month/Day sections ordered newest-first.
     pub fn sections(&self) -> &[TimelineSection] {
-        self.shared
-            .library
-            .get()
-            .map_or(&self.sections, |lib| &lib.sections)
+        self.library.as_ref().map_or(&self.sections, View::sections)
+    }
+
+    /// Position of an item in the timeline that is shown.
+    pub fn index_of(&self, id: model::FileId) -> Option<usize> {
+        match &self.library {
+            Some(library) => library.index_of(id),
+            None => usize::try_from(id.0)
+                .ok()
+                .filter(|&index| index < self.items.len()),
+        }
     }
 
     /// Returns a paged slice of timeline items starting at `start_index`.
     pub fn query_items(&self, start_index: usize, count: usize) -> Vec<TimelineItem> {
-        if let Some(lib) = self.shared.library.get() {
-            return lib
-                .items
-                .get(start_index..)
-                .unwrap_or_default()
-                .iter()
-                .take(count)
-                .cloned()
+        if self.library.is_some() {
+            let end = start_index.saturating_add(count).min(self.item_count());
+            return (start_index..end)
+                .filter_map(|index| self.item_by_index(index))
                 .collect();
         }
         if start_index >= self.items.len() || count == 0 {
@@ -443,14 +664,10 @@ impl CoreHandle {
 
     /// Returns only the [`model::FileId`]s for a slice without formatting filenames.
     pub fn query_item_ids(&self, start_index: usize, count: usize) -> Vec<model::FileId> {
-        if let Some(lib) = self.shared.library.get() {
-            return lib
-                .items
-                .get(start_index..)
-                .unwrap_or_default()
-                .iter()
-                .take(count)
-                .map(|item| item.id)
+        if let Some(library) = &self.library {
+            let end = start_index.saturating_add(count).min(library.len());
+            return (start_index..end)
+                .filter_map(|index| library.snapshot.id(library.row(index)?))
                 .collect();
         }
         if start_index >= self.items.len() || count == 0 {
@@ -464,8 +681,9 @@ impl CoreHandle {
 
     /// Returns the timeline item at `index`, if in bounds.
     pub fn item_by_index(&self, index: usize) -> Option<TimelineItem> {
-        if let Some(lib) = self.shared.library.get() {
-            return lib.items.get(index).cloned();
+        if let Some(library) = &self.library {
+            let row = library.row(index)?;
+            return library.snapshot.item(row, library.section_of(index));
         }
         let meta = self.items.get(index)?;
         let section = self.sections.get(meta.section_index as usize)?;
@@ -474,11 +692,13 @@ impl CoreHandle {
 
     /// Only local items from the current scan can be opened by the viewer.
     pub fn local_path(&self, index: usize) -> Option<std::path::PathBuf> {
-        self.shared.library.get()?.path(index)
+        let library = self.library.as_ref()?;
+        library.snapshot.local_path(library.row(index)?)
     }
 
+    /// `false` for a synthetic timeline.
     pub fn is_library(&self) -> bool {
-        self.shared.library.get().is_some()
+        self.library.is_some()
     }
 
     /// Enqueues a command, synchronously advancing `latest_generation` on the caller thread
@@ -566,6 +786,46 @@ impl CoreHandle {
                 let mut queue = self.shared.lock_queue();
                 self.shared.prune_stale_locked(&mut queue, active_latest);
             }
+            CoreCommand::Rescan(scope) => {
+                if let Some(requests) = &self.requests {
+                    let _ = requests.send(Request::Scan(scope));
+                }
+            }
+            CoreCommand::Configure(folders) => {
+                if let Some(requests) = &self.requests {
+                    self.shared.interrupt.store(true, Ordering::Release);
+                    let _ = requests.send(Request::Configure(folders));
+                }
+            }
+            CoreCommand::Edit(edit) => {
+                if let Some(edits) = &self.edits {
+                    let _ = edits.send(EditJob::Apply(edit));
+                }
+            }
+            CoreCommand::Reload => {
+                if let Some(edits) = &self.edits {
+                    let _ = edits.send(EditJob::Reload);
+                }
+            }
+            CoreCommand::LoadPictures {
+                items,
+                px,
+                generation,
+            } => {
+                let target_px = px.clamp(MIN_TARGET_PX, MAX_TARGET_PX);
+                let mut queue = self.shared.lock_queue();
+                for item_id in items {
+                    let job = ThumbJob {
+                        item_id,
+                        generation,
+                        target_px,
+                    };
+                    if !queue.shutdown && !queue.prefetch.contains(&job) {
+                        queue.prefetch.push_back(job);
+                    }
+                }
+                self.shared.cv.notify_all();
+            }
             CoreCommand::Shutdown => {
                 self.signal_shutdown();
             }
@@ -589,6 +849,13 @@ impl CoreHandle {
 
     fn signal_shutdown(&self) {
         self.shared.shutdown_flag.store(true, Ordering::Release);
+        self.shared.interrupt.store(true, Ordering::Release);
+        if let Some(requests) = &self.requests {
+            let _ = requests.send(Request::Stop);
+        }
+        if let Some(edits) = &self.edits {
+            let _ = edits.send(EditJob::Stop);
+        }
         let mut queue = self.shared.lock_queue();
         queue.shutdown = true;
         queue.visible.clear();
@@ -666,8 +933,8 @@ fn worker_loop(shared: Arc<SharedState>, tx: SyncSender<CoreEvent>) {
             continue;
         }
 
-        let mut event = if let Some(lib) = shared.library.get() {
-            lib.thumbnail(job).map_or(
+        let event = if let Some(thumbs) = &shared.thumbs {
+            thumbs.load(&shared.newest(), job).map_or(
                 CoreEvent::ThumbnailFailed {
                     item_id: job.item_id,
                     generation: job.generation,
@@ -691,23 +958,75 @@ fn worker_loop(shared: Arc<SharedState>, tx: SyncSender<CoreEvent>) {
             continue;
         }
 
-        loop {
-            if shared.shutdown_flag.load(Ordering::Acquire) {
-                return;
+        if !shared.emit(&tx, event, Some(job.generation)) {
+            return;
+        }
+    }
+}
+
+impl LibraryThumbs {
+    fn load(&self, library: &Snapshot, job: ThumbJob) -> Option<ThumbnailPixels> {
+        let edge = u32::from(job.target_px);
+        let sharper = || {
+            if edge <= ThumbTier::GRID_SHORT_EDGE {
+                return None;
             }
-            if shared.is_stale(job.generation) {
-                shared.stale_dropped_count.fetch_add(1, Ordering::Relaxed);
-                break;
-            }
-            match tx.try_send(event) {
-                Ok(()) => break,
-                Err(TrySendError::Full(returned)) => {
-                    event = returned;
-                    thread::sleep(Duration::from_millis(SLEEP_SLICE_MS));
+            self.decode_original(library.quick_source(job.item_id)?, edge)
+        };
+        let (width, height, rgba) = match sharper() {
+            Some(image) => image,
+            None => self.stored(library, job.item_id)?,
+        };
+        // Exactly as large as it is drawn, so the renderer does not have to scale it.
+        let target = albumen_thumb::cover_size(width, height, edge);
+        let rgba8 = if target == (width, height) {
+            rgba
+        } else {
+            albumen_thumb::downscale_rgba((width, height), &rgba, target).ok()?
+        };
+        Some(ThumbnailPixels {
+            item_id: job.item_id,
+            generation: job.generation,
+            width: target.0,
+            height: target.1,
+            rgba8,
+        })
+    }
+
+    fn stored(&self, library: &Snapshot, id: model::FileId) -> Option<(u32, u32, Vec<u8>)> {
+        match library.thumb_source(id)? {
+            ThumbSource::System(path) => {
+                let edge = ThumbTier::GRID_SHORT_EDGE;
+                match crate::cloud::fetch_cached_cloud_thumbnail(&path, edge) {
+                    crate::cloud::CloudThumbOutcome::Cached {
+                        width,
+                        height,
+                        rgba8,
+                    } => Some((width, height, rgba8)),
+                    _ => None,
                 }
-                Err(TrySendError::Disconnected(_)) => return,
+            }
+            ThumbSource::Pack(location) => {
+                let bytes = self.packs.read(location).ok()?;
+                let request =
+                    DecodeRequest::from_bytes(bytes, model::ImageFormat::Jpeg, MAX_STORED_PIXELS);
+                let image = self.decoders.decode(&request).ok()?;
+                Some((image.width, image.height, image.rgba))
             }
         }
+    }
+
+    /// Tiles larger than a stored thumbnail are made from the photo itself.
+    fn decode_original(
+        &self,
+        (path, format): (PathBuf, model::ImageFormat),
+        edge: u32,
+    ) -> Option<(u32, u32, Vec<u8>)> {
+        let bytes = read_local_file(&path, MAX_ORIGINAL_BYTES).ok()??;
+        let mut request = DecodeRequest::from_bytes(bytes, format, MAX_ORIGINAL_PIXELS);
+        request.short_edge = Some(edge);
+        let image = self.decoders.decode(&request).ok()?;
+        albumen_thumb::upright_cover(image, edge).ok()
     }
 }
 
@@ -1170,7 +1489,7 @@ mod tests {
         let stale_ids: Vec<model::FileId> = (0..20).map(model::FileId).collect();
         handle.send(CoreCommand::RequestThumbnails {
             generation: 1,
-            tier: model::ThumbTier::Grid,
+            tier: ThumbTier::Grid,
             target_px: 32,
             visible: stale_ids,
             prefetch: Vec::new(),
@@ -1181,7 +1500,7 @@ mod tests {
         let fresh_ids = vec![model::FileId(50), model::FileId(51)];
         handle.send(CoreCommand::RequestThumbnails {
             generation: 2,
-            tier: model::ThumbTier::Grid,
+            tier: ThumbTier::Grid,
             target_px: 32,
             visible: fresh_ids.clone(),
             prefetch: Vec::new(),
@@ -1192,7 +1511,7 @@ mod tests {
         // Send an already-stale gen 1 command; must drop immediately without lowering latest.
         handle.send(CoreCommand::RequestThumbnails {
             generation: 1,
-            tier: model::ThumbTier::Grid,
+            tier: ThumbTier::Grid,
             target_px: 32,
             visible: vec![model::FileId(99)],
             prefetch: Vec::new(),
@@ -1211,7 +1530,7 @@ mod tests {
                     received_fresh.push(px.item_id);
                 }
                 Ok(CoreEvent::ThumbnailFailed { .. }) => {}
-                Ok(CoreEvent::LibraryLoaded { .. } | CoreEvent::LibraryFailed) => {
+                Ok(_) => {
                     panic!("unexpected library event")
                 }
                 Err(err) => panic!("timed out waiting for fresh thumbnails: {err}"),
@@ -1279,7 +1598,7 @@ mod tests {
         // Deduplicated visible request with LIFO pop order returns [1, 2, 3] first-to-last.
         handle.send(CoreCommand::RequestThumbnails {
             generation: 1,
-            tier: model::ThumbTier::Grid,
+            tier: ThumbTier::Grid,
             target_px: 16,
             visible: vec![
                 model::FileId(1),
