@@ -37,3 +37,28 @@ if ($Benchmark) {
         $report | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
     }
 }
+
+if ($env:ALBUMEN_ZOOM_FRAMES) {
+    Add-Type -AssemblyName System.Drawing
+    foreach ($shape in @('6944x9280','9280x6944')) {
+        $w,$h = $shape.Split('x')
+        $image = [System.Drawing.Bitmap]::new([int]$w,[int]$h)
+        $brush = [System.Drawing.Graphics]::FromImage($image)
+        $path = Join-Path $env:ALBUMEN_ZOOM_FRAMES "$shape.jpg"
+        try {
+            $brush.Clear([System.Drawing.Color]::Orange)
+            $image.Save($path,[System.Drawing.Imaging.ImageFormat]::Jpeg)
+        } finally {
+            $brush.Dispose()
+            $image.Dispose()
+        }
+        foreach ($backend in @('default','software')) {
+            $env:ALBUMEN_TEST_ZOOM = Join-Path $env:ALBUMEN_ZOOM_FRAMES "$shape-$backend"
+            New-Item -ItemType Directory -Path $env:ALBUMEN_TEST_ZOOM -Force | Out-Null
+            $options = @('--smoke-test')
+            if ($backend -eq 'software') { $options += @('--renderer','software') }
+            $options += '"' + $path + '"'
+            Invoke-AlbumenCheck -Options $options -ExpectedOutput 'smoke test: ok'
+        }
+    }
+}

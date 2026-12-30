@@ -15,6 +15,8 @@ use crate::launch::cli::CliOptions;
 use crate::launch::{DEFAULT_WINDOW_HEIGHT_PX, DEFAULT_WINDOW_WIDTH_PX};
 use crate::{AppWindow, ViewerState};
 
+mod zoom;
+
 const SMOKE_TEST_HOLD: Duration = Duration::from_millis(200);
 const SMOKE_TIMEOUT: Duration = Duration::from_secs(20);
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
@@ -120,6 +122,11 @@ impl Harness {
                     ui.global::<ViewerState>().get_failed() || video_is_playing(&ui)
                 })
             }))
+        } else if opts.smoke_test
+            && opts.open_file.is_some()
+            && let Some(folder) = std::env::var_os("ALBUMEN_TEST_ZOOM")
+        {
+            Some(zoom::check_zoom(ui, folder.into(), resize_passed.clone()))
         } else if opts.smoke_library {
             let grid = grid.clone();
             Some(quit_when(started, move || {

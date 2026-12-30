@@ -68,8 +68,22 @@ jobs:
       - name: The packaged app starts
         shell: pwsh
         run: |
+          if ('${{ matrix.platform.arch }}' -eq 'x64') {
+            $env:ALBUMEN_ZOOM_FRAMES = Join-Path $env:RUNNER_TEMP "zoom"
+            New-Item -ItemType Directory -Path $env:ALBUMEN_ZOOM_FRAMES -Force | Out-Null
+          }
           Expand-Archive -Path out/*.zip -DestinationPath portable
           ./scripts/test_windows.ps1 -Executable ./portable/albumen.exe -Benchmark:$${{ inputs.all }}
+
+      - name: Encode zoom frames
+        if: always() && matrix.platform.arch == 'x64'
+        run: python scripts/frames_png.py "${{ runner.temp }}/zoom"
+      - uses: actions/upload-artifact@v7
+        if: always() && matrix.platform.arch == 'x64'
+        with:
+          name: windows-zoom-frames
+          path: ${{ runner.temp }}/zoom/**/*.png
+          retention-days: 7
 
       - uses: actions/upload-artifact@v7
         with:

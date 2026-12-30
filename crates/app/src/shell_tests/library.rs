@@ -226,10 +226,7 @@ fn populated_home() {
             .filter(|t| t.valid && t.has_image)
             .count()
     };
-    loop {
-        let Ok(event) = events.recv_timeout(Duration::from_millis(1200)) else {
-            break;
-        };
+    while let Ok(event) = events.recv_timeout(Duration::from_millis(1200)) {
         with_shell(|s| s.apply_core_events(vec![event]));
     }
     assert!(loaded() >= 12, "only {} thumbnails ready", loaded());
