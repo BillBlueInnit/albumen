@@ -13,6 +13,7 @@ export enum ViewerBackground { dark, black, grey, follow-theme }
 export enum DesktopStyle { windows, gnome, plasma, mac }
 
 export global Theme {
+    out property <color> mask-ink: #000000;
     // What the desktop or the user wants.
     in-out property <bool> prefers-dark: false;
     // An open photo covers the window. Like in every app for pictures, all that is above it

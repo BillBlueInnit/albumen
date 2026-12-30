@@ -1,0 +1,117 @@
+import { Theme } from "../theme.slint";
+import { Button, ButtonKind, TextField, Caption, Dialog } from "../widgets/controls.slint";
+
+export global EditState {
+    in property <bool> active;
+    in property <bool> busy;
+    in property <bool> ready;
+    in property <bool> can-undo;
+    in property <bool> can-redo;
+    in property <bool> can-replace;
+    in property <bool> redacted;
+    in property <image> preview;
+    in property <image> graph;
+    in property <string> error;
+    in-out property <string> pixel-width;
+    in-out property <string> pixel-height;
+    callback begin();
+    callback close();
+    callback change(int);
+    callback stroke(int, float, float, bool);
+    callback save(bool);
+}
+
+component Toolbar inherits Flickable {
+    height: 48px;
+    content-width: max(self.width, row.preferred-width);
+    content-height: self.height;
+    row := HorizontalLayout {
+        padding: 6px; spacing: 6px; alignment: center;
+        width: parent.content-width; height: parent.height;
+        @children
+    }
+}
+
+export component PhotoEditor inherits FocusScope {
+    in property <bool> live;
+    private property <int> tool: 1;
+    private property <bool> confirm: false;
+    init => { self.focus(); }
+    key-pressed(event) => {
+        if !EditState.busy && !root.confirm {
+            if event.text == Key.Escape { EditState.close(); }
+            if event.modifiers.control && event.text == "z" { EditState.change(event.modifiers.shift ? 1 : 0); }
+        }
+        return EventResult.accept;
+    }
+    Rectangle { background: Theme.window-background; TouchArea {} }
+    VerticalLayout {
+        padding-top: 32px;
+        Toolbar {
+            Button { label: @tr("Cancel"); is-enabled: !EditState.busy; clicked => { EditState.close(); } }
+            Button { label: @tr("Undo"); is-enabled: EditState.can-undo && !EditState.busy; clicked => { EditState.change(0); } }
+            Button { label: @tr("Redo"); is-enabled: EditState.can-redo && !EditState.busy; clicked => { EditState.change(1); } }
+            Button {
+                label: @tr("Save a copy"); kind: accent; is-enabled: EditState.can-undo && !EditState.busy;
+                clicked => { EditState.save(false); }
+            }
+            if EditState.can-replace && !root.live : Button {
+                label: @tr("Replace original"); is-enabled: EditState.can-undo && !EditState.busy;
+                clicked => { root.confirm = true; }
+            }
+        }
+        Caption {
+            horizontal-alignment: center;
+            text: EditState.error != "" ? EditState.error : EditState.busy ? @tr("Working…")
+                : EditState.redacted ? @tr("Redaction saves a flat PNG without metadata. The original stays unchanged.")
+                : @tr("Drag on the photo to draw, redact or crop.");
+            wrap: word-wrap;
+        }
+        canvas := Rectangle {
+            vertical-stretch: 1; min-height: 0px; clip: true;
+            private property <float> aspect: EditState.preview.width / max(1, EditState.preview.height);
+            if EditState.ready : Rectangle {
+                width: min(parent.width, parent.height * canvas.aspect);
+                height: min(parent.height, parent.width / max(0.00001, canvas.aspect));
+                x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+                clip: true;
+                Image { source: EditState.preview; width: parent.width; height: parent.height; image-fit: fill; }
+                if drag.pressed && root.tool != 0 : Rectangle {
+                    x: min(drag.pressed-x, drag.mouse-x); y: min(drag.pressed-y, drag.mouse-y);
+                    width: abs(drag.pressed-x - drag.mouse-x); height: abs(drag.pressed-y - drag.mouse-y);
+                    border-width: 2px; border-color: Theme.accent;
+                    background: root.tool == 1 ? Theme.mask-ink : transparent;
+                }
+                drag := TouchArea {
+                    enabled: !EditState.busy;
+                    mouse-cursor: crosshair;
+                    pointer-event(e) => {
+                        if e.button == PointerEventButton.left && (e.kind == PointerEventKind.down || e.kind == PointerEventKind.up) {
+                            EditState.stroke(root.tool, self.mouse-x / self.width, self.mouse-y / self.height, e.kind == PointerEventKind.up);
+                        }
+                    }
+                    moved => {
+                        if self.pressed && root.tool == 0 { EditState.stroke(-1, self.mouse-x / self.width, self.mouse-y / self.height, false); }
+                    }
+                }
+            }
+        }
+        Toolbar {
+            Button { label: @tr("Draw"); kind: root.tool == 0 ? ButtonKind.accent : ButtonKind.standard; clicked => { root.tool = 0; } }
+            Button { label: @tr("Redact"); kind: root.tool == 1 ? ButtonKind.accent : ButtonKind.standard; clicked => { root.tool = 1; } }
+            Button { label: @tr("Crop"); kind: root.tool == 2 ? ButtonKind.accent : ButtonKind.standard; clicked => { root.tool = 2; } }
+            TextField { name: @tr("Width in pixels"); width: 78px; text <=> EditState.pixel-width; }
+            Caption { text: "×"; }
+            TextField { name: @tr("Height in pixels"); width: 78px; text <=> EditState.pixel-height; }
+            Button { label: @tr("Resize"); is-enabled: EditState.ready && !EditState.busy; clicked => { EditState.change(2); } }
+            Image { source: EditState.graph; width: 112px; height: 35px; }
+        }
+    }
+    if root.confirm : Dialog {
+        title: @tr("Replace original?");
+        message: @tr("This permanently replaces the photo. Some metadata may be lost.");
+        confirm: @tr("Replace original");
+        confirmed => { root.confirm = false; EditState.save(true); }
+        dismissed => { root.confirm = false; }
+    }
+}

@@ -41,6 +41,7 @@ export struct MetadataFieldItem {
 }
 
 export global MetaState {
+    in property <image> graph;
     in-out property <string> search-query;
     in property <MetadataFilterMode> filter-mode;
     in property <string> title;
@@ -221,6 +222,7 @@ component SectionHeader inherits FocusScope {
 
 export component MetadataEditor inherits FocusScope {
     // Above a photo, the panel has rounded corners and its glass is drawn behind it.
+    in property <bool> show-graph;
     in property <color> backdrop: Theme.sidebar-background;
     in property <length> corner-radius: 0px;
     callback close-requested();
@@ -328,6 +330,11 @@ export component MetadataEditor inherits FocusScope {
                     padding-top: 6px;
                     padding-bottom: 12px;
                     alignment: start;
+                    if root.show-graph : VerticalLayout {
+                        padding-left: root.pad; padding-right: root.pad; spacing: 6px;
+                        Caption { text: @tr("RGB and luminance"); }
+                        Image { source: MetaState.graph; height: 80px; image-fit: fill; }
+                    }
                     for line in MetaState.lines : InfoRow { line: line; }
                     if MetaState.is-many : HorizontalLayout {
                         padding: root.pad;
