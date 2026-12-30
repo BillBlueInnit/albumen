@@ -85,6 +85,26 @@ pub(crate) fn plot(histogram: Option<&Histogram>) -> Plot {
     }
 }
 
+/// The corners of an area on what is kept, clockwise from the upper left as it is seen.
+fn corners(editor: &Editor, from: Point, to: Point) -> [Point; 4] {
+    let [x0, y0] = [0, 1].map(|i| from[i].min(to[i]).clamp(0., 1.));
+    let [x1, y1] = [0, 1].map(|i| from[i].max(to[i]).clamp(0., 1.));
+    [[x0, y0], [x1, y0], [x1, y1], [x0, y1]].map(|at| editor.frame().place(at))
+}
+
+/// The path of a line on what is kept, in pixels of the original.
+pub(crate) fn outline(seen: &[Point], [w, h]: [f32; 2]) -> String {
+    let mut path = String::with_capacity(seen.len() * 64);
+    for (i, [x, y]) in smooth(seen).into_iter().enumerate() {
+        let command = if i == 0 { 'M' } else { 'L' };
+        let _ = write!(path, "{command}{:.2} {:.2}", x * w, y * h);
+    }
+    if seen.len() == 1 {
+        path.push_str("h0.01");
+    }
+    path
+}
+
 /// How a change gets onto the screen.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Way {
@@ -290,15 +310,7 @@ impl AppShell {
         }
         line.seen.push(at);
         line.points.push(editor.frame().place(at));
-        let [w, h] = editor.frame().rect().size.map(|v| v as f32);
-        let mut path = String::with_capacity(line.seen.len() * 64);
-        for (i, [x, y]) in smooth(&line.seen).into_iter().enumerate() {
-            let command = if i == 0 { 'M' } else { 'L' };
-            let _ = write!(path, "{command}{:.1} {:.1}", x * w, y * h);
-        }
-        if line.seen.len() == 1 {
-            path.push_str("h0.01");
-        }
+        let path = outline(&line.seen, editor.frame().rect().size.map(|v| v as f32));
         let (width, color) = (line.width, line.color);
         self.with_ui(|_, ui| {
             let state = ui.global::<EditState>();
@@ -327,12 +339,30 @@ impl AppShell {
         }
     }
 
-    fn cover_area(&self, [x0, y0]: Point, [x1, y1]: Point) {
-        let done = self.change_edit(Way::Follow, |e| {
-            let place = |x: f32, y: f32| e.frame().place([x.clamp(0., 1.), y.clamp(0., 1.)]);
-            let corners = [place(x0, y0), place(x1, y0), place(x1, y1), place(x0, y1)];
-            e.mark(Mark::Cover(corners))
+    /// Shows the squares over the area that is being pulled open.
+    fn show_mosaic(&self, from: Point, to: Point) {
+        let slot = self.editor.editor.borrow();
+        let Some(editor) = slot.as_ref() else {
+            return;
+        };
+        let corners = corners(editor, from, to);
+        let turned = self.editor.picture.borrow();
+        self.with_ui(|_, ui| {
+            let state = ui.global::<EditState>();
+            let (squares, reach) = if let Some(picture) = turned.as_ref() {
+                editor.mosaic(picture.size, &picture.bytes, corners)
+            } else if let Some(photo) = state.get_photo().to_rgba8() {
+                editor.mosaic((photo.width(), photo.height()), photo.as_bytes(), corners)
+            } else {
+                return;
+            };
+            state.set_mosaic(image(&squares));
+            state.set_mosaic_reach(reach);
         });
+    }
+
+    fn cover_area(&self, from: Point, to: Point) {
+        let done = self.change_edit(Way::Follow, |e| e.mark(Mark::Cover(corners(e, from, to))));
         if matches!(done, Some(Ok(()))) {
             self.draw_marks();
         }
@@ -562,6 +592,7 @@ pub(super) fn wire(ui: &AppWindow) {
     state.on_go_on(|x, y| with_shell(|s| s.go_on(x, y)));
     state.on_end_line(|| with_shell(AppShell::end_line));
     state.on_cover(|x0, y0, x1, y1| with_shell(|s| s.cover_area([x0, y0], [x1, y1])));
+    state.on_covering(|x0, y0, x1, y1| with_shell(|s| s.show_mosaic([x0, y0], [x1, y1])));
     state.on_set_width(|text| with_shell(|s| s.resize_edit(Some(&text), None)));
     state.on_set_height(|text| with_shell(|s| s.resize_edit(None, Some(&text))));
 }

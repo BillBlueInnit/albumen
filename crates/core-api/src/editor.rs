@@ -79,13 +79,14 @@ pub struct Canvas {
 impl Canvas {
     pub fn render(self) -> Pixels {
         let mut pixels = Arc::unwrap_or_clone(self.proxy);
+        let covers = marks::covers(&self.marks);
         for mut mark in self.marks {
             if let Mark::Line { color, .. } = &mut mark {
                 let mut ink = [color[0], color[1], color[2], 255];
                 albumen_thumb::color::to_display(&mut ink, None, ColorSpaceHint::Srgb);
                 color.copy_from_slice(&ink[..3]);
             }
-            mark.draw(&mut pixels, self.scale);
+            mark.draw(&mut pixels, self.scale, &covers);
         }
         pixels
     }
@@ -385,6 +386,16 @@ impl Editor {
             scale: longer(self.proxy.size) / longer(self.original),
         }
     }
+    /// The squares that would hide an area, one pixel each, and how far they go beyond it in
+    /// pixels of the original. `size` and `bytes` are a render of the canvas.
+    pub fn mosaic(&self, size: Size, bytes: &[u8], corners: [Point; 4]) -> (Pixels, f32) {
+        let scale = longer(size) / longer(self.original);
+        let mut covers = marks::covers(&self.state.marks);
+        covers.push(corners);
+        let margin = marks::reach(scale);
+        let squares = marks::mosaic(size, bytes, &corners, margin, &covers);
+        (squares, margin / scale)
+    }
     /// `picture`, a render of the canvas, as it lies behind the frame, and its size in pixels
     /// of the original. For renderers that cannot turn a picture.
     pub fn turned(&self, picture: &Pixels, most: u32) -> (Pixels, [f32; 2]) {
@@ -394,8 +405,9 @@ impl Editor {
     }
 
     fn render(&self, mut pixels: Pixels) -> io::Result<Pixels> {
+        let covers = marks::covers(&self.state.marks);
         for mark in &self.state.marks {
-            mark.draw(&mut pixels, 1.);
+            mark.draw(&mut pixels, 1., &covers);
         }
         pixels.keep(&self.state.frame, self.size())
     }
@@ -653,6 +665,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = fixture(dir.path());
         let original = fs::read(&path).unwrap();
+        let (_, before, _) = decode(&path, ImageFormat::Png, false, true).unwrap();
         let mut edit = Editor::open(path.clone()).unwrap();
         edit.mark(cover([0.25, 0.25], [0.75, 0.75])).unwrap();
         assert!(edit.save(true, None).is_err());
@@ -673,42 +686,11 @@ mod tests {
         for y in 8..24 {
             for x in 12..36 {
                 let i = (y * 48 + x) * 4;
-                assert_eq!(&pixels.bytes[i..i + 4], &[0, 0, 0, 255]);
+                assert_ne!(&pixels.bytes[i..i + 4], &before.bytes[i..i + 4]);
             }
         }
         assert_ne!(edit.save(false, None).unwrap(), copy);
         assert_eq!(original, fs::read(path).unwrap());
-    }
-    #[test]
-    fn a_cover_stays_on_its_place_through_every_frame() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = fixture(dir.path());
-        let mut edit = Editor::open(path).unwrap();
-        // Drawn on a turned and cut photo, over everything that can be seen of it.
-        edit.turn(true);
-        edit.adjust(|f| f.straighten(20.));
-        edit.settle();
-        let corner = |x, y| edit.frame().place([x, y]);
-        let mark = Mark::Cover([
-            corner(0., 0.),
-            corner(1., 0.),
-            corner(1., 1.),
-            corner(0., 1.),
-        ]);
-        edit.mark(mark).unwrap();
-        edit.resize(Some(90), None).unwrap();
-        let copy = edit.save(false, None).unwrap();
-        let (size, pixels, _) = decode(&copy, ImageFormat::Png, false, false).unwrap();
-        assert_eq!((size, size.0), (edit.size(), 90));
-        assert!(
-            pixels
-                .bytes
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .all(|p| *p == [0, 0, 0, 255]),
-            "nothing of the photo is left at the edges"
-        );
     }
     #[test]
     fn steps_can_be_taken_back_and_a_changed_original_is_kept() {

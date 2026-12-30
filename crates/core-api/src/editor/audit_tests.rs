@@ -114,6 +114,95 @@ fn cover(from: Point, to: Point) -> Mark {
     Mark::Cover([from, [to[0], from[1]], to, [from[0], to[1]]])
 }
 
+/// Whether a pixel lies between corners that go around, or on their edge.
+fn between(corners: &[Point; 4], [x, y]: Point) -> bool {
+    let sides = [0, 1, 2, 3].map(|i| {
+        let (a, b) = (corners[i], corners[(i + 1) % 4]);
+        (b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0])
+    });
+    sides.iter().all(|s| *s >= 0.) || sides.iter().all(|s| *s <= 0.)
+}
+
+/// Saves two photos with the same edits, which differ only in what gets hidden between the
+/// `hidden` corners that `edit` tells. Every pixel of the results must be the same, so whoever
+/// has one cannot tell which photo it was made from.
+fn assert_hidden(name: &str, (w, h): Size, edit: impl Fn(&mut Editor) -> [Point; 4]) -> Pixels {
+    let dir = tempfile::tempdir().unwrap();
+    let colorful = |hidden: Option<[Point; 4]>| {
+        let mut bytes = Vec::with_capacity(w as usize * h as usize * 4);
+        for y in 0..h {
+            for x in 0..w {
+                let color = [(x * 3 + y) as u8, (y * 5) as u8, (x * 2) as u8];
+                let at = [(x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32];
+                let other = hidden.is_some_and(|corners| between(&corners, at));
+                bytes.extend(color.map(|c| if other { !c } else { c }));
+                bytes.push(255);
+            }
+        }
+        bytes
+    };
+    let save = |file: &str, bytes: Vec<u8>| {
+        let path = dir.path().join(file);
+        let photo = Pixels {
+            size: (w, h),
+            bytes,
+        };
+        let bytes = encode(photo, ImageFormat::Png, None).unwrap();
+        fs::File::create(&path).unwrap().write_all(&bytes).unwrap();
+        let mut editor = Editor::open(path).unwrap();
+        let hidden = edit(&mut editor);
+        let copy = editor.save(false, None).unwrap();
+        let (size, pixels, _) = decode(&copy, ImageFormat::Png, false, false).unwrap();
+        assert_eq!(size, editor.size());
+        (hidden, pixels)
+    };
+    let plain = colorful(None);
+    let (hidden, first) = save("first.png", plain.clone());
+    let other = colorful(Some(hidden));
+    assert_ne!(plain, other, "{name}: the photos have to differ");
+    let (_, second) = save("second.png", other);
+    assert!(
+        first.bytes == second.bytes,
+        "{name}: something shows through"
+    );
+    assert!(first.bytes.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
+    first
+}
+
+#[test]
+fn a_cover_hides_through_every_frame_and_size() {
+    let part = |edit: &mut Editor, [x0, y0, x1, y1]: [f32; 4]| {
+        let at = |x, y| edit.frame().place([x, y]);
+        let corners = [at(x0, y0), at(x1, y0), at(x1, y1), at(x0, y1)];
+        edit.mark(Mark::Cover(corners)).unwrap();
+        corners
+    };
+    assert_hidden("turned and cut", (120, 80), |edit| {
+        edit.adjust(|f| f.straighten(17.5));
+        edit.settle();
+        part(edit, [0.25, 0.25, 0.75, 0.75])
+    });
+    assert_hidden("everything there is", (48, 32), |edit| {
+        edit.turn(true);
+        edit.adjust(|f| f.straighten(20.));
+        edit.settle();
+        let corners = part(edit, [0., 0., 1., 1.]);
+        edit.resize(Some(90), None).unwrap();
+        corners
+    });
+    assert_hidden("smaller", (120, 80), |edit| {
+        let corners = part(edit, [0.2, 0.2, 0.8, 0.8]);
+        edit.resize(Some(30), None).unwrap();
+        corners
+    });
+    assert_hidden("turned afterwards", (120, 80), |edit| {
+        let corners = part(edit, [0.2, 0.3, 0.7, 0.6]);
+        edit.adjust(|f| f.straighten(-31.));
+        edit.turn(false);
+        corners
+    });
+}
+
 #[test]
 fn frame_property_random_sequences_stay_inside_photo() {
     let mut rng = Rng(0x4838_0001);
@@ -220,13 +309,6 @@ fn redaction_on_jpeg_strips_exif_and_gps_and_icc() {
     for needle in [b"SECRET_GPS".as_slice(), b"SECRET_ARTIST".as_slice()] {
         assert!(!saved.windows(needle.len()).any(|s| s == needle));
     }
-    let (_, pixels, _) = decode(&copy, ImageFormat::Png, false, false).unwrap();
-    for y in 6..42 {
-        for x in 8..56 {
-            let i = (y * 64 + x) * 4;
-            assert_eq!(&pixels.bytes[i..i + 4], &[0, 0, 0, 255]);
-        }
-    }
 }
 
 #[test]
@@ -296,40 +378,6 @@ fn catmull_rom_keep_near_transparent_boundary_does_not_leak_hidden() {
 }
 
 #[test]
-fn redaction_edge_pixels_after_rotation_and_crop_are_pure_black() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = write_png(dir.path(), "rot.png", (120, 80), [255, 0, 0, 255]);
-    let mut edit = Editor::open(path).unwrap();
-    edit.adjust(|f| f.straighten(17.5));
-    edit.settle();
-    // Place the exact axis-aligned screen box's 4 corners in original space.
-    let c = |x, y| edit.frame().place([x, y]);
-    edit.mark(Mark::Cover([
-        c(0.25, 0.25),
-        c(0.75, 0.25),
-        c(0.75, 0.75),
-        c(0.25, 0.75),
-    ]))
-    .unwrap();
-    let copy = edit.save(false, None).unwrap();
-    let ((w, h), pixels, _) = decode(&copy, ImageFormat::Png, false, false).unwrap();
-    let (x0, x1) = (
-        (w as f32 * 0.26).ceil() as u32,
-        (w as f32 * 0.74).floor() as u32,
-    );
-    let (y0, y1) = (
-        (h as f32 * 0.26).ceil() as u32,
-        (h as f32 * 0.74).floor() as u32,
-    );
-    for y in y0..y1 {
-        for x in x0..x1 {
-            let i = ((y * w + x) * 4) as usize;
-            assert_eq!(&pixels.bytes[i..i + 4], &[0, 0, 0, 255], "({x},{y})");
-        }
-    }
-}
-
-#[test]
 fn editor_resize_then_straighten_zero_stays_valid_and_saveable() {
     let dir = tempfile::tempdir().unwrap();
     let path = write_png(dir.path(), "square.png", (1000, 1000), [80, 120, 160, 255]);
@@ -388,23 +436,19 @@ fn extreme_1xn_and_nx1_roundtrip_and_cover() {
         ("1x65535.png", (1, 65_535)),
         ("65535x1.png", (65_535, 1)),
     ] {
-        let path = write_png(dir.path(), name, size, [200, 40, 20, 255]);
-        let mut edit = Editor::open(path).unwrap();
-        edit.turn(true);
-        edit.adjust(|f| f.straighten(45.));
-        edit.settle();
-        edit.mark(cover([0., 0.], [1., 1.])).unwrap();
-        let copy = edit.save(false, None).unwrap();
-        let (_, pixels, _) = decode(&copy, ImageFormat::Png, false, false).unwrap();
-        assert!(
-            pixels
-                .bytes
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .all(|p| *p == [0, 0, 0, 255]),
-            "{name}: leaked non-black pixel"
-        );
+        // All of it is hidden, so photos in different colors give the same result.
+        let results = [[200, 40, 20, 255], [10, 240, 90, 255]].map(|color| {
+            let path = write_png(dir.path(), name, size, color);
+            let mut edit = Editor::open(path).unwrap();
+            edit.turn(true);
+            edit.adjust(|f| f.straighten(45.));
+            edit.settle();
+            edit.mark(cover([0., 0.], [1., 1.])).unwrap();
+            let copy = edit.save(false, None).unwrap();
+            let (_, pixels, _) = decode(&copy, ImageFormat::Png, false, false).unwrap();
+            pixels.bytes
+        });
+        assert!(results[0] == results[1], "{name}: something shows through");
         assert!(temp_files_in(dir.path()).is_empty(), "{name}: leftover tmp");
     }
 }
@@ -480,15 +524,8 @@ fn redaction_strips_png_chunks_and_hides_alpha_and_downscales_cleanly() {
         fs::metadata(&copy).unwrap().permissions().mode() & 0o777,
         0o600
     );
-    let (sw, pixels, _) = decode(&copy, ImageFormat::Png, false, false).unwrap();
-    assert_eq!(sw, (30, 20));
-    // Strictly inside [6..24, 4..16] (scaled 1/4), every pixel must be flat opaque black.
-    for y in 5..15 {
-        for x in 7..23 {
-            let i = (y * 30 + x) * 4;
-            assert_eq!(&pixels.bytes[i..i + 4], &[0, 0, 0, 255], "({x},{y})");
-        }
-    }
+    let (size, _, _) = decode(&copy, ImageFormat::Png, false, false).unwrap();
+    assert_eq!(size, (30, 20));
     assert!(temp_files_in(dir.path()).is_empty());
 
     // Undo redaction restores non-private and can_replace.
@@ -501,25 +538,12 @@ fn redaction_strips_png_chunks_and_hides_alpha_and_downscales_cleanly() {
 
 #[test]
 fn redaction_bowtie_cover_must_not_leave_interior_uncovered() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = write_png(dir.path(), "bowtie.png", (64, 64), [255, 0, 0, 255]);
-    let mut edit = Editor::open(path).unwrap();
-    // Self-intersecting order: TL, BR, TR, BL.
-    edit.mark(Mark::Cover([
-        [0.2, 0.2],
-        [0.8, 0.8],
-        [0.8, 0.2],
-        [0.2, 0.8],
-    ]))
-    .unwrap();
-    let copy = edit.save(false, None).unwrap();
-    let (_, pixels, _) = decode(&copy, ImageFormat::Png, false, false).unwrap();
-    let center = (32 * 64 + 32) * 4;
-    assert_eq!(
-        &pixels.bytes[center..center + 4],
-        &[0, 0, 0, 255],
-        "bowtie Mark::Cover left the center pixel unredacted"
-    );
+    assert_hidden("bowtie", (64, 64), |edit| {
+        // Self-intersecting order: TL, BR, TR, BL.
+        let corners = [[0.2, 0.2], [0.8, 0.8], [0.8, 0.2], [0.2, 0.8]];
+        edit.mark(Mark::Cover(corners)).unwrap();
+        [[0.2, 0.2], [0.8, 0.2], [0.8, 0.8], [0.2, 0.8]]
+    });
 }
 
 #[test]

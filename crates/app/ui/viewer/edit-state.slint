@@ -64,6 +64,10 @@ export global EditState {
     in property <string> line;
     in property <color> line-color;
     in property <float> line-width;
+    // The squares over the area under the pointer, one pixel each, and how far they go beyond
+    // it in pixels of the original.
+    in property <image> mosaic;
+    in property <float> mosaic-reach;
     // Marks were made that `photo` does not show yet.
     in property <bool> drawing;
 
@@ -87,6 +91,8 @@ export global EditState {
     callback go-on(float, float);
     callback end-line();
     callback cover(float, float, float, float);
+    // The area that is being pulled open. `mosaic` shows what will be there.
+    callback covering(float, float, float, float);
     callback set-width(string);
     callback set-height(string);
     callback save(bool /* replace the original */);

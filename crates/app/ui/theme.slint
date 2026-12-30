@@ -227,10 +227,8 @@ export global Theme {
     out property <color> live-ink: high-contrast ? hc-highlight-text : #ffdc72;
     // The same glass for a lot of text, in the colors of the theme.
     out property <color> glass-sheet: high-contrast || dark ? glass : #f6f6f6.with-alpha(glass-opacity);
-    // What is drawn on a photo, and what is covered on it. They end up in the file, so they
-    // are the same in every theme.
+    // What is drawn on a photo. It ends up in the file, so it is the same in every theme.
     out property <[color]> pens: [#ff3b30, #ffcc00, #34c759, #0a84ff, #ffffff, #000000];
-    out property <color> cover: #000000;
     // Curves of the histogram. Where two channels lie above each other, their light adds up.
     out property <color> plot-red: dark ? #b9504d : #d9706d;
     out property <color> plot-green: dark ? #4a9159 : #63b073;

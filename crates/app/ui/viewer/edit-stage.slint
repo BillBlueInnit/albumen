@@ -175,9 +175,13 @@ export component EditStage inherits Rectangle {
         width: root.kept-w;
         height: root.kept-h;
         clip: true;
+        // A path is fitted into its element less the width of its stroke. The element is larger by
+        // just that, so the line lies where the pen is and where the finished one is drawn.
         if EditState.line != "" : Path {
-            width: parent.width;
-            height: parent.height;
+            x: -self.stroke-width / 2;
+            y: -self.stroke-width / 2;
+            width: parent.width + self.stroke-width;
+            height: parent.height + self.stroke-width;
             viewbox-width: EditState.crop-w;
             viewbox-height: EditState.crop-h;
             stroke: EditState.line-color;
@@ -187,12 +191,16 @@ export component EditStage inherits Rectangle {
             fill: transparent;
             commands: EditState.line;
         }
-        if hand.covering || (hand.covered && EditState.drawing) : Rectangle {
-            x: min(hand.from-x, hand.to-x);
-            y: min(hand.from-y, hand.to-y);
-            width: abs(hand.from-x - hand.to-x);
-            height: abs(hand.from-y - hand.to-y);
-            background: Theme.cover;
+        // The same squares as in the photo that takes over from here.
+        if hand.covering || (hand.covered && EditState.drawing) : Image {
+            private property <length> reach: EditState.mosaic-reach * root.scale;
+            x: min(hand.from-x, hand.to-x) - self.reach;
+            y: min(hand.from-y, hand.to-y) - self.reach;
+            width: abs(hand.from-x - hand.to-x) + 2 * self.reach;
+            height: abs(hand.from-y - hand.to-y) + 2 * self.reach;
+            source: EditState.mosaic;
+            image-fit: fill;
+            image-rendering: pixelated;
         }
         hand := TouchArea {
             private property <bool> down;
@@ -202,6 +210,9 @@ export component EditStage inherits Rectangle {
             in-out property <length> from-y;
             in-out property <length> to-x;
             in-out property <length> to-y;
+            function show() {
+                EditState.covering(self.from-x / self.width, self.from-y / self.height, self.to-x / self.width, self.to-y / self.height);
+            }
             enabled: root.interactive;
             mouse-cursor: crosshair;
             pointer-event(event) => {
@@ -215,6 +226,7 @@ export component EditStage inherits Rectangle {
                         self.to-x = self.mouse-x;
                         self.to-y = self.mouse-y;
                         self.covered = false;
+                        self.show();
                         self.covering = true;
                     }
                 } else if event.kind == PointerEventKind.up && self.down {
@@ -238,12 +250,23 @@ export component EditStage inherits Rectangle {
                 if self.covering {
                     self.to-x = clamp(self.mouse-x, 0px, self.width);
                     self.to-y = clamp(self.mouse-y, 0px, self.height);
+                    self.show();
                 } else if self.down {
                     EditState.go-on(self.mouse-x / self.width, self.mouse-y / self.height);
                 }
             }
         }
     }
+}
+
+component AngleText inherits Text {
+    y: 0px;
+    height: 16px;
+    color: EditState.angle == 0 ? Theme.text-secondary : Theme.text-primary;
+    font-family: Metrics.font-family;
+    font-size: Metrics.font-size-caption;
+    font-weight: 600;
+    vertical-alignment: center;
 }
 
 // Turns the photo by dragging the scale below it, up to 45° in both directions.
@@ -276,16 +299,19 @@ export component StraightenRuler inherits FocusScope {
         if event.text == Key.Home { EditState.straighten(0); EditState.settle(); return EventResult.accept; }
         EventResult.reject
     }
-    Text {
-        y: 0px;
-        height: 16px;
-        text: (EditState.angle > 0 ? "+" : "") + EditState.angle + "°";
-        color: EditState.angle == 0 ? Theme.text-secondary : Theme.text-primary;
-        font-family: Metrics.font-family;
-        font-size: Metrics.font-size-caption;
-        font-weight: 600;
-        horizontal-alignment: center;
-        vertical-alignment: center;
+    // The digits stand above the mark. The sign and the degrees hang at their sides, so the
+    // number stays where it is when they come and go.
+    digits := AngleText {
+        x: round((parent.width - self.width) / 2px) * 1px;
+        text: abs(EditState.angle);
+    }
+    if EditState.angle != 0 : AngleText {
+        x: digits.x - self.width - 1px;
+        text: EditState.angle > 0 ? "+" : "−";
+    }
+    AngleText {
+        x: digits.x + digits.width;
+        text: "°";
     }
     Rectangle {
         y: 18px;

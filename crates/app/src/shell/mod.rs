@@ -12,7 +12,7 @@ mod batch_time;
 mod browse;
 mod dedupe;
 mod diagnostics;
-mod editor;
+pub(crate) mod editor;
 mod folders;
 mod hydration;
 mod library;
