@@ -2,6 +2,8 @@
 #![forbid(unsafe_code)]
 
 mod gestures;
+pub(super) use gestures::Gestures;
+use gestures::Input;
 #[cfg(test)]
 mod navigation_tests;
 
@@ -12,6 +14,7 @@ use std::time::{Duration, Instant};
 use albumen_core_api::editor::histogram;
 use albumen_core_api::model::FileId;
 use albumen_core_api::playback::Movie;
+use albumen_core_api::pointer::scroll_source;
 use albumen_core_api::shell_integration::open_with_another_app;
 use albumen_core_api::viewer::{ViewerError, is_video};
 use albumen_core_api::{LibraryEdit, ScanScope};
@@ -877,6 +880,75 @@ fn follow(change: impl FnOnce(&mut ViewerController)) {
     with_shell(|shell| shell.update_viewport(false, change));
 }
 
+impl AppShell {
+    pub(super) fn reset_gestures(&self) {
+        self.gestures.replace(Gestures::default());
+        self.follow_swipe();
+    }
+
+    /// Zooms while two fingers move apart or together.
+    pub(super) fn pinch_photo(&self, factor: f32, x: f32, y: f32) {
+        self.gestures.borrow_mut().pinched(Instant::now());
+        self.follow_swipe();
+        if factor.is_finite() && factor > 0. && factor != 1. {
+            self.update_viewport(false, |v| {
+                v.zoom_at_cursor(factor.into(), x.into(), y.into());
+            });
+        }
+    }
+
+    /// Returns how many photos to go on.
+    fn scroll_photo(
+        &self,
+        (dx, dy): (f32, f32),
+        control: bool,
+        at: (f32, f32),
+        strip: bool,
+    ) -> i32 {
+        let source = scroll_source();
+        let input = self
+            .gestures
+            .borrow_mut()
+            .input(dx, dy, control, source, Instant::now());
+        self.follow_swipe();
+        match input {
+            Input::Page(by) => by,
+            Input::Zoom(_, true) if strip => self.gestures.borrow_mut().turned(dy),
+            Input::Zoom(factor, animate) if !strip => {
+                self.update_viewport(animate, |v| {
+                    v.zoom_at_cursor(factor.into(), at.0.into(), at.1.into());
+                });
+                0
+            }
+            _ => 0,
+        }
+    }
+
+    /// Moves the photo along with a swipe. It goes back when nothing follows.
+    fn follow_swipe(&self) {
+        let offset = self.gestures.borrow().offset();
+        self.with_ui(|_, ui| {
+            let state = ui.global::<ViewerState>();
+            let is_moving = offset != 0. && !ui.global::<Metrics>().get_reduced_motion();
+            state.set_swiping(is_moving);
+            state.set_swipe(if is_moving { offset } else { 0. });
+        });
+        if offset == 0. {
+            self.swipe_timer.stop();
+        } else {
+            self.swipe_timer
+                .start(TimerMode::SingleShot, Gestures::PAUSE, || {
+                    with_shell(AppShell::end_swipe);
+                });
+        }
+    }
+
+    pub(super) fn end_swipe(&self) {
+        self.gestures.borrow_mut().lifted();
+        self.follow_swipe();
+    }
+}
+
 pub(super) fn wire(ui: &AppWindow) {
     let state = ui.global::<ViewerState>();
     state.on_close(|| with_shell(AppShell::close_viewer));
@@ -920,39 +992,12 @@ pub(super) fn wire(ui: &AppWindow) {
     state.on_actual_size(|| zoom(ViewerController::actual_pixels_1to1));
     state.on_toggle_zoom(|x, y| zoom(|v| v.toggle_zoom(x.into(), y.into())));
     state.on_open_elsewhere(|| with_shell(AppShell::open_elsewhere));
-    let gestures = std::rc::Rc::new(std::cell::RefCell::new(gestures::Gestures::default()));
-    let pinch = gestures.clone();
-    state.on_pinch(move |factor, x, y| {
-        pinch.borrow_mut().pinched(Instant::now());
-        if factor.is_finite() && factor > 0. && factor != 1. {
-            follow(|v| v.zoom_at_cursor(factor.into(), x.into(), y.into()));
-        }
-    });
-    let reset = gestures.clone();
-    state.on_reset_gestures(move || {
-        reset.replace(gestures::Gestures::default());
-    });
-    state.on_scroll_photo(move |dx, dy, control, x, y, strip| {
-        let input = gestures.borrow_mut().input(dx, dy, control, Instant::now());
-        match input {
-            gestures::Input::Page(by) => by,
-            gestures::Input::Zoom(_, true) if strip => {
-                if dy > 0. {
-                    -1
-                } else {
-                    1
-                }
-            }
-            gestures::Input::Zoom(factor, animate) if !strip => {
-                with_shell(|shell| {
-                    shell.update_viewport(animate, |v| {
-                        v.zoom_at_cursor(factor.into(), x.into(), y.into())
-                    })
-                });
-                0
-            }
-            _ => 0,
-        }
+    state.on_pinch(|factor, x, y| with_shell(|s| s.pinch_photo(factor, x, y)));
+    state.on_reset_gestures(|| with_shell(AppShell::reset_gestures));
+    state.on_scroll_photo(|dx, dy, control, x, y, strip| {
+        let step = Cell::new(0);
+        with_shell(|s| step.set(s.scroll_photo((dx, dy), control, (x, y), strip)));
+        step.get()
     });
     state.on_pan_by(|dx, dy| follow(|v| v.pan_by(dx.into(), dy.into())));
     state.on_resized(|w, h| {

@@ -67,9 +67,9 @@ export global GridState {
     in property <string> scrub-date-label;
 
     // Positive scrolls down.
-    callback scroll-by(length);
+    // What a wheel or a touchpad reported. Rust knows which one it was.
+    callback scroll(length);
     // The wheel moves in steps. The grid glides through them, one call per frame.
-    callback wheel(length);
     in property <bool> gliding;
     callback glide();
     callback viewport-resized(length, length);
@@ -94,6 +94,10 @@ export global GridState {
     callback select-all();
     callback clear-selection();
     callback zoom-density(int /* -1 smaller, +1 larger */);
+    // The same with Ctrl and a wheel, or with two fingers.
+    callback zoom-wheel(length);
+    callback pinch(float /* larger than before */);
+    callback pinch-ended();
 }
 
 component GridHeader inherits Rectangle {
@@ -448,17 +452,27 @@ export component TimelineGrid inherits FocusScope {
         height: parent.height;
         scroll-event(event) => {
             if event.modifiers.control && event.delta-y != 0px {
-                GridState.zoom-density(event.delta-y > 0px ? 1 : -1);
+                GridState.zoom-wheel(event.delta-y);
                 return EventResult.accept;
             }
             if event.delta-y != 0px {
                 // Negate so scrolling wheel down yields a positive downward delta.
-                // Wheels report whole steps, touchpads follow the finger already.
-                if abs(event.delta-y) >= 40px && !Metrics.reduced-motion { GridState.wheel(-event.delta-y); }
-                else { GridState.scroll-by(-event.delta-y); }
+                GridState.scroll(-event.delta-y);
                 return EventResult.accept;
             }
             EventResult.reject
+        }
+        // macOS and touchscreens. Wayland and Windows deliver a pinch in other ways.
+        ScaleRotateGestureHandler {
+            private property <float> previous: 1;
+            started => { self.previous = 1; }
+            updated => {
+                if self.scale > 0 {
+                    GridState.pinch(self.scale / self.previous);
+                    self.previous = self.scale;
+                }
+            }
+            ended => { GridState.pinch-ended(); }
         }
         clicked => {
             root.keyboard = false;

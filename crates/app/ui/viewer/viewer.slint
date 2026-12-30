@@ -217,6 +217,9 @@ export component PhotoViewer inherits FocusScope {
     private property <length> slide: ViewerState.slide-from;
     animate slide { duration: ViewerState.slide-from == 0px ? Motion.spatial-fast : 0ms; easing: Motion.effects-curve; }
 
+    private property <length> swipe: ViewerState.swipe;
+    animate swipe { duration: ViewerState.swiping ? 0ms : Motion.spatial-fast; easing: Motion.spatial-curve; }
+
     // The controls leave after a moment without pointer movement.
     private property <bool> resting;
     private property <bool> controls-wanted: !root.resting || ViewerState.info-open
@@ -437,7 +440,7 @@ export component PhotoViewer inherits FocusScope {
         // where this rectangle has the photo's own proportions.
         if !ViewerState.is-video : Rectangle {
             visible: !root.lends-photo;
-            x: ViewerState.source-x + (root.fit-x - ViewerState.source-x) * root.morph + root.slide;
+            x: ViewerState.source-x + (root.fit-x - ViewerState.source-x) * root.morph + root.slide + root.swipe;
             y: ViewerState.source-y + (root.fit-y - ViewerState.source-y) * root.morph;
             width: max(0px, ViewerState.source-w + (root.fit-w - ViewerState.source-w) * root.morph);
             height: max(0px, ViewerState.source-h + (root.fit-h - ViewerState.source-h) * root.morph);
@@ -478,6 +481,7 @@ export component PhotoViewer inherits FocusScope {
         if ViewerState.is-video && !ViewerState.failed && ViewerState.has-image : Image {
             opacity: root.shown;
             source: ViewerState.image;
+            x: root.swipe;
             width: parent.width;
             height: parent.height;
             image-fit: contain;

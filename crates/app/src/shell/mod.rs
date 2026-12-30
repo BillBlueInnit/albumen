@@ -23,6 +23,7 @@ mod settings;
 mod storage;
 mod strip;
 mod timeline;
+mod touchpad;
 mod video;
 mod viewer;
 mod viewer_folder;
@@ -126,6 +127,9 @@ pub(crate) struct AppShell {
     viewer_reduce_timer: Timer,
     monitor_timer: Timer,
     skim: viewer::Skim,
+    gestures: RefCell<viewer::Gestures>,
+    swipe_timer: Timer,
+    touchpad: touchpad::Touchpad,
 
     settings: RefCell<Option<SettingsController>>,
     diag: RefCell<Option<DiagnosticsController>>,
@@ -211,6 +215,9 @@ impl AppShell {
             viewer_reduce_timer: Timer::default(),
             monitor_timer: Timer::default(),
             skim: viewer::Skim::default(),
+            gestures: RefCell::default(),
+            swipe_timer: Timer::default(),
+            touchpad: touchpad::Touchpad::default(),
             settings: RefCell::new(settings),
             diag: RefCell::new(diag),
             hydration: RefCell::new(CloudHydrationController::new()),
@@ -295,6 +302,9 @@ impl AppShell {
     /// next when the user asked to restart into an update.
     pub(crate) fn close() -> Option<PathBuf> {
         let shell = ACTIVE_SHELL.take()?;
+        // It uses the connection of the window, which is still open.
+        shell.touchpad.stop();
+        shell.swipe_timer.stop();
         shell.stop_info();
         for task in shell.tasks.take() {
             let _ = task.join();

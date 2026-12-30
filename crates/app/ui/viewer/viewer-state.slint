@@ -41,6 +41,10 @@ export global ViewerState {
     in property <length> image-h;
     // Set for one frame when the next photo is shown, which then slides into place.
     in property <length> slide-from;
+    // How far two fingers have pulled the photo on the way to the next one. While they do, it
+    // follows them without delay.
+    in property <length> swipe;
+    in property <bool> swiping;
     in property <bool> fullscreen;
 
     in property <bool> is-video;

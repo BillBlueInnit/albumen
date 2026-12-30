@@ -35,7 +35,7 @@ Use a disposable portable directory with a `data/config.toml` that lists test fo
 | 未完成或未验证 | 现状 | 下一步 |
 | --- | --- | --- |
 | HDR 显示 | PQ、HLG 照片能解码并正确转成 SDR。查看器是 8 位，HDR 屏上仍输出 SDR。增益图只识别，不重建高光。 | 试验把照片放在透明窗口下方的原生表面（Wayland `wl_subsurface`、macOS `CAMetalLayer`）。离屏合成 Slint 的方案会丢失输入法和无障碍，已放弃。 |
-| Windows 触控板 | 靠滚动量是否为整刻度区分滚轮和触控板，个别驱动的双指上下滑动可能变成缩放。 | `beta3/astra-2` 的 `cdc75cc` 有按消息识别的接口，未接入。官方文档没有说明注册线程对已收到的消息是否有效，须真机验证。 |
+| 触控板真机 | Windows 按触控板的接触报告区分滚轮，Wayland 由合成器标明来源并支持捏合和惯性，见[说明](NATIVE-UI.md#触控板和滚轮怎样区分)。逻辑和协议有自动测试，手感只能在真机上确认。没有精密触控板驱动的旧笔记本仍按步长判断。 | 在 Windows 和 niri 上各试一遍：横滑、捏合、上下滑、外接鼠标滚轮。 |
 | Windows、macOS 真机 | 新界面只在 Linux 上用模拟外观看过。Windows 的测试和打包由 CI 运行。 | 按[发布检查](RELEASE.md)在真机走一遍：高 DPI、触控板、焦点、两种渲染器。 |
 | macOS CI | GitHub 常分不到 Mac，beta.3 的提交还没有跑过。 | 有结果后查看 `debug-macos-pictures`。 |
 | 视频原片 | H.264、HEVC、实况和动态照片用合成素材通过，Windows 和 macOS 后端只做过编译检查。 | 用手机原片在真机上听声音、测拖动和停止。 |
@@ -64,6 +64,7 @@ Use a disposable portable directory with a `data/config.toml` that lists test fo
 - macOS 系统 AVFoundation 内嵌视频、实况播放，HEIF 广色域、HDR 原生 EDR 呈现与 SDR 回退。HDR 高光需真机验证。
 - 中英文 README 分开维护，合并动效规范，AGENTS.md 为唯一代理入口，保留安全规则和构建依赖。
 - Windows 和 Linux 同等重要，macOS 实验性。打包、视觉和媒体测试通过后再发布。
+- 触控板在 Windows 和 Linux 上都要好用：横滑翻页、捏合缩放、惯性滚动，不和滚轮混淆。
 - 编辑时随时可以左右转 90°，只是转照片，不进入裁剪。
 - 新功能沿用原来的界面风格，图标粗细和大小一致，遵守各平台的原生设计。
 

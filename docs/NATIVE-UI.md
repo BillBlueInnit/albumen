@@ -109,7 +109,7 @@ Use the [KDE HIG](https://develop.kde.org/hig/), [Kirigami components](https://d
 | 首页与索引 | 空图库显示「建立照片索引」。点「开始索引」才出现「扫描本地磁盘？」，取消不保存，只在设置中添加目录。侧栏所有图标在 48 px 栏的中线上，展开收起时不移动。扫描是一行普通条目：图标、上次更新时间，扫描时图标变成进度圆环，点击暂停。查重紧邻设置上方。 | [窗口](../crates/app/ui/app-window.slint)、[侧栏 `ScanRow`](../crates/app/ui/frame/pane.slint)、[标题栏](../crates/app/ui/frame/header.slint)、[设置](../crates/app/ui/pages/settings-view.slint) |
 | 图库和速览 | 悬停的图块由 `GridState.hovered-index` 标识。按空格，照片从图块长出来，收起时缩回图块，照片本身不变透明，只有背景淡入淡出。无关闭按钮，再次空格、Esc 或点外侧收起，保留选择和滚动位置。视频与已配对的实况自动播放，退出释放播放器。换行的照片在新位置淡入，不横穿其他照片。 | [网格](../crates/app/ui/pages/timeline-grid.slint)、[速览](../crates/app/ui/viewer/quick-view.slint)、[网格回调](../crates/app/src/shell/timeline.rs)、[播放](../crates/app/src/shell/video.rs) |
 | 查看器 | 首次打开 1.2 秒后淡出控件，操作后延长到 3 秒，指针停在控件上时不隐藏。实况按钮和其他按钮同一样式：同心圆加「实况」，播放时变黄，窄窗只留图标。点一次播放一遍，空格按住播放、松开还原封面。单独播放视频时空格仍为暂停或继续。提示条在胶片条上方。 | [查看器和 `LiveButton`](../crates/app/ui/viewer/viewer.slint)、[状态](../crates/app/ui/viewer/viewer-state.slint)、[玻璃和角落的工具条](../crates/app/ui/viewer/glass.slint)、[视频控制器](../crates/app/src/controllers/video.rs) |
-| 翻页与手势 | 普通键、系统重复键和屏幕按钮都按相邻项目翻页。主图、序号和胶片条使用同一序列。拖动胶片条允许跨图。双指横滑按速度加速，首段和反向不继承增益。忽略连续纵向触控板滚动，保留捏合和鼠标刻度滚轮。 | [胶片条](../crates/app/ui/viewer/filmstrip.slint)、[位置和预览](../crates/app/src/shell/strip.rs)、[手势阈值](../crates/app/src/shell/viewer/gestures.rs)、[解码和代次](../crates/app/src/controllers/viewer.rs) |
+| 翻页与手势 | 普通键、系统重复键和屏幕按钮都按相邻项目翻页，主图、序号和胶片条使用同一序列，拖动胶片条允许跨图。双指横滑时照片跟着手指移动，按速度加速翻页，松手回位；手画弧线也不断。看图时触控板上下滑动不起作用，滚轮缩放。图库里捏合按约三分之一一档改变图块大小，滑动松手后有惯性，手指再放上去就停。 | [胶片条](../crates/app/ui/viewer/filmstrip.slint)、[看图手势](../crates/app/src/shell/viewer/gestures.rs)、[触控板事件](../crates/app/src/shell/touchpad.rs)、[图库滚动](../crates/app/src/controllers/grid/mod.rs)、[解码和代次](../crates/app/src/controllers/viewer.rs) |
 | 编辑 | 编辑页就是换了控件的查看器：同样的背景，同样位置的玻璃条，照片从原位缩小进框。左上返回、文件名和尺寸，右上撤销、重做、保存。底部工具条左边是左右转 90°，随时可用，与所选工具无关；右边依次为裁剪、涂鸦、打码、尺寸，选项直接放在背景上。裁剪框拖边角，拖中间移动照片，松手后画面重新铺满；标尺 ±45°，拖动时显示三分线。点保存弹出菜单，先列保存副本，覆盖再次确认。有改动时返回会询问。打码只能另存。 | [控件](../crates/app/ui/viewer/photo-editor.slint)、[画布和标尺](../crates/app/ui/viewer/edit-stage.slint)、[状态和布局](../crates/app/ui/viewer/edit-state.slint)、[回调](../crates/app/src/shell/editor.rs) |
 | 详情 | 直方图在信息行下方，由矢量曲线绘制，三个通道重叠处颜色相加，亮度是一条线。没有背景框，只有底线。编辑器不显示直方图。统计的是查看器预览像素，不能用它测量原片 HDR 亮度。 | [信息布局 `Histogram`](../crates/app/ui/viewer/metadata-editor.slint)、[统计](../crates/core-api/src/editor/histogram.rs)、[曲线](../crates/app/src/shell/editor.rs) |
 
@@ -120,6 +120,17 @@ Use the [KDE HIG](https://develop.kde.org/hig/), [Kirigami components](https://d
 - 保存时重新读取原图，一次完成全部采样（[`sample.rs`](../crates/core-api/src/editor/sample.rs)）。没有角度时逐像素照搬。JPEG 和 WebP 只转向时，覆盖原图只改方向标记，像素和元数据不变。
 - 覆盖后收藏跟着新内容走，没有拍摄时间的文件保留原来的时间。
 - 软件渲染器不能旋转图片（macOS 默认使用它），由 `Editor::turned` 先算好再显示。
+
+### 触控板和滚轮怎样区分
+
+工具库对两者报告同样的滚动，步长也不可靠：高精度滚轮会发很小的步长，有的触控板发整刻度。[`pointer.rs`](../crates/core-api/src/pointer.rs) 按系统取得来源，取不到时才按步长猜。
+
+| 系统 | 来源 | 捏合 | 惯性 |
+| --- | --- | --- | --- |
+| Windows | [原始输入](../crates/platform-win/src/touchpad.rs)：精密触控板只在被触摸时报告。滚动开始时手指在板上，就算触控板，直到滚完。只在窗口位于前台时监听。 | 系统转成 Ctrl 加滚轮 | 系统自带 |
+| Linux Wayland | [合成器的 `axis_source`](../crates/platform-linux/src/touchpad.rs)，在同一连接上另取一个 `wl_pointer`，独立线程等待，没有轮询。 | `zwp_pointer_gestures_v1`，winit 0.30 没有实现 | 松手由 `axis_stop` 得知，应用自己做 |
+| Linux X11 | 按步长猜 | 没有 | 没有 |
+| macOS | 按步长猜 | 系统手势 | 系统自带 |
 
 ### 图标
 

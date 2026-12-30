@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use albumen_core_api::model::{FileId, MediaKind, ThumbTier};
+use albumen_core_api::pointer::ScrollSource;
 use albumen_core_api::{
     CoreCommand, CoreEvent, CoreHandle, PREVIEW_GENERATION, ThumbnailPixels, TimelineItem,
     local_today,
@@ -85,6 +86,45 @@ impl Wheel {
     }
 }
 
+/// How much larger two fingers make the tiles for one step, as a logarithm: about a third.
+const PINCH_STEP: f64 = 0.3;
+
+/// The last movements of fingers that push the photos.
+#[derive(Debug, Default)]
+struct Push(Vec<(Instant, f64)>);
+
+impl Push {
+    /// Fingers that slow down before they leave do not push.
+    const COUNTS: Duration = Duration::from_millis(80);
+    const LEAST: f64 = 150.0;
+    const MOST: f64 = 9_000.0;
+
+    fn add(&mut self, delta: f64, now: Instant) {
+        self.0
+            .retain(|(at, _)| now.duration_since(*at) < Self::COUNTS);
+        self.0.push((now, delta));
+    }
+
+    /// Pixels per second when the fingers left.
+    fn speed(&self, now: Instant) -> f64 {
+        let recent: Vec<_> = self
+            .0
+            .iter()
+            .filter(|(at, _)| now.duration_since(*at) < Self::COUNTS)
+            .collect();
+        let (Some((first, _)), Some((last, _))) = (recent.first(), recent.last()) else {
+            return 0.0;
+        };
+        // The first movement took place before it was reported.
+        let moved: f64 = recent.iter().skip(1).map(|(_, delta)| delta).sum();
+        let time = last.duration_since(*first).as_secs_f64();
+        if time < 0.005 || now.duration_since(*last) > Duration::from_millis(50) {
+            return 0.0;
+        }
+        (moved / time).clamp(-Self::MOST, Self::MOST)
+    }
+}
+
 /// A critically damped spring that pulls the scroll position to `target`.
 #[derive(Debug)]
 struct Glide {
@@ -92,15 +132,24 @@ struct Glide {
     /// Pixels per second.
     speed: f64,
     at: Instant,
+    /// Runs out by itself after fingers have pushed it, instead of being pulled to `target`.
+    coasts: bool,
 }
 
 impl Glide {
     /// 2π divided by the duration of 0.3 s, like the springs in `motion.slint`.
     const STIFFNESS: f64 = 21.0;
+    /// Seconds in which a push loses most of its speed.
+    const COASTS_FOR: f64 = 0.35;
 
     fn advance(&mut self, position: f64, now: Instant) -> f64 {
         let dt = now.duration_since(self.at).as_secs_f64().min(0.1);
         self.at = now;
+        if self.coasts {
+            let before = self.speed;
+            self.speed *= (-dt / Self::COASTS_FOR).exp();
+            return position + (before - self.speed) * Self::COASTS_FOR;
+        }
         let offset = position - self.target;
         let pull = self.speed + Self::STIFFNESS * offset;
         let decay = (-Self::STIFFNESS * dt).exp();
@@ -148,6 +197,10 @@ pub(crate) struct GridController {
     /// Where the wheel is taking the grid.
     glide: Option<Glide>,
     wheel: Wheel,
+    push: Push,
+    /// What a pinch adds up to since the last step, as a logarithm.
+    stretched: f64,
+    stretched_at: Option<Instant>,
     scroll_forward: bool,
     is_scrubbing: bool,
     /// Another page is shown, and the grid has let go of its tiles.
@@ -246,6 +299,9 @@ impl GridController {
             tiles_move: false,
             glide: None,
             wheel: Wheel::default(),
+            push: Push::default(),
+            stretched: 0.0,
+            stretched_at: None,
             scroll_forward: true,
             is_scrubbing: false,
             is_resting: false,
@@ -438,6 +494,92 @@ impl GridController {
             .is_none_or(|ui| ui.global::<Metrics>().get_reduced_motion())
     }
 
+    /// Scrolls by what a wheel or a touchpad reported. A wheel moves in steps and glides through
+    /// them. Fingers are followed exactly.
+    pub(crate) fn on_scroll(&mut self, delta_y: f64, source: ScrollSource) {
+        let turns_wheel = match source {
+            ScrollSource::Wheel => true,
+            ScrollSource::Touchpad => false,
+            ScrollSource::Unknown => delta_y.abs() >= 40.0,
+        };
+        if turns_wheel && !self.reduced_motion() {
+            return self.on_wheel(delta_y);
+        }
+        self.push.add(delta_y, Instant::now());
+        self.on_scroll_by(delta_y);
+    }
+
+    /// The fingers have left the touchpad, so the photos go on with the speed they had.
+    pub(crate) fn on_lifted(&mut self) {
+        let now = Instant::now();
+        let speed = self.push.speed(now);
+        self.push = Push::default();
+        if self.reduced_motion() || speed.abs() < Push::LEAST {
+            return;
+        }
+        let target = self.layout.clamp_scroll(
+            self.scroll_y + speed * Glide::COASTS_FOR,
+            self.viewport_height,
+        );
+        self.set_glide(Some(Glide {
+            target,
+            speed,
+            at: now.checked_sub(FIRST_STEP).unwrap_or(now),
+            coasts: true,
+        }));
+    }
+
+    /// Fingers on the touchpad hold what is still moving.
+    pub(crate) fn on_rested(&mut self) {
+        self.push = Push::default();
+        if self.glide.as_ref().is_some_and(|glide| glide.coasts) {
+            self.set_glide(None);
+        }
+    }
+
+    /// Two fingers change the size of the tiles in the steps that there are.
+    pub(crate) fn on_pinch(&mut self, factor: f32) {
+        if factor.is_finite() && factor > 0.0 {
+            self.stretch(f64::from(factor).ln());
+        }
+    }
+
+    pub(crate) fn on_pinch_ended(&mut self) {
+        self.stretched = 0.0;
+    }
+
+    /// Ctrl with a wheel, which is also how Windows delivers a pinch.
+    pub(crate) fn on_zoom_wheel(&mut self, delta_y: f64, source: ScrollSource) {
+        let notches = delta_y / Wheel::NOTCH;
+        let turns_wheel = source == ScrollSource::Wheel
+            || (source == ScrollSource::Unknown && notches.fract() == 0.0);
+        if turns_wheel {
+            // A whole notch is a step.
+            self.stretch(notches * PINCH_STEP);
+        } else {
+            self.stretch(notches);
+        }
+    }
+
+    /// `by` is the logarithm of how much larger.
+    fn stretch(&mut self, by: f64) {
+        let now = Instant::now();
+        let is_new = self
+            .stretched_at
+            .replace(now)
+            .is_none_or(|at| now.duration_since(at) > Duration::from_millis(400));
+        if is_new || self.stretched * by < 0.0 {
+            self.stretched = 0.0;
+        }
+        self.stretched += by;
+        // Rounding must not cost a notch.
+        while self.stretched.abs() >= PINCH_STEP * 0.999 {
+            let step = self.stretched.signum();
+            self.stretched -= step * PINCH_STEP;
+            self.on_zoom_density(step as i32);
+        }
+    }
+
     /// Moves the target of the running glide, or starts one.
     pub(crate) fn on_wheel(&mut self, delta_y: f64) {
         if !delta_y.is_finite() || self.viewport_height <= 0.0 {
@@ -458,6 +600,7 @@ impl GridController {
             Glide {
                 target,
                 speed,
+                coasts: false,
                 // The first frame moves already.
                 at: self
                     .glide
@@ -474,7 +617,12 @@ impl GridController {
         };
         let next = glide.advance(self.scroll_y, Instant::now());
         self.on_scroll_by(next - self.scroll_y);
-        let is_done = (glide.target - self.scroll_y).abs() < 0.3 && glide.speed.abs() < 10.0;
+        let is_there = (glide.target - self.scroll_y).abs() < 0.3;
+        let is_done = if glide.coasts {
+            is_there || glide.speed.abs() < 15.0
+        } else {
+            is_there && glide.speed.abs() < 10.0
+        };
         self.set_glide((!is_done).then_some(glide));
     }
 
@@ -1493,6 +1641,36 @@ mod tests {
     }
 
     #[test]
+    fn a_push_runs_out_smoothly_and_a_stop_before_lifting_does_not_push() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut push = Push::default();
+        for i in 0..10 {
+            push.add(16.0, at(i * 8));
+        }
+        let speed = push.speed(at(80));
+        assert!((speed - 2000.0).abs() < 1.0, "{speed}");
+        assert_eq!(push.speed(at(140)), 0.0);
+        assert_eq!(Push::default().speed(start), 0.0);
+        let mut glide = Glide {
+            target: speed * Glide::COASTS_FOR,
+            speed,
+            at: start,
+            coasts: true,
+        };
+        let (mut position, mut step) = (0.0, f64::INFINITY);
+        for frame in 1..=300 {
+            let next = glide.advance(position, start + frame * Duration::from_millis(8));
+            assert!(
+                next >= position && next - position < step,
+                "it only slows down"
+            );
+            (step, position) = (next - position, next);
+        }
+        assert!((position - 700.0).abs() < 3.0, "{position}");
+    }
+
+    #[test]
     fn a_glide_arrives_without_overshooting() {
         let start = Instant::now();
         let frame = Duration::from_millis(16);
@@ -1500,6 +1678,7 @@ mod tests {
             target: 300.0,
             speed: 0.0,
             at: start,
+            coasts: false,
         };
         let mut position = 0.0;
         for step in 1..=30 {

@@ -31,6 +31,7 @@ pub mod live;
 pub mod metadata_api;
 pub mod paths;
 pub mod playback;
+pub mod pointer;
 pub mod search;
 pub mod settings;
 pub mod shell_integration;

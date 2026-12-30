@@ -528,6 +528,7 @@ mod win_subclass {
 
         if ok {
             state.installed.set(true);
+            crate::touchpad::listen(handle);
             Some(state)
         } else {
             SUBCLASSED_HWNDS.with(|set| {
@@ -546,6 +547,7 @@ mod win_subclass {
         if !state.installed.replace(false) {
             return;
         }
+        crate::touchpad::unlisten();
         SUBCLASSED_HWNDS.with(|set| {
             set.borrow_mut().remove(&state.hwnd);
         });
@@ -589,6 +591,7 @@ mod win_subclass {
             Rc::clone(&borrowed)
         };
 
+        crate::touchpad::on_message(hwnd, msg, lparam);
         if msg == WM_NCHITTEST && state.fullscreen.get() {
             return LRESULT(HTCLIENT as isize);
         }

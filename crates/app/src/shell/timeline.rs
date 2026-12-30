@@ -1,6 +1,7 @@
 //! Timeline grid input. The grid controller updates its own Slint models.
 #![forbid(unsafe_code)]
 
+use albumen_core_api::pointer::scroll_source;
 use slint::ComponentHandle;
 
 use super::{AppShell, with_shell};
@@ -29,9 +30,11 @@ fn select(change: impl FnOnce(&mut GridController)) {
 
 pub(super) fn wire(ui: &AppWindow) {
     let grid = ui.global::<GridState>();
-    grid.on_wheel(|delta| with_grid(|g| g.on_wheel(f64::from(delta))));
+    grid.on_scroll(|delta| with_grid(|g| g.on_scroll(f64::from(delta), scroll_source())));
+    grid.on_zoom_wheel(|delta| with_grid(|g| g.on_zoom_wheel(f64::from(delta), scroll_source())));
+    grid.on_pinch(|factor| with_grid(|g| g.on_pinch(factor)));
+    grid.on_pinch_ended(|| with_grid(GridController::on_pinch_ended));
     grid.on_glide(|| with_grid(GridController::on_glide));
-    grid.on_scroll_by(|delta| with_grid(|g| g.on_scroll_by(f64::from(delta))));
     grid.on_viewport_resized(|w, h| {
         with_shell(|shell| {
             shell.update_grid(|g| g.on_viewport_resized(f64::from(w), f64::from(h)));
