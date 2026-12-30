@@ -16,6 +16,7 @@ members = [
     "crates/app",
     "xtask",
 ]
+exclude = ["vendor"]
 default-members = ["crates/app"]
 
 [workspace.package]
@@ -156,6 +157,10 @@ dbg_macro = "deny"
 todo = "warn"
 unwrap_used = "warn"
 print_stdout = "warn"
+
+# Without 3 MB of dictionaries that the app hardly needs. See its README.
+[patch.crates-io]
+icu_segmenter_data = { path = "vendor/icu_segmenter_data" }
 
 [profile.dev]
 # File:line backtraces without heavy PDBs: faster links.

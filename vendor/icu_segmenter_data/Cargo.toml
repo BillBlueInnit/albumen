@@ -1,0 +1,8 @@
+# See README.md. The version has to be the one that Cargo.lock would choose without the patch.
+[package]
+name = "icu_segmenter_data"
+description = "Rules for finding words and line breaks, without dictionaries"
+version = "2.4.0"
+edition = "2024"
+license = "Unicode-3.0"
+publish = false
