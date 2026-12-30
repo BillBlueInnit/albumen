@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use albumen_core_api::model::{FileId, MediaKind};
-use albumen_core_api::{CoreCommand, STRIP_GENERATION, ThumbnailPixels};
+use albumen_core_api::{CoreCommand, PREVIEW_GENERATION, STRIP_GENERATION, ThumbnailPixels};
 use slint::{ComponentHandle, Image, Model, ModelRc, VecModel};
 
 use super::{AppShell, count_i32, with_shell};
@@ -22,13 +22,22 @@ const SLOTS: usize = 2 * REACH + 1;
 const PICTURE_SIZE: f32 = 64.0;
 /// Less than 5 MB of pictures.
 const MAX_PICTURES: usize = 200;
+/// Shorter side of a stored thumbnail, which shows a passing photo well enough.
+const PREVIEW_PX: u16 = 384;
+/// Previews on each side of the open photo that are loaded ahead.
+const PREVIEW_REACH: usize = 3;
+/// About 10 MB of previews.
+const MAX_PREVIEWS: usize = 12;
 
 pub(super) struct Strip {
     model: Rc<VecModel<StripItem>>,
     /// What each slot shows.
     slots: RefCell<Vec<Option<FileId>>>,
     pictures: RefCell<HashMap<FileId, Image>>,
+    /// What was asked for last. Everything else that was still waiting is forgotten.
     asked: RefCell<HashSet<FileId>>,
+    /// Stand-ins for the photos around the open one, larger than those in the strip.
+    previews: RefCell<HashMap<FileId, Image>>,
     /// Position in the library that counts as zero. Small numbers stay precise.
     base: Cell<Option<usize>>,
 }
@@ -40,6 +49,7 @@ impl Default for Strip {
             slots: RefCell::new(vec![None; SLOTS]),
             pictures: RefCell::default(),
             asked: RefCell::default(),
+            previews: RefCell::default(),
             base: Cell::new(None),
         }
     }
@@ -49,6 +59,17 @@ impl Strip {
     /// The next photo is not reached by moving, so the strip does not glide to it.
     pub(super) fn start_over(&self) {
         self.base.set(None);
+    }
+
+    /// The best picture there is of a photo that has not been decoded.
+    pub(super) fn stand_in(&self, id: FileId) -> Option<Image> {
+        let preview = self.previews.borrow().get(&id).cloned();
+        preview.or_else(|| self.pictures.borrow().get(&id).cloned())
+    }
+
+    /// Lets go of the large pictures.
+    pub(super) fn forget_previews(&self) {
+        self.previews.borrow_mut().clear();
     }
 }
 
@@ -89,7 +110,7 @@ impl AppShell {
                 .as_ref()
                 .map_or_else(StripItem::default, |(position, item)| {
                     let picture = strip.pictures.borrow().get(&item.id).cloned();
-                    if picture.is_none() && strip.asked.borrow_mut().insert(item.id) {
+                    if picture.is_none() {
                         wanted.push((position.abs_diff(current), item.id));
                     }
                     StripItem {
@@ -107,11 +128,19 @@ impl AppShell {
             }
         }
         state.set_strip_place(offset(current));
+        let (before, after) = self
+            .viewer
+            .try_borrow()
+            .map_or((0, 0), |viewer| viewer.siblings_around());
+        state.set_strip_first(offset(current.saturating_sub(before)));
+        state.set_strip_last(offset((current + after).min(count.saturating_sub(1))));
         state.set_has_strip(count > 1);
 
-        if !wanted.is_empty() {
+        let mut asked = strip.asked.borrow_mut();
+        if wanted.iter().any(|(_, id)| !asked.contains(id)) {
             wanted.sort_unstable();
-            grid.send(CoreCommand::LoadPictures {
+            *asked = wanted.iter().map(|&(_, id)| id).collect();
+            grid.send(CoreCommand::ReplacePictures {
                 items: wanted.into_iter().map(|(_, id)| id).collect(),
                 px: (PICTURE_SIZE * ui.window().scale_factor()).ceil() as u16,
                 generation: STRIP_GENERATION,
@@ -141,30 +170,79 @@ impl AppShell {
         if pictures.len() >= MAX_PICTURES {
             let slots = strip.slots.borrow();
             pictures.retain(|&id, _| slots.contains(&Some(id)));
-            strip
-                .asked
-                .borrow_mut()
-                .retain(|&id| pictures.contains_key(&id) || slots.contains(&Some(id)));
         }
         pictures.insert(id, image);
     }
 
+    /// Loads stand-ins for the photo at `current` and those next to it, the closest first.
+    pub(super) fn load_previews(&self, current: usize) {
+        let Ok(grid) = self.grid.try_borrow() else {
+            return;
+        };
+        let first = current.saturating_sub(PREVIEW_REACH);
+        let mut near: Vec<(usize, FileId)> = (first..=current + PREVIEW_REACH)
+            .filter_map(|position| Some((position.abs_diff(current), grid.item_id(position)?)))
+            .collect();
+        near.sort_unstable();
+        let mut previews = self.strip.previews.borrow_mut();
+        if previews.len() > MAX_PREVIEWS - near.len() {
+            previews.retain(|id, _| near.iter().any(|(_, near)| near == id));
+        }
+        let items: Vec<FileId> = near.into_iter().map(|(_, id)| id).collect();
+        let items: Vec<FileId> = items
+            .into_iter()
+            .filter(|id| !previews.contains_key(id))
+            .collect();
+        if !items.is_empty() {
+            grid.send(CoreCommand::ReplacePictures {
+                items,
+                px: PREVIEW_PX,
+                generation: PREVIEW_GENERATION,
+            });
+        }
+    }
+
+    pub(super) fn preview_loaded(&self, pixels: &ThumbnailPixels) {
+        let Some(open) = self.viewer_item() else {
+            return;
+        };
+        let Some(image) = image_from_pixels(pixels) else {
+            return;
+        };
+        if open == pixels.item_id {
+            self.with_ui(|_, ui| super::viewer::show_stand_in(ui, &image));
+        }
+        let mut previews = self.strip.previews.borrow_mut();
+        previews.insert(pixels.item_id, image);
+    }
+
     /// Opens the photo at `at`, counted like the pictures in the strip.
     fn open_from_strip(&self, at: i32) {
-        let distance = self.strip.base.get().and_then(|base| {
+        if let Some(distance) = self.distance_in_strip(at) {
+            self.navigate_viewer(distance);
+        }
+    }
+
+    /// The strip is pulled along, and the photo at `at` is in the middle now.
+    fn skim_to(&self, at: i32) {
+        if let Some(distance) = self.distance_in_strip(at) {
+            self.skim_viewer(distance);
+        }
+    }
+
+    fn distance_in_strip(&self, at: i32) -> Option<isize> {
+        self.strip.base.get().and_then(|base| {
             let position = base.checked_add_signed(isize::try_from(at).ok()?)?;
             let path = self.grid.try_borrow().ok()?.local_path(position)?;
             self.viewer.try_borrow().ok()?.distance_to(&path)
-        });
-        if let Some(distance) = distance {
-            self.navigate_viewer(distance);
-        }
+        })
     }
 }
 
 pub(super) fn wire(ui: &AppWindow) {
-    ui.global::<ViewerState>()
-        .on_open_from_strip(|at| with_shell(|shell| shell.open_from_strip(at)));
+    let state = ui.global::<ViewerState>();
+    state.on_open_from_strip(|at| with_shell(|shell| shell.open_from_strip(at)));
+    state.on_skim_to(|at| with_shell(|shell| shell.skim_to(at)));
 }
 
 #[cfg(test)]

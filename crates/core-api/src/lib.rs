@@ -44,8 +44,8 @@ pub use engine::{
 pub use grid::{
     AlbumSummary, COVER_GENERATION, Collection, CoreCommand, CoreEvent, CoreHandle, EditError,
     EditOutcome, EditReport, FolderSummary, LibraryChange, LibraryConfig, LibraryEdit,
-    LibraryFolders, STRIP_GENERATION, SyntheticConfig, ThumbnailErrorKind, ThumbnailPixels,
-    TimelineItem, TimelineSection,
+    LibraryFolders, PREVIEW_GENERATION, STRIP_GENERATION, SyntheticConfig, ThumbnailErrorKind,
+    ThumbnailPixels, TimelineItem, TimelineSection,
 };
 
 /// Application version, from the workspace `Cargo.toml`.

@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use albumen_core_api::model::{FileId, MediaKind, ThumbTier};
 use albumen_core_api::{
-    CoreCommand, CoreEvent, CoreHandle, STRIP_GENERATION, ThumbnailPixels, TimelineItem,
+    CoreCommand, CoreEvent, CoreHandle, PREVIEW_GENERATION, ThumbnailPixels, TimelineItem,
     local_today,
 };
 use slint::{
@@ -720,7 +720,7 @@ impl GridController {
                 | CoreEvent::ScanFinished { .. }
                 | CoreEvent::LibraryFailed
                 | CoreEvent::EditFinished(_) => {}
-                CoreEvent::ThumbnailReady(px) if px.generation >= STRIP_GENERATION => {}
+                CoreEvent::ThumbnailReady(px) if px.generation >= PREVIEW_GENERATION => {}
                 CoreEvent::ThumbnailReady(px) => {
                     if self.apply_thumbnail(px) {
                         uploaded_in_batch += 1;

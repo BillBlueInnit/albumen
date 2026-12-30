@@ -144,7 +144,10 @@ component StripPreview inherits Rectangle {
             items: ViewerState.strip;
             size-step: ViewerState.strip-size;
             current: ViewerState.strip-place + root.tried;
+            first: ViewerState.strip-place - 8;
+            last: ViewerState.strip-place + 8;
             glides: true;
+            pulled(at) => { root.tried = clamp(at - ViewerState.strip-place, -8, 8); }
             chosen(at) => { root.tried = clamp(at - ViewerState.strip-place, -8, 8); }
             step(by) => { root.tried = clamp(root.tried + by, -8, 8); }
         }

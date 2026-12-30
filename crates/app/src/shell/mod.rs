@@ -110,6 +110,7 @@ pub(crate) struct AppShell {
     strip: strip::Strip,
     viewer_clear_timer: Timer,
     viewer_nav_timer: Timer,
+    skim: viewer::Skim,
 
     settings: RefCell<Option<SettingsController>>,
     diag: RefCell<Option<DiagnosticsController>>,
@@ -186,6 +187,7 @@ impl AppShell {
             strip: strip::Strip::default(),
             viewer_clear_timer: Timer::default(),
             viewer_nav_timer: Timer::default(),
+            skim: viewer::Skim::default(),
             settings: RefCell::new(settings),
             diag: RefCell::new(diag),
             hydration: RefCell::new(CloudHydrationController::new()),
@@ -224,6 +226,7 @@ impl AppShell {
         }
         shell.viewer_clear_timer.stop();
         shell.viewer_nav_timer.stop();
+        shell.skim.stop();
         shell.dedupe.borrow_mut().shutdown();
         shell.search.borrow_mut().shutdown();
         shell.metadata.borrow_mut().shutdown();
