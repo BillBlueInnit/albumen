@@ -157,7 +157,7 @@ dependencies = [
 
 [[package]]
 name = "albumen"
-version = "0.0.1-beta.2"
+version = "0.0.1-beta.3"
 dependencies = [
  "albumen-core-api",
  "raw-window-handle",
@@ -169,7 +169,7 @@ dependencies = [
 
 [[package]]
 name = "albumen-core-api"
-version = "0.0.1-beta.2"
+version = "0.0.1-beta.3"
 dependencies = [
  "albumen-db",
  "albumen-decode",
@@ -183,6 +183,7 @@ dependencies = [
  "albumen-scan",
  "albumen-thumb",
  "crossbeam-channel",
+ "png",
  "raw-window-handle",
  "semver",
  "serde",
@@ -199,7 +200,7 @@ dependencies = [
 
 [[package]]
 name = "albumen-db"
-version = "0.0.1-beta.2"
+version = "0.0.1-beta.3"
 dependencies = [
  "albumen-model",
  "crossbeam-channel",
@@ -211,7 +212,7 @@ dependencies = [
 
 [[package]]
 name = "albumen-decode"
-version = "0.0.1-beta.2"
+version = "0.0.1-beta.3"
 dependencies = [
  "albumen-model",
  "albumen-platform-linux",
@@ -228,7 +229,7 @@ dependencies = [
 
 [[package]]
 name = "albumen-jobs"
-version = "0.0.1-beta.2"
+version = "0.0.1-beta.3"
 dependencies = [
  "albumen-model",
  "blake3",
@@ -238,7 +239,7 @@ dependencies = [
 
 [[package]]
 name = "albumen-media"
-version = "0.0.1-beta.2"
+version = "0.0.1-beta.3"
 dependencies = [
  "albumen-model",
  "albumen-platform-linux",
@@ -247,7 +248,7 @@ dependencies = [
 
 [[package]]
 name = "albumen-metadata"
-version = "0.0.1-beta.2"
+version = "0.0.1-beta.3"
 dependencies = [
  "albumen-model",
  "blake3",
@@ -259,18 +260,18 @@ dependencies = [
 
 [[package]]
 name = "albumen-metadata-ffi"
-version = "0.0.1-beta.2"
+version = "0.0.1-beta.3"
 dependencies = [
  "albumen-metadata",
 ]
 
 [[package]]
 name = "albumen-model"
-version = "0.0.1-beta.2"
+version = "0.0.1-beta.3"
 
 [[package]]
 name = "albumen-platform-linux"
-version = "0.0.1-beta.2"
+version = "0.0.1-beta.3"
 dependencies = [
  "futures-lite",
  "jiff",
@@ -282,12 +283,13 @@ dependencies = [
  "wayland-client",
  "wayland-protocols",
  "wayland-server",
+ "x11rb",
  "zbus 6.10.0",
 ]
 
 [[package]]
 name = "albumen-platform-mac"
-version = "0.0.1-beta.2"
+version = "0.0.1-beta.3"
 dependencies = [
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
@@ -302,7 +304,7 @@ dependencies = [
 
 [[package]]
 name = "albumen-platform-win"
-version = "0.0.1-beta.2"
+version = "0.0.1-beta.3"
 dependencies = [
  "thiserror 2.0.24",
  "windows 0.101.0",
@@ -311,7 +313,7 @@ dependencies = [
 
 [[package]]
 name = "albumen-scan"
-version = "0.0.1-beta.2"
+version = "0.0.1-beta.3"
 dependencies = [
  "albumen-model",
  "albumen-platform-linux",
@@ -324,7 +326,7 @@ dependencies = [
 
 [[package]]
 name = "albumen-thumb"
-version = "0.0.1-beta.2"
+version = "0.0.1-beta.3"
 dependencies = [
  "albumen-decode",
  "albumen-model",
@@ -6612,7 +6614,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "0.0.1-beta.2"
+version = "0.0.1-beta.3"
 
 [[package]]
 name = "yazi"
