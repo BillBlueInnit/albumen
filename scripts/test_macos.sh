@@ -53,12 +53,68 @@ else
 fi
 pkill -f "$program" || true
 sleep 2
+# Capture H.264, HEVC and Motion Photo playback on the software renderer.
+# The synthetic clips are 2 s long, so sample after ~1 s while they are playing.
+capture_bg() {
+  local name=$1
+  local wait_s=$2
+  shift 2
+  "$program" --renderer software "$@" &
+  local pid=$!
+  picture "$name" "$wait_s"
+  kill "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+  sleep 1
+}
+capture_bg video-h264 1.5 "$folder/h264.mp4"
+capture_bg video-hevc 1.5 "$folder/hevc.mp4"
+"$program" --renderer software "$folder/motion.jpg" &
+pid=$!
+picture motion-photo 3
+if osascript -e 'tell application "System Events" to key code 49'; then
+  picture motion-playing 1
+else
+  echo "::warning::No Accessibility grant for Motion Photo Space playback capture"
+fi
+kill "$pid" 2>/dev/null || true
+wait "$pid" 2>/dev/null || true
+sleep 1
+# Capture the editor when Accessibility UI scripting can activate the "Edit photo" button.
+"$program" --renderer software "$folder/photos/0.png" &
+pid=$!
+sleep 4
+if osascript <<'APPLESCRIPT'
+tell application "System Events"
+  tell process "albumen"
+    set frontmost to true
+    repeat with el in (entire contents of window 1)
+      try
+        if (role of el is "AXButton") and ((description of el is "Edit photo") or (title of el is "Edit photo")) then
+          click el
+          return
+        end if
+      end try
+    end repeat
+    error "Edit photo button not found"
+  end tell
+end tell
+APPLESCRIPT
+then
+  picture editor 2
+else
+  echo "::warning::No Accessibility grant (or button lookup failed) for editor capture"
+fi
+kill "$pid" 2>/dev/null || true
+wait "$pid" 2>/dev/null || true
+sleep 1
 "$program" --renderer femtovg "$folder/photos/0.png" &
 pid=$!
 picture experimental-opengl 6
-kill "$pid" || true
+kill "$pid" 2>/dev/null || true
+wait "$pid" 2>/dev/null || true
 sleep 2
 "$program" --locale zh_CN &
 pid=$!
 picture library-zh 6
-kill "$pid" || true
+kill "$pid" 2>/dev/null || true
+wait "$pid" 2>/dev/null || true
