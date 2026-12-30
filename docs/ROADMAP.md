@@ -1,22 +1,75 @@
 # Albumen — Milestone Roadmap
 
-## Current development handoff
+## Current state
 
-M1–M3 have landed on the main branch. The normal Windows launch indexes configured folders. The synthetic timeline remains available through `--items`, `--smoke-test` and `--bench-grid`. See the [build instructions](../README.md) and [release checklist](RELEASE.md).
+M1 to M4 have landed: library, viewer, metadata, albums, search, duplicates, video, Live Photos and Motion Photos. Windows is the main platform. Linux has the same features. macOS on Apple silicon is experimental. The synthetic timeline remains available through `--items`, `--smoke-test` and `--bench-grid`. See the [build instructions](../README.md) and [how a release is made](RELEASE.md).
 
-M4 supports MP4, MOV and M4V discovery, Media Foundation indexing, cached video posters and local playback on Windows. Apple pairing and embedded motion clips are pending. Use a disposable portable directory with `portable.txt`, a `data/config.toml` listing test folders, and `albumen.exe --smoke-library` for local integration tests. Keep test assets and personal paths outside Git.
+Use a disposable portable directory with a `data/config.toml` that lists test folders, and `albumen.exe --smoke-library`, for local integration tests. Keep test assets and personal paths outside Git. The milestone lists below describe planned scope. Check the source and tests before treating an unchecked item as missing.
 
-The milestone lists below describe planned scope. Check the source and tests before treating an unchecked item as missing.
+## 需求清单 · What the owner has asked for
 
-### Linux
+项目负责人提过的全部要求。新的要求先写到这里，再开始做。“未在真机验证”表示只有自动测试或模拟环境的结果。
 
-The library, viewer (including HEIF and AVIF through the system's `libheif`), albums, search and metadata editing run on Linux. [ADR 0024](adr/0024-linux-desktop-backend.md) lists the decisions and what is missing. Live folder watching uses inotify. Video through GStreamer and an Arch package are pending. Test on real GNOME and KDE sessions, because so far only Xvfb and headless Weston were used.
+### 产品原则
 
-### Resume M4
+- 设计哲学参照 Apple：化繁为简、好用、动效流畅、一看就会，界面自己教人怎么用。具体准则见 [NATIVE-UI.md](NATIVE-UI.md#principles)。
+- 闲置时也要省内存，什么都不做的设置页不该占用 180 MB。
+- 发布的文件要少而清楚，没用的不打包（[RELEASE.md](RELEASE.md)）。
+- 文档优先复用现有的，放不下再新建。
 
-- Next implement Live Photo pairing and Motion Photo detection in [the media crate](../crates/media/src/lib.rs) following [ADR 0013](adr/0013-video-and-live-photo-os-media-backend.md). The [playback worker](../crates/core-api/src/playback.rs) opens one local movie at a time. Extend the [read-only stream](../crates/platform-win/src/playback/stream.rs) with checked byte ranges for embedded clips.
-- [The indexing worker](../crates/core-api/src/engine.rs) protects video probing with the poison journal. [The timeline](../crates/core-api/src/grid/snapshot.rs) reads durations and cached thumbnails. Version 3 of the rebuildable index adds video fields. Keep the precious library database independent.
-- For a new machine, install the pinned Rust toolchain and MSVC build tools, run the checks in [CONTRIBUTING.md](../CONTRIBUTING.md), then add a disposable folder through Settings. Run the optional local video fixture test in [RELEASE.md](RELEASE.md).
+### 图库与看图
+
+| 要求 | 状态 | 说明 |
+| --- | --- | --- |
+| 设置页的胶片条预览一打开就有内容 | 完成 | 图库就绪后会自动补上 |
+| Live Photo、Motion Photo 识别成一张，能播放 | 完成，HEIC 实况未用真实样本验证 | [ADR 0013](adr/0013-video-and-live-photo-os-media-backend.md) |
+| 在资源管理器里点开动图的任意一半，都能识别并合并 | 完成 | 点开视频那一半会直接动起来 |
+| 动图可以拆开查看 | 完成 | 实况按钮旁的箭头：照片 / 视频 |
+| 从资源管理器打开图片，也有整个目录的预览条，翻页和应用内一样快 | 完成 | 与图库共用同一套缩略图和预读 |
+| 文件夹很多时好找 | 完成 | 标题就是入口：树状列表加搜索 |
+| 悬浮控件更透明，信息面板不要被一条直线切开 | 完成 | 面板是一块独立的玻璃 |
+| 连续翻页时取消旧的解码 | 完成 | 预读在单独的线程，正在解码的相邻照片直接接管 |
+| 透明图片核对 | 完成 | 修正了半透明边缘过亮 |
+| 批量写元数据 | 完成 | 描述、作者、版权、关键字；可停止、可撤销、逐项说明失败原因 |
+| 扫描边界情况：拔盘、权限不足、监听溢出后完整扫描 | 完成 | 插回后自动重新扫描；读不到的文件夹保留原记录 |
+| 看 4K 图片不能占 600–700 MB | 完成 | 见下表 |
+| Linux 视频播放 | 完成，未用 H.264/H.265 真实样本验证 | 使用系统的 GStreamer |
+| 无用代码清理 | 完成 | |
+
+### 设置
+
+| 要求 | 状态 | 说明 |
+| --- | --- | --- |
+| “关于”里有 GitHub 链接和清理缓存 | 完成 | |
+| 不需要 `portable.txt` 就能切换便携模式，自动搬数据并清理旧位置 | 完成，Windows 未在真机验证 | [ADR 0016](adr/0016-data-layout-portable-mode-and-shell-integration.md) |
+
+### 平台与发布
+
+| 要求 | 状态 | 说明 |
+| --- | --- | --- |
+| Windows 出 x64、ARM64、x86 三个版本 | 完成 | |
+| Linux 出 deb、rpm、Arch 包，另有一个独立运行的二进制 | 完成 | 安装包便于更新和设为打开方式 |
+| macOS 只做 ARM 版，用原生风格，参考 Apple 的设计规范，靠 CI 验证 | 实验性 | [ADR 0025](adr/0025-macos-desktop-backend.md) |
+| CI 要快，发布复用编译结果 | 完成 | 见 [RELEASE.md](RELEASE.md) |
+| 应用体积约 20 MB，看能不能压缩 | 完成 | 去掉 3 MB 断词词典，见 [vendor/icu_segmenter_data](../vendor/icu_segmenter_data/README.md) |
+
+### 内存实测
+
+私有内存 / 峰值常驻内存，单位 MB。Linux 虚拟显示器，`femtovg` 渲染，100% 缩放。其中约 100 MB 是测试环境里软件模拟的显卡驱动，真实显卡会不同。
+
+| 照片 | 打开（改前 → 改后） | 翻 4 张 | 看原始像素 |
+| --- | --- | --- | --- |
+| 4K PNG | 226 / 313 → 87 / 261 | 392 / 479 → 81 / 243 | → 129 / 228 |
+| 4K JPEG | 144 / 232 → 90 / 177 | 166 / 274 → 92 / 204 | 263 / 351 → 136 / 239 |
+| 4800 万像素 JPEG | 440 / 528 → 80 / 177 | 168 / 554 → 76 / 190 | 517 / 626 → 425 / 541 |
+
+约 4.1 万张照片的图库在设置页闲置时，软件渲染从 72 MB 降到 13 MB，`femtovg` 从 153 MB 降到 88 MB。
+
+### 还没做
+
+- macOS 的视频和实况照片播放（AVFoundation）、公证、自动更新。
+- 在真实的 Windows、GNOME、KDE 和 Mac 上完整走一遍 [发布检查表](RELEASE.md#release-checklist)。
+- HEIF 直接写回文件。目前改动保存在图库里。
 
 > Estimated for a solo developer at **10–20 hours/week** (~8–10 months to `v1.0.0`).
 > Rule: **every milestone ships a usable, releasable artifact.** Never go months without a working build.
@@ -111,7 +164,7 @@ flowchart LR
 ### Deliverables
 - [ ] **Video indexing & thumbnails:** Extract container duration, UTC creation time, dimensions, codec, and poster frame via Media Foundation (`IMFSourceReader` / `IShellItemImageFactory` fallback for placeholders), protected by `poison.journal`.
 - [x] **In-app Video Playback (`albumen-media`):** `VideoBackend` on Windows `IMFMediaEngine` (D3D11 texture -> CPU RGBA upload to Slint, play/pause, scrub, volume/mute, loop).
-- [ ] **Live Photo & Motion Photo support:**
+- [x] **Live Photo & Motion Photo support:**
   - Auto-pair Apple `.heic` + `.mov` (`ContentIdentifier`) into a single timeline card with a Live badge.
   - Detect Google/Samsung Motion Photos (XMP `Container` / `MicroVideoOffset`) and play the embedded MP4 slice via a custom byte-range `IMFByteStream` without temp files.
   - Hover/press-and-hold or toggle to play motion clip with audio.
@@ -130,5 +183,5 @@ flowchart LR
 
 - **`v1.1` — Optional NTFS Acceleration Service (`crates/accel-service`):** Opt-in minimal Windows service enumerating MFT and reading USN Journal for watched roots over a DACL-restricted named pipe (ADR 0006 Tier 1).
 - **`v1.2` — GPU Zero-Copy Video & Wide-Gamut Display:** `WGL_NV_DX_interop2` (or Slint `wgpu` texture import once mature) + monitor ICC profile output; direct HEIF EXIF write-back (`iloc` box rewriter).
-- **`v1.3+` — Cross-Platform Bring-up:** `crates/platform-mac` (ImageIO, AVFoundation, FSEvents, `.app`/`.dmg` packaging). `crates/platform-linux` exists since ADR 0024 and still needs GStreamer and `.deb`/`.rpm`/Arch packages as in BoxPilot.
+- **`v1.3+` — Cross-Platform:** Linux has everything that Windows has (ADR 0024). `crates/platform-mac` exists since ADR 0025 and still needs AVFoundation, notarization and somebody with a Mac.
 - **`v2.0` — Optional Add-ons:** Offline map view (privacy-preserving tiles + GCJ-02 handling), non-destructive crop/adjustments, optional downloadable local AI plugin (ONNX Runtime + DirectML/NPU for face clustering & semantic search), HDR / Ultra HDR gain-map rendering.
