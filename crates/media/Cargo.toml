@@ -17,3 +17,6 @@ albumen-platform-linux.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 albumen-platform-win.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+albumen-platform-mac.workspace = true

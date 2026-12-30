@@ -10,7 +10,7 @@ pub fn playback_supported() -> bool {
     #[cfg(target_os = "linux")]
     return albumen_platform_linux::playback::is_available();
     #[cfg(not(target_os = "linux"))]
-    cfg!(windows)
+    cfg!(any(windows, target_os = "macos"))
 }
 
 /// Deliberately opaque. Native errors can include the user's path.
@@ -47,11 +47,13 @@ pub trait VideoBackend {
 
 #[cfg(target_os = "linux")]
 use albumen_platform_linux::playback::Player;
+#[cfg(target_os = "macos")]
+use albumen_platform_mac::playback::Player;
 #[cfg(windows)]
 use albumen_platform_win::playback::Player;
 
 /// Opens a movie, or the one stored in `part` of a photo.
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub fn open_video(
     path: &Path,
     part: Option<ByteRange>,
@@ -61,12 +63,12 @@ pub fn open_video(
     Ok(Box::new(player))
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 pub fn open_video(_: &Path, _: Option<ByteRange>) -> Result<Box<dyn VideoBackend>, PlaybackError> {
     Err(PlaybackError)
 }
 
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 impl VideoBackend for Player {
     fn play(&mut self) -> Result<(), PlaybackError> {
         Player::play(self).map_err(|_| PlaybackError)

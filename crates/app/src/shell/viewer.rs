@@ -283,6 +283,15 @@ impl AppShell {
 
     /// Opens a file and decodes it on the viewer worker.
     pub(crate) fn open_path(&self, path: PathBuf) {
+        // Finder may deliver an Open event after the first window appeared.
+        self.with_ui(|s, ui| {
+            let library = ui.global::<crate::Library>();
+            if library.get_setup_open() {
+                library.set_setup_open(false);
+                s.index_candidate.take();
+                s.picking_folder.set(false);
+            }
+        });
         self.open_with_hint(path, OpenHint::default());
     }
 

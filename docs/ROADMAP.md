@@ -21,6 +21,7 @@ Use a disposable portable directory with a `data/config.toml` that lists test fo
 - 初次启动明确提示本地索引和访问范围，确认前不扫描。允许选择位置、稍后设置、暂停和继续。空图库使用两行文案。
 - EXIF/XMP 保持独立 Rust 库和 C/C++ ABI，独立构建、测试，界面批量操作通过 facade。
 - macOS 系统 AVFoundation 内嵌视频、实况播放，HEIF 广色域、HDR 原生 EDR 呈现与 SDR 回退。HDR 高光需真机验证。
+- 中英文 README 分开维护，合并动效规范，AGENTS.md 为唯一代理入口，保留安全规则和构建依赖。
 - Windows 优先，Linux 同步，macOS 实验性。打包、视觉和媒体测试通过后再发布。
 
 ### 产品原则

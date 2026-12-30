@@ -15,6 +15,7 @@ use crate::launch::cli::CliOptions;
 use crate::launch::{DEFAULT_WINDOW_HEIGHT_PX, DEFAULT_WINDOW_WIDTH_PX};
 use crate::{AppWindow, ViewerState};
 
+mod media;
 mod zoom;
 
 const SMOKE_TEST_HOLD: Duration = Duration::from_millis(200);
@@ -115,6 +116,11 @@ impl Harness {
         let smoke_video = opts.smoke_test && opts.open_file.as_deref().is_some_and(is_video);
         let smoke = if opts.smoke_resize {
             Some(start_resize_check(ui, resize_passed.clone()))
+        } else if opts.smoke_test
+            && opts.open_file.is_some()
+            && std::env::var_os("ALBUMEN_TEST_MEDIA").is_some()
+        {
+            Some(media::exercise(ui, smoke_video, resize_passed.clone()))
         } else if smoke_video {
             let ui = ui.as_weak();
             Some(quit_when(started, move || {
@@ -162,7 +168,7 @@ impl Harness {
         stats: &GridStats,
     ) -> ExitCode {
         if !self.resize_passed.get() {
-            eprintln!("albumen: window failed to reach its expected layout");
+            eprintln!("albumen: window or media check did not reach its expected state");
             return ExitCode::FAILURE;
         }
         let uploaded = stats.metrics.thumbnails_uploaded;

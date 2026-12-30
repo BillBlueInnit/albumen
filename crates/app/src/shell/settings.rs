@@ -379,6 +379,9 @@ impl AppShell {
     }
 
     fn folder_picked(&self, picked: Result<Option<PathBuf>, ShellIntegrationError>) {
+        if !self.picking_folder.get() {
+            return;
+        }
         self.picking_folder.set(false);
         match picked {
             Ok(None) => {}

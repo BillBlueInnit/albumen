@@ -16,6 +16,15 @@ done
 cp "$folder/0.png" "$folder/photos/0.png"
 sips -s format jpeg "$folder/1.png" --out "$folder/photos/1.jpg" >/dev/null
 sips -s format heic "$folder/2.png" --out "$folder/photos/2.heic" >/dev/null
+swiftc scripts/make_movie.swift -o "$folder/make_movie"
+for codec in h264 hevc; do
+  "$folder/make_movie" "$folder/$codec.mp4" "$codec"
+  ALBUMEN_TEST_MEDIA=1 "$program" --smoke-test "$folder/$codec.mp4"
+done
+# Samsung-style JPEG with a bounded MP4 followed by a directory marker.
+cat "$folder/photos/1.jpg" "$folder/h264.mp4" > "$folder/motion.jpg"
+printf SEFT >> "$folder/motion.jpg"
+ALBUMEN_TEST_MEDIA=1 "$program" --smoke-test "$folder/motion.jpg"
 picture() {
   sleep "$2"
   screencapture -x "$pictures/$1.png"
