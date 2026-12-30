@@ -51,19 +51,6 @@ pub struct OverrideMutation {
     pub value_json: Option<String>,
 }
 
-/// Partial user override patch used by higher-level APIs and batch tools.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct UserOverridePatch {
-    pub content_hash: Option<ContentHash>,
-    pub local_wall_ms: Option<i64>,
-    pub utc_sort_ms: Option<i64>,
-    pub tz_offset_min: Option<i16>,
-    pub orientation: Option<u8>,
-    pub rating: Option<i8>,
-    pub title: Option<String>,
-    pub description: Option<String>,
-}
-
 /// Reversible override edit entry returned by [`LibraryDb::undo_last_override`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UndoEntry {
