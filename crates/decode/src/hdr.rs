@@ -3,6 +3,7 @@
 
 use crate::{DecodeError, DecodedImage, validate_rgba_len};
 use albumen_model::{ColorSpaceHint, Orientation};
+use std::sync::{Mutex, OnceLock};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Transfer {
@@ -47,11 +48,11 @@ impl HdrEncoding {
         }
     }
 
-    fn map(self, rgb: [f32; 3]) -> [u8; 3] {
+    fn working_rgb(self, rgb: [f32; 3]) -> (f32, [f32; 3]) {
         // Work in linear Display P3 for wide sources, so the viewer can still
         // send P3 colors to a capable SDR monitor. Keep neutral colors neutral.
         let [r, g, b] = rgb;
-        let (y, rgb) = match self.primaries {
+        match self.primaries {
             9 => (
                 0.2627 * r + 0.678 * g + 0.0593 * b,
                 [
@@ -62,7 +63,83 @@ impl HdrEncoding {
             ),
             12 => (0.228_974_6 * r + 0.691_738_55 * g + 0.079_286_9 * b, rgb),
             _ => (0.2126 * r + 0.7152 * g + 0.0722 * b, rgb),
+        }
+    }
+}
+
+// Nearest sample in linear light contributes at most 12.92 * 255 / (2*steps)
+// = 0.101 code values before rounding. Interpolate HLG before the shoulder
+// to retain the low end of its power curve.
+const CURVE_STEPS: usize = 1 << 14;
+struct Curves {
+    srgb: Vec<u8>,
+    hlg: Vec<f32>,
+}
+
+impl Curves {
+    fn get() -> &'static Self {
+        static CURVES: OnceLock<Curves> = OnceLock::new();
+        CURVES.get_or_init(|| {
+            let samples = (0..=CURVE_STEPS).map(|i| i as f32 / CURVE_STEPS as f32);
+            let srgb = samples
+                .clone()
+                .map(|v| {
+                    let code = if v <= 0.003_130_8 {
+                        12.92 * v
+                    } else {
+                        1.055 * v.powf(1. / 2.4) - 0.055
+                    };
+                    (255. * code).round() as u8
+                })
+                .collect();
+            // BT.2100 reference display, 1000 cd/m², system gamma 1.2.
+            let hlg = samples.map(|v| 1000. * v.powf(1.2)).collect();
+            Self { srgb, hlg }
+        })
+    }
+
+    fn map(&self, hdr: HdrEncoding, rgb: [f32; 3]) -> [u8; 3] {
+        let (y, rgb) = hdr.working_rgb(rgb);
+        if y <= 0. {
+            return [0; 3];
+        }
+        let nits = match hdr.transfer {
+            Transfer::Pq => y,
+            Transfer::Hlg => {
+                let pos = y.min(1.) * CURVE_STEPS as f32;
+                let i = (pos as usize).min(CURVE_STEPS - 1);
+                self.hlg[i] + (self.hlg[i + 1] - self.hlg[i]) * (pos - i as f32)
+            }
         };
+        // BT.2408 diffuse white and a unit-slope shoulder at 60%.
+        let relative = nits / 203.;
+        let knee = 0.6;
+        let luma = if relative <= knee {
+            relative
+        } else {
+            1. - (1. - knee).powi(2) / (relative + 1. - 2. * knee)
+        };
+        // One gain around neutral gray. Only the two extreme channels
+        // constrain saturation. This also handles negative P3 components.
+        let [r, g, b] = rgb;
+        let min = r.min(g).min(b);
+        let max = r.max(g).max(b);
+        let mut gain = luma / (y - min.min(0.));
+        if (max - y) * gain > 1. - luma {
+            gain = (1. - luma) / (max - y);
+        }
+        rgb.map(|v| {
+            let linear = luma + (v - y) * gain;
+            self.srgb[((linear * CURVE_STEPS as f32 + 0.5) as usize).min(CURVE_STEPS)]
+        })
+    }
+}
+
+#[cfg(test)]
+impl HdrEncoding {
+    // Original scalar calculation, retained as the pixel oracle.
+    fn reference(self, rgb: [f32; 3]) -> [u8; 3] {
+        let (y, rgb) = self.working_rgb(rgb);
         if y <= 0. {
             return [0; 3];
         }
@@ -125,56 +202,115 @@ impl SourceSamples {
 
     /// Original integer codes, including full-range alpha regardless of RGB range.
     pub fn pixels(&self) -> impl Iterator<Item = [u16; 4]> + '_ {
+        self.unpack(&self.data)
+    }
+
+    fn unpack<'a>(&'a self, data: &'a [u8]) -> impl Iterator<Item = [u16; 4]> + 'a {
         let bytes = if self.bits > 8 { 2 } else { 1 };
         let opaque = u16::MAX >> (16 - self.bits);
-        self.data
-            .chunks_exact(self.channels * bytes)
-            .map(move |pixel| {
-                let sample = |i: usize| {
-                    if bytes == 1 {
-                        u16::from(pixel[i])
-                    } else {
-                        u16::from_be_bytes([pixel[2 * i], pixel[2 * i + 1]])
-                    }
-                };
-                let gray = sample(0);
-                match self.channels {
-                    1 => [gray, gray, gray, opaque],
-                    2 => [gray, gray, gray, sample(1)],
-                    3 => [gray, sample(1), sample(2), opaque],
-                    _ => [gray, sample(1), sample(2), sample(3)],
+        data.chunks_exact(self.channels * bytes).map(move |pixel| {
+            let sample = |i: usize| {
+                if bytes == 1 {
+                    u16::from(pixel[i])
+                } else {
+                    u16::from_be_bytes([pixel[2 * i], pixel[2 * i + 1]])
                 }
-            })
+            };
+            let gray = sample(0);
+            match self.channels {
+                1 => [gray, gray, gray, opaque],
+                2 => [gray, gray, gray, sample(1)],
+                3 => [gray, sample(1), sample(2), opaque],
+                _ => [gray, sample(1), sample(2), sample(3)],
+            }
+        })
+    }
+
+    fn tone_map(&self, hdr: HdrEncoding, count: usize) -> Result<Vec<u8>, DecodeError> {
+        let levels = 1usize << self.bits;
+        let unit = (levels / 256) as f32;
+        let (black, span) = if hdr.full_range {
+            (0., (levels - 1) as f32)
+        } else {
+            (16. * unit, 219. * unit)
+        };
+        let light: Vec<_> = (0..levels)
+            .map(|v| hdr.linear(((v as f32 - black) / span).clamp(0., 1.)))
+            .collect();
+        let curves = Curves::get();
+        let stride = self.channels * if self.bits > 8 { 2 } else { 1 };
+        if count.checked_mul(stride) != Some(self.data.len()) {
+            return Err(DecodeError::new(
+                albumen_model::DecodeErrorKind::CorruptData,
+                "incorrect HDR sample count",
+            ));
+        }
+        let convert = |src: &[u8], dst: &mut [u8]| {
+            for ([r, g, b, a], pixel) in self.unpack(src).zip(dst.as_chunks_mut::<4>().0) {
+                let rgb = [r, g, b].map(|c| light[usize::from(c).min(levels - 1)]);
+                let [r, g, b] = curves.map(hdr, rgb);
+                let alpha = (f32::from(a) * 255. / (levels - 1) as f32).round() as u8;
+                *pixel = [r, g, b, alpha];
+            }
+        };
+        let mut out = vec![0; count * 4];
+        // Allow one large image to borrow helpers. Parallel library
+        // decodes never wait or multiply their own worker counts.
+        static HELPERS: Mutex<()> = Mutex::new(());
+        let workers = (count / 1_000_000).min(8);
+        if workers > 1
+            && let Ok(_permit) = HELPERS.try_lock()
+        {
+            let workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(workers));
+            let chunk = count.div_ceil(workers);
+            let pieces = Mutex::new(
+                self.data
+                    .chunks(chunk * stride)
+                    .zip(out.chunks_mut(chunk * 4)),
+            );
+            std::thread::scope(|scope| {
+                let consume = || loop {
+                    let piece = pieces.lock().expect("HDR chunks").next();
+                    let Some((src, dst)) = piece else {
+                        break;
+                    };
+                    convert(src, dst);
+                };
+                for _ in 1..workers {
+                    // The caller drains any remaining work if the OS
+                    // cannot start another thread.
+                    if std::thread::Builder::new()
+                        .spawn_scoped(scope, consume)
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+                consume();
+            });
+        } else {
+            convert(&self.data, &mut out);
+        }
+        Ok(out)
     }
 
     pub fn into_sdr(self) -> Result<DecodedImage, DecodeError> {
         let count = crate::check_pixel_limit(self.width, self.height, u64::MAX)?;
         let mut hint = self.color_hint;
         let rgba = if let Some(hdr) = self.hdr {
-            let levels = 1usize << self.bits;
-            let unit = (levels / 256) as f32;
-            let (black, span) = if hdr.full_range {
-                (0., (levels - 1) as f32)
-            } else {
-                (16. * unit, 219. * unit)
-            };
-            let light: Vec<_> = (0..levels)
-                .map(|v| hdr.linear(((v as f32 - black) / span).clamp(0., 1.)))
-                .collect();
-            let mut out = Vec::with_capacity(count * 4);
-            for [r, g, b, a] in self.pixels() {
-                let rgb = [r, g, b].map(|c| light[usize::from(c).min(levels - 1)]);
-                out.extend_from_slice(&hdr.map(rgb));
-                out.push((f32::from(a) * 255. / (levels - 1) as f32).round() as u8);
-            }
             hint = if matches!(hdr.primaries, 9 | 12) {
                 ColorSpaceHint::DisplayP3
             } else {
                 ColorSpaceHint::Srgb
             };
-            out
-        } else if self.bits == 8 && self.channels == 4 {
-            self.data
+            self.tone_map(hdr, count)?
+        } else if self.bits == 8 {
+            match self.channels {
+                1 => crate::rgba_from_gray(&self.data, count)?,
+                2 => crate::rgba_from_gray_alpha(&self.data, count)?,
+                3 => crate::rgba_from_rgb(&self.data, count)?,
+                _ => self.data,
+            }
         } else {
             let mut out = Vec::with_capacity(count * 4);
             for pixel in self.pixels() {
@@ -285,6 +421,124 @@ mod tests {
             assert!(row[40][0] > row[24][0]);
             assert!(row[56][0] >= 250);
             assert!(row.iter().all(|p| p[3] == 255));
+        }
+    }
+
+    #[test]
+    fn tone_map_stays_within_one_code_of_scalar() {
+        for transfer in [Transfer::Pq, Transfer::Hlg] {
+            for primaries in [1, 9, 12] {
+                for full_range in [true, false] {
+                    let mut image = ten_bit_image(transfer, 257, 129);
+                    let hdr = HdrEncoding {
+                        transfer,
+                        primaries,
+                        full_range,
+                    };
+                    image.hdr = Some(hdr);
+                    // Include every 10-bit neutral, primaries, clipping
+                    // boundaries and a full alpha ramp as well as mixed RGB.
+                    for (i, pixel) in image
+                        .data
+                        .as_chunks_mut::<8>()
+                        .0
+                        .iter_mut()
+                        .take(4096)
+                        .enumerate()
+                    {
+                        let v = (i % 1024) as u16;
+                        let rgb = match i / 1024 {
+                            0 => [v, v, v],
+                            1 => [v, 0, 0],
+                            2 => [0, v, 0],
+                            _ => [0, 0, v],
+                        };
+                        for (part, value) in pixel
+                            .as_chunks_mut::<2>()
+                            .0
+                            .iter_mut()
+                            .zip(rgb.into_iter().chain([v]))
+                        {
+                            *part = value.to_be_bytes();
+                        }
+                    }
+                    let expected: Vec<_> = image
+                        .pixels()
+                        .map(|[r, g, b, a]| {
+                            let linear = [r, g, b].map(|v| {
+                                let level = if full_range {
+                                    f32::from(v) / 1023.
+                                } else {
+                                    (f32::from(v) - 64.) / 876.
+                                };
+                                hdr.linear(level.clamp(0., 1.))
+                            });
+                            (
+                                hdr.reference(linear),
+                                (f32::from(a) * 255. / 1023.).round() as u8,
+                            )
+                        })
+                        .collect();
+                    let decoded = image.into_sdr().unwrap();
+                    for (pixel, (rgb, alpha)) in
+                        decoded.rgba.as_chunks::<4>().0.iter().zip(expected)
+                    {
+                        assert_eq!(pixel[3], alpha);
+                        assert!(
+                            pixel.iter().zip(rgb).all(|(a, b)| a.abs_diff(b) <= 1),
+                            "{hdr:?}: {pixel:?} vs {rgb:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    fn ten_bit_image(transfer: Transfer, width: u32, height: u32) -> SourceSamples {
+        let mut state = 17u32;
+        let mut data = Vec::with_capacity(width as usize * height as usize * 8);
+        for _ in 0..width * height {
+            for _ in 0..3 {
+                state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+                data.extend_from_slice(&((state >> 22) as u16).to_be_bytes());
+            }
+            data.extend_from_slice(&1023u16.to_be_bytes());
+        }
+        SourceSamples {
+            width,
+            height,
+            data,
+            channels: 4,
+            bits: 10,
+            orientation: Orientation::IDENTITY,
+            icc_profile: None,
+            color_hint: ColorSpaceHint::Unknown,
+            hdr: Some(HdrEncoding {
+                transfer,
+                primaries: 9,
+                full_range: true,
+            }),
+        }
+    }
+
+    /// Run with cargo test --release -p albumen-decode bench_hdr -- --ignored --nocapture.
+    #[test]
+    #[ignore = "24 MP performance measurement, run in release on an idle machine"]
+    fn bench_hdr() {
+        for transfer in [Transfer::Pq, Transfer::Hlg] {
+            let mut times = [0.; 5];
+            for sample in &mut times {
+                let image = ten_bit_image(transfer, 6000, 4000);
+                let start = std::time::Instant::now();
+                let result = std::hint::black_box(image.into_sdr().unwrap());
+                *sample = start.elapsed().as_secs_f64() * 1000.;
+                assert_eq!(result.rgba.len(), 96_000_000);
+            }
+            times.sort_by(f64::total_cmp);
+            eprintln!(
+                "{transfer:?} 24 MP median {:.2} ms, range {:.2}..{:.2}",
+                times[2], times[0], times[4]
+            );
         }
     }
 }
