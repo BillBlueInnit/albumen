@@ -6,7 +6,10 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use albumen_core_api::model::{FileId, MediaKind};
-use albumen_core_api::{CoreCommand, PREVIEW_GENERATION, STRIP_GENERATION, ThumbnailPixels};
+use albumen_core_api::viewer::is_video;
+use albumen_core_api::{
+    CoreCommand, PREVIEW_GENERATION, STRIP_GENERATION, ThumbnailPixels, TimelineItem,
+};
 use slint::{ComponentHandle, Image, Model, ModelRc, VecModel};
 
 use super::{AppShell, count_i32, with_shell};
@@ -67,9 +70,46 @@ impl Strip {
         preview.or_else(|| self.pictures.borrow().get(&id).cloned())
     }
 
+    /// The picture may be there the next time it is needed.
+    pub(super) fn picture_failed(&self, id: FileId) {
+        self.asked.borrow_mut().remove(&id);
+    }
+
+    /// Another library takes the place of the one that was asked for pictures.
+    pub(super) fn forget_library(&self) {
+        self.start_over();
+        self.asked.borrow_mut().clear();
+        self.pictures.borrow_mut().clear();
+        self.forget_previews();
+    }
+
+    /// Keeps only the pictures that are shown.
+    pub(super) fn rest(&self) {
+        let slots = self.slots.borrow();
+        let mut pictures = self.pictures.borrow_mut();
+        pictures.retain(|&id, _| slots.contains(&Some(id)));
+    }
+
     /// Lets go of the large pictures.
     pub(super) fn forget_previews(&self) {
         self.previews.borrow_mut().clear();
+    }
+}
+
+/// One of the photos in the strip.
+struct Picture {
+    id: FileId,
+    is_video: bool,
+    label: String,
+}
+
+impl From<TimelineItem> for Picture {
+    fn from(item: TimelineItem) -> Self {
+        Self {
+            id: item.id,
+            is_video: item.kind == MediaKind::Video,
+            label: item.filename,
+        }
     }
 }
 
@@ -82,14 +122,53 @@ fn position_of(slot: usize, current: usize, count: usize) -> Option<usize> {
 
 impl AppShell {
     /// Shows the newest photos, so that the settings page can show what a size looks like.
+    /// They do not depend on the page that the user comes from, which may be empty.
     pub(super) fn preview_strip(&self, ui: &AppWindow) {
         if let Ok(grid) = self.grid.try_borrow() {
+            let newest = grid.newest_items(SLOTS);
+            let middle = newest.len() / 2;
             self.strip.start_over();
-            self.fill_strip(ui, &grid, (grid.item_count() / 2).min(REACH));
+            self.show_strip(ui, &grid, middle, newest.len(), |at| {
+                newest.get(at).cloned().map(Picture::from)
+            });
         }
     }
 
     pub(super) fn fill_strip(&self, ui: &AppWindow, grid: &GridController, current: usize) {
+        self.show_strip(ui, grid, current, grid.item_count(), |at| {
+            grid.item_for_index(at).map(Picture::from)
+        });
+    }
+
+    /// Shows the files of the folder around the open one.
+    pub(super) fn fill_folder_strip(&self, ui: &AppWindow, grid: &GridController) {
+        let place = self.viewer.try_borrow().map(|viewer| {
+            let (before, after) = viewer.siblings_around();
+            (before, before + after + 1)
+        });
+        let Ok((current, count)) = place else { return };
+        if ui.global::<ViewerState>().get_strip_size() == 0 {
+            return ui.global::<ViewerState>().set_has_strip(false);
+        }
+        self.show_strip(ui, grid, current, count, |at| {
+            let (id, path) = self.picture_near(at)?;
+            let label = path.file_name()?.to_string_lossy().into_owned();
+            Some(Picture {
+                id,
+                is_video: is_video(&path),
+                label,
+            })
+        });
+    }
+
+    fn show_strip(
+        &self,
+        ui: &AppWindow,
+        grid: &GridController,
+        current: usize,
+        count: usize,
+        picture_at: impl Fn(usize) -> Option<Picture>,
+    ) {
         let state = ui.global::<ViewerState>();
         let strip = &self.strip;
         if strip.base.get().is_none() {
@@ -100,12 +179,10 @@ impl AppShell {
         strip.base.set(Some(base));
         let offset = |position: usize| count_i32(position) - count_i32(base);
 
-        let count = grid.item_count();
         let mut wanted = Vec::new();
         for slot in 0..SLOTS {
             let position = position_of(slot, current, count);
-            let item =
-                position.and_then(|position| Some((position, grid.item_for_index(position)?)));
+            let item = position.and_then(|position| Some((position, picture_at(position)?)));
             let row = item
                 .as_ref()
                 .map_or_else(StripItem::default, |(position, item)| {
@@ -118,8 +195,8 @@ impl AppShell {
                         at: offset(*position),
                         has_image: picture.is_some(),
                         image: picture.unwrap_or_default(),
-                        is_video: item.kind == MediaKind::Video,
-                        label: item.filename.as_str().into(),
+                        is_video: item.is_video,
+                        label: item.label.as_str().into(),
                     }
                 });
             strip.slots.borrow_mut()[slot] = item.map(|(_, item)| item.id);
@@ -175,13 +252,13 @@ impl AppShell {
     }
 
     /// Loads stand-ins for the photo at `current` and those next to it, the closest first.
-    pub(super) fn load_previews(&self, current: usize) {
+    pub(super) fn load_previews(&self, current: usize, id_at: impl Fn(usize) -> Option<FileId>) {
         let Ok(grid) = self.grid.try_borrow() else {
             return;
         };
         let first = current.saturating_sub(PREVIEW_REACH);
         let mut near: Vec<(usize, FileId)> = (first..=current + PREVIEW_REACH)
-            .filter_map(|position| Some((position.abs_diff(current), grid.item_id(position)?)))
+            .filter_map(|position| Some((position.abs_diff(current), id_at(position)?)))
             .collect();
         near.sort_unstable();
         let mut previews = self.strip.previews.borrow_mut();
@@ -203,7 +280,11 @@ impl AppShell {
     }
 
     pub(super) fn preview_loaded(&self, pixels: &ThumbnailPixels) {
-        let Some(open) = self.viewer_item() else {
+        let open = self.viewer.try_borrow().ok().and_then(|viewer| {
+            let path = viewer.is_open().then(|| viewer.current_path())??;
+            self.picture_id(path)
+        });
+        let Some(open) = open else {
             return;
         };
         let Some(image) = image_from_pixels(pixels) else {
@@ -233,8 +314,12 @@ impl AppShell {
     fn distance_in_strip(&self, at: i32) -> Option<isize> {
         self.strip.base.get().and_then(|base| {
             let position = base.checked_add_signed(isize::try_from(at).ok()?)?;
+            let viewer = self.viewer.try_borrow().ok()?;
+            if self.in_folder() {
+                return position.checked_signed_diff(viewer.current_index());
+            }
             let path = self.grid.try_borrow().ok()?.local_path(position)?;
-            self.viewer.try_borrow().ok()?.distance_to(&path)
+            viewer.distance_to(&path)
         })
     }
 }

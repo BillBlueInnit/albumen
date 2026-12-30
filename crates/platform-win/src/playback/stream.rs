@@ -3,6 +3,7 @@
 use std::ffi::c_void;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
+use std::ops::Range;
 use std::sync::Mutex;
 
 use windows::Win32::Foundation::*;
@@ -12,13 +13,21 @@ use windows::core::{HRESULT, Ref, Result, implement};
 #[implement(IStream)]
 struct LocalStream {
     file: Mutex<File>,
-    size: u64,
+    /// What the stream consists of. Its positions count from the start of this.
+    part: Range<u64>,
 }
 
-pub(super) fn from_file(file: File) -> std::io::Result<IStream> {
+/// Streams a file, or only `part` of it. The rest cannot be reached through the stream.
+pub(super) fn from_file(mut file: File, part: Option<Range<u64>>) -> std::io::Result<IStream> {
+    let len = file.metadata()?.len();
+    let part = part.unwrap_or(0..len);
+    if part.start > part.end || part.end > len {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    file.seek(SeekFrom::Start(part.start))?;
     Ok(LocalStream {
-        size: file.metadata()?.len(),
         file: Mutex::new(file),
+        part,
     }
     .into())
 }
@@ -44,7 +53,11 @@ impl ISequentialStream_Impl for LocalStream_Impl {
             let Ok(mut file) = self.file.lock() else {
                 return STG_E_READFAULT;
             };
-            let Ok(n) = file.read(buffer) else {
+            let Ok(position) = file.stream_position() else {
+                return STG_E_READFAULT;
+            };
+            let left = self.part.end.saturating_sub(position).min(u64::from(count));
+            let Ok(n) = file.read(&mut buffer[..left as usize]) else {
                 return STG_E_READFAULT;
             };
             if !read.is_null() {
@@ -61,18 +74,20 @@ impl ISequentialStream_Impl for LocalStream_Impl {
 
 impl IStream_Impl for LocalStream_Impl {
     fn Seek(&self, offset: i64, origin: STREAM_SEEK, position: *mut u64) -> Result<()> {
-        let target = match origin {
-            STREAM_SEEK_SET if offset >= 0 => SeekFrom::Start(offset as u64),
-            STREAM_SEEK_CUR => SeekFrom::Current(offset),
-            STREAM_SEEK_END => SeekFrom::End(offset),
+        let mut file = self.file.lock().map_err(|_| STG_E_READFAULT)?;
+        let from = match origin {
+            STREAM_SEEK_SET => self.part.start,
+            STREAM_SEEK_CUR => file.stream_position().map_err(|_| STG_E_READFAULT)?,
+            STREAM_SEEK_END => self.part.end,
             _ => return Err(STG_E_INVALIDFUNCTION.into()),
         };
-        let n = self
-            .file
-            .lock()
-            .map_err(|_| STG_E_READFAULT)?
-            .seek(target)
+        let target = from
+            .checked_add_signed(offset)
+            .filter(|target| *target >= self.part.start)
+            .ok_or(STG_E_INVALIDFUNCTION)?;
+        file.seek(SeekFrom::Start(target))
             .map_err(|_| STG_E_INVALIDFUNCTION)?;
+        let n = target - self.part.start;
         if !position.is_null() {
             // SAFETY: The optional COM out parameter points to a writable ULARGE_INTEGER.
             unsafe { position.write(n) };
@@ -89,7 +104,7 @@ impl IStream_Impl for LocalStream_Impl {
         unsafe {
             out.write(STATSTG {
                 r#type: STGTY_STREAM.0 as u32,
-                cbSize: self.size,
+                cbSize: self.part.end - self.part.start,
                 grfMode: STGM_READ,
                 ..Default::default()
             });
@@ -134,7 +149,7 @@ mod tests {
     fn checked_handle_is_read_only_and_reports_short_reads() {
         let file = File::open(std::env::current_exe().expect("test executable")).expect("open");
         let len = file.metadata().expect("metadata").len();
-        let stream = from_file(file).expect("wrap file");
+        let stream = from_file(file, None).expect("wrap file");
         let mut stat = STATSTG::default();
         let mut bytes = [0u8; 2];
         let mut count = 0;
@@ -169,6 +184,32 @@ mod tests {
                 stream.SetSize(0).expect_err("read only").code(),
                 STG_E_ACCESSDENIED
             );
+        }
+    }
+
+    #[test]
+    fn a_part_of_a_file_hides_the_rest() {
+        let open = || File::open(std::env::current_exe().expect("test executable")).expect("open");
+        let len = open().metadata().expect("metadata").len();
+        assert!(from_file(open(), Some(0..len + 1)).is_err());
+        let stream = from_file(open(), Some(1..4)).expect("part");
+        let mut stat = STATSTG::default();
+        let mut bytes = [9u8; 8];
+        let mut count = 0;
+        let mut position = 0;
+        // SAFETY: All counts match the local buffers, and the stream and output pointers
+        // remain live for each synchronous call.
+        unsafe {
+            stream.Stat(&mut stat, STATFLAG_NONAME).expect("stat");
+            assert_eq!(stat.cbSize, 3);
+            let read = stream.Read(bytes.as_mut_ptr().cast(), 8, Some(&mut count));
+            assert_eq!((read, count), (S_FALSE, 3));
+            assert_eq!(bytes[0], b'Z');
+            assert!(stream.Seek(-4, STREAM_SEEK_CUR, None).is_err());
+            stream
+                .Seek(-2, STREAM_SEEK_END, Some(&mut position))
+                .expect("inside");
+            assert_eq!(position, 1);
         }
     }
 }

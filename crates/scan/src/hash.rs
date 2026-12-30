@@ -113,7 +113,7 @@ pub fn compute_content_hash_with_buf(
 
 /// Opens a file for reading without downloading it. On Windows this also closes the gap
 /// between listing a folder and opening its files (SAFE-02).
-fn open_local(path: &Path) -> Result<File, ScanError> {
+pub fn open_local(path: &Path) -> Result<File, ScanError> {
     #[cfg(windows)]
     return match albumen_platform_win::fs::open_local_readonly_no_recall(path) {
         Ok(file) => Ok(file),

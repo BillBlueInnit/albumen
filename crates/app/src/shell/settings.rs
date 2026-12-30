@@ -443,6 +443,7 @@ pub(super) fn wire(ui: &AppWindow) {
         with_settings(|s| {
             let _ = s.set_filmstrip(option_at(&FILMSTRIPS, index));
         });
+        with_shell(|shell| shell.with_ui(AppShell::preview_strip));
     });
     state.on_set_auto_scan(|index| {
         with_shell(|shell| shell.set_auto_scan(option_at(&AUTO_SCANS, index)));

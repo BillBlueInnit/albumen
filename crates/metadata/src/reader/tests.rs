@@ -448,3 +448,36 @@ fn gps_timestamp_carries_rounded_seconds_and_png_flags_compressed_xmp() {
     assert_eq!(empty_dim.get("composite.image_size"), Some("4000x3000"));
     assert_eq!(empty_dim.get("composite.megapixels"), Some("12.0"));
 }
+
+/// A TIFF block with nothing but a `MakerNote`.
+fn tiff_with_maker_note(note: &[u8]) -> Vec<u8> {
+    let mut tiff = b"MM\0*\0\0\0\x08".to_vec();
+    // One entry leads to the Exif directory at 26, whose only entry leads to the note at 44.
+    for (tag, kind, count, value) in [
+        (0x8769u16, 4u16, 1u32, 26u32),
+        (0x927C, 7, note.len() as u32, 44),
+    ] {
+        tiff.extend(1u16.to_be_bytes());
+        tiff.extend(tag.to_be_bytes());
+        tiff.extend(kind.to_be_bytes());
+        tiff.extend(count.to_be_bytes());
+        tiff.extend(value.to_be_bytes());
+        tiff.extend(0u32.to_be_bytes());
+    }
+    assert_eq!(tiff.len(), 44);
+    tiff.extend(note);
+    tiff
+}
+
+#[test]
+fn an_iphone_photo_names_the_movie_that_belongs_to_it() {
+    use crate::apple::tests::{UUID, note};
+    let read = |note: &[u8]| {
+        let mut snap = MetadataSnapshot::default();
+        populate_from_exif_bytes(&mut snap, tiff_with_maker_note(note));
+        assert_eq!(snap.maker_note_len, Some(note.len()));
+        snap.live_id
+    };
+    assert_eq!(read(&note(UUID, false)), LiveId::parse(UUID.as_bytes()));
+    assert_eq!(read(b"SONY DSC \0\0\0\0\0\0"), None);
+}

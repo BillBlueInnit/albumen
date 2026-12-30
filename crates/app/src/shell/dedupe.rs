@@ -13,9 +13,9 @@ use crate::controllers::dedupe::{
 use crate::format::UiLocale;
 use crate::{AppWindow, DedupeGroupItem, DedupeMemberItem, DedupeMode, DedupeState};
 
-/// Pictures are loaded for this many photos. Hardly anyone reviews more in one go, and
-/// every picture stays in memory while its row exists.
-const MAX_PICTURES: usize = 600;
+/// Pictures are loaded for this many photos on a screen with scale 1, about 100 MB. Hardly
+/// anyone reviews more in one go, and every picture stays in memory while its row exists.
+const MAX_PICTURES: f32 = 600.0;
 
 /// The members on screen, group by group, to add their pictures later.
 #[derive(Default)]
@@ -72,6 +72,8 @@ impl AppShell {
             slint::SharedString::default()
         });
 
+        // Pictures for a sharper screen are larger.
+        let limit = (MAX_PICTURES / ui.window().scale_factor().max(1.0).powi(2)) as usize;
         let mut rows = Rows::default();
         let mut wanted = Vec::new();
         let groups: Vec<DedupeGroupItem> = snap
@@ -79,7 +81,7 @@ impl AppShell {
             .into_iter()
             .map(|group| {
                 let ids: Vec<FileId> = group.members.iter().map(|m| m.file_id).collect();
-                if wanted.len() < MAX_PICTURES {
+                if wanted.len() < limit {
                     wanted.extend_from_slice(&ids);
                 }
                 let (item, members) = self.group_item(group);
@@ -90,6 +92,17 @@ impl AppShell {
         self.dedupe_rows.replace(rows);
         state.set_groups(ModelRc::new(VecModel::from(groups)));
         self.load_covers(wanted);
+    }
+
+    /// Lets go of the pictures while another page is shown.
+    pub(super) fn release_duplicates(&self, ui: &AppWindow) {
+        if !self.dedupe_rows.take().0.is_empty() {
+            ui.global::<DedupeState>().set_groups(ModelRc::default());
+        }
+    }
+
+    pub(super) fn duplicates_released(&self) -> bool {
+        self.dedupe_rows.borrow().0.is_empty()
     }
 
     fn group_item(

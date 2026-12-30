@@ -5,6 +5,7 @@ use slint::ComponentHandle;
 
 use super::{AppShell, with_shell};
 use crate::chrome::{AppChrome, TITLEBAR_HEIGHT_PX, TitleBarClientRect};
+use crate::controllers::viewer::ViewerController;
 use crate::launch::ipc_client::LaunchRequest;
 use crate::{AppWindow, ViewerState};
 
@@ -31,6 +32,7 @@ impl AppShell {
             shell.chrome.sync_maximized_state(ui);
             shell.sync_client_areas(ui);
         });
+        self.update_viewport(false, ViewerController::window_ready);
     }
 
     /// Handles a file or focus request forwarded by a second launch.

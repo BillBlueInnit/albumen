@@ -43,13 +43,30 @@ pub use engine::{
 };
 pub use grid::{
     AlbumSummary, COVER_GENERATION, Collection, CoreCommand, CoreEvent, CoreHandle, EditError,
-    EditOutcome, EditReport, FolderSummary, LibraryChange, LibraryConfig, LibraryEdit,
+    EditOutcome, EditReport, FolderFiles, FolderSummary, LibraryChange, LibraryConfig, LibraryEdit,
     LibraryFolders, PREVIEW_GENERATION, STRIP_GENERATION, SyntheticConfig, ThumbnailErrorKind,
     ThumbnailPixels, TimelineItem, TimelineSection,
 };
 
 /// Application version, from the workspace `Cargo.toml`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// The project's page, where people find help and the source code.
+pub const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
+
+/// Prepares the allocator for an app that handles large pictures. Call it once, first.
+pub fn return_large_blocks() {
+    #[cfg(target_os = "linux")]
+    albumen_platform_linux::memory::return_large_blocks();
+}
+
+/// Gives memory that the app has freed back to the system. For moments without work.
+pub fn return_unused_memory() {
+    #[cfg(target_os = "linux")]
+    albumen_platform_linux::memory::return_unused();
+    #[cfg(windows)]
+    albumen_platform_win::return_unused_memory();
+}
 
 /// Plain-data OS high-contrast system color overrides matching `theme.slint` `hc-*` slots (ADR 0015).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

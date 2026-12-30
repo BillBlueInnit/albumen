@@ -11,6 +11,7 @@ use crate::index::{
     update_item_status_conn, update_thumb_location_conn, upsert_dirs_conn, upsert_items_conn,
     upsert_volume_conn,
 };
+use crate::live::pair_live_photos;
 
 const MAX_BATCH_COMMANDS: usize = 256;
 const WRITER_CHANNEL_CAPACITY: usize = 1024;
@@ -66,6 +67,8 @@ pub enum DbWriteCmd {
         id: FileId,
         contents: Box<FileContents>,
     },
+    /// Finds out again which photos and movies of a folder belong together.
+    PairLivePhotos(VolumeId),
     MarkPoisoned {
         volume_id: VolumeId,
         rel_path: String,
@@ -338,6 +341,7 @@ fn execute_non_reply_cmd(conn: &Connection, cmd: &DbWriteCmd) -> Result<(), DbEr
         DbWriteCmd::UpdateItemDhash { id, dhash } => {
             update_item_dhash_conn(conn, *id, Some(*dhash))
         }
+        DbWriteCmd::PairLivePhotos(volume_id) => pair_live_photos(conn, *volume_id),
         DbWriteCmd::MarkPoisoned {
             volume_id,
             rel_path,

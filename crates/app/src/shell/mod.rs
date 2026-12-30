@@ -11,6 +11,7 @@ mod batch_time;
 mod browse;
 mod dedupe;
 mod diagnostics;
+mod folders;
 mod hydration;
 mod library;
 mod metadata;
@@ -21,6 +22,7 @@ mod strip;
 mod timeline;
 mod video;
 mod viewer;
+mod viewer_folder;
 mod window;
 
 use std::cell::{Cell, RefCell};
@@ -101,15 +103,19 @@ pub(crate) struct AppShell {
     library_events: RefCell<Option<JoinHandle<()>>>,
     scan: RefCell<library::ScanReport>,
     browse: browse::Browse,
+    folders: folders::Folders,
     periods: periods::PeriodView,
 
     viewer: RefCell<ViewerController>,
     video: VideoController,
     /// Photos of the library that the open viewer can go to.
     viewer_items: RefCell<HashMap<PathBuf, FileId>>,
+    /// Where the open photo is from, unless that is the library.
+    viewer_folder: RefCell<Option<viewer_folder::OpenFolder>>,
     strip: strip::Strip,
     viewer_clear_timer: Timer,
     viewer_nav_timer: Timer,
+    viewer_reduce_timer: Timer,
     skim: viewer::Skim,
 
     settings: RefCell<Option<SettingsController>>,
@@ -180,13 +186,16 @@ impl AppShell {
             library_events: RefCell::new(None),
             scan: RefCell::default(),
             browse: browse::Browse::default(),
+            folders: folders::Folders::default(),
             periods: periods::PeriodView::default(),
             viewer: RefCell::new(viewer),
             video: VideoController::new(journal, video::wake_ui),
             viewer_items: RefCell::default(),
+            viewer_folder: RefCell::default(),
             strip: strip::Strip::default(),
             viewer_clear_timer: Timer::default(),
             viewer_nav_timer: Timer::default(),
+            viewer_reduce_timer: Timer::default(),
             skim: viewer::Skim::default(),
             settings: RefCell::new(settings),
             diag: RefCell::new(diag),
@@ -226,7 +235,9 @@ impl AppShell {
         }
         shell.viewer_clear_timer.stop();
         shell.viewer_nav_timer.stop();
+        shell.viewer_reduce_timer.stop();
         shell.skim.stop();
+        shell.browse.stop();
         shell.dedupe.borrow_mut().shutdown();
         shell.search.borrow_mut().shutdown();
         shell.metadata.borrow_mut().shutdown();
@@ -292,6 +303,7 @@ fn wire(ui: &AppWindow) {
     window::wire(ui);
     timeline::wire(ui);
     browse::wire(ui);
+    folders::wire(ui);
     periods::wire(ui);
     settings::wire(ui);
     diagnostics::wire(ui);

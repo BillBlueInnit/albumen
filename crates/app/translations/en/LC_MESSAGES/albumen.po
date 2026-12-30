@@ -50,6 +50,9 @@ msgstr "All"
 msgid "All fields"
 msgstr "All fields"
 
+msgid "All folders"
+msgstr "All folders"
+
 msgid "Always"
 msgstr "Always"
 
@@ -202,6 +205,9 @@ msgstr "Favorites"
 
 msgid "Filters"
 msgstr "Filters"
+
+msgid "Find a folder"
+msgstr "Find a folder"
 
 msgid "Find a photo"
 msgstr "Find a photo"
@@ -362,6 +368,9 @@ msgstr "No folders configured yet"
 msgid "No items selected for time shift."
 msgstr "No items selected for time shift."
 
+msgid "No matching folders"
+msgstr "No matching folders"
+
 msgid "No metadata fields match the current filter."
 msgstr "No metadata fields match the current filter."
 
@@ -436,6 +445,9 @@ msgstr "Photos stay where they are. Nothing is copied or moved."
 
 msgid "Play"
 msgstr "Play"
+
+msgid "Play Live Photo"
+msgstr "Play Live Photo"
 
 msgid "Playback controls"
 msgstr "Playback controls"
@@ -586,6 +598,9 @@ msgstr "Smaller thumbnails"
 
 msgid "Stable"
 msgstr "Stable"
+
+msgid "Stop Live Photo"
+msgstr "Stop Live Photo"
 
 msgid "Storage mode: Portable (portable.txt detected)"
 msgstr "Storage mode: Portable (portable.txt detected)"

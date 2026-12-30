@@ -369,7 +369,7 @@ impl AppChrome {
 /// Applies a resolved [`PlatformAppearance`] to Slint `Theme` and `Metrics` globals.
 pub(crate) fn apply_appearance_to_slint(component: &AppWindow, appearance: PlatformAppearance) {
     let theme = component.global::<Theme>();
-    theme.set_dark(appearance.is_dark);
+    theme.set_prefers_dark(appearance.is_dark);
     theme.set_high_contrast(appearance.high_contrast);
 
     let accent = appearance.accent_rgba.unwrap_or_else(default_accent);

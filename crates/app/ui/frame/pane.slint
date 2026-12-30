@@ -200,7 +200,7 @@ export component Pane inherits Rectangle {
     // From the narrow pane (0) to the open one (1), following the edge of the pane.
     private property <float> openness: clamp((root.width - PaneSize.narrow) / (PaneSize.open - PaneSize.narrow), 0, 1);
     private property <bool> albums-unfolded: true;
-    private property <bool> folders-unfolded: true;
+    out property <bool> folders-unfolded: true;
     in property <bool> floating;
     in property <bool> interactive;
     // A destination was chosen, so a floating pane can close.

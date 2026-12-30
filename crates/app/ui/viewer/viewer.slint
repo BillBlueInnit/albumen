@@ -51,6 +51,14 @@ export global ViewerState {
     in property <bool> looping;
     in property <bool> failed;
 
+    // The photo has a moving part, which is shown in its place while it plays.
+    in property <bool> is-live;
+    in property <bool> live-playing;
+    in property <bool> has-live-frame;
+    in property <image> live-frame;
+    callback toggle-live();
+    callback live-faded();
+
     callback close();
     callback go(int /* -1 or 1 */);
     callback toggle-fullscreen();
@@ -303,14 +311,23 @@ export component PhotoViewer inherits FocusScope {
         triggered => { if !root.over-controls { root.resting = true; } }
     }
 
+    // The photo starts to move without a cut and comes to rest in the same way.
+    private property <float> alive: ViewerState.live-playing && ViewerState.has-live-frame ? 1 : 0;
+    animate alive { duration: Motion.effects; easing: Motion.effects-curve; }
+    changed alive => { if self.alive == 0 && !ViewerState.live-playing { ViewerState.live-faded(); } }
+
     private property <bool> narrow: root.width < 640px;
     private property <bool> tiny: root.width < 460px;
     private property <bool> has-strip: ViewerState.has-strip && ViewerState.strip-size > 0 && !root.tiny && root.height >= 380px;
     private property <length> strip-height: root.has-strip ? strip.height + 4px : 0px;
     private property <float> info-grown: MetaState.expanded ? 1 : 0;
     animate info-grown { duration: Motion.spatial; easing: Motion.effects-curve; }
-    private property <length> info-width: root.width < 420px ? root.width
+    // The panel is one more piece of glass, in line with the bar above it.
+    private property <length> info-margin: root.room-right > 0px ? 8px : 12px;
+    private property <length> info-width: root.width < 420px ? root.width - 2 * root.info-margin
         : min(360px, root.width * 0.85) + max(0px, root.width * 0.62 - 360px) * root.info-grown;
+    // What the panel takes from the controls next to it.
+    private property <length> info-room: ViewerState.info-open ? root.info-width + root.info-margin : 0px;
 
     // Both are read while closed. An animated property that was never read would start
     // at its target when the viewer opens for the first time.
@@ -361,6 +378,8 @@ export component PhotoViewer inherits FocusScope {
             ViewerState.set-volume(min(1, ViewerState.volume + 0.05));
         } else if ViewerState.is-video && !ViewerState.failed && event.text == Key.DownArrow {
             ViewerState.set-volume(max(0, ViewerState.volume - 0.05));
+        } else if ViewerState.is-live && event.text == Key.Space {
+            ViewerState.toggle-live();
         } else if ViewerState.is-video {
             return EventResult.reject;
         } else if event.text == "0" {
@@ -432,6 +451,13 @@ export component PhotoViewer inherits FocusScope {
                 height: parent.height;
                 image-fit: cover;
             }
+            if ViewerState.has-live-frame : Image {
+                opacity: root.alive;
+                source: ViewerState.live-frame;
+                width: parent.width;
+                height: parent.height;
+                image-fit: cover;
+            }
         }
         if ViewerState.is-video && !ViewerState.failed && ViewerState.has-image : Image {
             opacity: root.shown;
@@ -469,7 +495,7 @@ export component PhotoViewer inherits FocusScope {
             private property <bool> possible: by < 0 ? ViewerState.has-prev : ViewerState.has-next;
             visible: self.possible && !root.tiny && self.opacity > 0.01;
             opacity: root.controls-opacity;
-            x: by < 0 ? 16px : parent.width - self.width - 16px - (ViewerState.info-open ? root.info-width : 0px);
+            x: by < 0 ? 16px : parent.width - self.width - 16px - root.info-room;
             y: (parent.height - self.height) / 2;
             width: 44px;
             height: 44px;
@@ -596,6 +622,16 @@ export component PhotoViewer inherits FocusScope {
                         label: @tr("Zoom in");
                         clicked => { ViewerState.zoom-step(true); }
                     }
+                    if ViewerState.is-live : IconButton {
+                        glass: true;
+                        is-enabled: ViewerState.open;
+                        checkable: true;
+                        active: ViewerState.live-playing;
+                        icon: "live";
+                        keys: "Space";
+                        label: ViewerState.live-playing ? @tr("Stop Live Photo") : @tr("Play Live Photo");
+                        clicked => { ViewerState.toggle-live(); }
+                    }
                     if ViewerState.in-library : IconButton {
                         glass: true;
                         is-enabled: ViewerState.open;
@@ -635,7 +671,7 @@ export component PhotoViewer inherits FocusScope {
         }
 
         strip := Filmstrip {
-            private property <length> room: parent.width - (ViewerState.info-open ? root.info-width : 0px);
+            private property <length> room: parent.width - root.info-room;
             visible: root.has-strip && self.opacity > 0.01;
             enabled: ViewerState.open;
             opacity: root.controls-opacity;
@@ -715,18 +751,26 @@ export component PhotoViewer inherits FocusScope {
         Rectangle {
             private property <float> out: ViewerState.info-open && !ViewerState.is-video ? 1 : 0;
             animate out { duration: Motion.spatial; easing: Motion.effects-curve; }
-            x: parent.width - root.info-width * self.out;
-            y: Metrics.windows-chrome ? Metrics.toolbar-height : 0px;
+            x: parent.width - (root.info-width + root.info-margin) * self.out;
+            y: right-bar.y + right-bar.height + 8px;
             width: root.info-width;
-            height: parent.height - self.y;
+            height: max(0px, parent.height - self.y - root.info-margin);
             visible: ViewerState.open && self.out > 0.001;
             opacity: root.shown;
+            border-radius: Metrics.radius-overlay + 2px;
+            background: Theme.glass-sheet;
+            border-width: 1px;
+            border-color: Theme.dark ? Theme.glass-border : Theme.subtle-border;
+            drop-shadow-blur: 12px;
+            drop-shadow-offset-y: 3px;
+            drop-shadow-color: Theme.shadow;
             TouchArea { scroll-event(event) => { EventResult.accept } }
             info := MetadataEditor {
                 enabled: ViewerState.open && ViewerState.info-open;
+                backdrop: transparent;
+                corner-radius: parent.border-radius;
                 close-requested => { ViewerState.toggle-info(); }
             }
-            Rectangle { x: 0px; width: 1px; background: Theme.subtle-border; }
         }
     }
 }

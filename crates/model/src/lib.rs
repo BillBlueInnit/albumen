@@ -14,6 +14,42 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ContentHash(pub [u8; 32]);
 
+/// Apple's `ContentIdentifier`. The photo and the movie of a Live Photo carry the same one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct LiveId(pub [u8; 16]);
+
+impl LiveId {
+    /// Reads a UUID in its usual form, with or without a terminating zero.
+    pub fn parse(text: &[u8]) -> Option<Self> {
+        let text = text.strip_suffix(&[0]).unwrap_or(text);
+        if text.len() != 36 {
+            return None;
+        }
+        let mut id = [0; 16];
+        let mut digits = 0;
+        for (at, &byte) in text.iter().enumerate() {
+            if matches!(at, 8 | 13 | 18 | 23) {
+                if byte != b'-' {
+                    return None;
+                }
+                continue;
+            }
+            let digit = char::from(byte).to_digit(16)?;
+            id[digits / 2] = id[digits / 2] << 4 | digit as u8;
+            digits += 1;
+        }
+        // Tools that remove metadata may leave an empty identifier behind.
+        (id != [0; 16]).then_some(Self(id))
+    }
+}
+
+/// Part of a file, for a movie that is stored inside of a photo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ByteRange {
+    pub offset: u64,
+    pub len: u64,
+}
+
 /// SQLite rowid of a tracked volume in `index.db`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct VolumeId(pub i64);

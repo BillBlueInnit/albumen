@@ -37,6 +37,8 @@ export global Library {
     in property <bool> is-custom-album;
     in property <[string]> crumbs;
     in property <[CardItem]> cards;
+    // Folders of the whole library that can be chosen from.
+    in property <int> folder-count;
     in property <[NavItem]> nav-albums;
     // The added folders. With only one, that level is left out and its subfolders are here.
     in property <[NavItem]> nav-folders;
@@ -190,55 +192,6 @@ export component CollectionOverview inherits Rectangle {
             height: root.card-width + 50px;
             item: item;
             clicked => { Library.open-card(index); }
-        }
-    }
-}
-
-// Subfolders above the photos of a folder.
-export component FolderStrip inherits Flickable {
-    height: 48px;
-    content-width: max(self.width, row.preferred-width);
-    content-height: self.height;
-    row := HorizontalLayout {
-        x: 0px;
-        width: self.preferred-width;
-        height: parent.height;
-        padding-left: Metrics.grid-padding-x;
-        padding-right: Metrics.grid-padding-x;
-        padding-bottom: 12px;
-        spacing: 8px;
-        for item[index] in Library.cards : FocusScope {
-            width: min(240px, entry.preferred-width);
-            accessible-role: button;
-            accessible-label: item.label;
-            accessible-action-default => { Library.open-card(index); }
-            key-pressed(event) => {
-                if event.text == Key.Return || event.text == Key.Space {
-                    Library.open-card(index);
-                    return EventResult.accept;
-                }
-                EventResult.reject
-            }
-            Rectangle {
-                border-radius: Metrics.radius-control;
-                background: touch.has-hover ? Theme.card-hover : Theme.card;
-                border-width: 1px;
-                border-color: Theme.subtle-border;
-                animate background { duration: Motion.effects-fast; easing: Motion.effects-curve; }
-            }
-            entry := HorizontalLayout {
-                padding-left: 10px;
-                padding-right: 12px;
-                spacing: 8px;
-                Rectangle {
-                    width: 16px;
-                    Glyph { width: 16px; height: 16px; name: "folder"; ink: touch.has-hover ? Theme.text-on-hover : Theme.accent-text; }
-                }
-                Label { text: item.label; color: touch.has-hover ? Theme.text-on-hover : Theme.text-primary; }
-                Caption { text: item.count; color: touch.has-hover && Theme.high-contrast ? Theme.text-on-hover : Theme.text-secondary; }
-            }
-            if self.has-focus : FocusRing {}
-            touch := TouchArea { clicked => { Library.open-card(index); } }
         }
     }
 }

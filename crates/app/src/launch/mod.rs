@@ -39,6 +39,7 @@ const MIN_WINDOW_SIZE_PX: (f32, f32) = (360.0, 240.0);
 
 pub(crate) fn run() -> ExitCode {
     let started = Instant::now();
+    albumen_core_api::return_large_blocks();
     if std::env::args_os().len() > 1 {
         shell_integration::attach_parent_console();
     }
@@ -270,7 +271,10 @@ fn start_ipc() -> Option<SingleInstanceServer> {
 fn start_content(opts: &CliOptions, shell: &AppShell) {
     match &opts.open_file {
         Some(path) if is_video(path) => shell.open_path(path.clone()),
-        Some(path) => shell.request_metadata(path),
+        Some(path) => {
+            shell.request_metadata(path);
+            shell.list_folder(path);
+        }
         None => {}
     }
     if opts.uses_library() && shell.has_library_roots() {
@@ -328,7 +332,7 @@ fn attach_chrome(
     );
     let theme = ui.global::<Theme>();
     if let Some(preset) = preset {
-        theme.set_dark(preset != ThemePreset::Light);
+        theme.set_prefers_dark(preset != ThemePreset::Light);
         theme.set_high_contrast(preset == ThemePreset::HighContrast);
     }
     if opts.reduced_motion {

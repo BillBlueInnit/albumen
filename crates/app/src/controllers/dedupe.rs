@@ -400,7 +400,7 @@ fn run_recycle_job(
             }
         };
 
-    let (safe_ids, safe_paths): (Vec<_>, Vec<_>) = resolved.into_iter().unzip();
+    let (mut safe_ids, mut safe_paths): (Vec<_>, Vec<_>) = resolved.into_iter().unzip();
     if safe_paths.is_empty() {
         return DedupeWorkerOutcome::Recycled {
             recycled_paths: Vec::new(),
@@ -410,9 +410,18 @@ fn run_recycle_job(
         };
     }
 
+    let count = safe_paths.len();
+    // The movie of a Live Photo must not stay behind as a video without its photo.
+    let movies = DedupeService::live_movies(p, &safe_ids).unwrap_or_default();
+    for movie in movies.into_values() {
+        if movie.is_online && !movie.is_cloud_placeholder {
+            safe_ids.push(movie.file_id);
+            safe_paths.push(movie.path);
+        }
+    }
+
     match DedupeService::recycle_duplicates(&safe_paths) {
         Ok(()) => {
-            let count = safe_paths.len();
             let skipped = pairs.len() - count;
             let failed = DedupeService::mark_missing(p, &safe_ids).is_err();
             let status_message = match (locale, failed) {

@@ -14,6 +14,7 @@ use crate::chrome;
 use crate::format::UiLocale;
 use crate::{AppView, AppWindow, Library, LibraryDialog, Metrics, SearchState, Theme};
 
+mod library;
 mod viewer;
 
 thread_local! {
@@ -129,7 +130,7 @@ fn library_shell_across_sizes() {
         });
         window.set_size(LogicalSize::new(width, height));
         library.invoke_open_view(AppView::Timeline);
-        ui.global::<Theme>().set_dark(scale > 1.);
+        ui.global::<Theme>().set_prefers_dark(scale > 1.);
         render(&window, "timeline");
         let sidebar = if width >= 1008. {
             248.
@@ -256,7 +257,7 @@ fn dialogs_answer_the_keyboard(window: &MinimalSoftwareWindow, ui: &AppWindow) {
 fn sidebar_unfolds(window: &MinimalSoftwareWindow, ui: &AppWindow) {
     let library = ui.global::<Library>();
     ui.global::<Metrics>().set_reduced_motion(false);
-    ui.global::<Theme>().set_dark(false);
+    ui.global::<Theme>().set_prefers_dark(false);
     window.set_size(LogicalSize::new(1160., 760.));
     library.invoke_open_view(AppView::Timeline);
     let opened = Rc::new(Cell::new(-1));

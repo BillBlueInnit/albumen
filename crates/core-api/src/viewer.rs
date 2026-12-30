@@ -9,13 +9,13 @@
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use albumen_decode::{DecodeRequest, DecoderRegistry};
 use albumen_jobs::{PoisonJournal, PoisonKey, read_unmatched_begins};
 use albumen_model::{DecodeErrorKind, ImageFormat, MediaKind};
 use albumen_scan::read_local_file;
-use albumen_thumb::color::{ColorConvertOutcome, to_srgb_rgba};
-use albumen_thumb::orient::apply_orientation_rgba_owned;
+use albumen_thumb::upright_cover;
 use thiserror::Error;
 
 /// Default maximum pixel count for fast viewer decode (128 MP ≈ 512 MiB RGBA).
@@ -23,6 +23,9 @@ pub const DEFAULT_VIEWER_MAX_PIXELS: u64 = 128_000_000;
 
 /// Larger files are decoded from disk at full size.
 const MAX_IN_MEMORY: u64 = 256 << 20;
+/// Up to this size, photos get a few more pixels than the window needs, so that they stay
+/// sharp when it grows a little. In a large window that would cost too much memory.
+const ROOM_TO_GROW: u32 = 1440;
 /// The whole image is never drawn at less than this part of its actual size.
 const MIN_FIT_ZOOM: f64 = 0.001;
 /// Zoom relative to the size at which the image fits the window. Small steps are close
@@ -78,7 +81,6 @@ pub struct ViewerFrame {
     /// Size of the photo, which may be larger.
     pub full_size: (u32, u32),
     pub rgba8: Vec<u8>,
-    pub color_outcome: ColorConvertOutcome,
     pub format: ImageFormat,
 }
 
@@ -93,41 +95,48 @@ pub fn load_poisoned_keys(poison_journal_path: Option<&Path>) -> HashSet<PoisonK
         .unwrap_or_default()
 }
 
+/// [`load_poisoned_keys`] for a decoder that runs all the time.
+///
+/// Only a crash adds to them, and then this process is gone, so they are read once. That
+/// has to be before the first photo is decoded: until it is finished, a photo looks like a
+/// crash to everybody who reads the journal.
+fn known_crashes(journal: Option<&Path>) -> Arc<HashSet<PoisonKey>> {
+    static KNOWN: Mutex<Vec<(PathBuf, Arc<HashSet<PoisonKey>>)>> = Mutex::new(Vec::new());
+    let Some(journal) = journal else {
+        return Arc::default();
+    };
+    let mut known = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, keys)) = known.iter().find(|(path, _)| path == journal) {
+        return Arc::clone(keys);
+    }
+    let keys = Arc::new(load_poisoned_keys(Some(journal)));
+    known.push((journal.to_path_buf(), Arc::clone(&keys)));
+    keys
+}
+
 /// Decodes `path` directly to upright sRGB RGBA8 without opening any SQLite DB.
 ///
 /// When `poison_journal_path` is provided, rejects keys already present in
 /// unmatched `BEGIN` records with [`ViewerError::Poisoned`] **before** invoking
 /// any decoder, then wraps fresh decodes in a v2 `PoisonGuard`.
 ///
-/// With `short_edge`, the frame may have fewer pixels than the photo, as long as its
-/// shorter side has that many. A photo that fills the screen needs no more, and saves
-/// three quarters of the memory.
+/// With `short_edge`, the frame has hardly more pixels than it takes for a shorter side of
+/// that length, whatever the decoder can do. A photo that fills the screen needs no more,
+/// and all formats use the same amount of memory.
 pub fn fast_open_image(
     path: &Path,
     max_pixels: u64,
     short_edge: Option<u32>,
     poison_journal_path: Option<&Path>,
 ) -> Result<ViewerFrame, ViewerError> {
-    let poisoned = load_poisoned_keys(poison_journal_path);
-    fast_open_image_checked(path, max_pixels, short_edge, poison_journal_path, &poisoned)
-}
-
-/// Same as [`fast_open_image`], reusing a caller-loaded `poisoned` blocklist so
-/// repeated sibling opens avoid rescanning `poison.journal`.
-pub fn fast_open_image_checked(
-    path: &Path,
-    max_pixels: u64,
-    short_edge: Option<u32>,
-    poison_journal_path: Option<&Path>,
-    poisoned: &HashSet<PoisonKey>,
-) -> Result<ViewerFrame, ViewerError> {
+    let poisoned = known_crashes(poison_journal_path);
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
     let format = ImageFormat::from_extension(ext);
     if format == ImageFormat::Unknown {
         return Err(ViewerError::UnsupportedFormat);
     }
 
-    let meta_key = viewer_poison_key(path);
+    let meta_key = poison_key(VIEWER_POISON_SCOPE, path);
 
     if let Some(key) = meta_key
         && poisoned.contains(&key)
@@ -136,41 +145,38 @@ pub fn fast_open_image_checked(
     }
 
     let journal = poison_journal_path.and_then(|p| PoisonJournal::open(p).ok());
-    let _poison_guard = journal
-        .as_ref()
-        .zip(meta_key)
-        .and_then(|(j, key)| j.guard(key).ok());
+    let _poison_guard = journal.as_ref().zip(meta_key).and_then(|(journal, key)| {
+        // Only system codecs can take down the whole computer. Waiting for the disk with
+        // every photo would be felt when going through a folder.
+        match format {
+            ImageFormat::Heif | ImageFormat::Avif => journal.guard(key),
+            _ => journal.guard_without_sync(key),
+        }
+        .ok()
+    });
 
     let registry = DecoderRegistry::default_registry();
     let mut req = DecodeRequest::from_path(path.to_path_buf(), format, max_pixels);
-    if short_edge.is_some() {
-        req.short_edge = short_edge;
-        // Only decoders that have the whole file can leave out detail.
+    req.short_edge = short_edge;
+    if short_edge.is_some() && format == ImageFormat::Jpeg {
+        // Only with the whole file in memory can the decoder leave out detail.
         req.bytes = read_local_file(path, MAX_IN_MEMORY).ok().flatten();
     }
-    let mut decoded = registry
+    let decoded = registry
         .decode(&req)
         .map_err(|e| ViewerError::from_decode_kind(e.kind(), e.to_string()))?;
 
-    // Free encoded input before orientation may need another full pixel buffer.
+    // Free encoded input before the pixels may be needed twice.
     drop(req);
-    let full_size = if decoded.orientation.as_u8() >= 5 {
+    let full_size = if decoded.orientation.swaps_axes() {
         (decoded.source_size.1, decoded.source_size.0)
     } else {
         decoded.source_size
     };
-    let color_outcome = to_srgb_rgba(
-        &mut decoded.rgba,
-        decoded.icc_profile.as_deref(),
-        decoded.color_hint,
-    );
-    let (width, height, rgba8) = apply_orientation_rgba_owned(
-        decoded.width,
-        decoded.height,
-        decoded.rgba,
-        decoded.orientation,
-    )
-    .map_err(|e| ViewerError::Decode(e.to_string()))?;
+    let has = decoded.width.min(decoded.height);
+    let edge = short_edge.map_or(has, |edge| edge_to_keep(edge, has));
+    let (width, height, rgba8) =
+        upright_cover(decoded, edge).map_err(|e| ViewerError::Decode(e.to_string()))?;
 
     Ok(ViewerFrame {
         path: path.to_path_buf(),
@@ -178,12 +184,26 @@ pub fn fast_open_image_checked(
         height,
         full_size,
         rgba8,
-        color_outcome,
         format,
     })
 }
 
-pub(crate) fn viewer_poison_key(path: &Path) -> Option<PoisonKey> {
+/// How long the shorter side of a decoded photo stays if `needed` is enough and it `has`
+/// more. Small differences are not worth another pass over the pixels.
+fn edge_to_keep(needed: u32, has: u32) -> u32 {
+    let enough = needed.max((needed + needed / 4).min(ROOM_TO_GROW));
+    if has > enough + enough / 4 {
+        enough
+    } else {
+        has
+    }
+}
+
+/// Crashes of the viewer are recorded apart from those of a scan.
+pub(crate) const VIEWER_POISON_SCOPE: &str = "viewer-fast-open";
+
+/// Identifies this state of a file in the journal of crashes.
+pub(crate) fn poison_key(scope: &str, path: &Path) -> Option<PoisonKey> {
     fs::symlink_metadata(path).ok().map(|meta| {
         let mtime_ns = meta
             .modified()
@@ -191,12 +211,7 @@ pub(crate) fn viewer_poison_key(path: &Path) -> Option<PoisonKey> {
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .and_then(|d| i64::try_from(d.as_nanos()).ok())
             .unwrap_or(0);
-        PoisonKey::from_volume_and_path(
-            "viewer-fast-open",
-            &path.to_string_lossy(),
-            meta.len(),
-            mtime_ns,
-        )
+        PoisonKey::from_volume_and_path(scope, &path.to_string_lossy(), meta.len(), mtime_ns)
     })
 }
 
@@ -206,8 +221,51 @@ pub fn is_video(path: &Path) -> bool {
         .is_some_and(MediaKind::is_video_extension)
 }
 
-/// Enumerates sibling images and videos in `path`'s parent directory in deterministic
-/// case-insensitive filename order **without opening any file contents**.
+/// A file name for sorting as file managers do: letters without their case, and numbers by
+/// their value, so that `IMG_2` comes before `IMG_10`.
+#[derive(Debug, PartialEq, Eq)]
+struct NaturalName(String);
+
+impl NaturalName {
+    fn new(path: &Path) -> Self {
+        let name = path.file_name().unwrap_or_default();
+        Self(name.to_string_lossy().to_lowercase())
+    }
+}
+
+impl Ord for NaturalName {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        let digits = |text: &str| text.bytes().take_while(u8::is_ascii_digit).count();
+        let (mut a, mut b) = (self.0.as_str(), other.0.as_str());
+        while let (Some(first_a), Some(first_b)) = (a.chars().next(), b.chars().next()) {
+            let (len_a, len_b) = (digits(a), digits(b));
+            let order = if len_a > 0 && len_b > 0 {
+                let (number_a, number_b) = (&a[..len_a], &b[..len_b]);
+                (a, b) = (&a[len_a..], &b[len_b..]);
+                let value = |number: &str| number.trim_start_matches('0').to_owned();
+                let (value_a, value_b) = (value(number_a), value(number_b));
+                let order = value_a.len().cmp(&value_b.len());
+                order.then_with(|| value_a.cmp(&value_b))
+            } else {
+                (a, b) = (&a[first_a.len_utf8()..], &b[first_b.len_utf8()..]);
+                first_a.cmp(&first_b)
+            };
+            if order.is_ne() {
+                return order;
+            }
+        }
+        a.len().cmp(&b.len()).then_with(|| self.0.cmp(&other.0))
+    }
+}
+
+impl PartialOrd for NaturalName {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// Lists the images and videos in the folder of `path`, in the order in which a file manager
+/// shows them, **without opening any file contents**. Slow on network drives.
 pub fn enumerate_siblings(path: &Path) -> Vec<PathBuf> {
     let Some(parent) = path.parent() else {
         return Vec::new();
@@ -231,17 +289,7 @@ pub fn enumerate_siblings(path: &Path) -> Vec<PathBuf> {
             out.push(candidate);
         }
     }
-    out.sort_by(|a, b| {
-        let na = a
-            .file_name()
-            .map(|s| s.to_string_lossy().to_ascii_lowercase())
-            .unwrap_or_default();
-        let nb = b
-            .file_name()
-            .map(|s| s.to_string_lossy().to_ascii_lowercase())
-            .unwrap_or_default();
-        na.cmp(&nb).then_with(|| a.cmp(b))
-    });
+    out.sort_by_cached_key(|path| (NaturalName::new(path), path.clone()));
     out
 }
 
@@ -556,6 +604,41 @@ mod tests {
     }
 
     #[test]
+    fn a_decoded_photo_has_the_pixels_that_the_window_needs() {
+        // A small window leaves room to grow, a large one is matched exactly.
+        assert_eq!(edge_to_keep(760, 2160), 950);
+        assert_eq!(edge_to_keep(2160, 3024), 2160);
+        // Never fewer than needed, and nothing is done for a small gain.
+        assert_eq!(edge_to_keep(760, 1080), 1080);
+        assert_eq!(edge_to_keep(2160, 2160), 2160);
+        assert_eq!(edge_to_keep(900, 400), 400);
+        for needed in (100..3000).step_by(50) {
+            for has in (100..6000).step_by(70) {
+                let kept = edge_to_keep(needed, has);
+                assert!(kept == has || kept >= needed);
+                assert!(f64::from(kept) <= f64::from(needed.max(ROOM_TO_GROW)) * 1.25);
+            }
+        }
+    }
+
+    #[test]
+    fn every_format_is_reduced_to_the_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let (width, height) = (600, 400);
+        let rgba = [90, 120, 200, 255].repeat(width as usize * height as usize);
+        let path = dir.path().join("a.jpg");
+        let jpeg = albumen_thumb::encode_srgb_jpeg(width, height, &rgba, 90).unwrap();
+        std::io::Write::write_all(&mut fs::File::create(&path).unwrap(), &jpeg).unwrap();
+        // Between the sizes that the JPEG decoder has to offer.
+        let open = |edge| fast_open_image(&path, DEFAULT_VIEWER_MAX_PIXELS, edge, None).unwrap();
+        let small = open(Some(110));
+        assert_eq!((small.width, small.height), (207, 137));
+        assert_eq!(small.full_size, (600, 400));
+        assert_eq!(small.rgba8.len(), 207 * 137 * 4);
+        assert_eq!((open(None).width, open(Some(390)).width), (600, 600));
+    }
+
+    #[test]
     fn fast_open_rejects_unknown_and_missing_cleanly() {
         let err = fast_open_image(
             Path::new("file.unknown"),
@@ -572,6 +655,25 @@ mod tests {
             None,
         );
         assert!(matches!(missing, Err(ViewerError::Io(_))));
+    }
+
+    #[test]
+    fn names_sort_like_in_a_file_manager() {
+        let sorted = [
+            "1.jpg",
+            "IMG_2.jpg",
+            "img_02b.jpg",
+            "IMG_10.jpg",
+            "IMG_100.jpg",
+            "旅行.jpg",
+        ];
+        let mut names: Vec<&str> = sorted.into_iter().rev().collect();
+        names.sort_by_cached_key(|name| NaturalName::new(Path::new(name)));
+        assert_eq!(names, sorted);
+        let key = |name: &str| NaturalName::new(Path::new(name));
+        assert_ne!(key("a1"), key("a01"), "different names are never equal");
+        assert!(key("a1").cmp(&key("a01")).is_ne());
+        assert!(key("99999999999999999999999.jpg") < key("100000000000000000000000.jpg"));
     }
 
     #[test]

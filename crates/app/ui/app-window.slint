@@ -7,7 +7,8 @@ import { Motion, Page, Entrance } from "motion.slint";
 import { Theme, Metrics, ViewerBackground, DesktopStyle } from "theme.slint";
 import { Tip, IconButton, TextField, EmptyState, Label, Caption, MenuPanel, MenuEntry } from "widgets/controls.slint";
 import { TimelineGrid, GridState, TileData, HeaderData, MediaBadgeKind } from "pages/timeline-grid.slint";
-import { Library, LibraryDialog, AppView, CardItem, NavItem, CollectionOverview, FolderStrip } from "pages/library.slint";
+import { Library, LibraryDialog, AppView, CardItem, NavItem, CollectionOverview } from "pages/library.slint";
+import { FolderStrip, FolderPicker, FolderRow } from "pages/folder-picker.slint";
 import { TitleBar, WindowButtons } from "frame/title-bar.slint";
 import { Pane } from "frame/pane.slint";
 import { Header } from "frame/header.slint";
@@ -24,7 +25,7 @@ import {
 } from "frame/dialogs.slint";
 
 export {
-    Theme, Metrics, ViewerBackground, DesktopStyle, Library, LibraryDialog, AppView, CardItem, NavItem, GridState,
+    Theme, Metrics, ViewerBackground, DesktopStyle, Library, LibraryDialog, AppView, CardItem, NavItem, FolderPicker, FolderRow, GridState,
     TileData, HeaderData, MediaBadgeKind, SearchState, SettingsState, RootItem, DedupeState, DedupeMode,
     DedupeMemberItem, DedupeGroupItem, MetaState, InfoLine, MetadataFilterMode, MetadataSectionItem, MetadataFieldItem,
     Periods, PeriodLevel, PeriodCard, PeriodHeading, ViewerState, StripItem, CloudState, HydrationOverlayPhase, TimeShiftState, TimeShiftDiffItem, DiagnosticsState,
@@ -225,6 +226,7 @@ export component AppWindow inherits Window {
                 height: root.header-height;
                 info-open: root.info-open;
                 interactive: !root.covered && !root.floating;
+                room-below: sheet.height;
                 toggle-info => { root.toggle-info(); }
             }
 
@@ -233,7 +235,9 @@ export component AppWindow inherits Window {
                 y: root.header-height;
                 height: parent.height - self.y;
                 private property <bool> searching: Library.view == AppView.search;
-                private property <bool> strip: Library.view == AppView.folders && Library.shows-grid && Library.cards.length > 0;
+                // The navigation already shows the first level when it is open.
+                private property <bool> in-pane: !Library.is-open && root.roomy && root.pane-open && pane.folders-unfolded;
+                private property <bool> strip: Library.view == AppView.folders && Library.shows-grid && Library.cards.length > 0 && !self.in-pane;
                 out property <length> grid-y: self.searching ? search-bar.needed-height : self.strip ? 48px : 0px;
 
                 search-bar := SearchBar {
@@ -242,7 +246,7 @@ export component AppWindow inherits Window {
                     height: self.needed-height;
                     external-field: root.wide-search;
                 }
-                if body.strip : FolderStrip { y: 0px; }
+                if body.strip : FolderStrip { y: 0px; available-height: body.height; }
 
                 Page {
                     active: Library.shows-grid;
@@ -354,6 +358,8 @@ export component AppWindow inherits Window {
     viewer := PhotoViewer {
         enabled: ViewerState.open && !root.asking;
         hovered-button: root.caption-hover;
+        // Rust takes this back before the library can be seen again.
+        changed covers-library => { if self.covers-library { Theme.above-photo = true; } }
     }
     if Metrics.windows-chrome && !ViewerState.fullscreen : WindowButtons {
         x: parent.width - self.width;
@@ -449,7 +455,7 @@ export component AppWindow inherits Window {
         width: min(message.preferred-width + 36px, parent.width - 32px);
         height: 40px;
         border-radius: Metrics.radius-overlay;
-        background: Theme.glass;
+        background: Theme.toast;
         border-width: 1px;
         border-color: Theme.glass-border;
         drop-shadow-blur: 16px;

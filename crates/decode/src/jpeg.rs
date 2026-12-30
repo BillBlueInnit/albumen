@@ -199,11 +199,11 @@ fn rgba_from_cmyk(cmyk: &[u8], pixel_count: usize) -> Result<Vec<u8>, DecodeErro
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// Minimal valid 1x1 grayscale baseline JFIF JPEG.
-    const TINY_JPEG_1X1: &[u8] = &[
+    pub(crate) const TINY_JPEG_1X1: &[u8] = &[
         0xFF, 0xD8, // SOI
         0xFF, 0xE0, 0x00, 0x10, b'J', b'F', b'I', b'F', 0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00,
         0x01, 0x00, 0x00, // APP0 JFIF

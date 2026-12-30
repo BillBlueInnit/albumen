@@ -9,8 +9,7 @@ use std::sync::Arc;
 
 use albumen_core_api::metadata_api::probe_is_cloud_placeholder;
 use albumen_core_api::viewer::{
-    DEFAULT_VIEWER_MAX_PIXELS, ViewerError, ViewerFrame, ViewerViewport, enumerate_siblings,
-    fast_open_image, is_video,
+    DEFAULT_VIEWER_MAX_PIXELS, ViewerError, ViewerFrame, ViewerViewport, fast_open_image, is_video,
 };
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 
@@ -42,6 +41,17 @@ impl CachedViewerFrame {
         let size = self.image.size();
         (size.width, size.height) == (self.width, self.height)
     }
+
+    fn bytes(&self) -> u64 {
+        let size = self.image.size();
+        u64::from(size.width) * u64::from(size.height) * 4
+    }
+
+    /// Decoded for a closer look. In the whole window, a quarter of it is enough.
+    fn is_oversized(&self, screen_edge: Option<u32>) -> bool {
+        let size = self.image.size();
+        screen_edge.is_some_and(|edge| size.width.min(size.height) > edge.saturating_mul(2))
+    }
 }
 
 /// Kind of background decode request handled by the single persistent worker.
@@ -66,6 +76,12 @@ pub(crate) enum Pace {
 
 /// Shorter side of a photo that passes by without a thumbnail.
 const SKIM_EDGE: u32 = 200;
+/// Shorter side of the photo that the app is started with. The window does not exist yet,
+/// and this fills one of the usual size on a screen with twice the resolution.
+const STARTUP_EDGE: u32 = 1520;
+/// Decoded photos that stay in memory. The open one always does. Two of the size of a 4K
+/// screen fit, or the open one and both of its neighbours in most windows.
+const CACHE_BYTES: u64 = 80 << 20;
 
 /// Completed background decode delivered back to the UI thread.
 pub(crate) struct WorkerResult {
@@ -228,6 +244,8 @@ pub(crate) struct ViewerController {
     scale_factor: f64,
     /// The photo that is being decoded because the user is about to open it.
     expected: Option<PathBuf>,
+    /// The user goes back to earlier photos.
+    goes_back: bool,
 }
 
 impl std::fmt::Debug for ViewerController {
@@ -259,6 +277,7 @@ impl ViewerController {
             active_gen: 0,
             scale_factor: 1.0,
             expected: None,
+            goes_back: false,
         }
     }
 
@@ -346,7 +365,8 @@ impl ViewerController {
         self.source_rect = source_rect;
         self.is_open = true;
         self.current_path = Some(path.clone());
-        self.set_siblings_with_current(&path);
+        self.siblings = vec![path.clone()];
+        self.current_index = 0;
 
         match probe_is_cloud_placeholder(&path) {
             Ok(true) | Err(_) => {
@@ -360,7 +380,7 @@ impl ViewerController {
         match fast_open_image(
             &path,
             DEFAULT_VIEWER_MAX_PIXELS,
-            None,
+            Some(STARTUP_EDGE),
             self.poison_journal.as_deref(),
         ) {
             Ok(frame) => {
@@ -370,8 +390,8 @@ impl ViewerController {
                     ViewerViewport::new(frame.width, frame.height, viewport_w, viewport_h);
                 self.frame_cache.clear();
                 self.frame_cache.insert(path, frame);
+                // Its neighbours follow in `window_ready`, once their size is known.
                 self.active_gen = self.latest.bump();
-                self.kick_neighbor_prefetch();
                 Ok(image)
             }
             Err(err) => {
@@ -402,6 +422,14 @@ impl ViewerController {
         self.scale_factor = f64::from(scale_factor).max(1.0);
     }
 
+    /// Catches up on what could not be done before the window was there.
+    pub(crate) fn window_ready(&mut self) {
+        if self.is_open {
+            self.sharpen();
+            self.kick_neighbor_prefetch();
+        }
+    }
+
     /// The shorter side of a photo that fits the window is never longer than this.
     fn screen_edge(&self) -> Option<u32> {
         let edge = self
@@ -412,7 +440,8 @@ impl ViewerController {
         (edge >= 1.0).then_some(edge as u32)
     }
 
-    /// Decodes the whole photo once it is drawn larger than the pixels at hand allow.
+    /// Decodes the photo again once it is drawn larger than the pixels at hand allow: for
+    /// the window if that has grown, or as a whole for a closer look.
     pub(crate) fn sharpen(&mut self) {
         let Some(path) = self.current_path.clone().filter(|_| self.is_open) else {
             return;
@@ -425,7 +454,29 @@ impl ViewerController {
         let is_coming = self.expected.as_ref() == Some(&path);
         if !is_enough && !is_coming && !frame.has_every_pixel() {
             self.expected = Some(path.clone());
-            self.submit_active(WorkerJobKind::ActivePreserveView, path, None);
+            let short_edge = self.screen_edge().filter(|_| self.viewport.fitted);
+            self.submit_active(WorkerJobKind::ActivePreserveView, path, short_edge);
+        }
+    }
+
+    /// Whether the open photo has far more pixels than the window shows of it.
+    pub(crate) fn is_oversized(&self) -> bool {
+        let path = self.current_path.as_ref();
+        let frame = path.and_then(|path| self.frame_cache.get(path));
+        self.is_open
+            && self.viewport.fitted
+            && self.expected.is_none()
+            && frame.is_some_and(|frame| frame.is_oversized(self.screen_edge()))
+    }
+
+    /// Gives back the pixels that only a closer look needed.
+    pub(crate) fn reduce(&mut self) {
+        if self.is_oversized()
+            && let Some(path) = self.current_path.clone()
+        {
+            self.expected = Some(path.clone());
+            let short_edge = self.screen_edge();
+            self.submit_active(WorkerJobKind::ActivePreserveView, path, short_edge);
         }
     }
 
@@ -449,7 +500,11 @@ impl ViewerController {
                 self.current_index = index;
                 self.siblings = siblings;
             }
-            None => self.set_siblings_with_current(&path),
+            // The folder is listed in the background.
+            None => {
+                self.current_index = 0;
+                self.siblings = vec![path.clone()];
+            }
         }
         // A known size lets the opening transition start before the photo is decoded.
         let (width, height) = image_size.unwrap_or_default();
@@ -586,10 +641,15 @@ impl ViewerController {
         if next == self.current_index {
             return NavigateAction::NoChange;
         }
+        self.goes_back = next < self.current_index;
         self.current_index = next;
         self.expected = None;
         let path = self.siblings[next].clone();
         self.current_path = Some(path.clone());
+        // A photo that was looked at closely takes up as much as many others.
+        let screen_edge = self.screen_edge();
+        self.frame_cache
+            .retain(|_, frame| !frame.is_oversized(screen_edge));
 
         let is_video = is_video(&path);
         if is_video && pace == Pace::Step {
@@ -777,60 +837,79 @@ impl ViewerController {
         self.viewport = ViewerViewport::new(0, 0, viewport_w, viewport_h);
     }
 
-    fn set_siblings_with_current(&mut self, path: &Path) {
-        let mut siblings = enumerate_siblings(path);
-        if let Some(pos) = siblings.iter().position(|p| p == path) {
-            self.current_index = pos;
-        } else {
-            let target_lower = path
-                .file_name()
-                .map(|s| s.to_string_lossy().to_ascii_lowercase())
-                .unwrap_or_default();
-            let insert_at = siblings.partition_point(|p| {
-                let name = p
-                    .file_name()
-                    .map(|s| s.to_string_lossy().to_ascii_lowercase())
-                    .unwrap_or_default();
-                (name.as_str(), p.as_path()) < (target_lower.as_str(), path)
-            });
-            siblings.insert(insert_at, path.to_path_buf());
-            self.current_index = insert_at;
+    /// Makes the other files of the folder reachable. The open one is among them even if it
+    /// is not listed, for example because it was deleted meanwhile. Returns `false` if
+    /// another photo is open by now.
+    pub(crate) fn set_folder(&mut self, opened: &Path, mut files: Vec<PathBuf>) -> bool {
+        if !self.is_open || self.siblings != [opened] || self.current_path() != Some(opened) {
+            return false;
         }
-        self.siblings = siblings;
+        let index = files.iter().position(|file| file == opened);
+        self.current_index = index.unwrap_or_else(|| {
+            files.insert(0, opened.to_path_buf());
+            0
+        });
+        self.siblings = files;
+        self.kick_neighbor_prefetch();
+        true
+    }
+
+    pub(crate) fn siblings(&self) -> &[PathBuf] {
+        &self.siblings
+    }
+
+    /// The photos next to the open one, first the one that is probably next.
+    fn neighbours(&self) -> [Option<&PathBuf>; 2] {
+        let before = self.current_index.checked_sub(1);
+        let before = before.and_then(|index| self.siblings.get(index));
+        let after = self.siblings.get(self.current_index + 1);
+        if self.goes_back {
+            [before, after]
+        } else {
+            [after, before]
+        }
     }
 
     fn keep_window_cache(&mut self, path: PathBuf, entry: CachedViewerFrame) {
-        let prev = self
-            .current_index
-            .checked_sub(1)
-            .and_then(|i| self.siblings.get(i));
-        let curr = self.siblings.get(self.current_index);
-        let next = self.siblings.get(self.current_index + 1);
-        self.frame_cache
-            .retain(|k, _| Some(k) == prev || Some(k) == curr || Some(k) == next);
         self.frame_cache.insert(path, entry);
+        let mut bytes = 0;
+        let mut kept = Vec::with_capacity(3);
+        let open = self.siblings.get(self.current_index);
+        for path in [open].into_iter().chain(self.neighbours()).flatten() {
+            if let Some(frame) = self.frame_cache.get(path) {
+                bytes += frame.bytes();
+                if kept.is_empty() || bytes <= CACHE_BYTES {
+                    kept.push(path.clone());
+                }
+            }
+        }
+        self.frame_cache.retain(|path, _| kept.contains(path));
+    }
+
+    /// How many photos of the size of the open one can be kept next to it.
+    fn room_for_neighbours(&self) -> usize {
+        let open = self.siblings.get(self.current_index);
+        let bytes = open
+            .and_then(|path| self.frame_cache.get(path))
+            .map_or(0, CachedViewerFrame::bytes);
+        match CACHE_BYTES.checked_div(bytes) {
+            Some(photos) => usize::try_from(photos).unwrap_or(usize::MAX).max(2) - 1,
+            None => usize::MAX,
+        }
     }
 
     fn kick_neighbor_prefetch(&self) {
         let Some(worker) = self.worker.as_ref() else {
             return;
         };
-        let mut targets = Vec::with_capacity(2);
-        if let Some(prev) = self
-            .current_index
-            .checked_sub(1)
-            .and_then(|i| self.siblings.get(i))
-            && !is_video(prev)
-            && !self.frame_cache.contains_key(prev)
-        {
-            targets.push(prev.clone());
-        }
-        if let Some(next) = self.siblings.get(self.current_index + 1)
-            && !is_video(next)
-            && !self.frame_cache.contains_key(next)
-        {
-            targets.push(next.clone());
-        }
+        let targets: Vec<PathBuf> = self
+            .neighbours()
+            .into_iter()
+            .take(self.room_for_neighbours())
+            .flatten()
+            .filter(|path| !is_video(path) && !self.frame_cache.contains_key(*path))
+            .cloned()
+            .collect();
         if targets.is_empty() {
             return;
         }
@@ -910,6 +989,61 @@ mod tests {
     }
 
     #[test]
+    fn memory_is_kept_for_what_is_seen_next() {
+        let paths: Vec<PathBuf> = (0..5).map(|n| format!("/none/{n}.jpg").into()).collect();
+        let mut vc = ViewerController::new(None);
+        let tile = SourceRect::default();
+        vc.begin_open_async(paths[2].clone(), paths.clone(), tile, None, 800., 600.);
+        let arrive = |vc: &mut ViewerController, index: usize, size: (u32, u32), kind| {
+            vc.apply_worker_result(WorkerResult {
+                generation: vc.active_gen,
+                kind,
+                path: paths[index].clone(),
+                result: Ok(photo(size.0, size.1, (8000, 6000))),
+            });
+        };
+        let kept = |vc: &ViewerController| {
+            let mut kept: Vec<usize> = (0..5)
+                .filter(|&index| vc.frame_cache.contains_key(&paths[index]))
+                .collect();
+            kept.sort_unstable();
+            kept
+        };
+        let (active, ahead) = (WorkerJobKind::Active, WorkerJobKind::Prefetch);
+        // Small photos: both neighbours stay.
+        for (index, kind) in [(2, active), (1, ahead), (3, ahead)] {
+            arrive(&mut vc, index, (1200, 900), kind);
+        }
+        assert_eq!(kept(&vc), [1, 2, 3]);
+        assert_eq!(vc.room_for_neighbours(), 18);
+
+        // As large as a 4K screen: one of them, in the direction in which the user goes.
+        vc.frame_cache.clear();
+        for (index, kind) in [(2, active), (1, ahead), (3, ahead)] {
+            arrive(&mut vc, index, (3840, 2160), kind);
+        }
+        assert_eq!(kept(&vc), [2, 3]);
+        assert_eq!(vc.room_for_neighbours(), 1);
+        vc.set_viewport_size(3840., 2160.);
+        vc.navigate_async(-1, None, Pace::Step);
+        for (index, kind) in [(1, active), (0, ahead)] {
+            arrive(&mut vc, index, (3840, 2160), kind);
+        }
+        assert_eq!(kept(&vc), [0, 1]);
+
+        // A closer look does not leave the whole photo behind.
+        vc.set_viewport_size(800., 600.);
+        arrive(&mut vc, 1, (8000, 6000), WorkerJobKind::ActivePreserveView);
+        assert_eq!(kept(&vc), [1]);
+        vc.actual_pixels_1to1();
+        assert!(!vc.is_oversized(), "it is needed now");
+        vc.fit_to_window();
+        assert!(vc.is_oversized());
+        vc.navigate_async(1, None, Pace::Step);
+        assert!(kept(&vc).is_empty());
+    }
+
+    #[test]
     fn a_photo_keeps_its_place_until_the_next_one_is_known() {
         let paths: Vec<PathBuf> = ["a.jpg", "b.jpg", "c.jpg"].map(PathBuf::from).into();
         let mut vc = ViewerController::new(None);
@@ -977,11 +1111,25 @@ mod tests {
     }
 
     #[test]
-    fn sibling_invariant_inserts_missing_current_path() {
+    fn a_folder_is_listed_around_the_open_photo() {
+        let files: Vec<PathBuf> = ["1.jpg", "2.jpg", "3.jpg"].map(PathBuf::from).into();
         let mut vc = ViewerController::new(None);
-        let synthetic = PathBuf::from(r"Z:\nonexistent-albumen-dir\photo.jpg");
-        vc.set_siblings_with_current(&synthetic);
-        assert_eq!(vc.siblings[vc.current_index], synthetic);
+        let tile = SourceRect::default();
+        let open = |vc: &mut ViewerController, path: &Path| {
+            vc.begin_open_async(path.into(), Vec::new(), tile, None, 800., 600.);
+        };
+        open(&mut vc, &files[1]);
+        assert_eq!((vc.current_index(), vc.sibling_count()), (0, 1));
+        assert!(vc.set_folder(&files[1], files.clone()));
+        assert_eq!((vc.current_index(), vc.sibling_count()), (1, 3));
+        vc.navigate_async(1, None, Pace::Step);
+        assert!(!vc.set_folder(&files[1], files.clone()), "too late");
+
+        let gone = PathBuf::from("gone.jpg");
+        open(&mut vc, &gone);
+        assert!(!vc.set_folder(&files[1], files.clone()), "of another photo");
+        assert!(vc.set_folder(&gone, files));
+        assert_eq!(vc.siblings()[vc.current_index()], gone);
     }
 
     #[test]

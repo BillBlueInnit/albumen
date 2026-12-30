@@ -3,6 +3,11 @@
 
 use std::path::Path;
 
+use albumen_model::ByteRange;
+
+/// Whether this system can play movies at all.
+pub const PLAYBACK_SUPPORTED: bool = cfg!(windows);
+
 /// Deliberately opaque. Native errors can include the user's path.
 #[derive(Debug, Clone, Copy)]
 pub struct PlaybackError;
@@ -38,13 +43,19 @@ pub trait VideoBackend {
 #[cfg(windows)]
 use albumen_platform_win::playback::Player;
 
+/// Opens a movie, or the one stored in `part` of a photo.
 #[cfg(windows)]
-pub fn open_video(path: &Path) -> Result<Box<dyn VideoBackend>, PlaybackError> {
-    Ok(Box::new(Player::open(path).map_err(|_| PlaybackError)?))
+pub fn open_video(
+    path: &Path,
+    part: Option<ByteRange>,
+) -> Result<Box<dyn VideoBackend>, PlaybackError> {
+    let part = part.map(|part| part.offset..part.offset.saturating_add(part.len));
+    let player = Player::open(path, part).map_err(|_| PlaybackError)?;
+    Ok(Box::new(player))
 }
 
 #[cfg(not(windows))]
-pub fn open_video(_: &Path) -> Result<Box<dyn VideoBackend>, PlaybackError> {
+pub fn open_video(_: &Path, _: Option<ByteRange>) -> Result<Box<dyn VideoBackend>, PlaybackError> {
     Err(PlaybackError)
 }
 

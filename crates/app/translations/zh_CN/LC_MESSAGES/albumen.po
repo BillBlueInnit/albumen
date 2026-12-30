@@ -50,6 +50,9 @@ msgstr "全部"
 msgid "All fields"
 msgstr "全部字段"
 
+msgid "All folders"
+msgstr "全部文件夹"
+
 msgid "Always"
 msgstr "始终"
 
@@ -202,6 +205,9 @@ msgstr "收藏"
 
 msgid "Filters"
 msgstr "筛选"
+
+msgid "Find a folder"
+msgstr "查找文件夹"
 
 msgid "Find a photo"
 msgstr "查找照片"
@@ -362,6 +368,9 @@ msgstr "尚未配置文件夹"
 msgid "No items selected for time shift."
 msgstr "未选择要调整时间的项目。"
 
+msgid "No matching folders"
+msgstr "没有匹配的文件夹"
+
 msgid "No metadata fields match the current filter."
 msgstr "没有符合当前筛选条件的元数据字段。"
 
@@ -436,6 +445,9 @@ msgstr "照片留在原处，不会复制或移动。"
 
 msgid "Play"
 msgstr "播放"
+
+msgid "Play Live Photo"
+msgstr "播放实况照片"
 
 msgid "Playback controls"
 msgstr "播放控件"
@@ -586,6 +598,9 @@ msgstr "缩小缩略图"
 
 msgid "Stable"
 msgstr "稳定版"
+
+msgid "Stop Live Photo"
+msgstr "停止播放实况照片"
 
 msgid "Storage mode: Portable (portable.txt detected)"
 msgstr "存储模式：便携模式（检测到 portable.txt）"

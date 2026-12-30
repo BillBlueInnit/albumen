@@ -1,6 +1,7 @@
 //! Reads one file: hash, metadata and thumbnail from a single pass over the disk.
 #![forbid(unsafe_code)]
 
+use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -12,7 +13,7 @@ use albumen_model::{
     ColorSpaceHint, ContentHash, DecodeErrorKind, FileStatus, ImageFormat, MediaKind, Orientation,
     ThumbLocation, ThumbTier,
 };
-use albumen_scan::{compute_content_hash, hash_bytes, read_local_file};
+use albumen_scan::{compute_content_hash, hash_bytes, open_local, read_local_file};
 use albumen_thumb::{
     BuiltThumbnail, PackWriter, ThumbError, build_thumbnail_from_rgba, decode_and_build_thumbnail,
     encode_frame_bytes,
@@ -94,6 +95,10 @@ impl ReadContext {
         let embedded = bytes
             .as_deref()
             .map(|bytes| read_embedded_fields(bytes, format));
+        let clip = bytes.as_deref().and_then(|bytes| {
+            let xmp = embedded.as_ref()?.xmp_packet.as_deref();
+            albumen_media::embedded_clip(bytes, format, xmp)
+        });
         let request = DecodeRequest {
             path: Some(job.path.clone()),
             bytes,
@@ -107,6 +112,7 @@ impl ReadContext {
         guard.finish().ok()?;
 
         let mut contents = describe_image(job, content_hash, embedded.as_ref());
+        contents.clip = clip;
         match built {
             Ok(built) => {
                 contents.size = Some(built.source_size);
@@ -135,6 +141,9 @@ impl ReadContext {
         };
         let guard = self.journal.guard(job.key).ok()?;
         let probe = albumen_media::probe_video(&job.path);
+        let live_id = open_local(&job.path)
+            .ok()
+            .and_then(|file| albumen_media::movie_identifier(&mut BufReader::new(file)));
         guard.finish().ok()?;
         let mut contents = FileContents {
             content_hash,
@@ -145,6 +154,8 @@ impl ReadContext {
             search: ItemSearchMeta::default(),
             grid_thumb: None,
             video: None,
+            live_id,
+            clip: None,
             status: FileStatus::Online,
         };
         let Some(probe) = probe else {
@@ -208,6 +219,8 @@ fn describe_image(
         search: search_metadata(&job.path, embedded),
         grid_thumb: None,
         video: None,
+        live_id: embedded.and_then(|fields| fields.live_id),
+        clip: None,
         status: FileStatus::Online,
     }
 }

@@ -28,6 +28,47 @@ fn make_jpeg(width: u32, height: u32) -> Vec<u8> {
     encode_srgb_jpeg(width, height, &rgba, 82).unwrap()
 }
 
+const LIVE_ID: &str = "4A1F0E6C-93B2-4C5D-8E7F-0123456789AB";
+
+/// `make_jpeg` with the note in which an iPhone stores the identifier of a Live Photo.
+fn live_jpeg() -> Vec<u8> {
+    let mut note = b"Apple iOS\0\0\x01MM\0\x01\0\x11\0\x02\0\0\0\x25\0\0\0\x20\0\0\0\0".to_vec();
+    note.extend(LIVE_ID.as_bytes());
+    note.push(0);
+    let mut tiff = b"MM\0*\0\0\0\x08".to_vec();
+    tiff.extend([0, 1, 0x87, 0x69, 0, 4, 0, 0, 0, 1, 0, 0, 0, 26, 0, 0, 0, 0]);
+    tiff.extend([0, 1, 0x92, 0x7C, 0, 7, 0, 0, 0, note.len() as u8]);
+    tiff.extend([0, 0, 0, 44, 0, 0, 0, 0]);
+    tiff.extend(note);
+    with_exif(&tiff)
+}
+
+fn atom(kind: &[u8], body: &[u8]) -> Vec<u8> {
+    let size = (body.len() as u32 + 8).to_be_bytes();
+    [&size, kind, body].concat()
+}
+
+/// The skeleton of a movie, with the identifier of a Live Photo.
+fn live_movie() -> Vec<u8> {
+    let key = atom(b"mdta", b"com.apple.quicktime.content.identifier");
+    let keys = atom(
+        b"keys",
+        &[&[0, 0, 0, 0, 0, 0, 0, 1], key.as_slice()].concat(),
+    );
+    let value = atom(
+        b"data",
+        &[&[0, 0, 0, 1, 0, 0, 0, 0], LIVE_ID.as_bytes()].concat(),
+    );
+    let list = atom(b"ilst", &atom(&[0, 0, 0, 1], &value));
+    let meta = atom(b"meta", &[atom(b"hdlr", &[0; 24]), keys, list].concat());
+    [
+        atom(b"ftyp", b"qt  \0\0\0\0"),
+        atom(b"mdat", &[7; 64]),
+        atom(b"moov", &meta),
+    ]
+    .concat()
+}
+
 /// `make_jpeg` with a capture time.
 fn dated_jpeg(date: &str) -> Vec<u8> {
     let mut tiff = b"II*\0\x08\0\0\0".to_vec();
@@ -36,12 +77,16 @@ fn dated_jpeg(date: &str) -> Vec<u8> {
     tiff.extend_from_slice(&[1, 0, 0x03, 0x90, 2, 0, 20, 0, 0, 0, 44, 0, 0, 0, 0, 0, 0, 0]);
     tiff.extend_from_slice(date.as_bytes());
     tiff.push(0);
+    with_exif(&tiff)
+}
+
+fn with_exif(tiff: &[u8]) -> Vec<u8> {
     let jpeg = make_jpeg(48, 32);
     let mut out = jpeg[..2].to_vec();
     out.extend_from_slice(&[0xFF, 0xE1]);
     out.extend_from_slice(&((tiff.len() + 8) as u16).to_be_bytes());
     out.extend_from_slice(b"Exif\0\0");
-    out.extend_from_slice(&tiff);
+    out.extend_from_slice(tiff);
     out.extend_from_slice(&jpeg[2..]);
     out
 }
@@ -363,6 +408,9 @@ fn collections_share_one_timeline() {
     assert_eq!(below[0].cover, Some(ids[0]));
     let deepest = handle.subfolders(root.root, "旅行").remove(0);
     assert_eq!(deepest.dir, "旅行/第一天");
+    let tree: Vec<_> = handle.folder_tree();
+    let tree: Vec<_> = tree.iter().map(|f| (f.dir.as_str(), f.count)).collect();
+    assert_eq!(tree, [("", 4), ("旅行", 3), ("旅行/第一天", 3)]);
     let folder = |dir: &str| Collection::Folder {
         root: root.root,
         dir: dir.to_owned(),
@@ -456,5 +504,80 @@ fn collections_share_one_timeline() {
         (cover.item_id, cover.generation),
         (ids[2], COVER_GENERATION)
     );
+    handle.shutdown();
+}
+
+#[test]
+fn a_live_photo_is_one_photo_with_a_moving_part() {
+    let tmp = TempDir::new().unwrap();
+    let photos = tmp.path().join("photos");
+    fs::create_dir_all(&photos).unwrap();
+    let photo = live_jpeg();
+    write_bytes(&photos.join("IMG_1.JPG"), &photo);
+    write_bytes(&photos.join("IMG_1.MOV"), &live_movie());
+    // The movie of another photo, and one that is stored inside of its photo.
+    write_bytes(&photos.join("IMG_2.JPG"), &make_jpeg(40, 30));
+    let xmp = b"http://ns.adobe.com/xap/1.0/\0<x GCamera:MotionPhoto=\"1\"/>";
+    let still = make_jpeg(44, 33);
+    let mut motion = still[..2].to_vec();
+    motion.extend([0xFF, 0xE1, 0, xmp.len() as u8 + 2]);
+    motion.extend(xmp);
+    motion.extend(&still[2..]);
+    let movie_at = motion.len() as u64;
+    motion.extend(live_movie());
+    write_bytes(&photos.join("motion.jpg"), &motion);
+    let paths = EnginePaths::new(tmp.path().join("data"), tmp.path().join("cache"));
+    let (mut handle, events) = CoreHandle::start_library(config(&paths, &[&photos]));
+    wait_for_scan(&mut handle, &events);
+
+    let mut shown = handle.query_items(0, usize::MAX);
+    shown.sort_by(|a, b| a.filename.cmp(&b.filename));
+    let kinds: Vec<_> = shown
+        .iter()
+        .map(|item| (item.filename.as_str(), item.kind))
+        .collect();
+    use model::MediaKind::{Image, LivePhoto, Video};
+    assert_eq!(
+        kinds,
+        [
+            ("IMG_1.JPG", LivePhoto),
+            ("IMG_2.JPG", Image),
+            ("motion.jpg", LivePhoto)
+        ]
+    );
+    assert_eq!(
+        handle.live_clip(shown[0].id),
+        Some((photos.join("IMG_1.MOV"), None))
+    );
+    assert_eq!(handle.live_clip(shown[1].id), None);
+    let len = live_movie().len() as u64;
+    assert_eq!(
+        handle.live_clip(shown[2].id),
+        Some((
+            photos.join("motion.jpg"),
+            Some(model::ByteRange {
+                offset: movie_at,
+                len
+            })
+        ))
+    );
+
+    // Whoever deletes the photo deletes its movie. Here that happens elsewhere.
+    let movies =
+        crate::dedupe::DedupeService::live_movies(&paths.index_db_path(), &[shown[0].id]).unwrap();
+    assert_eq!(movies[&shown[0].id].path, photos.join("IMG_1.MOV"));
+    fs::remove_file(photos.join("IMG_1.JPG")).unwrap();
+    handle.send(CoreCommand::Rescan(ScanScope {
+        full: true,
+        ..ScanScope::default()
+    }));
+    wait_for_scan(&mut handle, &events);
+    let left = handle.query_items(0, usize::MAX);
+    let movie = left.iter().find(|item| item.filename == "IMG_1.MOV");
+    assert_eq!(movie.map(|item| item.kind), Some(Video), "not lost with it");
+    write_bytes(&photos.join("IMG_1.JPG"), &photo);
+    handle.send(CoreCommand::Rescan(ScanScope::default()));
+    wait_for_scan(&mut handle, &events);
+    assert_eq!(handle.item_count(), 3);
     handle.shutdown();
 }

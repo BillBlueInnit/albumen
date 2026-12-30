@@ -252,6 +252,12 @@ impl Service {
                 engine.deactivate_root(volume.id, removed)?;
             }
         }
+        let pair = || {
+            online
+                .iter()
+                .try_for_each(|&volume| engine.pair_live_photos(volume))
+        };
+        pair()?;
         self.publish(&engine, &online)?;
 
         let mut pending = 0;
@@ -271,11 +277,12 @@ impl Service {
             });
             let started = Instant::now();
             if started >= next_update && counts.done() < counts.total {
-                let _ = self.publish(&engine, &online);
+                let _ = pair().and_then(|()| self.publish(&engine, &online));
                 // Stay well below the cost of the scan, however large the library is.
                 next_update = Instant::now() + UPDATE_INTERVAL.max(started.elapsed() * 8);
             }
         })?;
+        pair()?;
         self.publish(&engine, &online)?;
         engine.shutdown()?;
         Ok(incomplete)

@@ -30,7 +30,7 @@ pub use cloud::{
 };
 pub use hash::{
     FULL_HASH_THRESHOLD, SAMPLE_CHUNK_BYTES, compute_content_hash, compute_content_hash_with_buf,
-    hash_bytes, read_local_file,
+    hash_bytes, open_local, read_local_file,
 };
 pub use suppress::SelfWriteSuppressor;
 pub use volume::{ResolvedRoot, VolumeTracker, mark_volume_items_offline};

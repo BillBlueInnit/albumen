@@ -72,6 +72,8 @@ pub struct SimilarCandidateInput {
     pub mtime_ns: i64,
     pub status: FileStatus,
     pub is_cloud_placeholder: bool,
+    /// The photo has a moving part.
+    pub is_live: bool,
 }
 
 /// One member inside a [`SimilarKeepCluster`] with its distance from the recommended keep copy.
@@ -124,6 +126,7 @@ impl SimilarService {
                     FileStatus::Offline
                 },
                 is_cloud_placeholder: c.is_cloud_placeholder,
+                is_live: c.is_live,
             })
             .collect();
         Self::cluster_with_keep_best(&inputs, max_distance)
@@ -187,11 +190,12 @@ impl SimilarService {
     /// Clusters enriched `items` by Hamming distance (`<= max_distance`, clamped
     /// to [`MAX_HAMMING_THRESHOLD`]) and picks `recommended_keep_file_id` via:
     /// 1. online non-cloud < offline < cloud placeholder,
-    /// 2. highest pixel area (`width * height`),
-    /// 3. clean path without copy suffixes (e.g. `" (1)"`, `"_copy"`, `" - Copy"`),
-    /// 4. shortest path character length,
-    /// 5. earliest `mtime_ns`,
-    /// 6. lowest `file_id`.
+    /// 2. Live Photos, whose moving part a still copy lacks,
+    /// 3. highest pixel area (`width * height`),
+    /// 4. clean path without copy suffixes (e.g. `" (1)"`, `"_copy"`, `" - Copy"`),
+    /// 5. shortest path character length,
+    /// 6. earliest `mtime_ns`,
+    /// 7. lowest `file_id`.
     pub fn cluster_with_keep_best(
         items: &[SimilarCandidateInput],
         max_distance: u32,
@@ -205,6 +209,7 @@ impl SimilarService {
                 let it = &items[idx];
                 (
                     locality_tier(it.status, it.is_cloud_placeholder),
+                    !it.is_live,
                     Reverse(pixel_area(it.width, it.height)),
                     has_copy_suffix(&it.rel_path),
                     it.rel_path.chars().count(),
@@ -759,6 +764,7 @@ mod tests {
                 mtime_ns: 100,
                 status: FileStatus::Online,
                 is_cloud_placeholder: true,
+                is_live: false,
             },
             SimilarCandidateInput {
                 file_id: FileId(2),
@@ -769,6 +775,7 @@ mod tests {
                 mtime_ns: 100,
                 status: FileStatus::Offline,
                 is_cloud_placeholder: false,
+                is_live: false,
             },
             SimilarCandidateInput {
                 file_id: FileId(3),
@@ -779,6 +786,7 @@ mod tests {
                 mtime_ns: 200,
                 status: FileStatus::Online,
                 is_cloud_placeholder: false,
+                is_live: false,
             },
             SimilarCandidateInput {
                 file_id: FileId(4),
@@ -789,6 +797,7 @@ mod tests {
                 mtime_ns: 300,
                 status: FileStatus::Online,
                 is_cloud_placeholder: false,
+                is_live: false,
             },
             SimilarCandidateInput {
                 file_id: FileId(5),
@@ -799,6 +808,7 @@ mod tests {
                 mtime_ns: 300,
                 status: FileStatus::Online,
                 is_cloud_placeholder: false,
+                is_live: false,
             },
             // Singleton far away must be excluded.
             SimilarCandidateInput {
@@ -810,6 +820,7 @@ mod tests {
                 mtime_ns: 1,
                 status: FileStatus::Online,
                 is_cloud_placeholder: false,
+                is_live: false,
             },
         ];
 

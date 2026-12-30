@@ -14,6 +14,7 @@
 //!   allocating pixel buffers.
 #![forbid(unsafe_code)]
 
+mod embedded;
 mod gif;
 #[cfg(target_os = "linux")]
 mod heif;
@@ -30,6 +31,7 @@ use std::path::PathBuf;
 use albumen_model::{ColorSpaceHint, DecodeErrorKind, ImageFormat, Orientation};
 use thiserror::Error;
 
+pub use embedded::{EMBEDDED_HEAD_BYTES, decode_embedded_thumbnail};
 pub use gif::GifDecoder;
 #[cfg(target_os = "linux")]
 pub use heif::HeifDecoder;

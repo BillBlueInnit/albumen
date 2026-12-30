@@ -369,6 +369,14 @@ impl HeadlessEngine {
         Ok(())
     }
 
+    /// Finds out which photos and movies are two halves of a Live Photo.
+    pub(crate) fn pair_live_photos(&self, volume: VolumeId) -> Result<(), EngineError> {
+        let writer = self.writer()?;
+        writer.send(DbWriteCmd::PairLivePhotos(volume))?;
+        writer.flush()?;
+        Ok(())
+    }
+
     /// Returns aggregate counts and safety diagnostics from a single SQL query.
     pub fn stats(&self) -> Result<EngineStats, EngineError> {
         let stats = self.read_index(IndexReader::stats)?;

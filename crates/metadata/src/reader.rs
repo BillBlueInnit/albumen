@@ -11,7 +11,7 @@ use std::fs::File;
 use std::io::{Cursor, Read};
 use std::path::Path;
 
-use albumen_model::{ImageFormat, Orientation};
+use albumen_model::{ImageFormat, LiveId, Orientation};
 use exif::{Context, Field, In, Reader as ExifReader, Tag, Value};
 use img_parts::jpeg::{Jpeg, markers};
 use img_parts::png::Png;
@@ -50,6 +50,8 @@ pub struct MetadataSnapshot {
     pub has_maker_note: bool,
     /// Byte length of the camera `MakerNote` payload, when present.
     pub maker_note_len: Option<usize>,
+    /// Shared with the movie, if the photo is one half of an Apple Live Photo.
+    pub live_id: Option<LiveId>,
     /// `Some(true)` for little-endian (`II`), `Some(false)` for big-endian (`MM`).
     pub exif_little_endian: Option<bool>,
     /// Container pixel width, when detected.
@@ -79,6 +81,7 @@ impl Default for MetadataSnapshot {
             icc_profile_len: None,
             has_maker_note: false,
             maker_note_len: None,
+            live_id: None,
             exif_little_endian: None,
             width: None,
             height: None,
@@ -138,6 +141,7 @@ impl fmt::Debug for MetadataSnapshot {
             .field("icc_profile_len", &self.icc_profile_len)
             .field("has_maker_note", &self.has_maker_note)
             .field("maker_note_len", &self.maker_note_len)
+            .field("has_live_id", &self.live_id.is_some())
             .field("exif_little_endian", &self.exif_little_endian)
             .field("width", &self.width)
             .field("height", &self.height)
@@ -598,6 +602,9 @@ fn populate_from_exif_bytes(snap: &mut MetadataSnapshot, raw_exif: Vec<u8>) {
             _ => 0,
         };
         snap.maker_note_len = Some(len);
+        if let Value::Undefined(note, _) = &mn.value {
+            snap.live_id = crate::apple::live_id(note);
+        }
         snap.entries
             .insert("exif.maker_note".to_owned(), format!("{len} bytes"));
     }

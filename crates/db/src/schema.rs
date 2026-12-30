@@ -10,8 +10,9 @@ pub const LIBRARY_SCHEMA_VERSION: u32 = 1;
 ///
 /// Version 4 has no word index any more. Older indexes also sorted photos by file time
 /// and never recorded their size in pixels, so they are rebuilt. Version 5 has larger
-/// thumbnails.
-pub const INDEX_SCHEMA_VERSION: u32 = 5;
+/// thumbnails. Version 7 knows Live Photos, which takes another look at every file. There
+/// were development builds with a different version 6.
+pub const INDEX_SCHEMA_VERSION: u32 = 7;
 
 pub(crate) const LIBRARY_V1_DDL: &str = r#"
 CREATE TABLE IF NOT EXISTS roots (
@@ -121,6 +122,14 @@ CREATE TABLE IF NOT EXISTS files (
     duration_ms INTEGER,
     video_codec TEXT,
     video_created_ms INTEGER,
+    -- Live Photos. What the file says about itself: the identifier that photo and movie
+    -- share, or where the movie is inside of the photo.
+    live_id BLOB,
+    clip_offset INTEGER,
+    clip_len INTEGER,
+    -- What `live::pair_live_photos` made of it: the movie of a photo, and its photo.
+    clip_id INTEGER,
+    photo_id INTEGER,
     UNIQUE(volume_id, rel_path)
 );
 
