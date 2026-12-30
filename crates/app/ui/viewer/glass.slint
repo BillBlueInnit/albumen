@@ -14,7 +14,8 @@ export component Glass inherits Rectangle {
     drop-shadow-offset-y: 3px;
     drop-shadow-color: Theme.shadow;
     // What lies below gets no clicks and does not scroll.
-    TouchArea { enabled: root.interactive; scroll-event(event) => { EventResult.accept } }
+    // Swiping goes on to the photo below, even over a bar that has faded out.
+    TouchArea { enabled: root.interactive; scroll-event(event) => { event.delta-x == 0px ? EventResult.accept : EventResult.reject } }
 }
 
 export component GlassText inherits Text {

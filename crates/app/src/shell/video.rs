@@ -17,8 +17,13 @@ pub(super) fn wake_ui() {
 }
 
 impl AppShell {
-    fn video_changed(&self) {
+    pub(super) fn video_changed(&self) {
         self.with_ui(|shell, ui| {
+            // A frame is as large as the window. While fingers move the picture, it waits, and
+            // `follow_swipe` asks again.
+            if ui.global::<ViewerState>().get_swiping() {
+                return;
+            }
             if !shell.video.update(ui) {
                 shell.set_status(shell.locale.pick(
                     "The moving part of this photo could not be played.",

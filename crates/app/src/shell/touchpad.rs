@@ -64,7 +64,8 @@ impl AppShell {
             }
             if viewer.get_open() {
                 match event {
-                    TouchpadEvent::Lifted => self.end_swipe(),
+                    TouchpadEvent::Lifted if viewer.get_full_view() => self.release_swipe(),
+                    TouchpadEvent::Rested => self.hold_fling(),
                     TouchpadEvent::Pinch { factor, x, y }
                         if viewer.get_full_view() && !viewer.get_is_video() =>
                     {

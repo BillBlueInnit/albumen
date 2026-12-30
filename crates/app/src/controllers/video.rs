@@ -62,8 +62,8 @@ impl VideoController {
         self.live.get()
     }
 
-    /// Shows `movie` in place of a photo, with controls.
-    pub(crate) fn open(&self, ui: &AppWindow, movie: Movie) {
+    /// Shows the controls of a video that will be opened when the fingers rest.
+    pub(crate) fn announce(&self, ui: &AppWindow) {
         self.duration.set(0);
         ui.global::<ViewerState>().set_is_video(true);
         ui.global::<ViewerState>()
@@ -74,6 +74,11 @@ impl VideoController {
         ui.global::<ViewerState>().set_progress(0.);
         ui.global::<ViewerState>().set_time("0:00 / --:--".into());
         self.drop_live(ui);
+    }
+
+    /// Shows `movie` in place of a photo, with controls.
+    pub(crate) fn open(&self, ui: &AppWindow, movie: Movie) {
+        self.announce(ui);
         let looping = ui.global::<ViewerState>().get_looping();
         if !self.start(ui, movie, looping) {
             ui.global::<ViewerState>().set_failed(true);

@@ -157,3 +157,62 @@ fn reversing_a_held_arrow_cancels_the_old_direction_before_key_up() {
     assert_eq!(state.get_strip_place(), before - 2);
     AppShell::close();
 }
+
+#[test]
+fn a_flick_lets_photos_fly_past_until_they_slow_down_or_are_held() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let (ui, _) = setup(window.clone(), UiLocale::En);
+    let state = ui.global::<ViewerState>();
+    state.set_open(true);
+    state.set_has_prev(true);
+    state.set_has_next(true);
+    state.set_strip_first(-60);
+    state.set_strip_last(60);
+    let weak = ui.as_weak();
+    state.on_go(move |by| {
+        let ui = weak.unwrap();
+        let state = ui.global::<ViewerState>();
+        state.set_strip_place(state.get_strip_place() + by);
+    });
+    let weak = ui.as_weak();
+    state.on_skim_to(move |at| weak.unwrap().global::<ViewerState>().set_strip_place(at));
+    let fling = |rate: f32| {
+        state.set_fling(rate);
+        state.set_fling_count(state.get_fling_count() + 1);
+        advance(1);
+    };
+    // With the strip and without it, the photos go as far and come to rest.
+    for has_strip in [true, false] {
+        state.set_has_strip(has_strip);
+        state.set_strip_place(0);
+        advance(500);
+        fling(20.);
+        let mut places = vec![0];
+        for _ in 0..300 {
+            advance(16);
+            places.push(state.get_strip_place());
+        }
+        assert!(places.windows(2).all(|p| (0..=1).contains(&(p[1] - p[0]))));
+        let reached = *places.last().unwrap();
+        assert!((7..=10).contains(&reached), "{has_strip}: {reached}");
+        // Half of the way takes much less than half of the time.
+        let time_to = |place: i32| places.iter().position(|p| *p >= place).unwrap();
+        assert!(time_to(reached) > 3 * time_to(reached / 2), "it slows down");
+
+        fling(-40.);
+        for _ in 0..8 {
+            advance(16);
+        }
+        let held = state.get_strip_place();
+        assert!(held < reached);
+        fling(0.);
+        for _ in 0..60 {
+            advance(16);
+        }
+        assert!(
+            (state.get_strip_place() - held).abs() <= 1,
+            "fingers hold it"
+        );
+    }
+    AppShell::close();
+}

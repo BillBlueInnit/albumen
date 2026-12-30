@@ -652,3 +652,134 @@ fn the_strip_can_be_pulled(window: &MinimalSoftwareWindow, ui: &AppWindow) {
     viewer.set_has_strip(false);
     viewer.set_strip(Default::default());
 }
+
+/// The line under the pen lies exactly where the photo has it once the pen is lifted, however
+/// thick it is and wherever it was drawn.
+#[test]
+fn a_drawn_line_lies_where_the_photo_will_have_it() {
+    use crate::{EditState, EditTool};
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    platform::set_platform(Box::new(TestPlatform(window.clone()))).expect("software backend");
+    let ui = AppWindow::new().unwrap();
+    chrome::apply_desktop_style(&ui, UiLocale::En);
+    ui.global::<Metrics>().set_reduced_motion(true);
+    ui.show().unwrap();
+    window.set_size(LogicalSize::new(1000., 700.));
+    ui.global::<ViewerState>().set_open(true);
+    let edit = ui.global::<EditState>();
+    edit.set_photo_w(600.);
+    edit.set_photo_h(400.);
+    edit.set_crop_w(600.);
+    edit.set_crop_h(400.);
+    edit.set_view_w(600.);
+    edit.set_view_h(400.);
+    edit.set_ready(true);
+    edit.set_open(true);
+    edit.set_tool(EditTool::Draw);
+    edit.set_line_color(slint::Color::from_rgb_u8(255, 0, 0));
+
+    // A photo with a red square around each place.
+    let photo = |places: &[(u32, u32)]| {
+        let mut pixels = slint::SharedPixelBuffer::<Rgb8Pixel>::new(600, 400);
+        for (i, pixel) in pixels.make_mut_slice().iter_mut().enumerate() {
+            let (x, y) = (i as u32 % 600, i as u32 / 600);
+            let near = |&(px, py): &(u32, u32)| {
+                (px - 5..px + 5).contains(&x) && (py - 5..py + 5).contains(&y)
+            };
+            let is_red = places.iter().any(near);
+            *pixel = if is_red { [255, 0, 0] } else { [90; 3] }.into();
+        }
+        slint::Image::from_rgb8(pixels)
+    };
+    let middle = || {
+        draw(&window);
+        let frame = draw(&window);
+        let red = |(i, p): (usize, &Rgb8Pixel)| (p.r > 200 && p.g < 40).then_some(i);
+        let red: Vec<usize> = frame
+            .as_slice()
+            .iter()
+            .enumerate()
+            .filter_map(red)
+            .collect();
+        assert!(red.len() > 4, "{}", red.len());
+        let mean = |of: &dyn Fn(usize) -> usize| {
+            red.iter().map(|i| of(*i) as f32).sum::<f32>() / red.len() as f32
+        };
+        (mean(&|i| i % 1000), mean(&|i| i / 1000))
+    };
+    advance(2_000);
+    for place in [(40, 40), (560, 40), (300, 200), (560, 360)] {
+        edit.set_photo(photo(&[place]));
+        edit.set_line("".into());
+        let there = middle();
+        edit.set_photo(photo(&[]));
+        let seen = [[place.0 as f32 / 600., place.1 as f32 / 400.]];
+        edit.set_line(crate::shell::editor::outline(&seen, [600., 400.]).into());
+        let mut thin = None;
+        for width in [3., 12., 40.] {
+            edit.set_line_width(width);
+            let line = middle();
+            let away = |from: (f32, f32)| (line.0 - from.0).hypot(line.1 - from.1);
+            // This renderer scales a picture in coarse steps, which adds up to 3 px.
+            assert!(
+                away(there) < 3.5,
+                "{place:?} with {width}: {there:?}, but {line:?}"
+            );
+            assert!(
+                away(*thin.get_or_insert(line)) < 1.,
+                "{place:?} with {width}: {thin:?}, but {line:?}"
+            );
+        }
+    }
+}
+
+/// Swipes go through the bar of a video, which is there even after it has faded out.
+#[test]
+fn a_swipe_over_the_controls_of_a_video_reaches_the_photo() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    platform::set_platform(Box::new(TestPlatform(window.clone()))).expect("software backend");
+    let ui = AppWindow::new().unwrap();
+    chrome::apply_desktop_style(&ui, UiLocale::En);
+    ui.show().unwrap();
+    window.set_size(LogicalSize::new(1000., 700.));
+    let state = ui.global::<ViewerState>();
+    state.set_open(true);
+    state.set_is_video(true);
+    state.set_playing(true);
+    let picture = slint::SharedPixelBuffer::<Rgb8Pixel>::clone_from_slice(
+        &[0, 200, 0].repeat(160 * 90),
+        160,
+        90,
+    );
+    state.set_preview(slint::Image::from_rgb8(picture));
+    state.set_has_preview(true);
+    let moved = Rc::new(Cell::new(0.));
+    let sum = moved.clone();
+    state.on_scroll_photo(move |dx, _, _, _, _, _| {
+        sum.set(sum.get() + dx);
+        0
+    });
+    advance(5_000);
+    draw(&window);
+    for y in [660., 350., 24.] {
+        let position = LogicalPosition::new(500., y);
+        window.dispatch_event(WindowEvent::PointerMoved { position });
+        window.dispatch_event(WindowEvent::PointerScrolled {
+            position,
+            delta_x: -8.,
+            delta_y: 1.,
+        });
+        assert_eq!(moved.replace(0.), -8., "at {y}");
+    }
+    // There is something to move before the first frame was decoded.
+    let left_edge = |window: &MinimalSoftwareWindow| {
+        let frame = draw(window);
+        let row = &frame.as_slice()[350 * 1000..351 * 1000];
+        row.iter().position(|p| p.g > 150 && p.r < 60)
+    };
+    assert_eq!(left_edge(&window), Some(0));
+    state.set_swiping(true);
+    state.set_swipe(60.);
+    advance(16);
+    assert_eq!(left_edge(&window), Some(60));
+}

@@ -27,6 +27,16 @@ pub(crate) enum Input {
     Zoom(f32, bool),
 }
 
+/// What fingers that leave the touchpad set off.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Release {
+    Stay,
+    /// A short flick: the next photo.
+    Step(i32),
+    /// Photos per second to start with. They fly past and slow down.
+    Fling(f32),
+}
+
 impl Gestures {
     pub(crate) const PAUSE: Duration = Duration::from_millis(160);
     /// How far fingers go for the next photo when they are slow.
@@ -39,6 +49,33 @@ impl Gestures {
             pinch: Some(now),
             ..Self::default()
         };
+    }
+
+    /// How far a flick goes. Slow fingers look at one photo after the other and set nothing
+    /// off. From there, twice the speed goes more than twice as far.
+    pub(crate) fn release(&self, now: Instant) -> Release {
+        // Pixels per second at which photos begin to fly, and what it takes for one more.
+        const FLIES: f32 = 450.;
+        const PER_PHOTO: f32 = 650.;
+        const MOST: f32 = 45.;
+        // The strip loses 3.4 % of its speed in 16 ms, so it goes this many seconds' worth.
+        const LASTS: f32 = 0.47;
+        let is_moving = self
+            .last
+            .is_some_and(|at| now.duration_since(at) < Duration::from_millis(60));
+        if !is_moving {
+            return Release::Stay;
+        }
+        let sign = self.speed.signum();
+        let speed = self.speed.abs();
+        let photos = ((speed - FLIES).max(0.) / PER_PHOTO).powf(1.4).min(MOST);
+        if photos >= 1. {
+            Release::Fling(sign * photos / LASTS)
+        } else if speed > 250. && self.stepped.is_none() && self.distance.abs() > 14. {
+            Release::Step(sign as i32)
+        } else {
+            Release::Stay
+        }
     }
 
     /// The fingers have left. What they did for the next photo is forgotten.
@@ -309,5 +346,51 @@ mod tests {
         // By itself, the same movement is none.
         let input = g.input(-10., 14., false, ScrollSource::Touchpad, start);
         assert_eq!((input, g.offset()), (Input::Ignore, 0.));
+    }
+
+    #[test]
+    fn a_flick_flies_as_far_as_it_is_fast_and_slow_fingers_set_nothing_off() {
+        let start = Instant::now();
+        // Fingers that move at one speed for a while and leave.
+        let release = |pixels_per_second: f32, for_ms: u64, wait: u64| {
+            let mut g = Gestures::default();
+            let mut at = 0;
+            while at <= for_ms {
+                let now = start + Duration::from_millis(at);
+                g.input(
+                    -pixels_per_second * 0.008,
+                    0.,
+                    false,
+                    ScrollSource::Touchpad,
+                    now,
+                );
+                at += 8;
+            }
+            g.release(start + Duration::from_millis(at - 8 + wait))
+        };
+        assert_eq!(release(150., 400, 8), Release::Stay);
+        assert_eq!(release(600., 72, 8), Release::Step(1), "short and quick");
+        assert_eq!(release(600., 400, 8), Release::Stay, "it went on already");
+        let rate = |speed| match release(speed, 240, 8) {
+            Release::Fling(rate) => rate,
+            other => panic!("{speed}: {other:?}"),
+        };
+        let photos = |speed: f32| rate(speed) * 0.47;
+        assert!((1. ..2.).contains(&photos(1300.)));
+        assert!(photos(2600.) > 3. * photos(1300.), "twice as fast");
+        assert!(photos(20_000.) <= 45.);
+        assert_eq!(
+            release(3000., 240, 90),
+            Release::Stay,
+            "stopped before leaving"
+        );
+        assert_eq!(Gestures::default().release(start), Release::Stay);
+        let mut back = Gestures::default();
+        for i in 0..30 {
+            let now = start + Duration::from_millis(i * 8);
+            back.input(24., 0., false, ScrollSource::Touchpad, now);
+        }
+        let release = back.release(start + Duration::from_millis(240));
+        assert!(matches!(release, Release::Fling(rate) if rate < 0.));
     }
 }

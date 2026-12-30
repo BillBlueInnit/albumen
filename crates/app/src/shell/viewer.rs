@@ -3,7 +3,7 @@
 
 mod gestures;
 pub(super) use gestures::Gestures;
-use gestures::Input;
+use gestures::{Input, Release};
 #[cfg(test)]
 mod navigation_tests;
 
@@ -341,7 +341,8 @@ impl AppShell {
         let thumbnail = index
             .and_then(|index| grid.thumbnail(index))
             .or_else(|| self.strip.stand_in(self.picture_id(path)?))?;
-        let size = item.and_then(|item| {
+        // A video fills the window whatever its size.
+        let size = item.filter(|_| !is_video(path)).and_then(|item| {
             let item = grid.library_item(item)?;
             (item.width > 0 && item.height > 0).then_some((item.width, item.height))
         });
@@ -619,22 +620,39 @@ impl AppShell {
                 });
             }
         }
-        if skims {
+        let is_video = path.as_deref().is_some_and(is_video);
+        if skims || is_video {
             self.sync_viewer_item(&ui);
             self.load_previews_around();
-            self.skim
-                .settle
-                .start(TimerMode::SingleShot, SETTLE_AFTER, || {
-                    with_shell(AppShell::settle_viewer);
-                });
+            if !skims {
+                self.update_metadata(|m| m.clear_target(""));
+                self.video.announce(&ui);
+            }
+            self.settle_later();
         } else if let Some(path) = path {
             self.skim.settle.stop();
             self.activate_path(&ui, &path);
         }
     }
 
+    fn settle_later(&self) {
+        self.skim
+            .settle
+            .start(TimerMode::SingleShot, SETTLE_AFTER, || {
+                with_shell(AppShell::settle_viewer);
+            });
+    }
+
     /// The user stopped at a photo, so it gets everything that was left out on the way.
     fn settle_viewer(&self) {
+        // Starting a player takes time that the fingers would feel.
+        let is_swiping = self
+            .ui
+            .upgrade()
+            .is_some_and(|ui| ui.global::<ViewerState>().get_swiping());
+        if is_swiping {
+            return self.settle_later();
+        }
         let path = self.viewer.try_borrow_mut().ok().and_then(|mut viewer| {
             viewer.settle();
             viewer.current_path().map(Path::to_path_buf)
@@ -890,6 +908,13 @@ fn follow(change: impl FnOnce(&mut ViewerController)) {
     with_shell(|shell| shell.update_viewport(false, change));
 }
 
+/// Photos per second to start with, or 0 to stop.
+fn fling(ui: &AppWindow, rate: f32) {
+    let state = ui.global::<ViewerState>();
+    state.set_fling(rate);
+    state.set_fling_count(state.get_fling_count().wrapping_add(1));
+}
+
 impl AppShell {
     pub(super) fn reset_gestures(&self) {
         self.gestures.replace(Gestures::default());
@@ -944,6 +969,9 @@ impl AppShell {
             state.set_swipe(if is_moving { offset } else { 0. });
         });
         if offset == 0. {
+            self.video_changed();
+        }
+        if offset == 0. {
             self.swipe_timer.stop();
         } else {
             self.swipe_timer
@@ -951,6 +979,28 @@ impl AppShell {
                     with_shell(AppShell::end_swipe);
                 });
         }
+    }
+
+    /// The fingers left the touchpad. A quick swipe lets the photos fly past.
+    pub(super) fn release_swipe(&self) {
+        let release = self.gestures.borrow().release(Instant::now());
+        self.end_swipe();
+        self.with_ui(|_, ui| {
+            let state = ui.global::<ViewerState>();
+            match release {
+                Release::Fling(rate) if !ui.global::<Metrics>().get_reduced_motion() => {
+                    fling(ui, rate);
+                }
+                Release::Fling(rate) => state.invoke_go(rate.signum() as i32),
+                Release::Step(by) => state.invoke_go(by),
+                Release::Stay => {}
+            }
+        });
+    }
+
+    /// Fingers on the touchpad hold photos that fly past.
+    pub(super) fn hold_fling(&self) {
+        self.with_ui(|_, ui| fling(ui, 0.));
     }
 
     pub(super) fn end_swipe(&self) {

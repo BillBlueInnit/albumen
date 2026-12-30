@@ -88,6 +88,23 @@ export component Filmstrip inherits TouchArea {
         root.speed = 0;
     }
 
+    // Rolls as if it had been pulled and let go, in photos per second.
+    public function fling(rate: float) {
+        root.grabbed();
+        root.held = root.place;
+        root.dragging = false;
+        root.pressing = false;
+        root.speed = clamp(rate, -70, 70);
+        root.homing = true;
+    }
+    // Stops it at the photo that is in the middle.
+    public function catch() {
+        if root.busy && !root.dragging {
+            root.speed = 0;
+            root.homing = true;
+        }
+    }
+
     height: root.picture + 14px;
     mouse-cursor: root.dragging ? MouseCursor.grabbing : MouseCursor.default;
     accessible-role: list;

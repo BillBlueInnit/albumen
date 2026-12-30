@@ -45,6 +45,10 @@ export global ViewerState {
     // follows them without delay.
     in property <length> swipe;
     in property <bool> swiping;
+    // Photos per second that a quick swipe sets off, or 0 to stop them. The count changes with
+    // every new one.
+    in property <float> fling;
+    in property <int> fling-count;
     in property <bool> fullscreen;
 
     in property <bool> is-video;

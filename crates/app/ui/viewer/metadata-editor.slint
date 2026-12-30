@@ -244,11 +244,11 @@ component PlotArea inherits Path {
 // above each other, their colors add up. It has no box of its own, only a line to stand on.
 component Histogram inherits Rectangle {
     in property <length> inset;
-    height: field.height + 16px;
+    height: field.height + 12px + root.inset;
     field := Rectangle {
         // The curves keep their shape in a panel of any width.
         x: root.inset;
-        y: 16px;
+        y: 12px;
         width: min(root.width - 2 * root.inset, 420px);
         height: self.width * 0.34;
         accessible-role: image;
@@ -270,13 +270,28 @@ export component MetadataEditor inherits FocusScope {
     in property <bool> show-graph;
     in property <color> backdrop: Theme.sidebar-background;
     in property <length> corner-radius: 0px;
+    // The width that the panel has or is on its way to. The fields are laid out for it at once,
+    // and the moving edge only uncovers them.
+    in property <length> final-width: self.width;
     callback close-requested();
     private property <bool> fields-shown: MetaState.has-target && MetaState.shows-all;
     private property <length> pad: 16px;
-    private property <int> columns: max(1, floor((root.width - 2 * root.pad + 16px) / 276px));
-    private property <length> column-width: (root.width - 2 * root.pad - (root.columns - 1) * 16px) / root.columns;
+    private property <int> columns: max(1, floor((root.final-width - 2 * root.pad + 16px) / 276px));
+    private property <length> column-width: (root.final-width - 2 * root.pad - (root.columns - 1) * 16px) / root.columns;
     private property <int> asked-columns: root.enabled ? root.columns : 0;
-    changed asked-columns => { if self.asked-columns > 0 { MetaState.columns-changed(self.asked-columns); } }
+    changed asked-columns => {
+        if self.asked-columns > 0 {
+            MetaState.columns-changed(self.asked-columns);
+            // Fields in other columns fade in at their places instead of jumping there.
+            // Reading the property gives the animation its start.
+            root.arranged = false;
+            if root.arrived < 1 { arrival.start(); }
+        }
+    }
+    private property <bool> arranged: true;
+    private property <float> arrived: root.arranged ? 1 : 0;
+    animate arrived { duration: root.arranged ? Motion.effects : 0ms; easing: Motion.effects-curve; }
+    arrival := Timer { interval: 10ms; running: false; triggered => { self.stop(); root.arranged = true; } }
 
     accessible-role: region;
     accessible-label: @tr("Info");
@@ -376,7 +391,6 @@ export component MetadataEditor inherits FocusScope {
                     padding-bottom: 12px;
                     alignment: start;
                     for line in MetaState.lines : InfoRow { line: line; }
-                    if root.show-graph && MetaState.plot.has-data : Histogram { inset: root.pad; }
                     if MetaState.is-many : HorizontalLayout {
                         padding: root.pad;
                         alignment: start;
@@ -384,6 +398,9 @@ export component MetadataEditor inherits FocusScope {
                     }
                 }
             }
+
+            // At the lower edge, whatever is above it and however far that is scrolled.
+            if !root.fields-shown && root.show-graph && MetaState.plot.has-data && root.height >= 340px : Histogram { inset: root.pad; }
 
             if root.fields-shown : VerticalLayout {
                 vertical-stretch: 1;
@@ -456,13 +473,15 @@ export component MetadataEditor inherits FocusScope {
                         section: section;
                         x: 0px;
                         y: section.y;
-                        width: root.width;
+                        width: root.final-width;
+                        opacity: root.arrived;
                     }
                     for field in MetaState.fields : FieldRow {
                         field: field;
                         x: root.pad + field.column * (root.column-width + 16px);
                         y: field.y;
                         width: root.column-width;
+                        opacity: root.arrived;
                     }
                 }
             }

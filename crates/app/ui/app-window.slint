@@ -346,6 +346,7 @@ export component AppWindow inherits Window {
             TouchArea { scroll-event(event) => { EventResult.accept } }
             info := MetadataEditor {
                 enabled: root.info-open && !root.covered;
+                final-width: root.minimal ? parent.width : MetaState.expanded ? parent.room : root.info-width;
                 close-requested => { root.toggle-info(); }
             }
             if !root.info-docked : Rectangle { x: 0px; width: 1px; background: Theme.subtle-border; }

@@ -241,12 +241,45 @@ export component PhotoViewer inherits FocusScope {
     private property <int> arrow;
     function arrow-step(by: int, repeated: bool) {
         if repeated && root.arrow != by { return; }
+        root.coast = 0;
         ViewerState.reset-gestures();
         root.hurry = 0;
         root.arrow = by;
         root.navigate(by);
     }
+    // A quick swipe lets the strip roll, and the photos with it. Without a strip they follow
+    // each other in the same rhythm.
+    private property <int> flung: ViewerState.fling-count;
+    private property <float> coast;
+    private property <float> coasted;
+    changed flung => {
+        if ViewerState.fling == 0 {
+            root.coast = 0;
+            strip.catch();
+        } else if ViewerState.has-strip {
+            strip.fling(ViewerState.fling);
+        } else {
+            root.coasted = 0;
+            root.coast = ViewerState.fling;
+        }
+    }
+    Timer {
+        interval: 16ms;
+        running: root.coast != 0;
+        triggered => {
+            root.coasted += root.coast * 0.016;
+            root.coast = abs(root.coast) < 2 || (root.coast > 0 ? !ViewerState.has-next : !ViewerState.has-prev)
+                ? 0 : root.coast * 0.966;
+            if abs(root.coasted) >= 1 {
+                let by = root.coasted > 0 ? 1 : -1;
+                root.coasted -= by;
+                root.wake();
+                ViewerState.go(by);
+            }
+        }
+    }
     function stop-navigation() {
+        root.coast = 0;
         ViewerState.reset-gestures();
         root.arrow = 0;
         root.hurry = 0;
@@ -295,8 +328,11 @@ export component PhotoViewer inherits FocusScope {
     animate info-grown { duration: Motion.spatial; easing: Motion.effects-curve; }
     // The panel is one more piece of glass, in line with the bar above it.
     private property <length> info-margin: root.room-right > 0px ? 8px : 12px;
-    private property <length> info-width: root.width < 420px ? root.width - 2 * root.info-margin
-        : min(360px, root.width * 0.85) + max(0px, root.width * 0.62 - 360px) * root.info-grown;
+    pure function info-wide(grown: float) -> length {
+        root.width < 420px ? root.width - 2 * root.info-margin
+            : min(360px, root.width * 0.85) + max(0px, root.width * 0.62 - 360px) * grown
+    }
+    private property <length> info-width: root.info-wide(root.info-grown);
     // What the panel takes from the controls next to it.
     private property <length> info-room: ViewerState.info-open ? root.info-width + root.info-margin : 0px;
 
@@ -390,6 +426,8 @@ export component PhotoViewer inherits FocusScope {
             scroll-event(event) => {
                 if pinch.active || root.dragging { return EventResult.accept; }
                 if ViewerState.is-video && event.delta-x == 0px { return EventResult.reject; }
+                // A new movement takes over from photos that still fly past.
+                if root.coast != 0 || strip.busy { root.coast = 0; strip.catch(); }
                 let step = ViewerState.scroll-photo(event.delta-x, event.delta-y,
                     event.modifiers.control, self.mouse-x, self.mouse-y, false);
                 if step != 0 { root.navigate(step); }
@@ -478,10 +516,11 @@ export component PhotoViewer inherits FocusScope {
             }
         }
         if root.lends-photo : EditStage { entered: root.edit-entered; }
-        if ViewerState.is-video && !ViewerState.failed && ViewerState.has-image : Image {
-            opacity: root.shown;
-            source: ViewerState.image;
-            x: root.swipe;
+        // The small picture stands in until there is a frame, so a swipe always moves something.
+        if ViewerState.is-video && !ViewerState.failed && (ViewerState.has-image || ViewerState.has-preview) : Image {
+            opacity: root.shown * (1 - min(0.6, abs(root.slide / 40px)));
+            source: ViewerState.has-image ? ViewerState.image : ViewerState.preview;
+            x: root.slide + root.swipe;
             width: parent.width;
             height: parent.height;
             image-fit: contain;
@@ -840,6 +879,7 @@ export component PhotoViewer inherits FocusScope {
             TouchArea { scroll-event(event) => { EventResult.accept } }
             info := MetadataEditor {
                 show-graph: ViewerState.has-image && !ViewerState.is-video;
+                final-width: root.info-wide(MetaState.expanded ? 1 : 0);
                 enabled: ViewerState.open && ViewerState.info-open;
                 backdrop: transparent;
                 corner-radius: parent.border-radius;

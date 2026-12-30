@@ -28,16 +28,13 @@ pub fn histogram(bytes: &[u8]) -> Option<Histogram> {
         }
     }
     let curves = bins.map(|channel| curve(&channel));
-    // Large areas of one tone, such as a black frame, must not press everything else flat.
-    // They run into the top instead.
-    let mut heights: Vec<f32> = curves.iter().flatten().copied().collect();
-    heights.sort_by(f32::total_cmp);
-    let top = heights[heights.len() * 99 / 100].max(heights[heights.len() - 1] * 0.25);
+    // The highest point of all channels fits exactly, so no curve is ever cut off.
+    let top = curves.iter().flatten().copied().fold(0., f32::max);
     if top <= 0. {
         return None;
     }
     let [red, green, blue, luminance] =
-        curves.map(|curve| curve.into_iter().map(|v| (v / top).min(1.)).collect());
+        curves.map(|curve| curve.into_iter().map(|v| v / top).collect());
     Some(Histogram {
         red,
         green,
@@ -58,8 +55,9 @@ fn curve(bins: &[u32; 256]) -> Vec<f32> {
                 let w = weight(bin as f32 - at);
                 (sum + bins[bin] as f32 * w, total + w)
             });
-            // Between linear, which hides quiet tones, and logarithmic, which hides loud ones.
-            (sum / total).powf(0.7)
+            // A black frame or a white wall counts far more pixels than anything else. The root
+            // keeps the rest readable without cutting the loud tone off.
+            (sum / total).sqrt()
         })
         .collect()
 }
@@ -94,6 +92,25 @@ mod tests {
         }
         let chart = histogram(&bytes).unwrap();
         assert_eq!(chart.luminance[0], 1.);
-        assert!(chart.luminance[64] > 0.02, "{}", chart.luminance[64]);
+        assert!(chart.luminance[64] > 0.05, "{}", chart.luminance[64]);
+    }
+
+    #[test]
+    fn no_curve_is_cut_off_at_the_top() {
+        // Much of one blue, and a slope of everything else.
+        let mut bytes = [20, 40, 200, 255].repeat(5_000);
+        for value in 0..=255 {
+            bytes.extend([value, value / 2, value / 3, 255].repeat(20));
+        }
+        let chart = histogram(&bytes).unwrap();
+        let all = [&chart.red, &chart.green, &chart.blue, &chart.luminance];
+        let highest = all
+            .iter()
+            .flat_map(|curve| curve.iter())
+            .filter(|v| **v >= 0.999);
+        assert!(
+            highest.count() <= 4,
+            "one point per channel at most, never a plateau"
+        );
     }
 }
