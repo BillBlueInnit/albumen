@@ -87,7 +87,7 @@ pub(crate) fn describe(
     let megapixels = f64::from(width) * f64::from(height) / 1e6;
     let megapixels = match locale {
         _ if megapixels < 0.1 => String::new(),
-        UiLocale::ZhCn if megapixels >= 1.0 => format!("{:.0} 万像素", megapixels * 100.0),
+        UiLocale::ZhCn if megapixels >= 0.01 => format!("{:.0} 万像素", megapixels * 100.0),
         _ => format!("{megapixels:.1} MP"),
     };
     let size = if width == 0 || height == 0 {

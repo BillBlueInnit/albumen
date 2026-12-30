@@ -16,11 +16,17 @@ LIMIT = 30_000_000
 FORMATS = {"deb": "deb", "rpm": "rpm", "archlinux": "pkg.tar.zst"}
 
 
+def read_elf(option, binary):
+    # Its words are translated, and are searched for below.
+    return subprocess.run(["readelf", option, binary], check=True, capture_output=True, text=True,
+                          env=os.environ | {"LC_ALL": "C"}).stdout
+
+
 def check(binary):
-    dynamic = subprocess.run(["readelf", "-dW", binary], check=True, capture_output=True, text=True).stdout
+    dynamic = read_elf("-dW", binary)
     if re.search(r"\((RPATH|RUNPATH)\)", dynamic):
         raise SystemExit("The program looks for libraries in a folder of the build machine")
-    symbols = subprocess.run(["readelf", "-VW", binary], check=True, capture_output=True, text=True).stdout
+    symbols = read_elf("-VW", binary)
     needed = max(tuple(map(int, v.split("."))) for v in re.findall(r"GLIBC_(\d+\.\d+)", symbols))
     if needed > GLIBC:
         raise SystemExit(f"Needs glibc {needed}, more than {GLIBC}")
@@ -53,10 +59,17 @@ def package(version, binary, out):
             raise SystemExit(f"The stripped program does not work ({size} bytes)")
         check(program)
         archive(out / f"{base}.tar.gz", base, [program, Path("LICENSE"), Path("THIRD_PARTY_NOTICES.md")])
-        environment = os.environ | {"VERSION": version, "STAGE": stage}
+        config = Path("packaging/linux/nfpm.yaml")
+        # nfpm leaves the suffix of a beta out of Arch packages. There it is written without a
+        # hyphen, and pacman sorts 0.1.0beta.1 before 0.1.0.
+        arch_config = Path(stage) / "arch.yaml"
+        arch_config.write_text(config.read_text(encoding="utf-8").replace("version_schema: semver", "version_schema: none"),
+                               encoding="utf-8")
         for kind, suffix in FORMATS.items():
+            is_arch = kind == "archlinux"
+            environment = os.environ | {"VERSION": version.replace("-", "") if is_arch else version, "STAGE": stage}
             target = out / f"{base}.{suffix}"
-            subprocess.run(["nfpm", "package", "--config", "packaging/linux/nfpm.yaml", "--packager", kind,
+            subprocess.run(["nfpm", "package", "--config", arch_config if is_arch else config, "--packager", kind,
                             "--target", target], check=True, env=environment)
     lines = [f"### Linux x64 · {version}", "", "| File | Bytes |", "|---|---:|", f"| albumen | {size:,} |"]
     lines += [f"| {file.name} | {file.stat().st_size:,} |" for file in sorted(out.glob(f"{base}.*"))]

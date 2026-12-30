@@ -29,6 +29,7 @@ pub(super) struct Session {
     turned: Cell<i32>,
     /// The software renderer cannot turn a picture, so it is done here.
     turns_pictures: Cell<bool>,
+    saving: Cell<bool>,
     picture: RefCell<Option<Pixels>>,
 }
 
@@ -392,13 +393,38 @@ impl AppShell {
         });
     }
 
+    fn save_failed(&self) {
+        // A line that was being drawn meanwhile is still missing on the photo.
+        self.draw_marks();
+        self.edit_failed(
+            "The photo could not be saved. It may have changed, or its folder is read-only.",
+            "无法保存。原图可能已被修改，或文件夹不可写。",
+        );
+    }
+
+    /// Closes the editor if it still shows what was saved.
+    fn close_edit_of(&self, revision: u64) {
+        if self.editor.revision.get() == revision {
+            self.close_edit();
+        }
+    }
+
     fn save_edit(&self, replace: bool) {
+        if self.editor.saving.replace(true) {
+            return;
+        }
         let Some(editor) = self.editor.editor.borrow().clone() else {
+            self.editor.saving.set(false);
             return;
         };
+        // Another program can open a photo here meanwhile. The file is written then, but the
+        // result does not touch what is shown by that time.
+        let revision = self.next_revision();
+        let from = self.viewer.borrow().current_path().map(ToOwned::to_owned);
         self.with_ui(|_, ui| {
             let state = ui.global::<EditState>();
             state.set_error(SharedString::default());
+            state.set_drawing(false);
             state.set_busy(true);
         });
         let places = self
@@ -412,31 +438,38 @@ impl AppShell {
                     places.and_then(|(library, backups)| LibraryDb::open(&library, &backups).ok());
                 editor.save(replace, library.as_mut())
             },
-            move |shell, result| match result {
-                Ok(path) => {
-                    let mut scan = ScanScope::default();
-                    scan.changed.insert(path.clone());
-                    scan.changed.extend(path.parent().map(ToOwned::to_owned));
-                    shell.rescan(scan);
-                    shell
-                        .viewer
-                        .borrow_mut()
-                        .evict_paths(std::slice::from_ref(&path));
-                    if replace {
-                        // The same photo at the same place of the same sequence.
-                        let _ = shell
+            move |shell, result| {
+                shell.editor.saving.set(false);
+                let is_shown = shell.editor.revision.get() == revision
+                    && shell.viewer.borrow().current_path() == from.as_deref();
+                match result {
+                    Ok(path) => {
+                        let mut scan = ScanScope::default();
+                        scan.changed.insert(path.clone());
+                        scan.changed.extend(path.parent().map(ToOwned::to_owned));
+                        shell.rescan(scan);
+                        shell
                             .viewer
                             .borrow_mut()
-                            .reload_current_image_preserving_view();
-                    } else {
-                        shell.open_path(path);
+                            .evict_paths(std::slice::from_ref(&path));
+                        if !is_shown {
+                            shell.close_edit_of(revision);
+                            return;
+                        }
+                        if replace {
+                            // The same photo at the same place of the same sequence.
+                            let _ = shell
+                                .viewer
+                                .borrow_mut()
+                                .reload_current_image_preserving_view();
+                        } else {
+                            shell.open_path(path);
+                        }
+                        shell.close_edit();
                     }
-                    shell.close_edit();
+                    Err(_) if shell.editor.revision.get() == revision => shell.save_failed(),
+                    Err(_) => {}
                 }
-                Err(_) => shell.edit_failed(
-                    "The photo could not be saved. It may have changed, or its folder is read-only.",
-                    "无法保存。原图可能已被修改，或文件夹不可写。",
-                ),
             },
         );
     }

@@ -300,7 +300,7 @@ export component StraightenRuler inherits FocusScope {
             width: 1px;
             height: self.main ? 12px : 6px;
             background: Theme.text-primary;
-            opacity: (self.main ? 0.75 : 0.4) * clamp(1.15 - abs(self.off / parent.width) * 2.3, 0, 1);
+            opacity: (self.main ? 0.95 : 0.6) * clamp(1.15 - abs(self.off / parent.width) * 2.3, 0, 1);
         }
         Rectangle { x: round(parent.width / 2px) * 1px - 0.5px; width: 2px; height: 18px; border-radius: 1px; background: Theme.high-contrast ? Theme.accent : Theme.accent-text; }
     }
