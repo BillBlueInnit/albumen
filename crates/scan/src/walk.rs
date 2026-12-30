@@ -110,6 +110,16 @@ fn is_gone(entry: &io::Result<RawDirEntry>) -> bool {
 #[cfg(not(windows))]
 fn raw_entry(entry: &fs::DirEntry) -> io::Result<RawDirEntry> {
     let kind = entry.file_type()?;
+    if kind.is_symlink() {
+        return Ok(RawDirEntry {
+            name: entry.file_name(),
+            is_dir: false,
+            is_symlink_or_junction: true,
+            is_cloud_placeholder: false,
+            file_size: 0,
+            mtime_ns: 0,
+        });
+    }
     let meta = entry.metadata()?;
     #[cfg(target_os = "macos")]
     let offline = {
@@ -121,7 +131,7 @@ fn raw_entry(entry: &fs::DirEntry) -> io::Result<RawDirEntry> {
     Ok(RawDirEntry {
         name: entry.file_name(),
         is_dir: kind.is_dir(),
-        is_symlink_or_junction: kind.is_symlink(),
+        is_symlink_or_junction: false,
         is_cloud_placeholder: offline,
         file_size: if kind.is_dir() { 0 } else { meta.len() },
         mtime_ns: meta

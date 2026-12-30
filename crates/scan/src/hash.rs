@@ -124,6 +124,14 @@ pub fn open_local(path: &Path) -> Result<File, ScanError> {
         }
         Err(err) => Err(ScanError::Io(err)),
     };
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::macos::fs::MetadataExt;
+        let meta = std::fs::symlink_metadata(path)?;
+        if meta.file_type().is_symlink() || meta.st_flags() & 0x4000_0000 != 0 {
+            return Err(ScanError::CloudPlaceholderBlocked(redact_path_tag(path)));
+        }
+    }
     #[cfg(not(windows))]
     Ok(File::open(path)?)
 }

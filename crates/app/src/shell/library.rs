@@ -189,6 +189,12 @@ impl AppShell {
                 CoreEvent::LibraryChanged => library_changed = true,
                 &CoreEvent::ScanProgress { done, total } => self.scan_progress(done, total),
                 &CoreEvent::ScanFinished { incomplete } => {
+                    // Pausing ends the scan as well, but nothing is up to date then.
+                    if self.scan_paused() {
+                        self.scan_finished(false);
+                        self.scan.borrow_mut().asked_with = None;
+                        continue;
+                    }
                     self.scan_finished(!incomplete);
                     if incomplete {
                         self.set_status(self.locale.pick(
@@ -250,6 +256,12 @@ impl AppShell {
         for report in reports {
             self.edit_finished(*report);
         }
+    }
+
+    fn scan_paused(&self) -> bool {
+        self.ui
+            .upgrade()
+            .is_some_and(|ui| ui.global::<Library>().get_scan_paused())
     }
 
     fn scan_started(&self, show_now: bool) {
