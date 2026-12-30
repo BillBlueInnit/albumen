@@ -646,6 +646,25 @@ mod tests {
 
     #[test]
     #[ignore = "needs GStreamer with its base and good plugins"]
+    fn gstreamer_decodes_h264_and_h265() {
+        let dir = std::path::PathBuf::from(
+            std::env::var_os("ALBUMEN_SYNTHETIC").expect("video fixtures"),
+        );
+        for name in ["h264.mp4", "h265.mp4"] {
+            let path = dir.join(name);
+            let mut player = Player::open(&path, None).expect("open codec fixture");
+            player.set_muted(true).unwrap();
+            player.play().unwrap();
+            let frame = wait(&mut player, |state| state.frame.is_some())
+                .frame
+                .unwrap();
+            assert_eq!((frame.width, frame.height), (320, 180));
+            assert!(frame.rgba.chunks_exact(4).any(|p| p[0] > 160 && p[1] < 90));
+            wait(&mut player, |state| state.position_ms > 200);
+        }
+    }
+    #[test]
+    #[ignore = "needs GStreamer with its base and good plugins"]
     fn gstreamer_plays_files_and_parts_of_them() {
         let dir = tempfile::tempdir().unwrap();
         for offset in [0, 5000] {

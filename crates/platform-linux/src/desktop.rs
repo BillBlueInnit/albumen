@@ -22,6 +22,9 @@ pub const MIME_TYPES: &[&str] = &[
     "image/heic",
     "image/heif",
     "image/avif",
+    "video/mp4",
+    "video/quicktime",
+    "video/x-m4v",
 ];
 
 struct Paths {
