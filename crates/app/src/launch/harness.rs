@@ -95,11 +95,16 @@ impl Harness {
     pub(crate) fn start(opts: &CliOptions, ui: &AppWindow, grid: &Grid, started: Instant) -> Self {
         let frames = Rc::new(FrameLog::default());
         let log = frames.clone();
-        let notifier_supported = opts.bench_grid
+        let bench = opts.bench_grid;
+        let notifier_supported = (bench || cfg!(windows))
             && ui
                 .window()
                 .set_rendering_notifier(move |state, _api| {
-                    if matches!(state, RenderingState::AfterRendering) {
+                    #[cfg(windows)]
+                    if matches!(state, RenderingState::RenderingSetup) {
+                        albumen_core_api::viewer::observe_texture_limit();
+                    }
+                    if bench && matches!(state, RenderingState::AfterRendering) {
                         log.record();
                     }
                 })

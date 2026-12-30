@@ -15,7 +15,100 @@ use albumen_decode::{DecodeRequest, DecoderRegistry};
 use albumen_jobs::{PoisonJournal, PoisonKey, read_unmatched_begins};
 use albumen_model::{DecodeErrorKind, ImageFormat, MediaKind};
 use albumen_scan::read_local_file;
-use albumen_thumb::upright_cover;
+use albumen_thumb::{apply_orientation_rgba_owned, color::to_display, cover_size, downscale_rgba};
+
+/// A conservative limit before a native context exists. Do not budget more than
+/// 32 MiB per upload even on drivers advertising 16K textures.
+static TEXTURE_EDGE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(2048);
+pub fn texture_edge() -> u32 {
+    TEXTURE_EDGE.load(std::sync::atomic::Ordering::Relaxed)
+}
+#[cfg(windows)]
+pub fn observe_texture_limit() {
+    if let Some(max) = albumen_platform_win::window::texture_limit() {
+        TEXTURE_EDGE.store(max.min(4096), std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+fn bounded((w, h): (u32, u32), limit: u32) -> (u32, u32) {
+    let ratio = (f64::from(limit) / f64::from(w.max(h)))
+        .min(((8 * 1024 * 1024) as f64 / (f64::from(w) * f64::from(h))).sqrt())
+        .min(1.0);
+    let side = |v| ((f64::from(v) * ratio).floor() as u32).max(1);
+    (side(w), side(h))
+}
+
+/// A rectangle in upright source coordinates. Include a small margin for panning.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Detail {
+    pub rect: [u32; 4],
+    pub output: (u32, u32),
+}
+
+impl Detail {
+    pub fn visible(view: ViewerViewport, scale: f64, limit: u32) -> Option<Self> {
+        let (x, y, _, _) = view.image_rect();
+        if view.zoom <= 0.0 || view.viewport_width <= 0.0 || view.viewport_height <= 0.0 {
+            return None;
+        }
+        let span = |origin: f64, extent: f64, length: f64| {
+            let lo = ((-origin - 48.) / view.zoom).floor().clamp(0., length);
+            let hi = ((extent - origin + 48.) / view.zoom)
+                .ceil()
+                .clamp(lo, length);
+            (lo as u32, (hi - lo) as u32)
+        };
+        let (x, w) = span(x, view.viewport_width, view.image_width);
+        let (y, h) = span(y, view.viewport_height, view.image_height);
+        if w == 0 || h == 0 {
+            return None;
+        }
+        let need = |v| (f64::from(v) * (view.zoom * scale).min(1.)).ceil() as u32;
+        Some(Self {
+            rect: [x, y, w, h],
+            output: bounded((need(w), need(h)), limit),
+        })
+    }
+    pub fn extract(self, source: &ViewerFrame) -> Result<ViewerFrame, ViewerError> {
+        let [x, y, w, h] = self.rect;
+        let (sx, sy) = source.full_size;
+        if sx == 0
+            || sy == 0
+            || x >= sx
+            || y >= sy
+            || w > sx - x
+            || h > sy - y
+            || self.output != bounded(self.output, texture_edge())
+        {
+            return Err(ViewerError::CorruptData);
+        }
+        let axis = |start: u32, len: u32, dim: u32, full: u32| {
+            let v = |n| u64::from(dim) * u64::from(n);
+            let start_px = v(start) / u64::from(full);
+            let end_px = v(start + len).div_ceil(u64::from(full));
+            (start_px as u32, (end_px - start_px) as u32)
+        };
+        let (x, w) = axis(x, w, source.width, sx);
+        let (y, h) = axis(y, h, source.height, sy);
+        let (width, height) = (self.output.0.min(w), self.output.1.min(h));
+        let rgba8 = albumen_thumb::resize::region_rgba(
+            (source.width, source.height),
+            &source.rgba8,
+            [x, y, w, h],
+            (width, height),
+        )
+        .map_err(|_| ViewerError::CorruptData)?;
+        Ok(ViewerFrame {
+            path: source.path.clone(),
+            width,
+            height,
+            full_size: source.full_size,
+            rgba8,
+            format: source.format,
+        })
+    }
+}
+
 use thiserror::Error;
 
 /// Default maximum pixel count for fast viewer decode (128 MP ≈ 512 MiB RGBA).
@@ -130,6 +223,25 @@ pub fn fast_open_image(
     short_edge: Option<u32>,
     poison_journal_path: Option<&Path>,
 ) -> Result<ViewerFrame, ViewerError> {
+    open_pixels(path, max_pixels, short_edge, poison_journal_path, true)
+}
+
+/// The CPU detail backing stays on the decode worker. Never send this buffer to the renderer.
+pub fn detail_source(
+    path: &Path,
+    short_edge: Option<u32>,
+    journal: Option<&Path>,
+) -> Result<ViewerFrame, ViewerError> {
+    open_pixels(path, DEFAULT_VIEWER_MAX_PIXELS, short_edge, journal, false)
+}
+
+fn open_pixels(
+    path: &Path,
+    max_pixels: u64,
+    short_edge: Option<u32>,
+    poison_journal_path: Option<&Path>,
+    upload: bool,
+) -> Result<ViewerFrame, ViewerError> {
     let poisoned = known_crashes(poison_journal_path);
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
     let format = ImageFormat::from_extension(ext);
@@ -176,8 +288,25 @@ pub fn fast_open_image(
     };
     let has = decoded.width.min(decoded.height);
     let edge = short_edge.map_or(has, |edge| edge_to_keep(edge, has));
+    let size = (decoded.width, decoded.height);
+    let mut target = cover_size(size.0, size.1, edge);
+    if upload {
+        target = bounded(target, texture_edge());
+    }
+    let pixels = if size == target {
+        decoded.rgba
+    } else {
+        downscale_rgba(size, &decoded.rgba, target)
+            .map_err(|e| ViewerError::Decode(e.to_string()))?
+    };
     let (width, height, mut rgba8) =
-        upright_cover(decoded, edge).map_err(|e| ViewerError::Decode(e.to_string()))?;
+        apply_orientation_rgba_owned(target.0, target.1, pixels, decoded.orientation)
+            .map_err(|e| ViewerError::Decode(e.to_string()))?;
+    to_display(
+        &mut rgba8,
+        decoded.icc_profile.as_deref(),
+        decoded.color_hint,
+    );
     if format != ImageFormat::Jpeg {
         albumen_thumb::premultiply(&mut rgba8);
     }
@@ -526,6 +655,82 @@ fn sanitize_dim(v: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detail_never_uploads_the_full_sensor_or_an_oversized_panorama() {
+        for (w, h) in [
+            (6944, 9280),
+            (9280, 6944),
+            (8192, 8193),
+            (65535, 1),
+            (1, 65535),
+        ] {
+            for max in [1024, 2048, 4096] {
+                let (a, b) = bounded((w, h), max);
+                assert!(a.max(b) <= max && a * b <= 8 * 1024 * 1024);
+                let mut view = ViewerViewport::new(w, h, 1600., 960.);
+                for i in 0..32 {
+                    view.zoom_at_cursor(1.3, 800., 480.);
+                    view.pan_by(if i % 2 == 0 { 100000. } else { -100000. }, -347.);
+                    let d = Detail::visible(view, 2., max).unwrap();
+                    let [x, y, u, v] = d.rect;
+                    assert!(x + u <= w && y + v <= h && u > 0 && v > 0);
+                    assert!(d.output.0.max(d.output.1) <= max);
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires the synthetic 64MP orange JPEG fixtures"]
+    fn synthetic_sensor_zoom_and_pan() {
+        let dir = PathBuf::from(std::env::var_os("ALBUMEN_SYNTHETIC").unwrap());
+        for (w, h) in [(6944, 9280), (9280, 6944)] {
+            let path = dir.join(format!("{w}x{h}.jpg"));
+            let preview =
+                fast_open_image(&path, DEFAULT_VIEWER_MAX_PIXELS, Some(850), None).unwrap();
+            assert_eq!(preview.full_size, (w, h));
+            assert!(preview.width.max(preview.height) <= texture_edge());
+            let source = detail_source(&path, None, None).unwrap();
+            assert_eq!((source.width, source.height), (w, h));
+            let mut view = ViewerViewport::new(w, h, 780., 540.);
+            for n in 0..9 {
+                view.zoom_at_cursor(1.65, 390., 270.);
+                view.pan_by(if n % 2 == 0 { 480. } else { -600. }, -120.);
+                let tile = Detail::visible(view, 1.5, texture_edge())
+                    .unwrap()
+                    .extract(&source)
+                    .unwrap();
+                assert!(tile.width.max(tile.height) <= texture_edge());
+                assert!(tile.rgba8.chunks_exact(4).step_by(257).all(|p| p[0] > 230
+                    && p[1] > 135
+                    && p[1] < 200
+                    && p[2] < 25
+                    && p[3] == 255));
+            }
+        }
+    }
+
+    #[test]
+    fn detail_preserves_the_requested_pixels() {
+        let source = ViewerFrame {
+            path: "grid.png".into(),
+            width: 4,
+            height: 3,
+            full_size: (4, 3),
+            rgba8: (0..12).flat_map(|v| [v, v, v, 255]).collect(),
+            format: ImageFormat::Png,
+        };
+        let d = Detail {
+            rect: [1, 1, 2, 2],
+            output: (2, 2),
+        };
+        let tile = d.extract(&source).unwrap();
+        assert_eq!(
+            tile.rgba8.chunks_exact(4).map(|p| p[0]).collect::<Vec<_>>(),
+            [5, 6, 9, 10]
+        );
+    }
 
     #[test]
     fn viewport_fit_1to1_and_extreme_aspects() {

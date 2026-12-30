@@ -188,9 +188,26 @@ pub fn build_thumbnail_from_rgba(
     };
     let (out_w, out_h, mut oriented) =
         apply_orientation_rgba_owned(scaled_w, scaled_h, scaled, orientation)?;
+    // Small RGB profiles travel with the source-encoded JPEG. Large or
+    // unsupported profiles use the normalised fallback. dHash is always sRGB.
+    let tagged = icc_profile.filter(|p| p.len() <= 32 * 1024).filter(|p| {
+        moxcms::ColorProfile::new_from_slice(p)
+            .is_ok_and(|profile| profile.color_space == moxcms::DataColorSpace::Rgb)
+    });
+    let original = tagged.map(|_| oriented.clone());
     let color_outcome = to_srgb_rgba(&mut oriented, icc_profile, color_hint);
     let dhash = compute_dhash_rgba(out_w, out_h, &oriented).unwrap_or(0);
-    let jpeg_bytes = encode_for_tier(out_w, out_h, &oriented, tier)?;
+    let jpeg_bytes = if let (Some(icc), Some(raw), ColorConvertOutcome::Converted) =
+        (tagged, original, color_outcome)
+    {
+        let mut jpeg = encode_for_tier(out_w, out_h, &raw, tier)?;
+        let len = ((icc.len() + 16) as u16).to_be_bytes();
+        let marker = [&[0xff, 0xe2][..], &len, b"ICC_PROFILE\0\x01\x01", icc].concat();
+        jpeg.splice(2..2, marker);
+        jpeg
+    } else {
+        encode_for_tier(out_w, out_h, &oriented, tier)?
+    };
 
     Ok(BuiltThumbnail {
         tier,

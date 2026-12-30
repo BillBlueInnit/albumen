@@ -84,6 +84,8 @@ impl FolderFiles {
             rgba8,
         } = fetch_cached_cloud_thumbnail(path, edge.saturating_mul(3) / 2)
         {
+            let mut rgba8 = rgba8;
+            albumen_thumb::color::to_display(&mut rgba8, None, albumen_model::ColorSpaceHint::Srgb);
             let pixels = (width, height, rgba8);
             if is_enough(&pixels) || is_video(path) {
                 return Some(pixels);
@@ -151,7 +153,10 @@ fn embedded(path: &Path, edge: u32) -> Option<Pixels> {
     file.take(EMBEDDED_HEAD_BYTES as u64)
         .read_to_end(&mut head)
         .ok()?;
-    albumen_thumb::upright_cover(decode_embedded_thumbnail(&head)?, edge).ok()
+    let (w, h, mut rgba) =
+        albumen_thumb::upright_cover(decode_embedded_thumbnail(&head)?, edge).ok()?;
+    albumen_thumb::color::to_display(&mut rgba, None, albumen_model::ColorSpaceHint::Srgb);
+    Some((w, h, rgba))
 }
 
 impl CoreHandle {

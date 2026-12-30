@@ -208,6 +208,41 @@ pub(super) fn grid_from_rows<'a>(
     Some((target.0, target.1, rgba))
 }
 
+/// Area-filter a region without allocating a full-resolution crop.
+pub fn region_rgba(
+    (w, h): (u32, u32),
+    pixels: &[u8],
+    [x, y, width, height]: [u32; 4],
+    target: (u32, u32),
+) -> Result<Vec<u8>, ThumbError> {
+    if width == 0
+        || height == 0
+        || x > w
+        || y > h
+        || width > w - x
+        || height > h - y
+        || target.0 == 0
+        || target.1 == 0
+        || target.0 > width
+        || target.1 > height
+        || checked_rgba_len(w, h)? != pixels.len()
+    {
+        return Err(ThumbError::InvalidDimensions { width, height });
+    }
+    let read = |i: usize| {
+        let start = ((y as usize + i) * w as usize + x as usize) * 4;
+        &pixels[start..start + width as usize * 4]
+    };
+    if target == (width, height) {
+        let mut data = Vec::with_capacity(checked_rgba_len(width, height)?);
+        for row in 0..height {
+            data.extend_from_slice(read(row as usize));
+        }
+        return Ok(data);
+    }
+    downscale_rows((width, height), read, target)
+}
+
 fn downscale_rows<'a>(
     (src_w, src_h): (u32, u32),
     read: impl Fn(usize) -> &'a [u8],
