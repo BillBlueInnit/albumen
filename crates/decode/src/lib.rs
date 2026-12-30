@@ -158,7 +158,22 @@ pub trait Decoder: Send + Sync {
 
     /// Decodes `req` into packed 8-bit RGBA pixels.
     fn decode(&self, req: &DecodeRequest) -> Result<DecodedImage, DecodeError>;
+
+    /// A native decoder can resize borrowed rows before copying to Rust. Other
+    /// backends return their usual image for the caller to resize.
+    fn decode_with_resize(
+        &self,
+        req: &DecodeRequest,
+        _resize: RgbaResizer,
+    ) -> Result<DecodedImage, DecodeError> {
+        self.decode(req)
+    }
 }
+
+/// Receives the decoded size and a row accessor for straight RGBA8. Return the
+/// resized width, height and packed pixels, or `None` to keep the decoded size.
+pub type RgbaResizer =
+    for<'a> fn((u32, u32), &dyn Fn(usize) -> &'a [u8]) -> Option<(u32, u32, Vec<u8>)>;
 
 pub(crate) fn check_pixel_limit(
     width: u32,

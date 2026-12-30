@@ -23,10 +23,20 @@ impl Decoder for HeifDecoder {
     }
 
     fn decode(&self, req: &DecodeRequest) -> Result<DecodedImage, DecodeError> {
+        self.decode_with_resize(req, |_, _| None)
+    }
+
+    fn decode_with_resize(
+        &self,
+        req: &DecodeRequest,
+        resize: crate::RgbaResizer,
+    ) -> Result<DecodedImage, DecodeError> {
         req.check_guards()?;
+        let decode =
+            |bytes: &[u8]| heif::decode_with_resize(bytes, req.max_pixels, req.short_edge, resize);
         let image = match &req.bytes {
-            Some(bytes) => heif::decode(bytes, req.max_pixels, req.short_edge),
-            None => heif::decode(&read_file(req)?, req.max_pixels, req.short_edge),
+            Some(bytes) => decode(bytes),
+            None => decode(&read_file(req)?),
         }
         .map_err(map_error)?;
         let icc_profile = cap_icc_profile(image.icc_profile);

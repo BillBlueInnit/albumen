@@ -394,6 +394,14 @@ impl WindowThemeGuard {
         false
     }
 
+    /// In fullscreen the entire window belongs to the viewer, including the
+    /// resize borders and the area normally reserved for caption buttons.
+    /// Install this guard after the frame subclass so it receives hit tests first.
+    #[cfg(windows)]
+    pub fn set_fullscreen(&self, fullscreen: bool) {
+        self.state.fullscreen.set(fullscreen);
+    }
+
     /// Explicitly removes the subclass listener before dropping the guard.
     #[cfg(windows)]
     pub fn detach(&self) {
@@ -446,8 +454,9 @@ mod win_subclass {
     use windows::Win32::System::Threading::GetCurrentThreadId;
     use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetWindowThreadProcessId, IsWindow, IsZoomed, SIZE_MAXIMIZED, SIZE_RESTORED,
-        SPI_SETCLIENTAREAANIMATION, WM_NCDESTROY, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOLORCHANGE,
+        GetWindowThreadProcessId, HTCLIENT, IsWindow, IsZoomed, SIZE_MAXIMIZED, SIZE_RESTORED,
+        SPI_SETCLIENTAREAANIMATION, WM_NCDESTROY, WM_NCHITTEST, WM_SETTINGCHANGE, WM_SIZE,
+        WM_SYSCOLORCHANGE,
     };
 
     use super::{OsAppearance, THEME_SUBCLASS_ID, is_theme_setting_param, query_os_appearance};
@@ -461,6 +470,7 @@ mod win_subclass {
     pub(super) struct SubclassState {
         hwnd: isize,
         pub(super) installed: Cell<bool>,
+        pub(super) fullscreen: Cell<bool>,
         raw_self: Cell<*const SubclassState>,
         on_change: Box<dyn Fn(OsAppearance)>,
         on_maximized: Option<Box<dyn Fn(bool)>>,
@@ -495,6 +505,7 @@ mod win_subclass {
         let state = Rc::new(SubclassState {
             hwnd,
             installed: Cell::new(false),
+            fullscreen: Cell::new(false),
             raw_self: Cell::new(std::ptr::null()),
             on_change,
             on_maximized,
@@ -577,6 +588,10 @@ mod win_subclass {
             let borrowed = ManuallyDrop::new(unsafe { Rc::from_raw(state_ptr) });
             Rc::clone(&borrowed)
         };
+
+        if msg == WM_NCHITTEST && state.fullscreen.get() {
+            return LRESULT(HTCLIENT as isize);
+        }
 
         let should_notify = match msg {
             WM_SYSCOLORCHANGE => true,
@@ -828,6 +843,69 @@ fn query_rtl_build_number() -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn fullscreen_overrides_an_earlier_frame_subclass_until_restored() {
+        use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+        use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, HTCLIENT, HTCLOSE, HTLEFT, HWND_MESSAGE, SendMessageW,
+            WM_NCHITTEST,
+        };
+        use windows::core::w;
+
+        unsafe extern "system" fn frame(
+            hwnd: HWND,
+            msg: u32,
+            wparam: WPARAM,
+            lparam: LPARAM,
+            _: usize,
+            _: usize,
+        ) -> LRESULT {
+            if msg == WM_NCHITTEST {
+                let hit = if lparam.0 == 0 { HTLEFT } else { HTCLOSE };
+                return LRESULT(hit as isize);
+            }
+            // SAFETY: Forward the unchanged arguments from the active subclass.
+            unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+        }
+
+        // SAFETY: STATIC is a predefined class. Both strings are NUL-terminated
+        // and the message-only window is created and destroyed on this thread.
+        let hwnd = unsafe {
+            CreateWindowExW(
+                Default::default(),
+                w!("STATIC"),
+                w!(""),
+                Default::default(),
+                0,
+                0,
+                0,
+                0,
+                Some(HWND_MESSAGE),
+                None,
+                None,
+                None,
+            )
+        }
+        .expect("test window");
+        // SAFETY: The test owns hwnd and the callback has no borrowed state.
+        assert!(unsafe { SetWindowSubclass(hwnd, Some(frame), 1, 0) }.as_bool());
+        let guard = WindowThemeGuard::attach(hwnd.0 as isize, |_| {}).expect("viewer subclass");
+        let hit = |point| {
+            // SAFETY: WM_NCHITTEST carries coordinates by value to our live window.
+            unsafe { SendMessageW(hwnd, WM_NCHITTEST, None, Some(LPARAM(point))) }.0 as u32
+        };
+        assert_eq!((hit(0), hit(1)), (HTLEFT, HTCLOSE));
+        guard.set_fullscreen(true);
+        assert_eq!((hit(0), hit(1)), (HTCLIENT, HTCLIENT));
+        guard.set_fullscreen(false);
+        assert_eq!((hit(0), hit(1)), (HTLEFT, HTCLOSE));
+        // SAFETY: The window is still live and belongs to the calling thread.
+        unsafe { DestroyWindow(hwnd) }.expect("destroy window");
+        assert!(!guard.is_active());
+    }
 
     #[cfg(windows)]
     #[test]

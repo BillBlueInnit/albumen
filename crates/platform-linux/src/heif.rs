@@ -48,7 +48,7 @@ pub enum HeifError {
 pub struct HeifImage {
     pub width: u32,
     pub height: u32,
-    /// Size of the main image, which is larger when its embedded thumbnail was enough.
+    /// Size of the primary image before thumbnail selection or resizing.
     pub source_size: (u32, u32),
     pub rgba8: Vec<u8>,
     pub icc_profile: Option<Vec<u8>>,
@@ -67,6 +67,23 @@ pub fn is_available() -> bool {
 /// With `min_edge`, an embedded thumbnail at least that long on its shorter side is
 /// decoded instead. Phones store one, and it takes a fraction of the time.
 pub fn decode(data: &[u8], max_pixels: u64, min_edge: Option<u32>) -> Result<HeifImage, HeifError> {
+    decode_with_resize(data, max_pixels, min_edge, |_, _| None)
+}
+
+type RgbaResizer =
+    for<'a> fn((u32, u32), &dyn Fn(usize) -> &'a [u8]) -> Option<(u32, u32, Vec<u8>)>;
+
+/// As [`decode`], but lets the caller shrink the image while its pixels are still
+/// owned by libheif. The callback receives the decoded size and a row accessor.
+/// Rows in `0..height` contain exactly `width * 4` bytes without padding.
+/// Return the smaller width, height and packed RGBA8 pixels, or `None` to keep
+/// the decoded size.
+pub fn decode_with_resize(
+    data: &[u8],
+    max_pixels: u64,
+    min_edge: Option<u32>,
+    resize: RgbaResizer,
+) -> Result<HeifImage, HeifError> {
     let api = api().ok_or(HeifError::LibraryMissing)?;
     let context = Context::new(api)?;
     // SAFETY: `context` is live, `data` outlives it, and null selects default options.
@@ -87,11 +104,16 @@ pub fn decode(data: &[u8], max_pixels: u64, min_edge: Option<u32>) -> Result<Hei
     let icc_profile = handle.icc_profile();
     let is_display_p3 = icc_profile.is_none() && handle.is_display_p3();
     let small = min_edge
-        .and_then(|edge| handle.thumbnail(edge))
-        .and_then(|thumbnail| Image::decode(&thumbnail).ok()?.pixels(max_pixels).ok());
+        .and_then(|edge| handle.thumbnail(source_size, edge))
+        .and_then(|(expected, thumbnail)| {
+            Image::decode(&thumbnail)
+                .ok()?
+                .pixels(max_pixels, Some(expected), resize)
+                .ok()
+        });
     let (width, height, rgba8) = match small {
         Some(pixels) => pixels,
-        None => Image::decode(&handle)?.pixels(max_pixels)?,
+        None => Image::decode(&handle)?.pixels(max_pixels, None, resize)?,
     };
     Ok(HeifImage {
         width,
@@ -101,6 +123,16 @@ pub fn decode(data: &[u8], max_pixels: u64, min_edge: Option<u32>) -> Result<Hei
         icc_profile,
         is_display_p3,
     })
+}
+
+fn suitable_thumbnail((w, h): (u32, u32), (full_w, full_h): (u32, u32), min_edge: u32) -> bool {
+    // A matching aspect ratio alone would let an oversized embedded image bypass
+    // the primary image's pre-decode pixel budget.
+    if w > full_w || h > full_h || w.min(h) < min_edge {
+        return false;
+    }
+    let ratio = f64::from(full_w) / f64::from(full_h);
+    (f64::from(w) / f64::from(h) / ratio - 1.0).abs() < 0.03
 }
 
 fn positive(width: c_int, height: c_int) -> Result<(u32, u32), HeifError> {
@@ -291,15 +323,17 @@ impl<'a> Handle<'a> {
 
     /// Smallest embedded thumbnail whose shorter side has at least `min_edge` pixels and
     /// that has the same proportions as the photo.
-    fn thumbnail(&self, min_edge: u32) -> Option<Handle<'a>> {
+    fn thumbnail(
+        &self,
+        source_size: (u32, u32),
+        min_edge: u32,
+    ) -> Option<((u32, u32), Handle<'a>)> {
         let api = self.context.api;
         let mut ids = [0; 8];
         // SAFETY: `self` is live and `ids` has room for the number of entries given.
         let count =
             unsafe { (api.thumbnail_ids)(self.ptr.as_ptr(), ids.as_mut_ptr(), ids.len() as c_int) };
         let count = usize::try_from(count).ok()?.min(ids.len());
-        let (full_width, full_height) = self.size().ok()?;
-        let ratio = f64::from(full_width) / f64::from(full_height);
         ids[..count]
             .iter()
             .filter_map(|&id| {
@@ -311,12 +345,10 @@ impl<'a> Handle<'a> {
                     context: self.context,
                     ptr: NonNull::new(raw)?,
                 };
-                let (width, height) = handle.size().ok()?;
-                let same_shape = (f64::from(width) / f64::from(height) / ratio - 1.0).abs() < 0.03;
-                (same_shape && width.min(height) >= min_edge).then_some((width, handle))
+                let size = handle.size().ok()?;
+                suitable_thumbnail(size, source_size, min_edge).then_some((size, handle))
             })
-            .min_by_key(|(width, _)| *width)
-            .map(|(_, handle)| handle)
+            .min_by_key(|((width, _), _)| *width)
     }
 
     fn icc_profile(&self) -> Option<Vec<u8>> {
@@ -381,8 +413,12 @@ impl Image {
             .ok_or_else(|| HeifError::Invalid("decoder returned no image".to_owned()))
     }
 
-    /// Copies the rows into a tightly packed buffer.
-    fn pixels(&self, max_pixels: u64) -> Result<(u32, u32, Vec<u8>), HeifError> {
+    fn pixels(
+        &self,
+        max_pixels: u64,
+        thumbnail_size: Option<(u32, u32)>,
+        resize: RgbaResizer,
+    ) -> Result<(u32, u32, Vec<u8>), HeifError> {
         let api = self.api;
         let mut stride = 0;
         // SAFETY: `self` is live and `stride` is a valid place for the result.
@@ -398,18 +434,39 @@ impl Image {
         if u64::from(width) * u64::from(height) > max_pixels {
             return Err(HeifError::PixelLimit { width, height });
         }
-        let row = width as usize * 4;
+        // A smaller or cropped bitstream did not meet the selection criteria.
+        // Fall back to the primary image before invoking the resizer.
+        if thumbnail_size.is_some_and(|size| size != (width, height)) {
+            return Err(HeifError::Invalid("thumbnail size mismatch".to_owned()));
+        }
+        let row = (width as usize)
+            .checked_mul(4)
+            .ok_or(HeifError::PixelLimit { width, height })?;
         let stride = usize::try_from(stride).unwrap_or(0);
-        if plane.is_null() || stride < row {
+        if plane.is_null() || stride < row || height as usize > isize::MAX as usize / stride {
             return Err(HeifError::Invalid("unexpected pixel layout".to_owned()));
+        }
+        let read_row = |y: usize| {
+            assert!(y < height as usize);
+            // SAFETY: The live image owns the plane. The checks above bound both the
+            // row index and its byte offset. Only initialized pixels, never padding,
+            // are borrowed, and the callback cannot retain the borrow.
+            unsafe { std::slice::from_raw_parts(plane.add(y * stride), row) }
+        };
+        if let Some((w, h, pixels)) = resize((width, height), &read_row) {
+            if w == 0
+                || h == 0
+                || w > width
+                || h > height
+                || pixels.len() != w as usize * h as usize * 4
+            {
+                return Err(HeifError::Invalid("invalid resized image".to_owned()));
+            }
+            return Ok((w, h, pixels));
         }
         let mut rgba = Vec::with_capacity(row * height as usize);
         for y in 0..height as usize {
-            // SAFETY: the plane holds `height` rows of `stride` bytes, `row <= stride`,
-            // and it stays valid while `self` is alive.
-            rgba.extend_from_slice(unsafe {
-                std::slice::from_raw_parts(plane.add(y * stride), row)
-            });
+            rgba.extend_from_slice(read_row(y));
         }
         Ok((width, height, rgba))
     }
@@ -425,6 +482,19 @@ impl Drop for Image {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn embedded_thumbnail_must_fit_the_source_and_cover_the_requested_edge() {
+        let source = (4000, 3000);
+        assert!(!suitable_thumbnail((320, 240), source, 352));
+        assert!(!suitable_thumbnail((468, 351), source, 352));
+        assert!(suitable_thumbnail((470, 352), source, 352));
+        assert!(suitable_thumbnail((512, 384), source, 352));
+        assert!(!suitable_thumbnail((512, 512), source, 352));
+        assert!(!suitable_thumbnail((8000, 6000), source, 352));
+        assert!(!suitable_thumbnail((384, 512), source, 352));
+        assert!(suitable_thumbnail((384, 512), (3000, 4000), 352));
+    }
 
     #[test]
     fn rejects_data_that_is_not_heif() {
@@ -453,6 +523,23 @@ mod tests {
             pixel[0] > 200 && pixel[2] < 60 && pixel[3] == 255,
             "{pixel:?}"
         );
+        let sampled = decode_with_resize(&data, 1_000_000, None, |size, row| {
+            assert_eq!(size, (64, 48));
+            assert_eq!(row(47).len(), 64 * 4);
+            Some((1, 1, row(24)[8 * 4..9 * 4].to_vec()))
+        })
+        .expect("sample borrowed pixels");
+        assert_eq!(sampled.source_size, (64, 48));
+        assert_eq!((sampled.width, sampled.height), (1, 1));
+        assert_eq!(sampled.rgba8, pixel);
+        assert!(matches!(
+            decode_with_resize(&data, 1_000_000, None, |_, _| Some((1, 1, vec![]))),
+            Err(HeifError::Invalid(_))
+        ));
+        assert!(matches!(
+            decode_with_resize(&data, 100, Some(32), |_, _| panic!("over budget")),
+            Err(HeifError::PixelLimit { .. })
+        ));
         assert_eq!(
             decode(&data, 100, None),
             Err(HeifError::PixelLimit {

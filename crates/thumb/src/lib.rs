@@ -150,7 +150,10 @@ pub fn decode_and_build_thumbnail(
     req: &DecodeRequest,
     tier: ThumbTier,
 ) -> Result<BuiltThumbnail, ThumbError> {
-    let decoded = registry.decode(req)?;
+    let decoded = match tier {
+        ThumbTier::Grid => registry.decode_with_resize(req, resize::grid_from_rows)?,
+        ThumbTier::Preview => registry.decode(req)?,
+    };
     build_thumbnail_from_decoded(decoded, tier)
 }
 
@@ -214,6 +217,41 @@ pub(crate) fn checked_rgba_len(width: u32, height: u32) -> Result<usize, ThumbEr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Use a large HEIC or AVIF with no embedded thumbnail or one below the
+    /// grid threshold, e.g. `heif-enc -t 320 -o grid.heic input.png`.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "needs libheif and a local ALBUMEN_HEIF_GRID_FIXTURE"]
+    fn heif_grid_matches_owned_decode() {
+        let path = std::path::PathBuf::from(
+            std::env::var_os("ALBUMEN_HEIF_GRID_FIXTURE").expect("fixture path"),
+        );
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .expect("extension");
+        let format = albumen_model::ImageFormat::from_extension(ext);
+        let bytes = std::fs::read(path).expect("fixture");
+        let mut req = DecodeRequest::from_bytes(bytes, format, 100_000_000);
+        req.short_edge = Some(ThumbTier::GRID_DECODE_EDGE);
+        let registry = DecoderRegistry::default_registry();
+        let full = registry.decode(&req).expect("owned decode");
+        let size = full.source_size;
+        assert_eq!((full.width, full.height), size);
+        let target = ThumbTier::Grid.target_size(size.0, size.1);
+        assert_ne!(target, size);
+        let expected = build_thumbnail_from_decoded(full, ThumbTier::Grid).expect("owned grid");
+        let small = registry
+            .decode_with_resize(&req, resize::grid_from_rows)
+            .expect("resize during decode");
+        assert_eq!(small.source_size, size);
+        assert_eq!((small.width, small.height), target);
+        let actual = build_thumbnail_from_decoded(small, ThumbTier::Grid).expect("resized grid");
+        assert_eq!(actual.dhash, expected.dhash);
+        assert_eq!(actual.color_outcome, expected.color_outcome);
+        assert!(actual.jpeg_bytes == expected.jpeg_bytes);
+    }
 
     #[test]
     fn build_thumbnail_end_to_end_pipeline() {

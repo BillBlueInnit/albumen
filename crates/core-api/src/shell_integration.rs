@@ -11,6 +11,14 @@ use thiserror::Error;
 #[cfg(target_os = "linux")]
 pub use albumen_platform_linux::APP_ID;
 
+/// Enables terminal output for a Windows GUI launch with command-line options.
+/// Call before parsing arguments so errors and help can also reach the terminal.
+/// Preserves redirected streams. Other platforms already inherit the terminal.
+pub fn attach_parent_console() {
+    #[cfg(windows)]
+    albumen_platform_win::attach_parent_console();
+}
+
 /// Default image extensions registered for *Open With* / Default Apps.
 pub const DEFAULT_IMAGE_EXTENSIONS: &[&str] = &[
     ".jpg", ".jpeg", ".png", ".webp", ".gif", ".heic", ".heif", ".hif", ".avif", ".bmp",

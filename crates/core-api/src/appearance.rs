@@ -210,6 +210,17 @@ impl WindowChrome {
         false
     }
 
+    /// Routes the entire fullscreen surface to the viewer on Windows.
+    /// Call after attaching the native frame and on each fullscreen change.
+    pub fn set_fullscreen(&self, fullscreen: bool) {
+        #[cfg(windows)]
+        if let Some(guard) = &self.guard {
+            guard.set_fullscreen(fullscreen);
+        }
+        #[cfg(not(windows))]
+        let _ = fullscreen;
+    }
+
     /// Detaches the live listener before drop.
     #[cfg(windows)]
     pub fn detach(&self) {
@@ -305,6 +316,8 @@ mod tests {
         let _os = query_os_appearance();
         assert!(!is_window_maximized(0));
         let (chrome, status) = WindowChrome::attach(0, PlatformAppearance::default(), true, |_| {});
+        chrome.set_fullscreen(true);
+        chrome.set_fullscreen(false);
         assert!(!chrome.is_listening());
         assert!(!status.dark_mode_applied);
         assert!(!status.mica_active);

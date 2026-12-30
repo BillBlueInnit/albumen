@@ -57,3 +57,21 @@ pub mod video;
 pub mod watch;
 pub mod wic;
 pub mod window;
+
+/// Connect a GUI-subsystem executable to its invoking terminal, if any.
+/// Call before the first diagnostic. Leave inherited pipes and files alone.
+#[cfg(windows)]
+pub fn attach_parent_console() {
+    use windows::Win32::System::Console::{
+        ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE,
+    };
+
+    // SAFETY: GetStdHandle borrows the process handles. We only check their
+    // validity. AttachConsole accepts the parent sentinel and creates no console
+    // if the parent has none (for example, when launched from Explorer).
+    unsafe {
+        if GetStdHandle(STD_ERROR_HANDLE).is_err() && GetStdHandle(STD_OUTPUT_HANDLE).is_err() {
+            let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+        }
+    }
+}

@@ -67,19 +67,19 @@ fn opaque(rgba: &[u8]) -> bool {
     bits & ALPHA == ALPHA && (tail.is_empty() || tail[3] == 255)
 }
 
-fn vertical_opaque(rows: &[u8], span: &Span, unit: f32, row: &mut [f32]) {
-    let stride = row.len();
-    let (first, rest) = rows.split_at(stride);
-    if rest.is_empty() {
+fn vertical_opaque<'a>(read: impl Fn(usize) -> &'a [u8], span: &Span, unit: f32, row: &mut [f32]) {
+    let first = read(span.start);
+    if span.start == span.end {
         // The height is unchanged.
         for (v, &a) in row.iter_mut().zip(first) {
             *v = f32::from(a);
         }
         return;
     }
-    let (middle, last) = rest.split_at(rest.len() - stride);
+    let last = read(span.end);
     // Fuse the common three-row case into one pass over contiguous bytes.
-    if middle.len() == stride {
+    if span.end - span.start == 2 {
+        let middle = read(span.start + 1);
         for (((v, &a), &b), &c) in row.iter_mut().zip(first).zip(middle).zip(last) {
             *v = f32::from(a) * span.left + f32::from(b) * unit + f32::from(c) * span.right;
         }
@@ -87,7 +87,7 @@ fn vertical_opaque(rows: &[u8], span: &Span, unit: f32, row: &mut [f32]) {
         for ((v, &a), &b) in row.iter_mut().zip(first).zip(last) {
             *v = f32::from(a) * span.left + f32::from(b) * span.right;
         }
-        for src in middle.chunks_exact(stride) {
+        for src in (span.start + 1..span.end).map(read) {
             for (v, &s) in row.iter_mut().zip(src) {
                 *v += f32::from(s) * unit;
             }
@@ -95,12 +95,13 @@ fn vertical_opaque(rows: &[u8], span: &Span, unit: f32, row: &mut [f32]) {
     }
 }
 
-fn vertical_alpha(rows: &[u8], span: &Span, unit: f32, row: &mut [f32]) {
+fn vertical_alpha<'a>(read: impl Fn(usize) -> &'a [u8], span: &Span, unit: f32, row: &mut [f32]) {
     row.fill(0.0);
-    for (i, src) in rows.chunks_exact(row.len()).enumerate() {
-        let weight = if i == 0 {
+    for i in span.start..=span.end {
+        let src = read(i);
+        let weight = if i == span.start {
             span.left
-        } else if i == span.end - span.start {
+        } else if i == span.end {
             span.right
         } else {
             unit
@@ -185,7 +186,33 @@ pub fn downscale_rgba(
     if (dst_w, dst_h) == (src_w, src_h) {
         return Ok(rgba.to_vec());
     }
+    let stride = src_w as usize * 4;
+    downscale_rows(
+        (src_w, src_h),
+        |y| &rgba[y * stride..(y + 1) * stride],
+        (dst_w, dst_h),
+    )
+}
 
+/// Apply the same area filter directly to a decoder's possibly padded rows.
+pub(super) fn grid_from_rows<'a>(
+    size: (u32, u32),
+    read: &dyn Fn(usize) -> &'a [u8],
+) -> Option<(u32, u32, Vec<u8>)> {
+    checked_rgba_len(size.0, size.1).ok()?;
+    let target = albumen_model::ThumbTier::Grid.target_size(size.0, size.1);
+    if size == target {
+        return None;
+    }
+    let rgba = downscale_rows(size, read, target).ok()?;
+    Some((target.0, target.1, rgba))
+}
+
+fn downscale_rows<'a>(
+    (src_w, src_h): (u32, u32),
+    read: impl Fn(usize) -> &'a [u8],
+    (dst_w, dst_h): (u32, u32),
+) -> Result<Vec<u8>, ThumbError> {
     let x = Axis::new(src_w, dst_w);
     let y = Axis::new(src_h, dst_h);
     let spans: Vec<_> = (0..dst_w).map(|i| x.span(i)).collect();
@@ -196,13 +223,12 @@ pub fn downscale_rgba(
     let area = x.total as f32 * y.total as f32;
     for (dy, dst) in out.chunks_exact_mut(sums.len()).enumerate() {
         let sy = y.span(dy as u32);
-        let rows = &rgba[sy.start * stride..(sy.end + 1) * stride];
-        if opaque(rows) {
-            vertical_opaque(rows, &sy, y.unit as f32, &mut row);
+        if (sy.start..=sy.end).all(|y| opaque(read(y))) {
+            vertical_opaque(&read, &sy, y.unit as f32, &mut row);
             horizontal(&row, &spans, x.unit as f32, &mut sums);
             pack_opaque(dst, &sums, area);
         } else {
-            vertical_alpha(rows, &sy, y.unit as f32, &mut row);
+            vertical_alpha(&read, &sy, y.unit as f32, &mut row);
             horizontal(&row, &spans, x.unit as f32, &mut sums);
             for (px, sum) in dst
                 .as_chunks_mut::<4>()
@@ -225,6 +251,38 @@ pub fn downscale_rgba(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grid_from_padded_rows_matches_packed_pixels_including_alpha() {
+        let (width, height) = (529, 397);
+        let row_bytes = width as usize * 4;
+        let stride = row_bytes + 12;
+        let mut padded = vec![0x57; stride * height as usize];
+        for (y, row) in padded.chunks_exact_mut(stride).enumerate() {
+            for (x, px) in row[..row_bytes]
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .enumerate()
+            {
+                let alpha = if y < 123 { 255 } else { (x * y) as u8 };
+                px.copy_from_slice(&[x as u8, y as u8, (x ^ y) as u8, alpha]);
+            }
+        }
+        let read = |y: usize| &padded[y * stride..y * stride + row_bytes];
+        let packed: Vec<u8> = (0..height as usize).flat_map(read).copied().collect();
+        let (w, h, pixels) = grid_from_rows((width, height), &read).expect("resize");
+        assert_eq!((w, h), (512, 384));
+        let expected = downscale_rgba((width, height), &packed, (w, h)).expect("packed");
+        assert!(pixels == expected);
+    }
+
+    #[test]
+    fn grid_keeps_an_adequate_embedded_image_without_resampling() {
+        for size in [(512, 384), (375, 500), (64, 48)] {
+            assert!(grid_from_rows(size, &|_| panic!("unexpected resampling")).is_none());
+        }
+    }
 
     #[test]
     fn cover_size_leaves_whole_margins() {

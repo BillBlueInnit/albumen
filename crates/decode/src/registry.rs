@@ -49,10 +49,24 @@ impl DecoderRegistry {
 
     /// Enforces request guards and dispatches `req` to the first matching backend.
     pub fn decode(&self, req: &DecodeRequest) -> Result<DecodedImage, DecodeError> {
+        self.decoder(req)?.decode(req)
+    }
+
+    /// Offers the first matching backend a chance to shrink its native buffer
+    /// without allocating a second copy of the full image.
+    pub fn decode_with_resize(
+        &self,
+        req: &DecodeRequest,
+        resize: crate::RgbaResizer,
+    ) -> Result<DecodedImage, DecodeError> {
+        self.decoder(req)?.decode_with_resize(req, resize)
+    }
+
+    fn decoder(&self, req: &DecodeRequest) -> Result<&dyn Decoder, DecodeError> {
         req.check_guards()?;
         for decoder in &self.decoders {
             if decoder.supports(req.format) {
-                return decoder.decode(req);
+                return Ok(decoder.as_ref());
             }
         }
         let kind = match req.format {
