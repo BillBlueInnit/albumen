@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Standalone consumers, without compiling Albumen or any UI/database crates.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+cargo build --release --locked -p albumen-metadata -p albumen-metadata-ffi
+cargo test --locked -p albumen-metadata -p albumen-metadata-ffi
+out="$(mktemp -d)"
+trap 'rm -rf "$out"' EXIT
+lib="$(cd "${CARGO_TARGET_DIR:-target}/release" && pwd)"
+headers=crates/metadata-ffi/include
+cargo tree --locked -p albumen-metadata-ffi -e normal --prefix none > "$out/deps"
+if grep -E '^(albumen-(db|app|core-api|platform-)|slint |rusqlite )' "$out/deps"; then
+    echo 'Unexpected dependency in metadata library' >&2
+    exit 1
+fi
+test -s "$lib/libalbumen_metadata.rlib"
+test -s "$lib/libalbumen_metadata_ffi.rlib"
+python3 scripts/check_picture.py create "$out/sample.png" 0
+cc -std=c99 -pedantic -Wall -Wextra -Werror -I"$headers" scripts/metadata_abi.c \
+    -L"$lib" -Wl,-rpath,"$lib" -lalbumen_metadata_ffi -o "$out/c-reader"
+c++ -std=c++17 -pedantic -Wall -Wextra -Werror -I"$headers" scripts/metadata_abi.cpp \
+    "$lib/libalbumen_metadata_ffi.a" -ldl -lpthread -lm -o "$out/cpp-editor"
+"$out/c-reader" "$out/sample.png"
+"$out/cpp-editor" "$out/sample.png"
+echo "Metadata C99 dynamic and C++17 static consumers passed"
