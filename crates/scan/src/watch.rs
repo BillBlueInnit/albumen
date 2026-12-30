@@ -1,23 +1,26 @@
 //! Debounced live directory watcher filtering self-writes (M1 WP4, ADR 0006, ADR 0009).
 
-#[cfg(any(windows, target_os = "linux", test))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos", test))]
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
-#[cfg(any(windows, target_os = "linux", test))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos", test))]
 use std::sync::mpsc::{self, RecvTimeoutError};
-#[cfg(any(windows, target_os = "linux", test))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos", test))]
 use std::thread;
 use std::thread::JoinHandle;
 use std::time::Duration;
-#[cfg(any(windows, target_os = "linux", test))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos", test))]
 use std::time::Instant;
 
 #[cfg(target_os = "linux")]
 use albumen_platform_linux::watch as os;
 #[cfg(windows)]
 use albumen_platform_win::watch as os;
+
+#[cfg(target_os = "macos")]
+use crate::poll as os;
 
 use crate::ScanError;
 use crate::suppress::SelfWriteSuppressor;
@@ -33,16 +36,16 @@ pub enum DirtyNotification {
     RootOffline,
 }
 
-#[cfg(any(windows, target_os = "linux", test))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos", test))]
 const MAX_DELAY: Duration = Duration::from_secs(5);
 
 #[derive(Debug)]
 enum RawWatchMsg {
-    #[cfg(any(windows, target_os = "linux", test))]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos", test))]
     Changed(PathBuf),
-    #[cfg(any(windows, target_os = "linux", test))]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos", test))]
     Overflow,
-    #[cfg(any(windows, target_os = "linux", test))]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos", test))]
     RootUnavailable,
     Stop,
 }
@@ -53,14 +56,14 @@ enum RawWatchMsg {
 pub struct DirectoryWatcher {
     tx: Sender<RawWatchMsg>,
     thread: Option<JoinHandle<()>>,
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     os_watch: Option<os::WatchHandle>,
 }
 
 impl DirectoryWatcher {
     /// Starts watching `root`, suppressing self-writes listed in `suppressor`,
     /// coalescing bursts over `debounce`, and invoking `on_dirty`.
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     pub fn start(
         root: &Path,
         suppressor: Arc<SelfWriteSuppressor>,
@@ -88,7 +91,7 @@ impl DirectoryWatcher {
     }
 
     /// Returns `ErrorKind::Unsupported` on other systems.
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     pub fn start(
         _root: &Path,
         _suppressor: Arc<SelfWriteSuppressor>,
@@ -107,7 +110,7 @@ impl DirectoryWatcher {
     }
 
     fn shutdown_inner(&mut self) {
-        #[cfg(any(windows, target_os = "linux"))]
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         drop(self.os_watch.take());
         let _ = self.tx.send(RawWatchMsg::Stop);
         if let Some(handle) = self.thread.take() {
@@ -122,7 +125,7 @@ impl Drop for DirectoryWatcher {
     }
 }
 
-#[cfg(any(windows, target_os = "linux", test))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos", test))]
 fn debounce_loop(
     rx: mpsc::Receiver<RawWatchMsg>,
     suppressor: &SelfWriteSuppressor,

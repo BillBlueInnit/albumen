@@ -50,6 +50,7 @@ pub const UPDATES_SUPPORTED: bool = cfg!(windows);
 pub enum UpdateArch {
     X64,
     Arm64,
+    X86,
 }
 
 impl UpdateArch {
@@ -57,6 +58,8 @@ impl UpdateArch {
     pub const fn current() -> Self {
         if cfg!(target_arch = "aarch64") {
             Self::Arm64
+        } else if cfg!(target_arch = "x86") {
+            Self::X86
         } else {
             Self::X64
         }
@@ -67,6 +70,7 @@ impl UpdateArch {
         match self {
             Self::X64 => "x64",
             Self::Arm64 => "arm64",
+            Self::X86 => "x86",
         }
     }
 }

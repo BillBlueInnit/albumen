@@ -9,7 +9,12 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 /// Crates allowed to contain `unsafe` (`platform-win` and `platform-linux` OS FFI, `metadata-ffi` C ABI; ADR 0022).
-const UNSAFE_ALLOWED: &[&str] = &["platform-win", "platform-linux", "metadata-ffi"];
+const UNSAFE_ALLOWED: &[&str] = &[
+    "platform-win",
+    "platform-linux",
+    "platform-mac",
+    "metadata-ffi",
+];
 
 /// Internal crates each crate may depend on (ADR 0005, ARCHITECTURE.md section 2).
 /// A new crate must be listed here before `cargo xtask lint` accepts it.
@@ -25,6 +30,7 @@ const CRATE_LAYERS: &[(&str, &[&str])] = &[
             "albumen-metadata",
             "albumen-model",
             "albumen-platform-linux",
+            "albumen-platform-mac",
             "albumen-platform-win",
             "albumen-scan",
             "albumen-thumb",
@@ -36,15 +42,25 @@ const CRATE_LAYERS: &[(&str, &[&str])] = &[
         &[
             "albumen-model",
             "albumen-platform-linux",
+            "albumen-platform-mac",
             "albumen-platform-win",
         ],
     ),
-    ("media", &["albumen-model", "albumen-platform-win"]),
+    (
+        "media",
+        &[
+            "albumen-model",
+            "albumen-platform-linux",
+            "albumen-platform-mac",
+            "albumen-platform-win",
+        ],
+    ),
     (
         "scan",
         &[
             "albumen-model",
             "albumen-platform-linux",
+            "albumen-platform-mac",
             "albumen-platform-win",
         ],
     ),
@@ -54,6 +70,7 @@ const CRATE_LAYERS: &[(&str, &[&str])] = &[
     ("metadata", &["albumen-model"]),
     ("model", &[]),
     ("platform-linux", &[]),
+    ("platform-mac", &[]),
     ("platform-win", &[]),
 ];
 

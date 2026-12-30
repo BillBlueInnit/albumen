@@ -37,8 +37,12 @@ pub(crate) fn apply_desktop_style(ui: &AppWindow, locale: UiLocale) {
         }
         .into(),
     );
-    #[cfg(target_os = "macos")]
-    metrics.set_font_size_body(13.);
+    if cfg!(target_os = "macos") {
+        metrics.set_font_size_body(13.);
+        // As high as a window's title bar with its toolbar, which centers the three buttons.
+        metrics.set_toolbar_height(52.);
+        metrics.set_buttons_left(76.);
+    }
     ui.global::<Theme>().set_style(desktop_style());
 }
 
@@ -46,6 +50,9 @@ pub(crate) fn apply_desktop_style(ui: &AppWindow, locale: UiLocale) {
 fn desktop_style() -> DesktopStyle {
     if cfg!(windows) {
         return DesktopStyle::Windows;
+    }
+    if cfg!(target_os = "macos") {
+        return DesktopStyle::Mac;
     }
     let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
     if desktop
@@ -64,6 +71,7 @@ fn default_accent() -> [u8; 4] {
         DesktopStyle::Windows => [0x00, 0x67, 0xc0, 0xff],
         DesktopStyle::Gnome => [0x35, 0x84, 0xe4, 0xff],
         DesktopStyle::Plasma => [0x3d, 0xae, 0xe9, 0xff],
+        DesktopStyle::Mac => [0x00, 0x7a, 0xff, 0xff],
     }
 }
 
@@ -369,7 +377,7 @@ impl AppChrome {
 /// Applies a resolved [`PlatformAppearance`] to Slint `Theme` and `Metrics` globals.
 pub(crate) fn apply_appearance_to_slint(component: &AppWindow, appearance: PlatformAppearance) {
     let theme = component.global::<Theme>();
-    theme.set_dark(appearance.is_dark);
+    theme.set_prefers_dark(appearance.is_dark);
     theme.set_high_contrast(appearance.high_contrast);
 
     let accent = appearance.accent_rgba.unwrap_or_else(default_accent);
@@ -377,7 +385,7 @@ pub(crate) fn apply_appearance_to_slint(component: &AppWindow, appearance: Platf
     theme.set_accent_text_on_fill(if cfg!(windows) {
         rgba_to_slint(pick_accent_foreground(accent))
     } else {
-        // GNOME and Plasma write in white on every accent.
+        // GNOME, Plasma and macOS write in white on every accent.
         Color::from_rgb_u8(255, 255, 255)
     });
     if !cfg!(windows) {

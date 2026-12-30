@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=Albumen
+GenericName=Photo Library
+GenericName[zh_CN]=照片图库
+Comment=Browse photos and view images
+Comment[zh_CN]=浏览照片与查看图片
+Icon=io.github.billblueinnit.albumen
+TryExec=/usr/bin/albumen
+Exec="/usr/bin/albumen" %f
+Terminal=false
+Categories=Graphics;Photography;Viewer;
+MimeType=image/jpeg;image/png;image/webp;image/gif;image/heic;image/heif;image/avif;
+StartupNotify=true
+StartupWMClass=io.github.billblueinnit.albumen

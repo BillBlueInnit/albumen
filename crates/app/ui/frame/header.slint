@@ -7,6 +7,7 @@ import { Label, Caption, Button, ButtonKind, IconButton, Segment, SegmentBar } f
 import { Periods, PeriodLevel } from "../pages/periods.slint";
 import { Library, AppView, LibraryDialog } from "../pages/library.slint";
 import { GridState } from "../pages/timeline-grid.slint";
+import { FolderTitle } from "../pages/folder-picker.slint";
 
 component Separator inherits Rectangle {
     width: 9px;
@@ -16,10 +17,13 @@ component Separator inherits Rectangle {
 export component Header inherits Rectangle {
     in property <bool> info-open;
     in property <bool> interactive: true;
+    // From the top of the header to the lower edge of the window.
+    in property <length> room-below;
     callback toggle-info();
     callback filter-search();
 
     private property <bool> selecting: Library.shows-grid && GridState.selected-count > 0;
+    private property <bool> has-folder-menu: Library.view == AppView.folders && Library.folder-count > 1;
     private property <bool> narrow: root.width < 620px;
     private property <bool> tiny: root.width < 420px;
     // The timeline can be looked at by year and by month as well.
@@ -68,7 +72,13 @@ export component Header inherits Rectangle {
                 }
                 Rectangle { width: 6px; }
             }
-            Text {
+            if root.has-folder-menu : FolderTitle {
+                is-enabled: root.interactive && !root.selecting;
+                font-size: root.tiny ? 18px : 22px;
+                room-below: root.room-below;
+                room-aside: root.width - 24px;
+            }
+            if !root.has-folder-menu : Text {
                 text: Library.title;
                 color: Theme.text-primary;
                 font-family: Metrics.font-family;
@@ -243,6 +253,15 @@ export component Header inherits Rectangle {
                     checkable: true;
                     active: root.info-open;
                     clicked => { root.toggle-info(); }
+                }
+            }
+            if GridState.selected-count > 1 : Rectangle {
+                width: 34px;
+                IconButton {
+                    enabled: root.interactive;
+                    icon: "edit";
+                    label: @tr("Edit Info");
+                    clicked => { Library.edit-info(false); }
                 }
             }
             Separator {}

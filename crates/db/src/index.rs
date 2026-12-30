@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use albumen_model::{
-    ContentHash, DualTime, FileId, FileStatus, ImageFormat, ItemRecord, MediaEntry, MediaKind,
-    Orientation, PackId, ThumbLocation, ThumbTier, VolumeId, VolumeInfo,
+    ByteRange, ContentHash, DualTime, FileId, FileStatus, ImageFormat, ItemRecord, LiveId,
+    MediaEntry, MediaKind, Orientation, PackId, ThumbLocation, ThumbTier, VolumeId, VolumeInfo,
 };
 use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, Row, params};
 
@@ -23,7 +23,8 @@ pub(crate) const ITEM_SELECT_COLS: &str = "
     f.local_wall_ms, f.utc_sort_ms, f.tz_offset_min, f.time_source,
     f.status, f.is_cloud_placeholder,
     f.grid_pack_id, f.grid_offset, f.grid_len,
-    f.prev_pack_id, f.prev_offset, f.prev_len
+    f.prev_pack_id, f.prev_offset, f.prev_len,
+    f.clip_id IS NOT NULL OR f.clip_len IS NOT NULL
 ";
 
 /// Additive searchable metadata columns stored on `files` in `index.db` (M3).
@@ -345,13 +346,14 @@ impl IndexDb {
         update_item_search_meta_conn(&self.conn, file_id, meta)
     }
 
-    /// Updates the 64-bit perceptual `dHash` stored as an `i64` bitcast for `file_id`.
-    pub fn update_item_dhash(
-        &mut self,
-        file_id: FileId,
-        dhash: Option<u64>,
-    ) -> Result<(), DbError> {
-        update_item_dhash_conn(&self.conn, file_id, dhash)
+    /// Files get their perceptual hash with everything else that was read from them.
+    #[cfg(test)]
+    pub(crate) fn update_item_dhash(&self, id: FileId, dhash: Option<u64>) -> Result<(), DbError> {
+        let bits = dhash.map(u64::cast_signed);
+        self.conn
+            .execute("UPDATE files SET dhash = ?1 WHERE id = ?2;", (bits, id.0))
+            .map_err(map_sqlite)?;
+        Ok(())
     }
 
     pub(crate) fn begin_immediate(&mut self) -> Result<rusqlite::Transaction<'_>, DbError> {
@@ -408,7 +410,9 @@ impl IndexReader {
             .collect::<Result<_, _>>()
             .map_err(map_sqlite)
     }
+
     /// Keyset pagination for assembling an indexed timeline without repeated OFFSET scans.
+    /// Leaves out the movies of Live Photos, which are part of their photo.
     pub fn timeline_batch(
         &self,
         volume: VolumeId,
@@ -418,7 +422,7 @@ impl IndexReader {
         // remaining volume into a temporary B-tree for every page. The integer
         // primary key is the rowid, so NOT INDEXED still permits a range seek.
         let sql = format!(
-            "SELECT {ITEM_SELECT_COLS} FROM files f NOT INDEXED WHERE f.volume_id=?1 AND f.id>?2 AND f.status != ?3 ORDER BY f.id LIMIT 1024"
+            "SELECT {ITEM_SELECT_COLS} FROM files f NOT INDEXED WHERE f.volume_id=?1 AND f.id>?2 AND f.status != ?3 AND f.photo_id IS NULL ORDER BY f.id LIMIT 1024"
         );
         let mut stmt = self.conn.prepare_cached(&sql).map_err(map_sqlite)?;
         stmt.query_map(
@@ -511,9 +515,16 @@ impl IndexReader {
         get_item_search_meta_conn(&self.conn, file_id)
     }
 
-    /// Reads the 64-bit perceptual `dHash` stored for `file_id` (bitcast from `i64`).
-    pub fn get_item_dhash(&self, file_id: FileId) -> Result<Option<u64>, DbError> {
-        get_item_dhash_conn(&self.conn, file_id)
+    #[cfg(test)]
+    pub(crate) fn get_item_dhash(&self, id: FileId) -> Result<Option<u64>, DbError> {
+        let bits: Option<Option<i64>> = self
+            .conn
+            .query_row("SELECT dhash FROM files WHERE id = ?1;", [id.0], |row| {
+                row.get(0)
+            })
+            .optional()
+            .map_err(map_sqlite)?;
+        Ok(bits.flatten().map(i64::cast_unsigned))
     }
 
     /// Exposes the underlying read-only connection for intra-crate query modules.
@@ -619,7 +630,7 @@ const SAME_FILE: &str =
     "files.file_size = excluded.file_size AND files.mtime_ns = excluded.mtime_ns";
 
 /// Columns read from the file's content. They stay valid until the content changes.
-const CONTENT_COLS: [&str; 11] = [
+const CONTENT_COLS: [&str; 14] = [
     "dhash",
     "camera_make",
     "camera_model",
@@ -631,6 +642,9 @@ const CONTENT_COLS: [&str; 11] = [
     "duration_ms",
     "video_codec",
     "video_created_ms",
+    "live_id",
+    "clip_offset",
+    "clip_len",
 ];
 
 fn upsert_items_sql() -> String {
@@ -1047,6 +1061,16 @@ fn pending_items_conn(
     rows.collect::<Result<Vec<_>, _>>().map_err(map_sqlite)
 }
 
+/// A video with an empty codec was looked at without success.
+pub(crate) fn retry_videos_conn(conn: &Connection) -> Result<(), DbError> {
+    conn.execute(
+        "UPDATE files SET video_codec = NULL WHERE video_codec = '';",
+        [],
+    )
+    .map_err(map_sqlite)?;
+    Ok(())
+}
+
 fn pending_count_conn(conn: &Connection, volume_id: VolumeId) -> Result<usize, DbError> {
     let count: i64 = conn
         .query_row(
@@ -1072,6 +1096,9 @@ pub struct FileContents {
     pub search: ItemSearchMeta,
     pub grid_thumb: Option<ThumbLocation>,
     pub video: Option<VideoContents>,
+    pub live_id: Option<LiveId>,
+    /// The movie inside of a Motion Photo.
+    pub clip: Option<ByteRange>,
     pub status: FileStatus,
 }
 
@@ -1104,7 +1131,7 @@ pub(crate) fn store_contents_conn(
                  camera_make = ?14, camera_model = ?15, lens_model = ?16,
                  keywords = ?17, title = ?18, description = ?19, rating = ?20,
                  duration_ms = ?21, video_codec = ?22, video_created_ms = ?23,
-                 status = ?24
+                 status = ?24, live_id = ?25, clip_offset = ?26, clip_len = ?27
              WHERE id = ?1;",
         )
         .map_err(map_sqlite)?;
@@ -1137,6 +1164,11 @@ pub(crate) fn store_contents_conn(
         video.map(|v| v.codec.as_str()),
         video.and_then(|v| v.created_ms),
         file_status_to_i64(contents.status),
+        contents.live_id.as_ref().map(|id| id.0.as_slice()),
+        contents
+            .clip
+            .and_then(|clip| i64::try_from(clip.offset).ok()),
+        contents.clip.and_then(|clip| i64::try_from(clip.len).ok()),
     ])
     .map_err(map_sqlite)?;
     Ok(())
@@ -1258,19 +1290,6 @@ pub(crate) fn update_item_search_meta_conn(
     Ok(())
 }
 
-pub(crate) fn update_item_dhash_conn(
-    conn: &Connection,
-    file_id: FileId,
-    dhash: Option<u64>,
-) -> Result<(), DbError> {
-    let mut stmt = conn
-        .prepare_cached("UPDATE files SET dhash = ?1 WHERE id = ?2;")
-        .map_err(map_sqlite)?;
-    let bits = dhash.map(|v| i64::from_ne_bytes(v.to_ne_bytes()));
-    stmt.execute(params![bits, file_id.0]).map_err(map_sqlite)?;
-    Ok(())
-}
-
 pub(crate) fn get_item_search_meta_conn(
     conn: &Connection,
     file_id: FileId,
@@ -1297,22 +1316,6 @@ pub(crate) fn get_item_search_meta_conn(
     .map_err(map_sqlite)
 }
 
-pub(crate) fn get_item_dhash_conn(
-    conn: &Connection,
-    file_id: FileId,
-) -> Result<Option<u64>, DbError> {
-    let mut stmt = conn
-        .prepare_cached("SELECT dhash FROM files WHERE id = ?1;")
-        .map_err(map_sqlite)?;
-    let found: Option<Option<i64>> = stmt
-        .query_row([file_id.0], |row| row.get(0))
-        .optional()
-        .map_err(map_sqlite)?;
-    Ok(found
-        .flatten()
-        .map(|bits| u64::from_ne_bytes(bits.to_ne_bytes())))
-}
-
 pub(crate) fn row_to_item(row: &Row<'_>) -> rusqlite::Result<ItemRecord> {
     let hash_bytes: Option<Vec<u8>> = row.get(5)?;
     let content_hash = hash_bytes
@@ -1327,7 +1330,10 @@ pub(crate) fn row_to_item(row: &Row<'_>) -> rusqlite::Result<ItemRecord> {
         id: FileId(row.get(0)?),
         content_hash,
         volume_id: VolumeId(row.get(1)?),
-        kind: media_kind_from_i64(row.get(6)?),
+        kind: match media_kind_from_i64(row.get(6)?) {
+            MediaKind::Image if row.get(23)? => MediaKind::LivePhoto,
+            kind => kind,
+        },
         time: DualTime {
             local_wall_ms: row.get(11)?,
             utc_sort_ms: row.get(12)?,

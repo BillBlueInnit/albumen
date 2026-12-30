@@ -111,6 +111,8 @@ impl Watcher {
             let flags = event.events();
             if flags.contains(ReadFlags::QUEUE_OVERFLOW) {
                 on_event(WatchEvent::Overflow);
+                // Folders that were added meanwhile were lost as well.
+                self.watch_below(&root, on_event);
                 continue;
             }
             let ends = ReadFlags::DELETE_SELF | ReadFlags::MOVE_SELF | ReadFlags::UNMOUNT;

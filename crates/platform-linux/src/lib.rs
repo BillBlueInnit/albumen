@@ -1,7 +1,8 @@
 //! Linux desktop services behind safe APIs (ADR 0022, ADR 0024).
 //!
-//! Only `heif`, which loads the system's `libheif`, and `activate`, which uses the
-//! window's Wayland surface, may contain `unsafe`. Every other module forbids it.
+//! Only `heif` and `playback`, which load the system's `libheif` and GStreamer, `activate`,
+//! which uses the window's Wayland surface, and `memory`, which talks to the allocator, may
+//! contain `unsafe`. Every other module forbids it.
 //! On other targets this crate is empty.
 #![deny(unsafe_op_in_unsafe_fn)]
 #![cfg(target_os = "linux")]
@@ -11,7 +12,9 @@ pub mod clock;
 pub mod desktop;
 pub mod heif;
 pub mod ipc;
+pub mod memory;
 pub mod mounts;
+pub mod playback;
 pub mod portal;
 pub mod power;
 pub mod trash;

@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
-use tracing_subscriber::EnvFilter;
+use tracing_subscriber::filter::LevelFilter;
 use tracing_subscriber::fmt::MakeWriter;
 
 /// Default log filename inside `cache/logs/`.
@@ -147,10 +147,13 @@ pub fn init_diagnostics(
 ) -> Result<DiagnosticsGuard, DiagnosticsError> {
     let writer =
         RollingLogWriter::open(logs_dir, LOG_FILE_NAME, MAX_LOG_FILES, MAX_LOG_FILE_BYTES)?;
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    // Only a level, such as `RUST_LOG=debug`. Filters for single modules would bring a whole
+    // regex engine with them.
+    let level = std::env::var("RUST_LOG").ok();
+    let level = level.and_then(|level| level.trim().parse().ok());
 
     let _ = tracing_subscriber::fmt()
-        .with_env_filter(filter)
+        .with_max_level(level.unwrap_or(LevelFilter::INFO))
         .with_ansi(false)
         .with_target(true)
         .with_writer(writer)

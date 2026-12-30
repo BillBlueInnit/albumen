@@ -12,7 +12,7 @@ The core was written behind platform seams, but on Linux most of them returned "
 - **Home folders contain symlinks**, which the scanner refuses on purpose.
 
 ## Decision
-1. **`crates/platform-linux`** holds all Linux services behind safe functions. `unsafe` is limited to `heif` and `activate`.
+1. **`crates/platform-linux`** holds all Linux services behind safe functions. `unsafe` is limited to `heif`, `playback`, `activate` and `memory`.
 2. **HEIF and AVIF:** open the distribution's `libheif.so.1` with `dlopen` on the first such file. Nothing is linked or bundled. Without the library the viewer reports a missing codec, as it does on Windows without the HEVC extension.
 3. **Image viewer:**
    - A Unix socket in `$XDG_RUNTIME_DIR` forwards launches to the running instance. A lock file decides who owns the socket.
@@ -23,18 +23,19 @@ The core was written behind platform seams, but on Linux most of them returned "
 6. **Drives** are identified by filesystem UUID from `/proc/self/mountinfo`, so an unplugged drive is offline instead of empty (ADR 0007).
 7. **D-Bus** uses `zbus` 6 from plain threads with `block_on`. No `tokio` (ADR 0012).
 
-8. **Scanning.** Live mode watches subdirectories with inotify and coalesces changes for 700 ms. Startup mode scans once and manual mode waits for an explicit request. Scan workers lower their scheduling priority with `nice(10)` (ADR 0021).
+8. **Video** through GStreamer, see [ADR 0013](0013-video-and-live-photo-os-media-backend.md).
+9. **Packages** are built once on Ubuntu 22.04 with `nfpm`, see [RELEASE.md](../RELEASE.md).
+10. **Scanning.** Live mode watches subdirectories with inotify and coalesces changes for 700 ms. After an overflow, everything is scanned and new folders are watched. A folder that is gone is looked for every three seconds. Startup mode scans once and manual mode waits for an explicit request. Scan workers lower their scheduling priority with `nice(10)` (ADR 0021).
 
 ## Consequences
 - The first HEIF file costs one library load. Startup costs nothing.
 - `zbus` is compiled twice on Linux until Slint moves to version 6.
-- Self-update is disabled, because releases contain only Windows executables.
+- Self-update is disabled. The `.deb`, `.rpm` and Arch packages are updated by the package manager.
+- An app from a package does not offer to register itself, because the package brings the desktop entry.
 - A bare window manager without a portal starts in light mode and cannot show the folder dialog.
 
 ## Not done yet
-- Video playback (ADR 0013).
 - Raising the window on X11 when a file is forwarded.
-- Packages. Build from source for now.
 
 ## Re-evaluation Triggers
 - Slint ships native-looking styles again, or drops Fluent.

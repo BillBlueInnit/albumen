@@ -10,6 +10,7 @@
 //! `FileExt::read_at` on Unix) backed by the OS page cache.
 #![forbid(unsafe_code)]
 
+pub mod alpha;
 pub mod cache;
 pub mod cloud;
 pub mod color;
@@ -25,6 +26,7 @@ use albumen_decode::{DecodeError, DecodeRequest, DecodedImage, DecoderRegistry};
 use albumen_model::{ColorSpaceHint, Orientation, PackId, ThumbTier};
 use thiserror::Error;
 
+pub use alpha::{on_white, premultiply};
 pub use cache::ByteLruCache;
 pub use cloud::{
     CloudThumbOutcome, fetch_cached_cloud_thumbnail, fetch_cached_cloud_thumbnail_with,

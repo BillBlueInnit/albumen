@@ -2,17 +2,19 @@
 //! what can be done with the photos there.
 #![forbid(unsafe_code)]
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::time::Duration;
 
 use albumen_core_api::model::{FileId, VolumeId};
+use albumen_core_api::return_unused_memory;
 use albumen_core_api::shell_integration::show_in_folder;
 use albumen_core_api::{
     AlbumSummary, COVER_GENERATION, Collection, CoreCommand, EditError, EditReport, FolderSummary,
     LibraryEdit, ThumbnailPixels,
 };
-use slint::{ComponentHandle, Image, Model, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, Image, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
 
 use super::{AppShell, count_i32, with_shell};
 use crate::controllers::dedupe::DedupeController;
@@ -28,6 +30,11 @@ const MAX_COVERS: usize = 150;
 /// Width of an album card in a window of the usual size.
 const COVER_SIZE: f32 = 204.0;
 const MAX_HISTORY: usize = 50;
+/// How long after the last picture arrived, or another page was opened, memory is given
+/// back. Going back and forth within this time is as quick as ever.
+const REST_AFTER: Duration = Duration::from_secs(8);
+/// Folders in the row above the photos. No window is wide enough for more.
+const MAX_FOLDER_CHIPS: usize = 30;
 /// Subfolders in the navigation. The page of the folder offers all of them.
 const MAX_NAV_FOLDERS: usize = 40;
 
@@ -69,6 +76,8 @@ pub(super) struct Browse {
     roots: RefCell<Vec<FolderSummary>>,
     /// Subfolders of the only root, until the library changes.
     subfolders: RefCell<Option<Vec<FolderSummary>>>,
+    /// Folders in the whole library, until it changes.
+    folder_count: Cell<Option<usize>>,
     /// What the cards on screen open, and the photo each of them shows.
     targets: RefCell<Vec<(Target, Option<FileId>)>>,
     cards: Rc<VecModel<CardItem>>,
@@ -77,9 +86,14 @@ pub(super) struct Browse {
     menu_items: RefCell<Vec<FileId>>,
     /// Photos that the open dialog is about.
     dialog_items: RefCell<Vec<FileId>>,
+    rest: Timer,
 }
 
 impl Browse {
+    pub(super) fn stop(&self) {
+        self.rest.stop();
+    }
+
     fn view(&self) -> AppView {
         self.spot.borrow().view
     }
@@ -102,11 +116,13 @@ impl Default for Browse {
             albums: RefCell::default(),
             roots: RefCell::default(),
             subfolders: RefCell::default(),
+            folder_count: Cell::default(),
             targets: RefCell::default(),
             cards: Rc::default(),
             covers: RefCell::default(),
             menu_items: RefCell::default(),
             dialog_items: RefCell::default(),
+            rest: Timer::default(),
         }
     }
 }
@@ -124,7 +140,7 @@ impl AppShell {
             AppView::Settings => self.with_ui(|shell, ui| {
                 shell.sync_settings(ui);
                 shell.sync_diag(ui);
-                shell.preview_strip(ui);
+                shell.sync_storage(ui);
             }),
             AppView::Duplicates => self.update_dedupe(DedupeController::scan_if_needed),
             _ => {}
@@ -145,7 +161,11 @@ impl AppShell {
         });
     }
 
-    fn open_folder(&self, root: VolumeId, dir: String) {
+    pub(super) fn open_folder_place(&self) -> Option<(VolumeId, String)> {
+        self.browse.folder()
+    }
+
+    pub(super) fn open_folder(&self, root: VolumeId, dir: String) {
         self.go_to(Spot {
             folder: Some((root, dir)),
             ..Spot::page(AppView::Folders)
@@ -275,6 +295,7 @@ impl AppShell {
     /// Shows the library after it changed.
     pub(super) fn show_changed_library(&self) {
         self.browse.subfolders.take();
+        self.browse.folder_count.take();
         self.show_place();
     }
 
@@ -319,9 +340,10 @@ impl AppShell {
             (AppView::Albums, _) if collection.is_none() => {
                 albums.iter().map(|album| self.album_card(album)).collect()
             }
-            (AppView::Folders, None) => roots.iter().map(|root| self.folder_card(root)).collect(),
-            (AppView::Folders, Some(_)) => {
-                subfolders.iter().map(|sub| self.folder_card(sub)).collect()
+            (AppView::Folders, open) => {
+                let inside = open.as_ref().map_or(&roots, |_| &subfolders);
+                let inside = inside.iter().take(MAX_FOLDER_CHIPS);
+                inside.map(|folder| self.folder_card(folder)).collect()
             }
             _ => Vec::new(),
         };
@@ -334,10 +356,54 @@ impl AppShell {
             title: self.title(&albums, &roots, folder.as_ref()),
             crumbs: self.crumbs(&roots, folder.as_ref()),
         };
+        if view == AppView::Folders && self.browse.folder_count.get().is_none() {
+            let count = self.count_folders();
+            self.browse.folder_count.set(Some(count));
+            self.with_ui(|_, ui| ui.global::<Library>().set_folder_count(count_i32(count)));
+        }
         self.show_cards(cards);
         self.browse.albums.replace(albums);
         self.browse.roots.replace(roots);
-        self.with_ui(|shell, ui| shell.push_place(ui, place));
+        if shows_grid && let Ok(mut grid) = self.grid.try_borrow_mut() {
+            grid.wake();
+        }
+        self.rest_later();
+        self.with_ui(|shell, ui| {
+            shell.push_place(ui, place);
+            match view {
+                // Also when the first photos arrive while the settings are open.
+                AppView::Settings => shell.preview_strip(ui),
+                AppView::Duplicates if shell.duplicates_released() => shell.sync_dedupe(ui),
+                _ => {}
+            }
+        });
+    }
+
+    /// Gives memory back once nothing has happened for a while.
+    pub(super) fn rest_later(&self) {
+        self.browse
+            .rest
+            .start(TimerMode::SingleShot, REST_AFTER, || {
+                with_shell(AppShell::rest);
+            });
+    }
+
+    fn rest(&self) {
+        let Some(ui) = self.ui.upgrade() else {
+            return;
+        };
+        if let Ok(mut grid) = self.grid.try_borrow_mut() {
+            grid.rest(!ui.global::<Library>().get_shows_grid());
+        }
+        // The review of duplicates refers to its pictures through the same map.
+        if self.browse.view() != AppView::Duplicates {
+            self.release_duplicates(&ui);
+            let targets = self.browse.targets.borrow();
+            let mut covers = self.browse.covers.borrow_mut();
+            covers.retain(|id, _| targets.iter().any(|(_, cover)| *cover == Some(*id)));
+        }
+        self.strip.rest();
+        return_unused_memory();
     }
 
     fn title(
@@ -470,8 +536,9 @@ impl AppShell {
             is_offline: folder.is_offline,
             ..CardItem::default()
         };
+        // Folders are shown as text, so a picture would only take up memory.
         let target = Target::Folder(folder.root, folder.dir.clone());
-        (target, card, folder.cover)
+        (target, card, None)
     }
 
     fn photo_count(&self, count: usize) -> String {
@@ -882,6 +949,7 @@ pub(super) fn wire(ui: &AppWindow) {
         with_shell(|shell| shell.toggle_favorite(shell.targets(menu)));
     });
     library.on_choose_album(|menu| with_shell(|shell| shell.choose_album(shell.targets(menu))));
+    library.on_edit_info(|menu| with_shell(|shell| shell.edit_info_of(shell.targets(menu))));
     library.on_remove_from_album(|menu| {
         with_shell(|shell| {
             if let Some(album) = shell.browse.album() {

@@ -12,7 +12,7 @@
 1. **Never corrupt or surprise-modify user files.** Indexing is read-only; user folders stay untouched; cloud placeholders are never auto-downloaded; unplugged drives become *offline*, not deleted; metadata write-back uses temp-file + fsync + pixel-segment byte verification + `ReplaceFileW`.
 2. **Fast iteration (< 5 s incremental build).** `.slint` hot-reload in dev; narrow-waist Cargo workspace; zero C/C++ libraries built from source (`cmake` is banned in `Cargo.lock`); `rust-lld`; optimized dependencies in dev profile; no async runtime (`tokio` is banned).
 3. **Hard runtime budgets.** Cold start to first frame < 300 ms; ~0 % CPU when idle (zero polling, no unbounded animations); < 200 MB working set browsing a 100,000-photo library; background indexing runs under low I/O priority + Windows 11 EcoQoS.
-4. **Platform-first pragmatism.** Ship a rock-solid Windows (Win10 22H2+ / Win11, x64 + ARM64) app first while keeping 100 % of domain logic behind OS-agnostic traits so macOS (`platform-mac`) and Linux (`platform-linux`) slot in later without rewriting the core.
+4. **Platform-first pragmatism.** Ship a rock-solid Windows (Win10 22H2+ / Win11, x64 + ARM64 + x86) app first while keeping 100 % of domain logic behind OS-agnostic traits, so Linux (`platform-linux`) and macOS (`platform-mac`, experimental) use the same core.
 5. **Automated guardrails over willpower.** Solo developer workflow: architectural invariants are enforced by `cargo xtask lint`, `clippy.toml`, `deny.toml`, and GitHub Actions CI.
 
 ---
@@ -32,7 +32,8 @@ flowchart TD
     db["crates/db<br/>rusqlite WAL: library.db + index.db"]
     model["crates/model<br/>IDs, ContentHash, DualTime, MediaKind (zero I/O)"]
     pwin["crates/platform-win<br/>unsafe allowed: Win32 / COM wrappers"]
-    plin["crates/platform-linux<br/>unsafe allowed: libheif, Wayland activation;<br/>portals, socket, trash, file associations"]
+    plin["crates/platform-linux<br/>unsafe allowed: libheif, GStreamer, Wayland activation;<br/>portals, socket, trash, file associations"]
+    pmac["crates/platform-mac<br/>unsafe allowed: Image I/O, AppKit;<br/>Finder, trash, title bar"]
     ffi["crates/metadata-ffi<br/>unsafe allowed: C ABI over metadata"]
     xtask["xtask<br/>Architecture, unsafe, layering, color & lockfile lints"]
 
@@ -62,6 +63,9 @@ flowchart TD
     api -. "cfg(linux)" .-> plin
     scan -. "cfg(linux)" .-> plin
     decode -. "cfg(linux)" .-> plin
+    media -. "cfg(linux)" .-> plin
+    api -. "cfg(macos)" .-> pmac
+    decode -. "cfg(macos)" .-> pmac
     ffi --> meta
 ```
 
@@ -72,7 +76,7 @@ flowchart TD
 | Rule | Why |
 |------|-----|
 | `crates/app` may **only** depend on `albumen-core-api` among workspace crates | Prevents UI coupling to SQLite, decoders, or Win32; keeps incremental UI builds fast; allows swapping or testing UI independently (ADR 0005). |
-| Only `crates/platform-win`, `crates/platform-linux` and `crates/metadata-ffi` (and a future `platform-mac`) may omit `#![forbid(unsafe_code)]` | Isolates all Win32/COM memory and threading hazards behind safe Rust APIs with mandatory `// SAFETY:` comments and `#![deny(unsafe_op_in_unsafe_fn)]` (ADR 0022). *(One narrow exception: `crates/app/src/main.rs` uses `#![deny(unsafe_code)]` with a single scoped `#[allow(unsafe_code, ...)]` on `mod slint_ui { slint::include_modules!(); }` required by Slint `1.19.1`'s `ItemTreeVTable_static!` macro.)* |
+| Only `crates/platform-win`, `crates/platform-linux`, `crates/platform-mac` and `crates/metadata-ffi` may omit `#![forbid(unsafe_code)]` | Isolates all Win32/COM memory and threading hazards behind safe Rust APIs with mandatory `// SAFETY:` comments and `#![deny(unsafe_op_in_unsafe_fn)]` (ADR 0022). *(One narrow exception: `crates/app/src/main.rs` uses `#![deny(unsafe_code)]` with a single scoped `#[allow(unsafe_code, ...)]` on `mod slint_ui { slint::include_modules!(); }` required by Slint `1.19.1`'s `ItemTreeVTable_static!` macro.)* |
 | Every crate may use only the internal crates listed for it in `CRATE_LAYERS` (`xtask/src/main.rs`) | Keeps the graph above true. A new crate or edge has to be added to the table on purpose (ADR 0005). |
 | `crates/model` has **zero I/O and minimal dependencies** | Sits at the root of the crate graph; keeping it tiny avoids full-workspace rebuild cascades (ADR 0004). |
 | `core-api` exposes concrete types, channels, and commands — **no Slint types, no async futures, no heavy generics** | Enables headless CLI benchmarks in M0 and prevents monomorphization bloat (ADR 0004, ADR 0005, ADR 0012). |
@@ -138,7 +142,7 @@ Before invoking any decoder (especially OS WIC / Media Foundation C++ codecs) on
 
 ## 4. Storage Layout & Durability Split
 
-On Linux, `data/` is `~/.local/share/albumen` and `cache/` is `~/.cache/albumen` (ADR 0024). On Windows the default root is `%LOCALAPPDATA%\Albumen\` (or `<exe_dir>\` when `<exe_dir>\portable.txt` exists; see ADR 0016).
+On Linux, `data/` is `~/.local/share/albumen` and `cache/` is `~/.cache/albumen` (ADR 0024). On Windows the default root is `%LOCALAPPDATA%\Albumen\` (or `<exe_dir>\` in portable mode, which Settings switches; see ADR 0016).
 
 ```text
 <root>/
@@ -184,9 +188,10 @@ Each item stores:
 - `tz_offset_min: Option<i16>` and `time_source: TimeSource` (`UserOverride` > `ExifWithOffset` > `ExifWithGpsOffset` > `ExifLocalOnly` > `Container` > `FileName` > `FileMtime`).
 
 ### 5.3 Decode, Color & Thumbnail Pipeline (ADR 0008, ADR 0014)
-1. **Select decoder:** Pure Rust (`zune-jpeg` for full JPEGs, `jpeg-decoder` for reduced JPEGs, `png`, `image-webp`, `gif`) for common web/camera formats; the system's `libheif` on Linux (ADR 0024) and Windows WIC (`IWICImagingFactory`) for HEIF/AVIF/RAW (delegating HEVC hardware decode & patent licensing to Microsoft's HEVC extension; detect missing codec and show a non-intrusive install guide).
+1. **Select decoder:** Pure Rust (`zune-jpeg` for full JPEGs, `jpeg-decoder` for reduced JPEGs, `png`, `image-webp`, `gif`) for common web/camera formats; the system's `libheif` on Linux (ADR 0024), Image I/O on macOS (ADR 0025) and Windows WIC (`IWICImagingFactory`) for HEIF/AVIF/RAW (delegating HEVC hardware decode & patent licensing to Microsoft's HEVC extension; detect missing codec and show a non-intrusive install guide).
 2. **Color transform:** Extract ICC profile (or CICP / EXIF `ColorSpace` tag). Convert wide-gamut (e.g., Apple Display P3) to **sRGB** once using pure-Rust `moxcms` before caching thumbnails and before handing 8-bit RGBA buffers to Slint's FemtoVG renderer.
 3. **Orientation:** Apply EXIF `Orientation` (1..=8) so stored thumbnails are always upright.
+   Decoders keep color and opacity apart. `albumen_thumb::premultiply` combines them for the viewer, and thumbnails are put on white.
 4. **Viewer fast path (`albumen.exe C:\path\photo.jpg`):** Immediately open the window, decode & display the target file on the `Visible` lane **before** opening `library.db`/`index.db`, then lazily enumerate sibling files in the folder for Left/Right navigation (target: < 300 ms cold start). If an Albumen instance is already running, forward the path over the single-instance named pipe and focus the window.
 
 ### 5.4 Verified Atomic Metadata Write-Back (ADR 0009)
@@ -199,18 +204,25 @@ Supported direct write-back in v1: **JPEG, PNG, WebP** (plus lossless Orientatio
 
 **FFI / C++ Interop Plan (Option A):** `albumen-metadata` remains pure safe Rust (`#![forbid(unsafe_code)]`, decoupled from `scan`, `db`, and `platform-win`, currently housing the 102-tag catalog, validators, and `MetadataHooks` contract). When C/C++ consumers or standalone tooling are needed, a separate future **`albumen-metadata-ffi`** crate (`cdylib`/`staticlib` + `cbindgen`-generated `albumen_metadata.h`) exposes a `#[repr(C)]` C ABI with `unsafe` isolated to the shim, paired with a thin header-only C++ RAII wrapper (`albumen_metadata.hpp`).
 
-### 5.5 Video & Live / Motion Photos (ADR 0013 — Milestone M4)
+### 5.5 Video & Live / Motion Photos (ADR 0013)
 - Encapsulated behind `VideoBackend` in `crates/media`.
 - Windows backend wraps Media Foundation `IMFMediaEngine` in frame-server mode (`TransferVideoFrame` -> D3D11 texture -> v1 CPU RGBA staging upload to `slint::Image`; later optional `WGL_NV_DX_interop2` zero-copy with FemtoVG OpenGL).
 - The viewer starts one playback worker on demand. It guards the active session with the poison journal and feeds the engine a read-only stream from a checked no-recall handle. The worker coalesces commands and retains only the latest pending frame (maximum long edge 1920 px). It sleeps when paused or finished after allowing asynchronous seeks to settle. Switching items invalidates pending updates and releases the previous engine.
-- **Live Photo (planned):** Pair `.heic` + `.mov` sharing Apple `ContentIdentifier` during indexing.
-- **Motion Photo (planned):** Parse XMP `Container:Directory` / `GCamera:MicroVideoOffset` in `.jpg` and wrap the trailing MP4 `[offset..len]` slice in a custom `IMFByteStream` without extracting temp files.
+- Linux uses GStreamer's `playbin`, which is loaded with the first video (`platform-linux/src/playback.rs`).
+- **Live Photos:** the scan stores Apple's `ContentIdentifier` of photos and movies, and `DbWriteCmd::PairLivePhotos` connects the halves (`crates/db/src/live.rs`). The movie is left out of the timeline, search and duplicates, and goes to the Recycle Bin together with its photo. Folders outside of the library are paired by `crates/core-api/src/live.rs`.
+- **Motion Photos:** `albumen_media::embedded_clip` finds the movie behind the photo from its XMP. It is played from a range of the file without extracting it.
+
+### 5.6 Folders outside of the library
+A file that is opened from the file manager shows its whole folder. `FolderFiles` gives every file a negative ID that is never used again, so the strip, thumbnails and prefetching work as in the library. Pictures come from the library, the cache of the system, the camera's own thumbnail or the photo, whichever is quickest.
+
+### 5.7 Changing many files
+`crates/core-api/src/batch_info.rs` writes the same information into many photos. Every file goes through the pipeline of 5.4. Failures are collected with a reason, the work stops between two files, and the previous values are kept to take it back. A photo without a capture time keeps the time of its file, so it stays at its place in the timeline.
 
 ---
 
 ## 6. Windows Integration, Theme & Updates
 
-The [desktop design guide](docs/NATIVE-UI.md) defines one navigation hierarchy, search flow, grid and viewer for Windows, macOS and Linux. The shared Slint shell keeps view state across window sizes. Platform-specific chrome and typography are applied at the app boundary. Windows is the current supported target.
+The [desktop design guide](docs/NATIVE-UI.md) defines one navigation hierarchy, search flow, grid and viewer for Windows, macOS and Linux. The shared Slint shell keeps view state across window sizes. Platform-specific chrome and typography are applied at the app boundary.
 
 - **Theme & Window Chrome (ADR 0015):** Three modes (`System` / `Light` / `Dark`), live-switched via `WM_SETTINGCHANGE` (`ImmersiveColorSet`), synced with `DwmSetWindowAttribute(DWMWA_USE_IMMERSIVE_DARK_MODE)` + Win11 Mica (gracefully degraded on Win10 22H2) + system accent color + Windows High Contrast detection. Viewer backdrop is independently configurable (default dark `#111111`). Every `.slint` color literal (and bare named color other than `transparent` on color-valued properties) outside `crates/app/ui/theme.slint` fails `cargo xtask lint`. For custom Windows titlebar chrome in M1+, the plan is to evaluate **`slint-borderless 0.1.4`** strictly on Windows builds so cross-platform window chrome remains cleanly decoupled.
 - **Shell Integration (ADR 0016):** Portable `.zip` distribution. An opt-in toggle in Settings writes **only `HKCU`** (`Software\Classes\Applications\albumen.exe`, `RegisteredApplications`, `Capabilities\FileAssociations`, Start Menu `.lnk`) so users can pick Albumen in Windows *Default Apps*, and provides a one-click **Unregister** button (also checks and repairs stale exe paths on startup if the user moved the portable folder).

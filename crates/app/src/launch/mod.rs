@@ -39,6 +39,7 @@ const MIN_WINDOW_SIZE_PX: (f32, f32) = (360.0, 240.0);
 
 pub(crate) fn run() -> ExitCode {
     let started = Instant::now();
+    albumen_core_api::return_large_blocks();
     if std::env::args_os().len() > 1 {
         shell_integration::attach_parent_console();
     }
@@ -230,6 +231,8 @@ fn run_window(
         shell.window_shown();
         start_content(opts, shell);
     });
+    #[cfg(target_os = "macos")]
+    follow_finder();
     let ipc = opts.is_normal_launch().then(start_ipc).flatten();
     let harness = Harness::start(opts, &ui, &grid, started);
 
@@ -255,6 +258,19 @@ fn run_window(
     harness.finish(opts, &ui, renderer, &stats)
 }
 
+/// The Finder does not start the app a second time and does not pass files as arguments.
+#[cfg(target_os = "macos")]
+fn follow_finder() {
+    let _ = albumen_core_api::shell_integration::on_open_files(|files| {
+        let _ = slint::invoke_from_event_loop(move || {
+            // The viewer goes through the whole folder anyway.
+            if let Some(file) = files.into_iter().next() {
+                with_shell(|shell| shell.open_path(file));
+            }
+        });
+    });
+}
+
 /// Receives files opened by later launches.
 fn start_ipc() -> Option<SingleInstanceServer> {
     ipc_client::start_listener(Box::new(|request| {
@@ -270,11 +286,17 @@ fn start_ipc() -> Option<SingleInstanceServer> {
 fn start_content(opts: &CliOptions, shell: &AppShell) {
     match &opts.open_file {
         Some(path) if is_video(path) => shell.open_path(path.clone()),
-        Some(path) => shell.request_metadata(path),
+        Some(path) => {
+            shell.request_metadata(path);
+            shell.list_folder(path);
+        }
         None => {}
     }
     if opts.uses_library() && shell.has_library_roots() {
         shell.configure_library();
+    }
+    if opts.is_normal_launch() {
+        shell.finish_storage_move();
     }
 }
 
@@ -328,7 +350,7 @@ fn attach_chrome(
     );
     let theme = ui.global::<Theme>();
     if let Some(preset) = preset {
-        theme.set_dark(preset != ThemePreset::Light);
+        theme.set_prefers_dark(preset != ThemePreset::Light);
         theme.set_high_contrast(preset == ThemePreset::HighContrast);
     }
     if opts.reduced_motion {

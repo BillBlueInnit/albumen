@@ -12,15 +12,17 @@ members = [
     "crates/media",
     "crates/core-api",
     "crates/platform-linux",
+    "crates/platform-mac",
     "crates/platform-win",
     "crates/app",
     "xtask",
 ]
+exclude = ["vendor"]
 default-members = ["crates/app"]
 
 [workspace.package]
 # Single source of truth for the app version. The release tag must be `v<version>`.
-version = "0.0.1-beta.1"
+version = "0.0.1-beta.2"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/BillBlueInnit/albumen"
@@ -39,6 +41,7 @@ albumen-thumb = { path = "crates/thumb" }
 albumen-media = { path = "crates/media" }
 albumen-core-api = { path = "crates/core-api" }
 albumen-platform-linux = { path = "crates/platform-linux" }
+albumen-platform-mac = { path = "crates/platform-mac" }
 albumen-platform-win = { path = "crates/platform-win" }
 
 # Gate 1 (UI) — keep `live-preview` out of workspace defaults (dev feature on crates/app).
@@ -92,6 +95,7 @@ windows = { version = "0.101.0", features = [
     "Win32_System_Diagnostics_Debug",
     "Win32_System_IO",
     "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
     "Win32_System_Pipes",
     "Win32_System_Registry",
     "Win32_System_SystemInformation",
@@ -137,7 +141,6 @@ tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", default-features = false, features = [
     "std",
     "fmt",
-    "env-filter",
 ] }
 kamadak-exif = "0.6.2"
 img-parts = "0.4.2"
@@ -156,6 +159,10 @@ dbg_macro = "deny"
 todo = "warn"
 unwrap_used = "warn"
 print_stdout = "warn"
+
+# Without 3 MB of dictionaries that the app hardly needs. See its README.
+[patch.crates-io]
+icu_segmenter_data = { path = "vendor/icu_segmenter_data" }
 
 [profile.dev]
 # File:line backtraces without heavy PDBs: faster links.

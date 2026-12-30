@@ -23,6 +23,7 @@ mod backup;
 pub mod dedupe;
 mod index;
 mod library;
+mod live;
 mod schema;
 pub mod search;
 mod writer;
@@ -36,6 +37,7 @@ pub use index::{
     VideoContents, open_index_reader,
 };
 pub use library::{LibraryDb, probe_library_schema_version};
+pub use live::LiveClip;
 pub use schema::{INDEX_SCHEMA_VERSION, LIBRARY_SCHEMA_VERSION};
 pub use search::{SearchFilter, search_items};
 pub use writer::{DbWriteCmd, DbWriterHandle};
@@ -154,6 +156,8 @@ mod tests {
                         codec: "H264".into(),
                         created_ms: Some(456),
                     }),
+                    live_id: None,
+                    clip: None,
                     status: FileStatus::Online,
                 }),
             })

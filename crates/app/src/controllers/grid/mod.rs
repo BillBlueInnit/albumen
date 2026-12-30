@@ -150,6 +150,8 @@ pub(crate) struct GridController {
     wheel: Wheel,
     scroll_forward: bool,
     is_scrubbing: bool,
+    /// Another page is shown, and the grid has let go of its tiles.
+    is_resting: bool,
     scrub_timer: Timer,
 
     focused_index: usize,
@@ -246,6 +248,7 @@ impl GridController {
             wheel: Wheel::default(),
             scroll_forward: true,
             is_scrubbing: false,
+            is_resting: false,
             scrub_timer: Timer::default(),
             focused_index: 0,
             selection_anchor: None,
@@ -850,6 +853,9 @@ impl GridController {
     }
 
     fn sync_viewport(&mut self, force_positions: bool) {
+        if self.is_resting {
+            return;
+        }
         let max_s = self.layout.max_scroll(self.viewport_height);
         let needed = max_s > 0.5;
         // If scrollbar disappears mid-drag (e.g., resize/zoom-out), Slint unmounts
@@ -1271,7 +1277,7 @@ impl GridController {
     }
 
     fn flush_thumbnail_requests(&mut self, slice: &VisibleSlice, force_bump: bool) {
-        if self.viewport_height <= 0.0 || self.viewport_width <= 0.0 {
+        if self.viewport_height <= 0.0 || self.viewport_width <= 0.0 || self.is_resting {
             return;
         }
         let target_px = self.target_px();

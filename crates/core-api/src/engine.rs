@@ -369,6 +369,25 @@ impl HeadlessEngine {
         Ok(())
     }
 
+    /// Tries videos again that could not be read, because the formats for them may have been
+    /// installed since then.
+    pub(crate) fn retry_videos(&self) -> Result<(), EngineError> {
+        if cfg!(target_os = "linux") && albumen_media::playback_supported() {
+            let writer = self.writer()?;
+            writer.send(DbWriteCmd::RetryVideos)?;
+            writer.flush()?;
+        }
+        Ok(())
+    }
+
+    /// Finds out which photos and movies are two halves of a Live Photo.
+    pub(crate) fn pair_live_photos(&self, volume: VolumeId) -> Result<(), EngineError> {
+        let writer = self.writer()?;
+        writer.send(DbWriteCmd::PairLivePhotos(volume))?;
+        writer.flush()?;
+        Ok(())
+    }
+
     /// Returns aggregate counts and safety diagnostics from a single SQL query.
     pub fn stats(&self) -> Result<EngineStats, EngineError> {
         let stats = self.read_index(IndexReader::stats)?;

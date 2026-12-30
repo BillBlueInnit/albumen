@@ -75,7 +75,7 @@ In addition to permissive Rust crates (`MIT`, `MIT-0`, `Apache-2.0`, `Apache-2.0
 
 - **SQLite** (via `rusqlite` with `bundled` / `libsqlite3-sys`): placed in the **Public Domain** (<https://www.sqlite.org/copyright.html>).
 - **`webpki-root-certs`** (transitive dependency of `ureq`): **CDLA-Permissive-2.0** (Mozilla CA root certificate bundle).
-- **Unicode & internationalization data** (transitive dependencies of Slint text layout/shaping): **`Unicode-3.0`** (e.g. `icu_*`, `unicode-*`).
+- **Unicode & internationalization data** (transitive dependencies of Slint text layout/shaping): **`Unicode-3.0`** (e.g. `icu_*`, `unicode-*`). `vendor/icu_segmenter_data` is a copy without its dictionaries and keeps its license.
 - **File-level copyleft crates** (if present transitively, allowed by `deny.toml`): **`MPL-2.0`**.
 
 To inspect the exact resolved dependency graph and license compliance at any commit:
@@ -92,6 +92,8 @@ Albumen intentionally does **not** bundle software HEVC (H.265), AV1, or AAC cod
 
 - **Windows:** HEIF/AVIF decoding and MP4/MOV/M4V video playback delegate to OS-provided **Windows Imaging Component (WIC)**, **Microsoft HEVC Video Extensions** (if installed by the user), and **Windows Media Foundation**.
 - **Linux:** HEIF/AVIF decoding dynamically loads the distribution's **`libheif.so.1`** at run time via `libloading` only when opening such a file; `libheif` is neither linked at build time nor distributed with Albumen. Desktop integration uses standard **XDG Desktop Portals** over D-Bus.
+- **Linux:** videos are played by the distribution's **GStreamer**, which is loaded in the same way when the first video needs it. Neither the library nor its plugins are linked or distributed.
+- **macOS:** HEIF/AVIF decoding uses the system's **Image I/O** through the `objc2` bindings (`Zlib OR Apache-2.0 OR MIT`).
 - **No proprietary fonts** are bundled in this repository or in release archives.
 
 For complete license enforcement policy, see [deny.toml](deny.toml).

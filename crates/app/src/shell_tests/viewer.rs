@@ -245,7 +245,7 @@ fn window_buttons_join_the_viewer(window: &MinimalSoftwareWindow, ui: &AppWindow
     let viewer = ui.global::<ViewerState>();
     ui.global::<Library>().invoke_open_view(AppView::Timeline);
     metrics.set_reduced_motion(false);
-    ui.global::<Theme>().set_dark(false);
+    ui.global::<Theme>().set_prefers_dark(false);
     metrics.set_windows_chrome(true);
     metrics.set_buttons_right(138.);
     viewer.set_in_library(true);

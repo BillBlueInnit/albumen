@@ -3,7 +3,7 @@
 //! Every collection uses the same timeline, so the interface needs a single grid.
 #![forbid(unsafe_code)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use albumen_model::{FileId, VolumeId};
@@ -198,6 +198,45 @@ impl Snapshot {
                 .add(row.id, row.has_picture());
         }
         folders.into_values().collect()
+    }
+
+    /// All folders with photos at any depth, each right before the folders inside of it.
+    pub(super) fn folder_tree(&self) -> Vec<FolderSummary> {
+        let mut tree = self.root_folders();
+        // Photos are counted per folder first. There are far fewer folders than photos.
+        let mut direct: HashMap<(u16, &str), usize> = HashMap::new();
+        for row in &self.rows {
+            if let Some((dir, _)) = row.rel_path.rsplit_once('/') {
+                *direct.entry((row.root, dir)).or_default() += 1;
+            }
+        }
+        let mut counts: HashMap<(u16, &str), usize> = HashMap::new();
+        for ((root, dir), count) in direct {
+            let mut above = Some(dir);
+            while let Some(dir) = above {
+                *counts.entry((root, dir)).or_default() += count;
+                above = dir.rsplit_once('/').map(|(parent, _)| parent);
+            }
+        }
+        for ((at, dir), count) in counts {
+            let root = &self.roots[usize::from(at)];
+            tree.push(FolderSummary {
+                root: root.volume,
+                dir: dir.to_owned(),
+                name: dir.rsplit('/').next().unwrap_or(dir).to_owned(),
+                count,
+                cover: None,
+                is_offline: !root.is_online,
+            });
+        }
+        let place = |volume| self.roots.iter().position(|root| root.volume == volume);
+        // Compared by parts, or "a b" would come between "a" and "a/b".
+        tree.sort_by(|a, b| {
+            place(a.root)
+                .cmp(&place(b.root))
+                .then_with(|| a.dir.split('/').cmp(b.dir.split('/')))
+        });
+        tree
     }
 
     fn folder_rows(&self, volume: VolumeId, dir: &str) -> Vec<u32> {

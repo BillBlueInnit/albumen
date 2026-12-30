@@ -22,7 +22,7 @@
 | [0013](0013-video-and-live-photo-os-media-backend.md) | Video & Live/Motion Photos via OS Media Frameworks (`IMFMediaEngine`) | Accepted | `xtask lint` (`ffmpeg`/`mpv` banned) |
 | [0014](0014-color-management-roadmap.md) | Color Management: Embedded ICC to sRGB (`moxcms`) First, Wide-Gamut/HDR Later | Accepted | `albumen-thumb` pipeline |
 | [0015](0015-theme-dark-mode-and-color-lint.md) | Theme & Dark Mode: Live System Sync, DWM/Mica & Single `theme.slint` Token Source | Accepted | `xtask lint` |
-| [0016](0016-data-layout-portable-mode-and-shell-integration.md) | Data Layout (`%LOCALAPPDATA%` + `portable.txt`), Reversible HKCU & Fast Viewer IPC | Accepted | Integration tests |
+| [0016](0016-data-layout-portable-mode-and-shell-integration.md) | Data Layout (`%LOCALAPPDATA%` or next to the program), Reversible HKCU & Fast Viewer IPC | Accepted | Integration tests |
 | [0017](0017-distribution-and-manual-confirm-updater.md) | Unsigned GitHub Portable Zip & Manual-Confirm In-Place Updater (`ureq` + `semver`) | Accepted | `xtask lint`, unit tests |
 | [0018](0018-versioning-ci-and-schema-downgrade-protection.md) | Trunk PR Workflow, Pinned Toolchain, `git-cliff` & DB Downgrade Protection | Accepted | `.github/workflows/ci.yml` |
 | [0019](0019-testing-corpus-fuzzing-and-benchmarks.md) | Layered Testing: `exiftool` Round-Trips, External Sample Corpus, Fuzzing & 100k Bench | Accepted | CI workflows |
@@ -30,4 +30,5 @@
 | [0021](0021-performance-budgets-and-ecoqos.md) | Quantified Resource Budgets (< 300 ms, ~0 % Idle, < 200 MB) & Background EcoQoS | Accepted | Benchmark gates |
 | [0022](0022-unsafe-isolation-and-windows-target-baseline.md) | `unsafe` Isolated to `platform-win` & Win10 22H2+ / Win11 (x64 + ARM64) Baseline | Accepted | `xtask lint`, `Cargo.toml` lints |
 | [0023](0023-localization-and-accessibility.md) | Localization via Slint `@tr()` + `.po` (No ICU4X) & AccessKit UIA Rules | Accepted | Code review |
-| [0024](0024-linux-desktop-backend.md) | Linux: System `libheif`, XDG Portals, Single Instance & File Associations | Accepted | `xtask lint`, CI (Ubuntu) |
+| [0024](0024-linux-desktop-backend.md) | Linux: System `libheif` and GStreamer, XDG Portals, Single Instance & File Associations | Accepted | `xtask lint`, CI (Ubuntu) |
+| [0025](0025-macos-desktop-backend.md) | macOS on Apple Silicon: Image I/O, Finder, Unified Title Bar, Proven by CI | Accepted (experimental) | `xtask lint`, CI (macOS) |

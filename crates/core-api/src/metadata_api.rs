@@ -11,7 +11,7 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use albumen_db::albums::{OverrideFieldRecord, OverrideMutation};
 use albumen_db::{DbError, LibraryDb};
@@ -27,7 +27,7 @@ use albumen_metadata::{
     is_safe_editable_user_comment, read_file_metadata, rotate_orientation, search_tags_with_values,
     sidecar_path_for, supports_in_place_write, tags_by_category, validate_tag_value,
 };
-use albumen_model::{ContentHash, DualTime, ImageFormat, Orientation};
+use albumen_model::{ContentHash, DualTime, ImageFormat, Orientation, TimeSource};
 use albumen_scan::{SelfWriteSuppressor, compute_content_hash};
 use thiserror::Error;
 
@@ -306,6 +306,36 @@ pub fn resolve_snapshot_dual_time(snap: &MetadataSnapshotView, path: &Path) -> O
         path.file_name().and_then(|name| name.to_str()),
         i64::try_from(mtime_ms.as_millis()).ok()?,
     ))
+}
+
+/// When the file was changed, if nothing else says when the photo was taken. Such a photo
+/// would move to today in the timeline whenever something is written into it.
+fn time_to_keep(path: &Path) -> Option<SystemTime> {
+    let changed = fs::symlink_metadata(path).ok()?.modified().ok()?;
+    let since = changed.duration_since(SystemTime::UNIX_EPOCH).ok()?;
+    let snapshot = read_file_metadata(path, false).ok()?;
+    let time = crate::capture_time::capture_time(
+        |tag| snapshot.get(tag),
+        path.file_name().and_then(|name| name.to_str()),
+        i64::try_from(since.as_millis()).ok()?,
+    );
+    (time.source == TimeSource::FileMtime).then_some(changed)
+}
+
+/// Gives a file its time back, a moment later than before. A scan has to see that it is
+/// another file, and some file systems only count every second one.
+fn keep_time(path: &Path, before: Option<SystemTime>) {
+    let Some(before) = before else { return };
+    let Ok(file) = fs::OpenOptions::new().write(true).open(path) else {
+        return;
+    };
+    for later in [Duration::from_millis(1), Duration::from_secs(2)] {
+        let is_set = file.set_modified(before + later).is_ok();
+        let now = file.metadata().and_then(|file| file.modified());
+        if !is_set || now.is_ok_and(|now| now != before) {
+            return;
+        }
+    }
 }
 
 /// Maps a [`TagCategory`] to the stable section slug used by `metadata-editor.slint`.
@@ -643,7 +673,9 @@ impl MetadataService {
                     xmp_packet: updated_xmp_packet,
                     is_cloud_placeholder: false,
                 };
+                let time = time_to_keep(req.target);
                 apply_metadata_edits(req.target, req.format, &write_req, hooks)?;
+                keep_time(req.target, time);
             }
 
             // Update sidecar when explicitly requested OR when an existing sidecar
@@ -766,7 +798,9 @@ impl MetadataService {
         }
 
         if supports_in_place_write(format) {
+            let time = time_to_keep(path);
             let (new_tag, _digest) = rotate_file_orientation(path, format, step, false, hooks)?;
+            keep_time(path, time);
             let next_orientation =
                 Orientation::from_exif(u8::try_from(new_tag).unwrap_or(Orientation::IDENTITY.0));
             if let Some(hash) = content_hash {

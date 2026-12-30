@@ -1,0 +1,55 @@
+// Where the app keeps its data. The rows are part of the settings, the questions lie above
+// the window.
+import { Theme, Metrics } from "../theme.slint";
+import { Dialog, ProgressLine, Label } from "../widgets/controls.slint";
+
+export enum StoragePhase { none, ask-clear, clearing, ask-switch, moving, failed }
+
+export global StorageState {
+    in property <bool> is-portable;
+    in property <string> place;
+    // Data of Albumen in the other place, which is not used.
+    in property <string> unused-place;
+    in property <bool> can-switch;
+    in property <string> cache-size;
+    in property <string> project-page;
+    in-out property <StoragePhase> phase;
+    // 0 to 1, or negative while it is unknown.
+    in property <float> progress: -1;
+    in property <string> error;
+    callback clear-cache();
+    callback switch-mode();
+    callback open-place(bool /* the one that is not used */);
+    callback open-project-page();
+}
+
+export component StorageDialogs inherits Rectangle {
+    if StorageState.phase == StoragePhase.ask-clear : Dialog {
+        title: @tr("Clear the cache?");
+        message: @tr("Frees {}. Previews and the index are made again. Albums, favorites and settings stay.", StorageState.cache-size);
+        confirm: @tr("Clear Cache");
+        confirmed => { StorageState.clear-cache(); }
+        dismissed => { StorageState.phase = StoragePhase.none; }
+    }
+    if StorageState.phase == StoragePhase.ask-switch : Dialog {
+        title: StorageState.is-portable ? @tr("Leave portable mode?") : @tr("Switch to portable mode?");
+        message: StorageState.is-portable
+            ? @tr("The data of your library moves to your user folder. Your photos stay where they are. Albumen starts again afterwards.")
+            : @tr("The data of your library moves next to the program, so you can take both with you. Your photos stay where they are. Albumen starts again afterwards.");
+        confirm: @tr("Move");
+        confirmed => { StorageState.switch-mode(); }
+        dismissed => { StorageState.phase = StoragePhase.none; }
+    }
+    if StorageState.phase == StoragePhase.moving || StorageState.phase == StoragePhase.clearing : Dialog {
+        busy: true;
+        title: StorageState.phase == StoragePhase.moving ? @tr("Moving…") : @tr("Clearing…");
+        message: StorageState.phase == StoragePhase.moving ? @tr("The old data is only deleted once the copy has been checked.") : "";
+        ProgressLine { ratio: StorageState.phase == StoragePhase.moving ? StorageState.progress : -1; }
+    }
+    if StorageState.phase == StoragePhase.failed : Dialog {
+        title: @tr("Not completed");
+        message: StorageState.error;
+        cancel: @tr("Close");
+        dismissed => { StorageState.phase = StoragePhase.none; }
+    }
+}

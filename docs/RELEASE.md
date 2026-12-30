@@ -1,38 +1,95 @@
-# Windows release requirements
+# Release requirements
 
-Use this checklist for every official release, including rebuilds. The Release workflow builds the tagged commit separately on Windows x64 and ARM64. Each architecture must be measured independently.
+A release has few files, and each of them is for somebody. Everything that only helps us, such as debug symbols and size reports, stays in the CI run.
 
-| Artifact | Target per architecture |
+| For | File |
+| --- | --- |
+| Windows 10 and 11 | `albumen-<version>-windows-x64.zip` |
+| Windows on ARM | `albumen-<version>-windows-arm64.zip` |
+| 32-bit Windows 10 | `albumen-<version>-windows-x86.zip` |
+| macOS 13 or newer on Apple silicon, experimental | `albumen-<version>-macos-arm64.zip` |
+| Debian, Ubuntu | `albumen-<version>-linux-x64.deb` |
+| Fedora, openSUSE | `albumen-<version>-linux-x64.rpm` |
+| Arch Linux | `albumen-<version>-linux-x64.pkg.tar.zst` |
+| Any other Linux, without installing | `albumen-<version>-linux-x64.tar.gz` |
+| Checking a download | `SHA256SUMS.txt` |
+
+- Every package contains one program, `LICENSE` and `THIRD_PARTY_NOTICES.md`. The program does not depend on files next to it. There are no codec packs and no external DLLs.
+- The Linux packages add a menu entry, the icon and the file types for "Open with". They contain the same program as the archive.
+- `Albumen.app` is signed without a certificate, so macOS asks before it opens the app for the first time. Nobody who works on Albumen has a Mac: `macos.yml` runs the tests of the system services there, opens a photo like the Finder does and keeps pictures of the window in `debug-macos-pictures`. Look at them before a release. GitHub often has no free Mac, so nothing waits for this workflow. A release contains the package if there is one for its commit. Otherwise start `macos.yml` again and then the Release workflow for the same tag.
+- The updater looks for the names of the Windows archives, so they must not change.
+- Linux builds run on Ubuntu 22.04, so they start on every system with glibc 2.35 or newer. HEIF needs `libheif`, which the packages recommend.
+
+## Size targets
+
+| Artifact | Target |
 | --- | ---: |
-| Standalone `albumen.exe` | ≤ 20,000,000 bytes |
-| Portable ZIP downloaded by users | ≤ 10,000,000 bytes |
+| `albumen.exe` | ≤ 20,000,000 bytes |
+| Windows ZIP | ≤ 10,000,000 bytes |
 
-MB is decimal. Compare exact byte counts before rounding. The portable ZIP contains the single executable, README and license. Package the matching PDB separately. Keep the executable portable without requiring a separately installed runtime. Do not ship codec packs or external DLLs.
+MB is decimal. Judge official MSVC builds only: local builds for `windows-gnu` are smaller. All targets are met since the dictionaries were left out:
+
+| Bytes | x64 | ARM64 | x86 |
+| --- | ---: | ---: | ---: |
+| `albumen.exe` | 19,106,816 | 16,963,072 | 14,961,664 |
+| ZIP | 7,577,400 | 7,023,642 | 6,963,454 |
+| `albumen.exe` in 0.0.1-beta.1 | 21,336,064 | 19,247,104 | not built |
+
+## How a release is made
+
+1. `ci.yml` checks every commit on `main` and calls `build.yml`, which builds, packages and starts all variants.
+2. Set the version in `Cargo.toml` and get that commit onto `main`. Wait until CI has passed.
+3. Push the tag `v<version>`. `release.yml` compares it with `Cargo.toml` and publishes the packages that CI has already built for this commit, so the published files are the tested ones. It builds them itself only if CI has none, for example because they are older than 90 days.
+
+A version with a suffix such as `0.2.0-beta.1` becomes a pre-release. To publish a tag again, start the Release workflow by hand and enter the tag.
+
+### Why CI is fast
+
+- Lints, tests and packages run at the same time, and nothing is compiled twice for a release.
+- Clippy for Windows runs on Linux, which is about twice as fast.
+- Pull requests only build the Windows x64 package. `main` builds all of them, and so does a pull request with the label `all-platforms`.
+- Only `main` writes caches. GitHub keeps 10 GB per repository, and caches of every branch used to displace each other, which made most builds start from nothing.
 
 ## Release checklist
 
-- [ ] Confirm the tag matches the workspace version, the commit passed CI, and both builds use the locked dependencies and pinned toolchain.
-- [ ] Build the `release` profile for both MSVC targets with static CRT, full LTO, one codegen unit, size optimization and linker deduplication. Keep panic unwinding and separate crash symbols.
-- [ ] Run `scripts/package_windows.py` on the final binaries. Verify PE architecture, imported DLLs, ZIP contents, CRCs and PDB separation. Archive both JSON reports and publish their checksums together with the ZIP checksums.
-- [ ] Extract the user ZIP into a clean directory. Check launch without developer tools or the Visual C++ redistributable on clean supported Windows systems. Exercise hardware rendering, forced software rendering, automatic fallback, high DPI and high contrast. Check JPEG, PNG, GIF, WebP, WIC formats with available OS codecs and a mixed photo/video folder.
-- [ ] Record renderer, first viewport, average FPS, p95, memory and idle redraws for the 100k grid. Compare like-for-like with the previous official build on the same hardware. Repeat after each optimization. Review any regression, especially below 60 FPS, above 200 MB working set or nonzero idle redraws.
-- [ ] Record exact EXE and portable ZIP sizes for **both** architectures in the release notes. Review any warning before sign-off. Report the excess in bytes, identify contributing dependencies, code or resources with evidence, and document the next optimization and its measured effect. Keep tracking misses until resolved.
-- [ ] Prioritize trimming unused dependency features, tuning compile and link settings, then eliminating duplicated embedded resources. Preserve hardware acceleration, software fallback, image decoding, accessibility and OS compatibility. Avoid executable packers.
+- [ ] The tag matches the workspace version, and CI has passed for the commit.
+- [ ] The packages come from the `release` profile with static CRT on Windows, full LTO, one codegen unit and size optimization. Panics unwind, and symbols are kept as `debug-*` artifacts of the CI run.
+- [ ] Save the `debug-*` artifacts of that CI run. GitHub deletes them after 90 days, and crash reports cannot be read without them.
+- [ ] Extract the ZIP into a clean directory. Check launch without developer tools or the Visual C++ redistributable on clean supported Windows systems. Exercise hardware rendering, forced software rendering, automatic fallback, high DPI and high contrast. Check JPEG, PNG, GIF, WebP, WIC formats with available OS codecs and a mixed photo/video folder.
+- [ ] Install one Linux package, open a photo with it from the file manager and remove it again.
+- [ ] Record renderer, first viewport, average FPS, p95, memory and idle redraws for the 100k grid. Compare like-for-like with the previous official build on the same hardware. Review any regression, especially below 60 FPS, above 200 MB working set or nonzero idle redraws.
+- [ ] Read the sizes in the summary of the CI run. For every miss, identify the code or dependency with evidence and document the next step.
+- [ ] Keep hardware acceleration, software fallback, image decoding, accessibility and OS compatibility. No executable packers.
 
 ## Local reproduction
 
-Run on the matching Windows build host. For ARM64 use `arm64` and `aarch64-pc-windows-msvc`. Substitute the workspace version when it changes.
+Windows, on a matching host. For the other variants use `arm64` with `aarch64-pc-windows-msvc` or `x86` with `i686-pc-windows-msvc`.
 
 ```powershell
 $env:RUSTFLAGS = "-C target-feature=+crt-static -C link-arg=/OPT:REF,ICF"
 cargo build --release --locked --target x86_64-pc-windows-msvc -p albumen
-python scripts/package_windows.py x64 0.0.1-beta.1
+python scripts/package_windows.py x64
 ./target/x86_64-pc-windows-msvc/release/albumen.exe --smoke-test
 ./target/x86_64-pc-windows-msvc/release/albumen.exe --smoke-test --renderer software
 ./target/x86_64-pc-windows-msvc/release/albumen.exe --bench-grid
 ```
 
-Development builds such as `release-fast` do not qualify for release size reporting. Section sizes in JSON describe raw PE layout. Use symbol or linker analysis before attributing excess bytes to a particular library.
+Linux, with [nfpm](https://nfpm.goreleaser.com) in `PATH`:
+
+```sh
+cargo build --release --locked -p albumen
+python3 scripts/package_linux.py
+```
+
+macOS, on Apple silicon:
+
+```sh
+cargo build --release --locked -p albumen
+python3 scripts/package_macos.py
+./scripts/test_macos.sh target/packages/*.zip pictures
+```
+
+Development builds such as `release-fast` do not qualify for size reports. Section sizes in the JSON report describe the raw PE layout. Use symbol or linker analysis before attributing bytes to a library.
 
 ## Mixed-library regression fixture
 

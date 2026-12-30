@@ -4,9 +4,9 @@
 //! focus and the selection stay with the same photos.
 #![forbid(unsafe_code)]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use albumen_core_api::model::{FileId, VolumeId};
+use albumen_core_api::model::{ByteRange, FileId, VolumeId};
 use albumen_core_api::{AlbumSummary, Collection, CoreHandle, FolderSummary, TimelineSection};
 
 use super::*;
@@ -32,6 +32,28 @@ impl GridController {
 
     pub(crate) fn local_path(&self, idx: usize) -> Option<PathBuf> {
         self.core.as_ref()?.local_path(idx)
+    }
+
+    /// Files directly in a folder that belong to the library, by their name.
+    pub(crate) fn files_in(&self, dir: &Path) -> HashMap<String, FileId> {
+        let core = self.core.as_ref();
+        core.map_or_else(HashMap::new, |core| core.files_in(dir))
+    }
+
+    /// A photo of the library, even if it is not part of what is shown.
+    pub(crate) fn library_item(&self, id: FileId) -> Option<TimelineItem> {
+        self.core.as_ref()?.item(id)
+    }
+
+    /// The newest photos of the whole library, not only of what is shown.
+    pub(crate) fn newest_items(&self, count: usize) -> Vec<TimelineItem> {
+        let core = self.core.as_ref();
+        core.map_or_else(Vec::new, |core| core.newest_items(count))
+    }
+
+    /// The movie that belongs to a Live Photo: its file, and where it is in it.
+    pub(crate) fn live_clip(&self, id: FileId) -> Option<(PathBuf, Option<ByteRange>)> {
+        self.core.as_ref()?.live_clip(id)
     }
 
     pub(crate) fn item_id(&self, idx: usize) -> Option<FileId> {
@@ -71,11 +93,42 @@ impl GridController {
         }
     }
 
-    /// Shows another library from its beginning.
-    pub(crate) fn replace_library(&mut self, core: CoreHandle) {
-        self.core = Some(core);
+    /// Shows another library from its beginning. Returns the one before, whose threads end
+    /// when it is dropped. That may take a moment.
+    pub(crate) fn replace_library(&mut self, core: CoreHandle) -> Option<CoreHandle> {
+        let before = self.core.replace(core);
         self.thumb_cache.clear();
         self.start_over(0.0);
+        before
+    }
+
+    /// Lets go of pictures that nobody has looked at for a while: those that were scrolled
+    /// past or, while another page is shown, all of them.
+    pub(crate) fn rest(&mut self, hidden: bool) {
+        if !hidden {
+            let (visible, ahead) = (&self.visible_ids, &self.prefetch_ids);
+            self.thumb_cache
+                .retain(|id| visible.contains(&id) || ahead.contains(&id));
+            return;
+        }
+        self.is_resting = true;
+        self.cancel_pending();
+        self.thumb_cache.clear();
+        self.page_cache = Vec::new();
+        self.visible_ids.clear();
+        self.slot_for_item.clear();
+        self.item_for_slot.clear();
+        self.item_index_for_slot.clear();
+        self.free_slots.clear();
+        // The renderer keeps the textures of tiles that exist, even if they are hidden.
+        self.tile_pool.clear();
+    }
+
+    /// Fills the grid again before it is shown.
+    pub(crate) fn wake(&mut self) {
+        if std::mem::take(&mut self.is_resting) {
+            self.sync_viewport(true);
+        }
     }
 
     /// Shows a part of the library. The timeline is found again where it was left.
@@ -133,6 +186,11 @@ impl GridController {
     pub(crate) fn subfolders(&self, root: VolumeId, dir: &str) -> Vec<FolderSummary> {
         let core = self.core.as_ref();
         core.map_or_else(Vec::new, |core| core.subfolders(root, dir))
+    }
+
+    pub(crate) fn folder_tree(&self) -> Vec<FolderSummary> {
+        let core = self.core.as_ref();
+        core.map_or_else(Vec::new, CoreHandle::folder_tree)
     }
 
     pub(crate) fn selected_count(&self) -> usize {

@@ -13,7 +13,7 @@ use albumen_model::{ContentHash, FileId};
 use super::{CoreEvent, SharedState};
 use crate::EnginePaths;
 use crate::albums::{AlbumsError, AlbumsService, FavoriteUpdate};
-use crate::dedupe::DedupeService;
+use crate::dedupe::{DedupeService, ResolvedDuplicatePath};
 
 /// A change to the library that the user asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -200,20 +200,35 @@ fn recycle(paths: &EnginePaths, items: &[FileId]) -> Result<EditOutcome, EditErr
     let index = paths.index_db_path();
     let files =
         DedupeService::resolve_member_paths(&index, items).map_err(|_| EditError::Storage)?;
+    let mut movies = DedupeService::live_movies(&index, items).map_err(|_| EditError::Storage)?;
     let mut recycled = Vec::new();
     let mut gone = Vec::new();
-    // One at a time: a file that cannot be moved must not keep the others.
-    for file in files {
+    let mut photos = 0;
+    let mut recycle = |file: ResolvedDuplicatePath| {
         let movable = file.is_online && !file.is_cloud_placeholder;
-        if movable && AlbumsService::move_items_to_recycle_bin(&[Path::new(&file.path)]).is_ok() {
+        let moved =
+            movable && AlbumsService::move_items_to_recycle_bin(&[Path::new(&file.path)]).is_ok();
+        if moved {
             gone.push(file.file_id);
             recycled.push(file.path);
+        }
+        moved
+    };
+    // One at a time: a file that cannot be moved must not keep the others.
+    for file in files {
+        let movie = movies.remove(&file.file_id);
+        if recycle(file) {
+            photos += 1;
+            // The movie goes with its photo. If that fails, it stays as a video of its own.
+            if let Some(movie) = movie {
+                recycle(movie);
+            }
         }
     }
     DedupeService::mark_missing(&index, &gone).map_err(|_| EditError::Storage)?;
     Ok(EditOutcome {
         recycled,
-        ..outcome(items, gone.len())
+        ..outcome(items, photos)
     })
 }
 

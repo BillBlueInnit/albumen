@@ -4,6 +4,7 @@
 mod stream;
 mod surface;
 
+use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -100,7 +101,9 @@ impl Drop for Player {
 impl Player {
     /// Begin loading an absolute, locally resident movie. Call play immediately
     /// to start playback. Errors from asynchronous decoding surface at poll.
-    pub fn open(path: &Path) -> Result<Self> {
+    ///
+    /// With `part`, the movie is these bytes of the file, as in a Motion Photo.
+    pub fn open(path: &Path, part: Option<Range<u64>>) -> Result<Self> {
         if !path.is_absolute() {
             return Err(PlaybackError::File);
         }
@@ -136,13 +139,15 @@ impl Player {
             runtime,
             _com: com,
         };
-        let stream = stream::from_file(file).map_err(|_| PlaybackError::File)?;
+        let is_part = part.is_some();
+        let stream = stream::from_file(file, part).map_err(|_| PlaybackError::File)?;
         let bytes = player
             .runtime
             .byte_stream(&stream)
             .ok_or(PlaybackError::Unavailable)?;
         let extended: IMFMediaEngineEx = player.engine.cast()?;
         let source = match path.extension().and_then(|ext| ext.to_str()) {
+            _ if is_part => "video.mp4",
             Some(ext) if ext.eq_ignore_ascii_case("mov") => "video.mov",
             Some(ext) if ext.eq_ignore_ascii_case("m4v") => "video.m4v",
             _ => "video.mp4",
@@ -278,7 +283,7 @@ mod tests {
             "C:clip.mov",
         ] {
             assert!(matches!(
-                Player::open(Path::new(path)),
+                Player::open(Path::new(path), None),
                 Err(PlaybackError::File)
             ));
         }
@@ -307,7 +312,7 @@ mod tests {
     #[ignore = "requires a local 320x180 two-second H.264 MP4 fixture"]
     fn local_video_fixture_playback() {
         let path = std::env::var_os("ALBUMEN_VIDEO_FIXTURE").expect("set ALBUMEN_VIDEO_FIXTURE");
-        let mut player = Player::open(Path::new(&path)).expect("open");
+        let mut player = Player::open(Path::new(&path), None).expect("open");
         player.set_muted(true).expect("mute");
         player.set_volume(0.5).expect("volume");
         player.set_looping(false).expect("disable loop");

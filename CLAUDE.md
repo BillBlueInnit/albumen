@@ -7,4 +7,4 @@ Read and strictly follow [`AGENTS.md`](AGENTS.md) before making any changes in t
 - [Release requirements](docs/RELEASE.md)
 - System architecture, crate graph, threading, and data pipelines: [`ARCHITECTURE.md`](ARCHITECTURE.md)
 - Milestone deliverables (`M0` -> `v1.0`): [`docs/ROADMAP.md`](docs/ROADMAP.md)
-- All 24 Architecture Decision Records: [`docs/adr/README.md`](docs/adr/README.md)
+- All 25 Architecture Decision Records: [`docs/adr/README.md`](docs/adr/README.md)

@@ -3,12 +3,12 @@
 
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use albumen_db::{DbError, IndexReader, LibraryDb};
+use albumen_db::{DbError, IndexReader, LibraryDb, LiveClip};
 use albumen_model::{
-    ContentHash, DualTime, FileId, FileStatus, ImageFormat, ItemRecord, MediaKind, ThumbLocation,
-    VolumeId,
+    ByteRange, ContentHash, DualTime, FileId, FileStatus, ImageFormat, ItemRecord, MediaKind,
+    ThumbLocation, VolumeId,
 };
 
 use super::{TimelineItem, TimelineSection, civil_from_days};
@@ -48,6 +48,7 @@ pub(super) struct Snapshot {
     pub(super) albums: Vec<Album>,
     by_id: RowIndex,
     pub(super) favorite_rows: Vec<u32>,
+    clips: HashMap<FileId, LiveClip>,
 }
 
 /// Most libraries have nearly contiguous SQLite IDs. Cap the direct lookup
@@ -166,6 +167,7 @@ impl Snapshot {
                     is_online,
                 });
                 let durations = index.video_durations(volume.id)?;
+                snapshot.clips.extend(index.live_clips(volume.id)?);
                 let mut after = FileId(0);
                 loop {
                     let batch = index.timeline_batch(volume.id, after)?;
@@ -299,6 +301,40 @@ impl Snapshot {
     pub(super) fn local_path(&self, row: usize) -> Option<PathBuf> {
         let row = self.rows.get(row).filter(|row| row.is_local)?;
         self.path(row)
+    }
+
+    /// Files directly in `dir`, by their name.
+    pub(super) fn files_in(&self, dir: &Path) -> HashMap<String, FileId> {
+        let mut files = HashMap::new();
+        for (root, path) in (0u16..).zip(self.roots.iter().map(|root| &root.path)) {
+            let Some(dir) = super::files::relative_dir(path, dir) else {
+                continue;
+            };
+            for row in self.rows.iter().filter(|row| row.root == root) {
+                let (parent, name) = row.rel_path.rsplit_once('/').unwrap_or(("", &row.rel_path));
+                if parent == dir {
+                    files.insert(name.to_owned(), row.id);
+                }
+            }
+        }
+        files
+    }
+
+    pub(super) fn newest(&self, count: usize) -> Vec<TimelineItem> {
+        let with_picture = (0..self.rows.len()).filter(|&row| self.rows[row].has_picture());
+        with_picture
+            .take(count)
+            .filter_map(|row| self.item(row, 0))
+            .collect()
+    }
+
+    /// The moving part of a Live Photo that can be played now: a file, or a part of one.
+    pub(super) fn live_clip(&self, id: FileId) -> Option<(PathBuf, Option<ByteRange>)> {
+        let photo = self.local_path(self.row_of(id)? as usize)?;
+        Some(match self.clips.get(&id)? {
+            LiveClip::File(name) => (photo.with_file_name(&**name), None),
+            LiveClip::Inside(range) => (photo, Some(*range)),
+        })
     }
 
     pub(super) fn thumb_source(&self, id: FileId) -> Option<ThumbSource> {

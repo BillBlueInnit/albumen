@@ -85,10 +85,20 @@ fn uninstall(paths: &Paths) -> io::Result<()> {
     Ok(())
 }
 
-/// Makes Albumen the default viewer for every type it opens. Needs [`register`].
+/// Whether `exe` was installed by a package, which brought a desktop entry for all users.
+/// There is nothing to register then, and nothing that could be removed.
+pub fn is_from_package(exe: &Path) -> bool {
+    exe.starts_with("/usr") && system_entry().is_file()
+}
+
+fn system_entry() -> PathBuf {
+    PathBuf::from(format!("/usr/share/applications/{APP_ID}.desktop"))
+}
+
+/// Makes Albumen the default viewer for every type it opens. Needs [`register`] or a package.
 pub fn make_default() -> io::Result<()> {
     let paths = Paths::user()?;
-    if !paths.entry.is_file() {
+    if !paths.entry.is_file() && !system_entry().is_file() {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
             "register Albumen first",
@@ -252,6 +262,16 @@ fn refresh_desktop_caches(paths: &Paths) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packages_bring_the_same_entry() {
+        let packaged =
+            include_str!("../../../packaging/linux/io.github.billblueinnit.albumen.desktop");
+        assert_eq!(
+            packaged,
+            desktop_entry(Path::new("/usr/bin/albumen")).unwrap()
+        );
+    }
 
     #[test]
     fn exec_line_survives_special_characters() {

@@ -24,6 +24,8 @@ pub struct DuplicateMember {
     /// `true` when the item's timestamp is at least EXIF-grade
     /// (`ExifLocalOnly`, `ExifWithGpsOffset`, `ExifWithOffset`, or `UserOverride`).
     pub has_exif_time: bool,
+    /// The photo has a moving part, which a copy without it cannot replace.
+    pub is_live: bool,
 }
 
 /// Group of indexed files sharing identical `file_size` and full `ContentHash`.
@@ -48,6 +50,8 @@ pub struct DhashCandidate {
     pub is_cloud_placeholder: bool,
     pub is_online: bool,
     pub mtime_ns: i64,
+    /// Like [`DuplicateMember::is_live`].
+    pub is_live: bool,
 }
 
 fn decode_content_hash(blob: &[u8]) -> Result<ContentHash, DbError> {
@@ -89,18 +93,21 @@ pub fn find_exact_duplicates(
                    AND typeof(f.content_hash) = 'blob'
                    AND length(f.content_hash) = 32
                    AND f.status != ?1
+                   AND f.photo_id IS NULL
                  GROUP BY f.file_size, f.content_hash
                  HAVING COUNT(*) >= ?2
              )
              SELECT
                  f.id, f.volume_id, f.rel_path, f.file_size, f.content_hash,
                  f.width, f.height, f.status, v.is_online,
-                 f.is_cloud_placeholder, f.time_source
+                 f.is_cloud_placeholder, f.time_source,
+                 f.clip_id IS NOT NULL OR f.clip_len IS NOT NULL
              FROM files f
              INNER JOIN volumes v ON v.id = f.volume_id
              INNER JOIN dup_keys d
                  ON d.file_size = f.file_size AND d.content_hash = f.content_hash
              WHERE f.status != ?1
+               AND f.photo_id IS NULL
              ORDER BY f.file_size DESC, f.content_hash ASC, f.id ASC;",
             false,
         )
@@ -116,13 +123,15 @@ pub fn find_exact_duplicates(
                    AND f.status != ?1
                    AND f.status != ?2
                    AND v.is_online = 1
+                   AND f.photo_id IS NULL
                  GROUP BY f.file_size, f.content_hash
                  HAVING COUNT(*) >= ?3
              )
              SELECT
                  f.id, f.volume_id, f.rel_path, f.file_size, f.content_hash,
                  f.width, f.height, f.status, v.is_online,
-                 f.is_cloud_placeholder, f.time_source
+                 f.is_cloud_placeholder, f.time_source,
+                 f.clip_id IS NOT NULL OR f.clip_len IS NOT NULL
              FROM files f
              INNER JOIN volumes v ON v.id = f.volume_id
              INNER JOIN dup_keys d
@@ -130,6 +139,7 @@ pub fn find_exact_duplicates(
              WHERE f.status != ?1
                AND f.status != ?2
                AND v.is_online = 1
+               AND f.photo_id IS NULL
              ORDER BY f.file_size DESC, f.content_hash ASC, f.id ASC;",
             true,
         )
@@ -177,6 +187,7 @@ pub fn find_exact_duplicates(
                     is_online,
                     is_cloud_placeholder,
                     has_exif_time,
+                    is_live: row.get(11).map_err(map_sqlite)?,
                 },
             ))
         };
@@ -235,18 +246,22 @@ pub fn list_dhash_candidates(
 
     let sql = if include_offline {
         "SELECT f.id, f.dhash, f.width, f.height, f.rel_path,
-                f.is_cloud_placeholder, f.status, v.is_online, f.mtime_ns
+                f.is_cloud_placeholder, f.status, v.is_online, f.mtime_ns,
+                f.clip_id IS NOT NULL OR f.clip_len IS NOT NULL
          FROM files f
          INNER JOIN volumes v ON v.id = f.volume_id
          WHERE f.dhash IS NOT NULL
+           AND f.photo_id IS NULL
            AND f.status != ?1
          ORDER BY f.id ASC;"
     } else {
         "SELECT f.id, f.dhash, f.width, f.height, f.rel_path,
-                f.is_cloud_placeholder, f.status, v.is_online, f.mtime_ns
+                f.is_cloud_placeholder, f.status, v.is_online, f.mtime_ns,
+                f.clip_id IS NOT NULL OR f.clip_len IS NOT NULL
          FROM files f
          INNER JOIN volumes v ON v.id = f.volume_id
          WHERE f.dhash IS NOT NULL
+           AND f.photo_id IS NULL
            AND f.status != ?1
            AND f.status != ?2
            AND v.is_online = 1
@@ -289,6 +304,7 @@ pub fn list_dhash_candidates(
             is_cloud_placeholder: raw_cloud || status == FileStatus::CloudPlaceholder,
             is_online,
             mtime_ns,
+            is_live: row.get(9).map_err(map_sqlite)?,
         });
     }
 

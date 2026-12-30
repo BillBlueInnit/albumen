@@ -7,20 +7,24 @@
 //! never holds a reference that would keep the controllers alive.
 #![forbid(unsafe_code)]
 
+mod batch_info;
 mod batch_time;
 mod browse;
 mod dedupe;
 mod diagnostics;
+mod folders;
 mod hydration;
 mod library;
 mod metadata;
 mod periods;
 mod search;
 mod settings;
+mod storage;
 mod strip;
 mod timeline;
 mod video;
 mod viewer;
+mod viewer_folder;
 mod window;
 
 use std::cell::{Cell, RefCell};
@@ -101,15 +105,21 @@ pub(crate) struct AppShell {
     library_events: RefCell<Option<JoinHandle<()>>>,
     scan: RefCell<library::ScanReport>,
     browse: browse::Browse,
+    folders: folders::Folders,
     periods: periods::PeriodView,
 
     viewer: RefCell<ViewerController>,
     video: VideoController,
     /// Photos of the library that the open viewer can go to.
     viewer_items: RefCell<HashMap<PathBuf, FileId>>,
+    /// Where the open photo is from, unless that is the library.
+    viewer_folder: RefCell<Option<viewer_folder::OpenFolder>>,
+    /// The open Live Photo starts to move as soon as it is there.
+    plays_when_shown: Cell<bool>,
     strip: strip::Strip,
     viewer_clear_timer: Timer,
     viewer_nav_timer: Timer,
+    viewer_reduce_timer: Timer,
     skim: viewer::Skim,
 
     settings: RefCell<Option<SettingsController>>,
@@ -117,6 +127,7 @@ pub(crate) struct AppShell {
     hydration: RefCell<CloudHydrationController>,
     metadata: RefCell<MetadataController>,
     batch_time: RefCell<BatchTimeController>,
+    batch_info: batch_info::BatchInfo,
     search: RefCell<SearchController>,
     dedupe: RefCell<DedupeController>,
     dedupe_rows: RefCell<dedupe::Rows>,
@@ -180,19 +191,24 @@ impl AppShell {
             library_events: RefCell::new(None),
             scan: RefCell::default(),
             browse: browse::Browse::default(),
+            folders: folders::Folders::default(),
             periods: periods::PeriodView::default(),
             viewer: RefCell::new(viewer),
             video: VideoController::new(journal, video::wake_ui),
             viewer_items: RefCell::default(),
+            viewer_folder: RefCell::default(),
+            plays_when_shown: Cell::default(),
             strip: strip::Strip::default(),
             viewer_clear_timer: Timer::default(),
             viewer_nav_timer: Timer::default(),
+            viewer_reduce_timer: Timer::default(),
             skim: viewer::Skim::default(),
             settings: RefCell::new(settings),
             diag: RefCell::new(diag),
             hydration: RefCell::new(CloudHydrationController::new()),
             metadata: RefCell::new(metadata),
             batch_time: RefCell::new(BatchTimeController::new(locale)),
+            batch_info: batch_info::BatchInfo::default(),
             search: RefCell::new(search),
             dedupe: RefCell::new(dedupe),
             dedupe_rows: RefCell::default(),
@@ -200,7 +216,7 @@ impl AppShell {
         })));
         with_shell(|shell| shell.sync_all(ui));
         wire(ui);
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         Self::follow_desktop_appearance();
     }
 
@@ -221,12 +237,15 @@ impl AppShell {
     /// next when the user asked to restart into an update.
     pub(crate) fn close() -> Option<PathBuf> {
         let shell = ACTIVE_SHELL.take()?;
+        shell.stop_info();
         for task in shell.tasks.take() {
             let _ = task.join();
         }
         shell.viewer_clear_timer.stop();
         shell.viewer_nav_timer.stop();
+        shell.viewer_reduce_timer.stop();
         shell.skim.stop();
+        shell.browse.stop();
         shell.dedupe.borrow_mut().shutdown();
         shell.search.borrow_mut().shutdown();
         shell.metadata.borrow_mut().shutdown();
@@ -292,8 +311,11 @@ fn wire(ui: &AppWindow) {
     window::wire(ui);
     timeline::wire(ui);
     browse::wire(ui);
+    folders::wire(ui);
     periods::wire(ui);
     settings::wire(ui);
+    storage::wire(ui);
+    batch_info::wire(ui);
     diagnostics::wire(ui);
     strip::wire(ui);
     viewer::wire(ui);

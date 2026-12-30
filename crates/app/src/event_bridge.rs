@@ -11,7 +11,7 @@ use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 
-use albumen_core_api::CoreEvent;
+use albumen_core_api::{CoreEvent, PREVIEW_GENERATION};
 
 use crate::shell::with_shell;
 
@@ -71,10 +71,12 @@ impl EventBridge {
                     )
             )
         });
+        // Only tiles are asked for again. Other pictures are requested once, and without
+        // them a cover or the strip would stay empty.
         if queue.len() >= MAX_QUEUE_LEN
             && let Some(oldest) = queue
                 .iter()
-                .position(|item| generation_of(item) != u64::MAX)
+                .position(|item| generation_of(item) < PREVIEW_GENERATION)
         {
             queue.remove(oldest);
         }
@@ -147,8 +149,8 @@ fn generation_of(event: &CoreEvent) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use albumen_core_api::ThumbnailErrorKind;
     use albumen_core_api::model::FileId;
+    use albumen_core_api::{COVER_GENERATION, STRIP_GENERATION, ThumbnailErrorKind};
 
     fn failed(generation: u64) -> CoreEvent {
         CoreEvent::ThumbnailFailed {
@@ -172,5 +174,20 @@ mod tests {
         let (rest, more) = bridge.next_batch();
         assert_eq!(rest, [failed(19), CoreEvent::LibraryFailed]);
         assert!(!more);
+    }
+
+    #[test]
+    fn a_flood_of_tiles_does_not_displace_other_pictures() {
+        let bridge = EventBridge::new(Arc::new(AtomicU64::new(0)));
+        let others = [COVER_GENERATION, STRIP_GENERATION, PREVIEW_GENERATION];
+        for generation in others.into_iter().chain(1..200) {
+            // Without an event loop, nothing takes them out again.
+            bridge.push(failed(generation));
+        }
+        let queue = bridge.queue.lock().unwrap();
+        assert_eq!(queue.len(), MAX_QUEUE_LEN);
+        let first: Vec<u64> = queue.iter().take(4).map(generation_of).collect();
+        assert_eq!(first[..3], others);
+        assert_eq!(first[3], 200 - (MAX_QUEUE_LEN as u64 - 3));
     }
 }

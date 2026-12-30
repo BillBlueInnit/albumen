@@ -1,0 +1,166 @@
+# Builds, packages and starts exactly what a release contains. CI runs this for every commit
+# on main, and a release takes the packages from there instead of compiling them again.
+#
+# Artifacts:
+#   package-*  what people download
+#   debug-*    symbols for crash reports and size reports, which are not published
+name: Build
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: Commit to build. The one that started the run if empty.
+        type: string
+        default: ''
+      all:
+        description: Every platform. Otherwise only Windows x64, for trying out a pull request.
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  windows:
+    name: Windows ${{ matrix.platform.arch }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: >-
+          ${{ fromJSON(inputs.all
+          && '[{"arch":"x64","os":"windows-latest","target":"x86_64-pc-windows-msvc"},
+               {"arch":"arm64","os":"windows-11-arm","target":"aarch64-pc-windows-msvc"},
+               {"arch":"x86","os":"windows-latest","target":"i686-pc-windows-msvc"}]'
+          || '[{"arch":"x64","os":"windows-latest","target":"x86_64-pc-windows-msvc"}]') }}
+    runs-on: ${{ matrix.platform.os }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+
+      # Installs the toolchain pinned in rust-toolchain.toml.
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          cache: false
+          target: ${{ matrix.platform.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: release
+          shared-key: ${{ matrix.platform.target }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      # The C runtime is part of the program, so nothing has to be installed first.
+      - name: Build
+        env:
+          RUSTFLAGS: "-C target-feature=+crt-static -C link-arg=/OPT:REF,ICF"
+        run: cargo build --release --locked --target ${{ matrix.platform.target }} -p albumen
+
+      - name: Package
+        run: python scripts/package_windows.py ${{ matrix.platform.arch }} --out out --debug debug
+
+      - name: The packaged app starts
+        shell: pwsh
+        run: |
+          Expand-Archive -Path out/*.zip -DestinationPath portable
+          ./scripts/test_windows.ps1 -Executable ./portable/albumen.exe -Benchmark:$${{ inputs.all }}
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: package-windows-${{ matrix.platform.arch }}
+          path: out/*
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: debug-windows-${{ matrix.platform.arch }}
+          path: debug/*
+          if-no-files-found: error
+
+  linux:
+    if: inputs.all
+    name: Linux x64
+    timeout-minutes: 60
+    runs-on: ubuntu-latest
+    # The program starts on every system whose glibc is not older than the one it was built on.
+    container: ubuntu:22.04
+    env:
+      NFPM_VERSION: 2.49.2
+      NFPM_SHA256: 494554fc9105c0bcea5c5e8e6cb9b4ac155ff5b22f27501c9e9e8d8803ca1c15
+    steps:
+      - name: System libraries
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential ca-certificates curl git \
+            libegl1 libfontconfig1-dev libssl-dev libx11-xcb1 libxcursor1 libxi6 libxkbcommon-x11-0 \
+            libxrandr2 pkg-config python3 xauth xvfb
+
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          cache: false
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: release
+          shared-key: x86_64-unknown-linux-gnu
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Build
+        run: cargo build --release --locked -p albumen
+
+      - name: Package
+        run: |
+          curl -fsSL -o nfpm.tar.gz "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION}/nfpm_${NFPM_VERSION}_Linux_x86_64.tar.gz"
+          echo "${NFPM_SHA256}  nfpm.tar.gz" | sha256sum -c
+          tar xzf nfpm.tar.gz -C /usr/local/bin nfpm
+          python3 scripts/package_linux.py --out out
+
+      - name: The packaged app starts
+        run: |
+          mkdir portable && tar xzf out/*.tar.gz -C portable --strip-components 1
+          xvfb-run -a ./portable/albumen --smoke-test --renderer software
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: package-linux-x64
+          path: out/*
+          if-no-files-found: error
+
+  # Installs each package on the kind of system it is for.
+  install:
+    needs: linux
+    name: Install on ${{ matrix.system.name }}
+    timeout-minutes: 15
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        system:
+          - name: Debian
+            image: debian:stable
+            command: apt-get update && apt-get install -y ./*.deb
+          - name: Fedora
+            image: fedora:latest
+            command: dnf install -y ./*.rpm
+          - name: Arch Linux
+            image: archlinux:latest
+            command: pacman -Syu --noconfirm && pacman -U --noconfirm ./*.pkg.tar.zst
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: package-linux-x64
+          path: packages
+
+      - run: |
+          docker run --rm -v "$PWD/packages:/packages:ro" -w /packages ${{ matrix.system.image }} \
+            sh -c '${{ matrix.system.command }} && albumen --help && test -f /usr/share/applications/io.github.billblueinnit.albumen.desktop'

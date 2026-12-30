@@ -9,6 +9,7 @@ import {
     Button, ButtonKind, IconButton, Choice, Switch, Card, Hairline, Label, Caption, ProgressLine, Badge,
 } from "../widgets/controls.slint";
 import { Library } from "library.slint";
+import { StorageState, StoragePhase } from "storage.slint";
 
 export struct RootItem {
     name: string,
@@ -17,8 +18,6 @@ export struct RootItem {
 
 export global SettingsState {
     in property <string> app-version;
-    in property <string> data-dir;
-    in property <string> cache-dir;
     in property <bool> is-portable;
     in property <bool> read-only;
     in property <string> warning;
@@ -30,6 +29,8 @@ export global SettingsState {
     in property <[RootItem]> roots;
 
     in property <bool> integration-supported: true;
+    // A package of the system has registered the app already.
+    in property <bool> integration-from-package;
     in property <bool> integration-enabled;
     in property <string> stale-exe-warning;
 
@@ -327,7 +328,7 @@ export component SettingsView inherits Flickable {
 
         if SettingsState.integration-supported : Section {
             title: @tr("System Integration");
-            Row {
+            if !SettingsState.integration-from-package : Row {
                 first: true;
                 icon: "system";
                 title: @tr("Open photos with Albumen");
@@ -350,13 +351,14 @@ export component SettingsView inherits Flickable {
                 }
             }
             Row {
+                first: SettingsState.integration-from-package;
                 icon: "check";
                 title: @tr("Default photo viewer");
                 description: @tr("Opens photos in Albumen when you double-click them.");
                 Trailing {
                     Button {
                         label: @tr("Set Default");
-                        is-enabled: SettingsState.integration-enabled || !SettingsState.is-portable;
+                        is-enabled: SettingsState.integration-from-package || SettingsState.integration-enabled || !SettingsState.is-portable;
                         clicked => { SettingsState.open-default-apps(); }
                     }
                 }
@@ -447,11 +449,43 @@ export component SettingsView inherits Flickable {
                 }
             }
             Row {
-                icon: "folder";
-                title: SettingsState.is-portable
-                    ? @tr("Storage mode: Portable (portable.txt detected)")
-                    : @tr("Storage mode: Standard (your user folder)");
-                description: SettingsState.data-dir + "\n" + SettingsState.cache-dir;
+                icon: "system";
+                title: @tr("Portable mode");
+                description: (StorageState.is-portable ? @tr("Albums and settings are next to the program and move with it.")
+                    : StorageState.can-switch ? @tr("Albums and settings are in your user folder.")
+                    : @tr("The folder of the program is read-only, so everything stays in your user folder."))
+                    + "\n" + StorageState.place;
+                Trailing {
+                    Switch {
+                        name: @tr("Portable mode");
+                        checked: StorageState.is-portable;
+                        is-enabled: StorageState.can-switch && !SettingsState.read-only;
+                        clicked => { StorageState.phase = StoragePhase.ask-switch; }
+                    }
+                }
+            }
+            if StorageState.unused-place != "" : Row {
+                icon: "warning";
+                title: @tr("There is a second library that is not used");
+                description: StorageState.unused-place;
+                Trailing { Button { label: @tr("Show"); clicked => { StorageState.open-place(true); } } }
+            }
+            Row {
+                icon: "refresh";
+                title: @tr("Cache");
+                description: StorageState.cache-size == "" ? @tr("Previews and the index, which can be made again")
+                    : StorageState.cache-size + " · " + @tr("Previews and the index, which can be made again");
+                Trailing {
+                    Button { label: @tr("Clear Cache"); clicked => { StorageState.phase = StoragePhase.ask-clear; } }
+                }
+            }
+            Row {
+                icon: "general";
+                title: @tr("Project page");
+                description: StorageState.project-page;
+                Trailing {
+                    Button { label: @tr("Open"); clicked => { StorageState.open-project-page(); } }
+                }
             }
             Row {
                 icon: "info";

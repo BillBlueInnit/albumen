@@ -276,10 +276,10 @@ export component Switch inherits Pressable {
             : root.checked ? Theme.brand : Theme.high-contrast ? Theme.control : Theme.track;
         border-width: root.checked ? 0px : 1px;
         border-color: Theme.high-contrast ? Theme.control-outline
-            : Theme.style == DesktopStyle.gnome ? transparent : Theme.control-border;
+            : Theme.round-controls ? transparent : Theme.control-border;
         animate background { duration: Motion.effects; easing: Motion.effects-curve; }
         Rectangle {
-            private property <length> size: Theme.style == DesktopStyle.gnome ? 20px
+            private property <length> size: Theme.round-controls ? 20px
                 : root.hovered ? 14px : 12px;
             animate size { duration: Motion.effects-fast; easing: Motion.effects-curve; }
             width: self.size;
@@ -290,7 +290,7 @@ export component Switch inherits Pressable {
             x: 12px - self.size / 2 + self.place * (parent.width - 24px);
             y: (parent.height - self.height) / 2;
             background: root.checked ? Theme.brand-ink
-                : Theme.style == DesktopStyle.gnome ? Theme.knob : Theme.control-border;
+                : Theme.round-controls ? Theme.knob : Theme.control-border;
         }
     }
 }
@@ -650,6 +650,14 @@ export component EmptyState inherits Rectangle {
 }
 
 // Asks before something happens that cannot be undone with a click.
+// Longer text in a dialog.
+export component Paragraph inherits Text {
+    color: Theme.text-secondary;
+    font-family: Metrics.font-family;
+    font-size: 13px;
+    wrap: word-wrap;
+}
+
 export component Dialog inherits FocusScope {
     in property <string> title;
     in property <string> message;
@@ -662,15 +670,17 @@ export component Dialog inherits FocusScope {
     in property <bool> has-input;
     // Return confirms. Only for what can be taken back.
     in property <bool> prefer-confirm;
+    // Something is under way that cannot be stopped, so there is nothing to answer.
+    in property <bool> busy;
     callback confirmed();
     callback dismissed();
 
     accessible-role: region;
     accessible-label: root.title;
-    init => { if root.prefer-confirm { root.focus(); } else if !root.has-input { cancel-btn.focus(); } }
+    init => { if root.prefer-confirm || root.busy { root.focus(); } else if !root.has-input { cancel-btn.focus(); } }
     key-pressed(event) => {
         if event.text == Key.Escape {
-            root.dismissed();
+            if !root.busy { root.dismissed(); }
             return EventResult.accept;
         }
         if event.text == Key.Return && root.prefer-confirm && root.can-confirm {
@@ -722,8 +732,9 @@ export component Dialog inherits FocusScope {
                     @children
                 }
                 Rectangle {
+                    visible: !root.busy;
                     background: Theme.surface-footer;
-                    height: 72px;
+                    height: root.busy ? 0px : 72px;
                     Hairline { y: 0px; }
                     HorizontalLayout {
                         padding: 20px;
@@ -732,6 +743,7 @@ export component Dialog inherits FocusScope {
                         spacing: 8px;
                         alignment: end;
                         cancel-btn := Button {
+                            is-enabled: !root.busy;
                             label: root.cancel;
                             least-width: 96px;
                             clicked => { root.dismissed(); }

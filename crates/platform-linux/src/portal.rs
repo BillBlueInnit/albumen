@@ -167,6 +167,17 @@ pub fn open_with_chooser(path: &Path) -> zbus::Result<()> {
     })
 }
 
+/// Opens a page in the browser of the user.
+pub fn open_url(url: &str) -> zbus::Result<()> {
+    zbus::block_on(async {
+        let connection = Connection::session().await?;
+        let opener = Proxy::new(&connection, SERVICE, PATH, OPEN_URI).await?;
+        let options = HashMap::<&str, Variant>::new();
+        let _: OwnedObjectPath = opener.call("OpenURI", &("", url, options)).await?;
+        Ok(())
+    })
+}
+
 fn path_from_uri(uri: &str) -> Option<PathBuf> {
     let encoded = uri.strip_prefix("file://")?;
     let encoded = &encoded[encoded.find('/')?..];

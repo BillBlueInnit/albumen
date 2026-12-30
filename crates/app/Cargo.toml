@@ -32,6 +32,10 @@ slint.workspace = true
 # interface in sans-serif faces (ADR 0024).
 slint = { workspace = true, features = ["raw-window-handle-06", "unstable-fontique-012"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# The window, for its title bar.
+slint = { workspace = true, features = ["raw-window-handle-06"] }
+
 [target.'cfg(windows)'.dependencies]
 slint-borderless.workspace = true
 

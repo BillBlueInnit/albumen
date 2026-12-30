@@ -19,7 +19,7 @@
 4. **One-Click Redacted Diagnostic Bundle:**
    - Settings provides *"Export Diagnostic Zip"* which packages OS/GPU/codec availability info, sanitized `config.toml`, redacted recent logs, and optional latest `.dmp` onto the user's Desktop so the user can inspect it before attaching to a GitHub Issue.
 5. **Release PDB Archiving (`Cargo.toml` + `release.yml`):**
-   - `[profile.release]` sets `debug = "line-tables-only"` and `split-debuginfo = "packed"` so `albumen.exe` stays small while `albumen.pdb` is emitted alongside it and uploaded by CI as a separate GitHub Release debug asset (`Albumen-<version>-windows-<arch>-pdb.zip`).
+   - `[profile.release]` sets `debug = "line-tables-only"` and `split-debuginfo = "packed"` so `albumen.exe` stays small while `albumen.pdb` is emitted alongside it and kept as the artifact `debug-windows-<arch>` of the CI run that built it. GitHub deletes artifacts after 90 days, so save them when a version is released.
 
 ## Consequences
 - Uncompromising privacy posture that doubles as a user trust feature, while retaining full C++/Rust stack-trace visibility when obscure codec crashes happen in the wild.

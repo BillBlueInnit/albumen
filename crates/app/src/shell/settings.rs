@@ -194,9 +194,6 @@ impl AppShell {
         } else {
             ""
         };
-        let dir_label = |en, zh, dir: &Path| -> SharedString {
-            format!("{}  {}", self.locale.pick(en, zh), dir.display()).into()
-        };
         let roots: Vec<RootItem> = settings
             .library_roots
             .iter()
@@ -206,8 +203,6 @@ impl AppShell {
             })
             .collect();
 
-        state.set_data_dir(dir_label("Data", "数据", &paths.data_dir));
-        state.set_cache_dir(dir_label("Cache", "缓存", &paths.cache_dir));
         state.set_is_portable(paths.is_portable);
         state.set_read_only(read_only);
         state.set_warning(warning);
@@ -218,6 +213,7 @@ impl AppShell {
             .set_strip_size(index_of(&FILMSTRIPS, &settings.filmstrip));
         state.set_auto_scan(index_of(&AUTO_SCANS, &settings.auto_scan));
         state.set_integration_supported(shell_status.supported);
+        state.set_integration_from_package(shell_status.from_package);
         state.set_integration_enabled(settings.shell_integration_enabled);
         state.set_stale_exe_warning(stale_warning.into());
         state.set_check_on_startup(settings.check_updates_on_startup);
@@ -443,6 +439,7 @@ pub(super) fn wire(ui: &AppWindow) {
         with_settings(|s| {
             let _ = s.set_filmstrip(option_at(&FILMSTRIPS, index));
         });
+        with_shell(|shell| shell.with_ui(AppShell::preview_strip));
     });
     state.on_set_auto_scan(|index| {
         with_shell(|shell| shell.set_auto_scan(option_at(&AUTO_SCANS, index)));

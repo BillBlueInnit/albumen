@@ -99,7 +99,9 @@ impl AppShell {
             paths: EnginePaths::new(paths.data_dir.clone(), paths.cache_dir.clone()),
             folders,
         });
-        self.grid.borrow_mut().replace_library(core);
+        let _ = self.grid.borrow_mut().replace_library(core);
+        self.strip.forget_library();
+        self.tell_core_about_folder();
         match self.bridge.forward("albumen-library-bridge", events) {
             Ok(handle) => *self.library_events.borrow_mut() = Some(handle),
             Err(_) => {
@@ -182,14 +184,26 @@ impl AppShell {
                 CoreEvent::ThumbnailReady(pixels) if pixels.generation == PREVIEW_GENERATION => {
                     self.preview_loaded(pixels);
                 }
+                &CoreEvent::ThumbnailFailed {
+                    item_id,
+                    generation: STRIP_GENERATION,
+                    ..
+                } => self.strip.picture_failed(item_id),
                 CoreEvent::ThumbnailReady(_) | CoreEvent::ThumbnailFailed { .. } => {}
             }
         }
+        let has_pictures = events
+            .iter()
+            .any(|event| matches!(event, CoreEvent::ThumbnailReady(_)));
         if let Ok(mut grid) = self.grid.try_borrow_mut() {
             grid.apply_events(events);
         }
+        if has_pictures {
+            self.rest_later();
+        }
         if library_changed {
             self.show_changed_library();
+            self.library_changed_below_folder();
         }
         if finished {
             self.report_asked_scan();

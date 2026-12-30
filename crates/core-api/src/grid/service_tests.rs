@@ -12,6 +12,8 @@ use super::*;
 use crate::EnginePaths;
 use crate::settings::AutoScanSetting;
 
+use super::test_files::{LIVE_ID, live_movie};
+
 mod bench;
 
 const TIMEOUT: Duration = Duration::from_secs(15);
@@ -28,6 +30,19 @@ fn make_jpeg(width: u32, height: u32) -> Vec<u8> {
     encode_srgb_jpeg(width, height, &rgba, 82).unwrap()
 }
 
+/// `make_jpeg` with the note in which an iPhone stores the identifier of a Live Photo.
+fn live_jpeg() -> Vec<u8> {
+    let mut note = b"Apple iOS\0\0\x01MM\0\x01\0\x11\0\x02\0\0\0\x25\0\0\0\x20\0\0\0\0".to_vec();
+    note.extend(LIVE_ID.as_bytes());
+    note.push(0);
+    let mut tiff = b"MM\0*\0\0\0\x08".to_vec();
+    tiff.extend([0, 1, 0x87, 0x69, 0, 4, 0, 0, 0, 1, 0, 0, 0, 26, 0, 0, 0, 0]);
+    tiff.extend([0, 1, 0x92, 0x7C, 0, 7, 0, 0, 0, note.len() as u8]);
+    tiff.extend([0, 0, 0, 44, 0, 0, 0, 0]);
+    tiff.extend(note);
+    with_exif(&tiff)
+}
+
 /// `make_jpeg` with a capture time.
 fn dated_jpeg(date: &str) -> Vec<u8> {
     let mut tiff = b"II*\0\x08\0\0\0".to_vec();
@@ -36,12 +51,16 @@ fn dated_jpeg(date: &str) -> Vec<u8> {
     tiff.extend_from_slice(&[1, 0, 0x03, 0x90, 2, 0, 20, 0, 0, 0, 44, 0, 0, 0, 0, 0, 0, 0]);
     tiff.extend_from_slice(date.as_bytes());
     tiff.push(0);
+    with_exif(&tiff)
+}
+
+fn with_exif(tiff: &[u8]) -> Vec<u8> {
     let jpeg = make_jpeg(48, 32);
     let mut out = jpeg[..2].to_vec();
     out.extend_from_slice(&[0xFF, 0xE1]);
     out.extend_from_slice(&((tiff.len() + 8) as u16).to_be_bytes());
     out.extend_from_slice(b"Exif\0\0");
-    out.extend_from_slice(&tiff);
+    out.extend_from_slice(tiff);
     out.extend_from_slice(&jpeg[2..]);
     out
 }
@@ -290,6 +309,96 @@ fn watching_notices_added_edited_and_deleted_photos() {
     handle.shutdown();
 }
 
+/// As if a drive was unplugged and plugged in again.
+#[cfg(any(windows, target_os = "linux"))]
+#[test]
+fn a_folder_that_was_away_comes_back() {
+    let tmp = TempDir::new().unwrap();
+    let (photos, elsewhere) = (tmp.path().join("photos"), tmp.path().join("elsewhere"));
+    fs::create_dir_all(photos.join("trip")).unwrap();
+    write_bytes(&photos.join("trip/a.jpg"), &make_jpeg(32, 24));
+    let paths = EnginePaths::new(tmp.path().join("data"), tmp.path().join("cache"));
+    let live = LibraryConfig {
+        folders: folders(&[&photos], AutoScanSetting::Live),
+        ..config(&paths, &[])
+    };
+    let (mut handle, events) = CoreHandle::start_library(live);
+    wait_for_scan(&mut handle, &events);
+    assert_eq!(handle.item_count(), 1);
+    let first = handle.query_items(0, 1)[0].id;
+    let mut wait_until = |what: &str, done: &dyn Fn(&CoreHandle) -> bool| {
+        let start = Instant::now();
+        while !done(&handle) {
+            assert!(start.elapsed() < TIMEOUT, "{what}");
+            let _ = events.recv_timeout(Duration::from_millis(50));
+            handle.refresh();
+        }
+    };
+
+    // Windows does not rename a folder that is being watched.
+    if fs::rename(&photos, &elsewhere).is_ok() {
+        // It is still shown, but cannot be opened.
+        wait_until("the photo is away", &|h| {
+            h.item_count() == 1 && h.query_items(0, 1)[0].is_offline
+        });
+        write_bytes(&elsewhere.join("b.jpg"), &make_jpeg(40, 24));
+        fs::rename(&elsewhere, &photos).unwrap();
+        wait_until("both photos are there", &|h| h.item_count() == 2);
+        wait_until("the first one is what it was before", &|h| {
+            let items = h.query_items(0, 2);
+            items
+                .iter()
+                .any(|item| item.id == first && !item.is_offline)
+        });
+        write_bytes(&photos.join("trip/c.jpg"), &make_jpeg(48, 24));
+        wait_until("it is watched again", &|h| h.item_count() == 3);
+    }
+    handle.shutdown();
+}
+
+/// Photos in folders that cannot be read now are kept, and the others still change.
+#[cfg(unix)]
+#[test]
+fn a_folder_without_permission_keeps_its_photos() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = TempDir::new().unwrap();
+    let photos = tmp.path().join("photos");
+    let (locked, open) = (photos.join("locked"), photos.join("open"));
+    for folder in [&locked, &open] {
+        fs::create_dir_all(folder.join("deep")).unwrap();
+        write_bytes(&folder.join("a.jpg"), &make_jpeg(32, 24));
+        write_bytes(&folder.join("deep/b.jpg"), &make_jpeg(40, 24));
+    }
+    let paths = EnginePaths::new(tmp.path().join("data"), tmp.path().join("cache"));
+    let (mut handle, events) = CoreHandle::start_library(config(&paths, &[&photos]));
+    wait_for_scan(&mut handle, &events);
+    assert_eq!(handle.item_count(), 4);
+
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    let is_locked = fs::read_dir(&locked).is_err();
+    fs::remove_file(open.join("deep/b.jpg")).unwrap();
+    handle.send(CoreCommand::Rescan(ScanScope {
+        full: true,
+        ..ScanScope::default()
+    }));
+    wait_for_scan(&mut handle, &events);
+    // The administrator can read everything.
+    assert_eq!(handle.item_count(), 3);
+
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+    if is_locked {
+        fs::remove_file(locked.join("a.jpg")).unwrap();
+        handle.send(CoreCommand::Rescan(ScanScope {
+            full: true,
+            ..ScanScope::default()
+        }));
+        wait_for_scan(&mut handle, &events);
+        assert_eq!(handle.item_count(), 2);
+    }
+    handle.shutdown();
+}
+
 #[test]
 fn folders_can_be_added_and_removed_while_the_library_is_open() {
     let tmp = TempDir::new().unwrap();
@@ -363,6 +472,9 @@ fn collections_share_one_timeline() {
     assert_eq!(below[0].cover, Some(ids[0]));
     let deepest = handle.subfolders(root.root, "旅行").remove(0);
     assert_eq!(deepest.dir, "旅行/第一天");
+    let tree: Vec<_> = handle.folder_tree();
+    let tree: Vec<_> = tree.iter().map(|f| (f.dir.as_str(), f.count)).collect();
+    assert_eq!(tree, [("", 4), ("旅行", 3), ("旅行/第一天", 3)]);
     let folder = |dir: &str| Collection::Folder {
         root: root.root,
         dir: dir.to_owned(),
@@ -456,5 +568,80 @@ fn collections_share_one_timeline() {
         (cover.item_id, cover.generation),
         (ids[2], COVER_GENERATION)
     );
+    handle.shutdown();
+}
+
+#[test]
+fn a_live_photo_is_one_photo_with_a_moving_part() {
+    let tmp = TempDir::new().unwrap();
+    let photos = tmp.path().join("photos");
+    fs::create_dir_all(&photos).unwrap();
+    let photo = live_jpeg();
+    write_bytes(&photos.join("IMG_1.JPG"), &photo);
+    write_bytes(&photos.join("IMG_1.MOV"), &live_movie());
+    // The movie of another photo, and one that is stored inside of its photo.
+    write_bytes(&photos.join("IMG_2.JPG"), &make_jpeg(40, 30));
+    let xmp = b"http://ns.adobe.com/xap/1.0/\0<x GCamera:MotionPhoto=\"1\"/>";
+    let still = make_jpeg(44, 33);
+    let mut motion = still[..2].to_vec();
+    motion.extend([0xFF, 0xE1, 0, xmp.len() as u8 + 2]);
+    motion.extend(xmp);
+    motion.extend(&still[2..]);
+    let movie_at = motion.len() as u64;
+    motion.extend(live_movie());
+    write_bytes(&photos.join("motion.jpg"), &motion);
+    let paths = EnginePaths::new(tmp.path().join("data"), tmp.path().join("cache"));
+    let (mut handle, events) = CoreHandle::start_library(config(&paths, &[&photos]));
+    wait_for_scan(&mut handle, &events);
+
+    let mut shown = handle.query_items(0, usize::MAX);
+    shown.sort_by(|a, b| a.filename.cmp(&b.filename));
+    let kinds: Vec<_> = shown
+        .iter()
+        .map(|item| (item.filename.as_str(), item.kind))
+        .collect();
+    use model::MediaKind::{Image, LivePhoto, Video};
+    assert_eq!(
+        kinds,
+        [
+            ("IMG_1.JPG", LivePhoto),
+            ("IMG_2.JPG", Image),
+            ("motion.jpg", LivePhoto)
+        ]
+    );
+    assert_eq!(
+        handle.live_clip(shown[0].id),
+        Some((photos.join("IMG_1.MOV"), None))
+    );
+    assert_eq!(handle.live_clip(shown[1].id), None);
+    let len = live_movie().len() as u64;
+    assert_eq!(
+        handle.live_clip(shown[2].id),
+        Some((
+            photos.join("motion.jpg"),
+            Some(model::ByteRange {
+                offset: movie_at,
+                len
+            })
+        ))
+    );
+
+    // Whoever deletes the photo deletes its movie. Here that happens elsewhere.
+    let movies =
+        crate::dedupe::DedupeService::live_movies(&paths.index_db_path(), &[shown[0].id]).unwrap();
+    assert_eq!(movies[&shown[0].id].path, photos.join("IMG_1.MOV"));
+    fs::remove_file(photos.join("IMG_1.JPG")).unwrap();
+    handle.send(CoreCommand::Rescan(ScanScope {
+        full: true,
+        ..ScanScope::default()
+    }));
+    wait_for_scan(&mut handle, &events);
+    let left = handle.query_items(0, usize::MAX);
+    let movie = left.iter().find(|item| item.filename == "IMG_1.MOV");
+    assert_eq!(movie.map(|item| item.kind), Some(Video), "not lost with it");
+    write_bytes(&photos.join("IMG_1.JPG"), &photo);
+    handle.send(CoreCommand::Rescan(ScanScope::default()));
+    wait_for_scan(&mut handle, &events);
+    assert_eq!(handle.item_count(), 3);
     handle.shutdown();
 }

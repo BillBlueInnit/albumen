@@ -1,13 +1,93 @@
-//! Minimal panic-free TIFF/EXIF IFD0 Orientation (`0x0112`) parser.
-//!
-//! Used until full metadata parsing lands in `albumen-metadata` (M2).
+//! The few Exif fields that decoding needs: the orientation and the embedded thumbnail.
+//! Everything else is up to `albumen-metadata`.
+
+use std::ops::Range;
 
 use albumen_model::Orientation;
 
 const EXIF_PREFIX: &[u8] = b"Exif\0\0";
 const TIFF_MAGIC: u16 = 42;
 const TAG_ORIENTATION: u16 = 0x0112;
+const TAG_THUMBNAIL_OFFSET: u16 = 0x0201;
+const TAG_THUMBNAIL_LENGTH: u16 = 0x0202;
 const TYPE_SHORT: u16 = 3;
+const TYPE_LONG: u16 = 4;
+const ENTRY_LEN: usize = 12;
+
+/// A TIFF block of either byte order. Offsets in it may point anywhere.
+struct Tiff<'a> {
+    data: &'a [u8],
+    is_little_endian: bool,
+}
+
+impl<'a> Tiff<'a> {
+    fn new(exif: &'a [u8]) -> Option<Self> {
+        let data = exif.strip_prefix(EXIF_PREFIX).unwrap_or(exif);
+        let tiff = Self {
+            data,
+            is_little_endian: match data.get(..2)? {
+                b"II" => true,
+                b"MM" => false,
+                _ => return None,
+            },
+        };
+        (tiff.u16_at(2)? == TIFF_MAGIC).then_some(tiff)
+    }
+
+    fn u16_at(&self, at: usize) -> Option<u16> {
+        let bytes: [u8; 2] = self.data.get(at..at.checked_add(2)?)?.try_into().ok()?;
+        Some(if self.is_little_endian {
+            u16::from_le_bytes(bytes)
+        } else {
+            u16::from_be_bytes(bytes)
+        })
+    }
+
+    fn u32_at(&self, at: usize) -> Option<u32> {
+        let bytes: [u8; 4] = self.data.get(at..at.checked_add(4)?)?.try_into().ok()?;
+        Some(if self.is_little_endian {
+            u32::from_le_bytes(bytes)
+        } else {
+            u32::from_be_bytes(bytes)
+        })
+    }
+
+    fn offset_at(&self, at: usize) -> Option<usize> {
+        usize::try_from(self.u32_at(at)?).ok()
+    }
+
+    /// The directory about the photo itself.
+    fn first_directory(&self) -> Option<usize> {
+        self.offset_at(4)
+    }
+
+    /// The directory about the thumbnail, which follows the one at `directory`.
+    fn next_directory(&self, directory: usize) -> Option<usize> {
+        let entries = usize::from(self.u16_at(directory)?) * ENTRY_LEN;
+        self.offset_at(directory.checked_add(2)?.checked_add(entries)?)
+            .filter(|&next| next != 0)
+    }
+
+    /// Type and value of a field that has a single number.
+    fn number(&self, directory: usize, tag: u16) -> Option<(u16, u32)> {
+        let count = usize::from(self.u16_at(directory)?);
+        let first = directory.checked_add(2)?;
+        let entry = (0..count)
+            .map(|index| first + index * ENTRY_LEN)
+            .take_while(|&at| at + ENTRY_LEN <= self.data.len())
+            .find(|&at| self.u16_at(at) == Some(tag))?;
+        if self.u32_at(entry + 4)? != 1 {
+            return None;
+        }
+        let kind = self.u16_at(entry + 2)?;
+        let value = match kind {
+            TYPE_SHORT => u32::from(self.u16_at(entry + 8)?),
+            TYPE_LONG => self.u32_at(entry + 8)?,
+            _ => return None,
+        };
+        Some((kind, value))
+    }
+}
 
 /// Extracts EXIF Orientation (IFD0 tag `0x0112`) from raw EXIF/TIFF bytes.
 ///
@@ -16,83 +96,23 @@ const TYPE_SHORT: u16 = 3;
 /// (`1..=8`), falling back to [`Orientation::IDENTITY`] on missing or malformed
 /// input.
 pub fn parse_exif_orientation(data: &[u8]) -> Orientation {
-    let tiff = data.strip_prefix(EXIF_PREFIX).unwrap_or(data);
-    let Some(header) = tiff.get(..8) else {
-        return Orientation::IDENTITY;
-    };
-
-    let little_endian = match (header[0], header[1]) {
-        (b'I', b'I') => true,
-        (b'M', b'M') => false,
-        _ => return Orientation::IDENTITY,
-    };
-
-    if read_u16(tiff, 2, little_endian) != Some(TIFF_MAGIC) {
-        return Orientation::IDENTITY;
-    }
-    let Some(ifd0_off_u32) = read_u32(tiff, 4, little_endian) else {
-        return Orientation::IDENTITY;
-    };
-    let Ok(ifd0_off) = usize::try_from(ifd0_off_u32) else {
-        return Orientation::IDENTITY;
-    };
-    let Some(entry_count) = read_u16(tiff, ifd0_off, little_endian) else {
-        return Orientation::IDENTITY;
-    };
-    let Some(entries_start) = ifd0_off.checked_add(2) else {
-        return Orientation::IDENTITY;
-    };
-
-    for idx in 0..usize::from(entry_count) {
-        let Some(entry_off) = idx
-            .checked_mul(12)
-            .and_then(|delta| entries_start.checked_add(delta))
-        else {
-            return Orientation::IDENTITY;
-        };
-        if entry_off.checked_add(12).is_none_or(|end| end > tiff.len()) {
-            return Orientation::IDENTITY;
-        }
-        let Some(tag) = read_u16(tiff, entry_off, little_endian) else {
-            return Orientation::IDENTITY;
-        };
-        if tag != TAG_ORIENTATION {
-            continue;
-        }
-        let Some(field_type) = read_u16(tiff, entry_off + 2, little_endian) else {
-            return Orientation::IDENTITY;
-        };
-        let Some(count) = read_u32(tiff, entry_off + 4, little_endian) else {
-            return Orientation::IDENTITY;
-        };
-        if field_type != TYPE_SHORT || count != 1 {
-            return Orientation::IDENTITY;
-        }
-        let Some(value) = read_u16(tiff, entry_off + 8, little_endian) else {
-            return Orientation::IDENTITY;
-        };
-        return Orientation::from_exif(u8::try_from(value).unwrap_or(0));
-    }
-
-    Orientation::IDENTITY
+    let value = Tiff::new(data)
+        .and_then(|tiff| tiff.number(tiff.first_directory()?, TAG_ORIENTATION))
+        .filter(|&(kind, _)| kind == TYPE_SHORT)
+        .and_then(|(_, value)| u8::try_from(value).ok());
+    Orientation::from_exif(value.unwrap_or(0))
 }
 
-fn read_u16(data: &[u8], offset: usize, little_endian: bool) -> Option<u16> {
-    let bytes: [u8; 2] = data.get(offset..offset.checked_add(2)?)?.try_into().ok()?;
-    Some(if little_endian {
-        u16::from_le_bytes(bytes)
-    } else {
-        u16::from_be_bytes(bytes)
-    })
-}
-
-fn read_u32(data: &[u8], offset: usize, little_endian: bool) -> Option<u32> {
-    let bytes: [u8; 4] = data.get(offset..offset.checked_add(4)?)?.try_into().ok()?;
-    Some(if little_endian {
-        u32::from_le_bytes(bytes)
-    } else {
-        u32::from_be_bytes(bytes)
-    })
+/// Where the thumbnail of an Exif block is, which is a JPEG file of its own.
+pub(crate) fn exif_thumbnail(exif: &[u8]) -> Option<&[u8]> {
+    let tiff = Tiff::new(exif)?;
+    let directory = tiff.next_directory(tiff.first_directory()?)?;
+    let number = |tag| usize::try_from(tiff.number(directory, tag)?.1).ok();
+    let start = number(TAG_THUMBNAIL_OFFSET)?;
+    let range: Range<usize> = start..start.checked_add(number(TAG_THUMBNAIL_LENGTH)?)?;
+    tiff.data
+        .get(range)
+        .filter(|jpeg| jpeg.starts_with(&[0xFF, 0xD8]))
 }
 
 #[cfg(test)]

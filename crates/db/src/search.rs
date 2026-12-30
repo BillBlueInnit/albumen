@@ -109,6 +109,8 @@ pub fn search_items(reader: &IndexReader, filter: &SearchFilter) -> Result<Vec<F
 
     let mut conditions = Conditions::default();
     conditions.compare("status", "!=", file_status_to_i64(FileStatus::Missing));
+    // The movie of a Live Photo is found through its photo.
+    conditions.sql.push("f.photo_id IS NULL".to_owned());
     if !filter.include_offline {
         conditions.compare("status", "!=", file_status_to_i64(FileStatus::Offline));
         conditions
@@ -125,7 +127,18 @@ pub fn search_items(reader: &IndexReader, filter: &SearchFilter) -> Result<Vec<F
         conditions.compare("rating", ">=", i64::from(rating));
     }
     if let Some(kind) = filter.media_kind {
-        conditions.compare("media_kind", "=", media_kind_to_i64(kind));
+        // Whether a photo is a Live Photo depends on its movie.
+        let (stored, clip) = match kind {
+            MediaKind::Video => (MediaKind::Video, None),
+            MediaKind::Image => (MediaKind::Image, Some("NOT ")),
+            MediaKind::LivePhoto => (MediaKind::Image, Some("")),
+        };
+        conditions.compare("media_kind", "=", media_kind_to_i64(stored));
+        if let Some(not) = clip {
+            conditions.sql.push(format!(
+                "{not}(f.clip_id IS NOT NULL OR f.clip_len IS NOT NULL)"
+            ));
+        }
     }
     if let Some(least) = filter.min_time_source {
         let trusted: Vec<String> = ALL_TIME_SOURCES

@@ -75,3 +75,22 @@ pub fn attach_parent_console() {
         }
     }
 }
+
+/// Asks the heaps to give back what they keep for later allocations.
+#[cfg(windows)]
+pub fn return_unused_memory() {
+    use windows::Win32::System::Memory::{HeapOptimizeResources, HeapSetInformation};
+
+    /// `HEAP_OPTIMIZE_RESOURCES_INFORMATION`: the version of the structure and no flags.
+    const INFORMATION: [u32; 2] = [1, 0];
+    // SAFETY: Without a heap, the call covers all heaps of the process. Windows only reads
+    // the structure, whose address and size match, and only during the call.
+    unsafe {
+        let _ = HeapSetInformation(
+            None,
+            HeapOptimizeResources,
+            Some(INFORMATION.as_ptr().cast()),
+            size_of_val(&INFORMATION),
+        );
+    }
+}

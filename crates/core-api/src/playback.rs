@@ -9,11 +9,12 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use albumen_jobs::PoisonJournal;
-pub use albumen_media::{PlaybackError, VideoSnapshot};
+pub use albumen_media::{PlaybackError, VideoSnapshot, playback_supported};
 use albumen_media::{VideoBackend, open_video};
+use albumen_model::ByteRange;
 
 use crate::metadata_api::probe_is_cloud_placeholder;
-use crate::viewer::{is_video, load_poisoned_keys, viewer_poison_key};
+use crate::viewer::{VIEWER_POISON_SCOPE, is_video, load_poisoned_keys, poison_key};
 
 #[derive(Clone, Copy, Debug)]
 pub enum VideoCommand {
@@ -68,17 +69,25 @@ impl Commands {
 
 type Update = Result<VideoSnapshot, PlaybackError>;
 
+/// A movie to play.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Movie {
+    pub path: PathBuf,
+    /// Where it is in the file, for the moving part of a photo.
+    pub part: Option<ByteRange>,
+}
+
 #[derive(Default, Debug)]
 struct Mailbox {
     shutdown: bool,
     replace: bool,
-    next: Option<PathBuf>,
+    next: Option<Movie>,
     commands: Commands,
     update: Option<Update>,
 }
 
 impl Mailbox {
-    fn replace(&mut self, next: Option<PathBuf>) {
+    fn replace(&mut self, next: Option<Movie>) {
         self.replace = true;
         self.commands = Commands {
             playing: next.as_ref().map(|_| true),
@@ -118,7 +127,7 @@ impl Playback {
             .name("albumen-video".into())
             .spawn(move || {
                 loop {
-                    let path = {
+                    let movie = {
                         let mut state = shared.lock().expect("video mailbox");
                         if state.shutdown {
                             return;
@@ -126,11 +135,11 @@ impl Playback {
                         state.replace = false;
                         state.next.take()
                     };
-                    let Some(path) = path else {
+                    let Some(movie) = movie else {
                         thread::park();
                         continue;
                     };
-                    if run_session(&path, journal.as_deref(), &shared, wake).is_err()
+                    if run_session(&movie, journal.as_deref(), &shared, wake).is_err()
                         && shared
                             .lock()
                             .expect("video mailbox")
@@ -146,9 +155,9 @@ impl Playback {
         })
     }
 
-    pub fn open(&self, path: &Path, volume: f64, muted: bool, looping: bool) {
+    pub fn open(&self, movie: Movie, volume: f64, muted: bool, looping: bool) {
         self.change(|m| {
-            m.replace(Some(path.to_owned()));
+            m.replace(Some(movie));
             m.commands.push(VideoCommand::Volume(volume));
             m.commands.push(VideoCommand::Muted(muted));
             m.commands.push(VideoCommand::Looping(looping));
@@ -185,15 +194,23 @@ impl Drop for Playback {
 }
 
 fn run_session(
-    path: &Path,
+    movie: &Movie,
     journal_path: Option<&Path>,
     shared: &Mutex<Mailbox>,
     wake: fn(),
 ) -> Result<(), PlaybackError> {
-    if !is_video(path) || !matches!(probe_is_cloud_placeholder(path), Ok(false)) {
+    let Movie { path, part } = movie;
+    let is_movie = part.is_some() || is_video(path);
+    if !is_movie || !matches!(probe_is_cloud_placeholder(path), Ok(false)) {
         return Err(PlaybackError);
     }
-    let key = viewer_poison_key(path).ok_or(PlaybackError)?;
+    // A clip that crashes the system's codec must not make its photo unreadable as well.
+    let purpose = if part.is_some() {
+        "motion-clip"
+    } else {
+        VIEWER_POISON_SCOPE
+    };
+    let key = poison_key(purpose, path).ok_or(PlaybackError)?;
     if load_poisoned_keys(journal_path).contains(&key) {
         return Err(PlaybackError);
     }
@@ -201,12 +218,14 @@ fn run_session(
         .map(PoisonJournal::open)
         .transpose()
         .map_err(|_| PlaybackError)?;
-    let _guard = journal
+    // Codecs crash when they open a file. Once there is a picture, the movie counts as safe:
+    // whoever turns the computer off while it plays should be able to watch it again.
+    let mut guard = journal
         .as_ref()
         .map(|j| j.guard(key))
         .transpose()
         .map_err(|_| PlaybackError)?;
-    let mut player = open_video(path)?;
+    let mut player = open_video(path, *part)?;
     let mut settle_until = Instant::now();
     let mut last = None;
     loop {
@@ -224,6 +243,11 @@ fn run_session(
         }
         commands.apply(player.as_mut())?;
         let state = player.poll()?;
+        if state.frame.is_some()
+            && let Some(guard) = guard.take()
+        {
+            guard.finish().map_err(|_| PlaybackError)?;
+        }
         let ended = state.ended;
         let active = state.playing && !ended;
         let stamp = (state.position_ms / 100, state.duration_ms, active, ended);
@@ -267,7 +291,10 @@ mod tests {
         };
         assert_eq!(update.position_ms, 100);
         assert_eq!(update.frame.expect("retained frame").rgba, vec![42; 4]);
-        mailbox.replace(Some("next.mov".into()));
+        mailbox.replace(Some(Movie {
+            path: "next.mov".into(),
+            part: None,
+        }));
         assert!(!mailbox.publish(Err(PlaybackError)));
         assert!(mailbox.update.is_none());
     }
@@ -278,12 +305,16 @@ mod tests {
         let movie = dir.path().join("crash.mov");
         std::fs::File::create(&movie).expect("test file");
         let journal = dir.path().join("poison.journal");
-        let key = viewer_poison_key(&movie).expect("movie key");
+        let key = poison_key(VIEWER_POISON_SCOPE, &movie).expect("movie key");
         PoisonJournal::open(&journal)
             .expect("journal")
             .begin(key)
             .expect("record crash");
         let before = std::fs::read(&journal).expect("before");
+        let movie = Movie {
+            path: movie,
+            part: None,
+        };
         assert!(run_session(&movie, Some(&journal), &Mutex::default(), || {}).is_err());
         assert_eq!(std::fs::read(&journal).expect("after"), before);
     }

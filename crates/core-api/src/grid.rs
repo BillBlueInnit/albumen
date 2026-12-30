@@ -18,14 +18,18 @@ use albumen_scan::read_local_file;
 use albumen_thumb::PackReader;
 
 mod edit;
+mod files;
 mod service;
 #[cfg(test)]
 mod service_tests;
 mod snapshot;
+#[cfg(test)]
+pub(crate) mod test_files;
 mod view;
 
 use edit::EditJob;
 pub use edit::{EditError, EditOutcome, EditReport, LibraryEdit};
+pub use files::FolderFiles;
 pub use service::{LibraryConfig, LibraryFolders};
 use service::{Request, Service};
 use snapshot::{Snapshot, ThumbSource};
@@ -46,7 +50,7 @@ const MAX_PREFETCH_QUEUE: usize = 512;
 
 /// Marks pictures that stay wanted when the timeline moves on.
 pub const COVER_GENERATION: u64 = u64::MAX;
-/// Marks the small pictures below an open photo.
+/// Marks the small pictures below an open photo. More urgent than the timeline behind it.
 pub const STRIP_GENERATION: u64 = u64::MAX - 1;
 /// Marks the stand-ins for photos that pass by in the viewer. Nothing is more urgent.
 pub const PREVIEW_GENERATION: u64 = u64::MAX - 2;
@@ -139,6 +143,8 @@ pub enum CoreCommand {
     Edit(LibraryEdit),
     /// Shows changes that were made to the databases without a [`LibraryEdit`].
     Reload,
+    /// Files that pictures can be asked for although they are not in the library.
+    UseFiles(Arc<FolderFiles>),
     /// Loads pictures that do not depend on what the timeline shows. They arrive with
     /// `generation`, which is [`COVER_GENERATION`] or [`STRIP_GENERATION`]. Their shorter
     /// side has `px` pixels.
@@ -334,6 +340,7 @@ struct SharedState {
     /// Held while a snapshot is loaded and published. Two threads do that, and the later
     /// snapshot must not contain the older data.
     visible: Mutex<Visible>,
+    files: Mutex<Arc<FolderFiles>>,
     latest_generation: AtomicU64,
     stale_dropped_count: AtomicU64,
     shutdown_flag: AtomicBool,
@@ -498,6 +505,7 @@ impl CoreHandle {
             }),
             newest: Mutex::default(),
             visible: Mutex::default(),
+            files: Mutex::default(),
             latest_generation: AtomicU64::new(0),
             stale_dropped_count: AtomicU64::new(0),
             shutdown_flag: AtomicBool::new(false),
@@ -546,6 +554,7 @@ impl CoreHandle {
                 shared: Arc::clone(&shared),
                 events: tx.clone(),
                 requests: requests.clone(),
+                away: Arc::default(),
             };
             match thread::Builder::new()
                 .name("albumen-library".into())
@@ -627,6 +636,12 @@ impl CoreHandle {
             .map_or_else(Vec::new, |library| library.subfolders(root, dir))
     }
 
+    /// The configured folders and everything below them that contains photos. Each folder
+    /// comes right before the folders inside of it.
+    pub fn folder_tree(&self) -> Vec<FolderSummary> {
+        self.snapshot().map_or_else(Vec::new, Snapshot::folder_tree)
+    }
+
     fn snapshot(&self) -> Option<&Snapshot> {
         Some(&*self.library.as_ref()?.snapshot)
     }
@@ -705,6 +720,25 @@ impl CoreHandle {
     pub fn local_path(&self, index: usize) -> Option<std::path::PathBuf> {
         let library = self.library.as_ref()?;
         library.snapshot.local_path(library.row(index)?)
+    }
+
+    /// An item of the library, whether it is part of what is shown or not.
+    pub fn item(&self, id: model::FileId) -> Option<TimelineItem> {
+        let library = self.snapshot()?;
+        library.item(library.row_of(id)? as usize, 0)
+    }
+
+    /// The newest photos that have a picture, whatever part of the library is shown.
+    pub fn newest_items(&self, count: usize) -> Vec<TimelineItem> {
+        match self.snapshot() {
+            Some(library) => library.newest(count),
+            None => self.query_items(0, count),
+        }
+    }
+
+    /// The moving part of a Live Photo, if it can be played.
+    pub fn live_clip(&self, id: model::FileId) -> Option<(PathBuf, Option<model::ByteRange>)> {
+        self.snapshot()?.live_clip(id)
     }
 
     /// `false` for a synthetic timeline.
@@ -818,6 +852,13 @@ impl CoreHandle {
                     let _ = edits.send(EditJob::Reload);
                 }
             }
+            CoreCommand::UseFiles(files) => {
+                *self
+                    .shared
+                    .files
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = files;
+            }
             CoreCommand::LoadPictures {
                 items,
                 px,
@@ -918,11 +959,11 @@ fn worker_loop(shared: Arc<SharedState>, tx: SyncSender<CoreEvent>) {
                 if queue.shutdown {
                     return;
                 }
-                // The viewer covers the grid, so its previews do not wait for tiles.
-                if let Some(job) = queue
-                    .prefetch
-                    .pop_front_if(|job| job.generation == PREVIEW_GENERATION)
-                {
+                // The viewer and the settings cover the grid, so what they show does not wait
+                // for tiles. During the first scan there can be hundreds of them.
+                if let Some(job) = queue.prefetch.pop_front_if(|job| {
+                    matches!(job.generation, PREVIEW_GENERATION | STRIP_GENERATION)
+                }) {
                     break job;
                 }
                 // LIFO for `Visible` so newest viewport requests win immediately (ADR 0012).
@@ -973,8 +1014,8 @@ fn worker_loop(shared: Arc<SharedState>, tx: SyncSender<CoreEvent>) {
             continue;
         }
 
-        let event = if let Some(thumbs) = &shared.thumbs {
-            thumbs.load(&shared.newest(), job).map_or(
+        let loaded = |pixels: Option<ThumbnailPixels>| {
+            pixels.map_or(
                 CoreEvent::ThumbnailFailed {
                     item_id: job.item_id,
                     generation: job.generation,
@@ -982,6 +1023,15 @@ fn worker_loop(shared: Arc<SharedState>, tx: SyncSender<CoreEvent>) {
                 },
                 CoreEvent::ThumbnailReady,
             )
+        };
+        let event = if FolderFiles::is_file(job.item_id) {
+            let files = Arc::clone(&shared.files.lock().unwrap_or_else(PoisonError::into_inner));
+            let newest = shared.newest();
+            let library = shared.thumbs.as_ref().map(|thumbs| (thumbs, &*newest));
+            let picture = files.load(library, job.item_id, u32::from(job.target_px));
+            loaded(picture.and_then(|picture| fit_to_job(picture, job)))
+        } else if let Some(thumbs) = &shared.thumbs {
+            loaded(thumbs.load(&shared.newest(), job))
         } else {
             CoreEvent::ThumbnailReady(generate_synthetic_thumbnail(
                 job.item_id,
@@ -1004,6 +1054,26 @@ fn worker_loop(shared: Arc<SharedState>, tx: SyncSender<CoreEvent>) {
     }
 }
 
+/// Exactly as large as it is drawn, so the renderer does not have to scale it.
+fn fit_to_job(
+    (width, height, rgba): (u32, u32, Vec<u8>),
+    job: ThumbJob,
+) -> Option<ThumbnailPixels> {
+    let target = albumen_thumb::cover_size(width, height, u32::from(job.target_px));
+    let rgba8 = if target == (width, height) {
+        rgba
+    } else {
+        albumen_thumb::downscale_rgba((width, height), &rgba, target).ok()?
+    };
+    Some(ThumbnailPixels {
+        item_id: job.item_id,
+        generation: job.generation,
+        width: target.0,
+        height: target.1,
+        rgba8,
+    })
+}
+
 impl LibraryThumbs {
     fn load(&self, library: &Snapshot, job: ThumbJob) -> Option<ThumbnailPixels> {
         let edge = u32::from(job.target_px);
@@ -1013,24 +1083,11 @@ impl LibraryThumbs {
             }
             self.decode_original(library.quick_source(job.item_id)?, edge)
         };
-        let (width, height, rgba) = match sharper() {
+        let picture = match sharper() {
             Some(image) => image,
             None => self.stored(library, job.item_id)?,
         };
-        // Exactly as large as it is drawn, so the renderer does not have to scale it.
-        let target = albumen_thumb::cover_size(width, height, edge);
-        let rgba8 = if target == (width, height) {
-            rgba
-        } else {
-            albumen_thumb::downscale_rgba((width, height), &rgba, target).ok()?
-        };
-        Some(ThumbnailPixels {
-            item_id: job.item_id,
-            generation: job.generation,
-            width: target.0,
-            height: target.1,
-            rgba8,
-        })
+        fit_to_job(picture, job)
     }
 
     fn stored(&self, library: &Snapshot, id: model::FileId) -> Option<(u32, u32, Vec<u8>)> {

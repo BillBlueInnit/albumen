@@ -157,7 +157,7 @@ dependencies = [
 
 [[package]]
 name = "albumen"
-version = "0.0.1-beta.1"
+version = "0.0.1-beta.2"
 dependencies = [
  "albumen-core-api",
  "raw-window-handle",
@@ -169,7 +169,7 @@ dependencies = [
 
 [[package]]
 name = "albumen-core-api"
-version = "0.0.1-beta.1"
+version = "0.0.1-beta.2"
 dependencies = [
  "albumen-db",
  "albumen-decode",
@@ -178,6 +178,7 @@ dependencies = [
  "albumen-metadata",
  "albumen-model",
  "albumen-platform-linux",
+ "albumen-platform-mac",
  "albumen-platform-win",
  "albumen-scan",
  "albumen-thumb",
@@ -198,7 +199,7 @@ dependencies = [
 
 [[package]]
 name = "albumen-db"
-version = "0.0.1-beta.1"
+version = "0.0.1-beta.2"
 dependencies = [
  "albumen-model",
  "crossbeam-channel",
@@ -210,10 +211,11 @@ dependencies = [
 
 [[package]]
 name = "albumen-decode"
-version = "0.0.1-beta.1"
+version = "0.0.1-beta.2"
 dependencies = [
  "albumen-model",
  "albumen-platform-linux",
+ "albumen-platform-mac",
  "albumen-platform-win",
  "gif",
  "image-webp",
@@ -226,7 +228,7 @@ dependencies = [
 
 [[package]]
 name = "albumen-jobs"
-version = "0.0.1-beta.1"
+version = "0.0.1-beta.2"
 dependencies = [
  "albumen-model",
  "blake3",
@@ -236,15 +238,16 @@ dependencies = [
 
 [[package]]
 name = "albumen-media"
-version = "0.0.1-beta.1"
+version = "0.0.1-beta.2"
 dependencies = [
  "albumen-model",
+ "albumen-platform-linux",
  "albumen-platform-win",
 ]
 
 [[package]]
 name = "albumen-metadata"
-version = "0.0.1-beta.1"
+version = "0.0.1-beta.2"
 dependencies = [
  "albumen-model",
  "blake3",
@@ -256,18 +259,18 @@ dependencies = [
 
 [[package]]
 name = "albumen-metadata-ffi"
-version = "0.0.1-beta.1"
+version = "0.0.1-beta.2"
 dependencies = [
  "albumen-metadata",
 ]
 
 [[package]]
 name = "albumen-model"
-version = "0.0.1-beta.1"
+version = "0.0.1-beta.2"
 
 [[package]]
 name = "albumen-platform-linux"
-version = "0.0.1-beta.1"
+version = "0.0.1-beta.2"
 dependencies = [
  "futures-lite",
  "jiff",
@@ -283,8 +286,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "albumen-platform-mac"
+version = "0.0.1-beta.2"
+dependencies = [
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-foundation 0.3.2",
+ "objc2-image-io",
+ "raw-window-handle",
+ "tempfile",
+ "thiserror 2.0.24",
+]
+
+[[package]]
 name = "albumen-platform-win"
-version = "0.0.1-beta.1"
+version = "0.0.1-beta.2"
 dependencies = [
  "thiserror 2.0.24",
  "windows 0.101.0",
@@ -293,7 +311,7 @@ dependencies = [
 
 [[package]]
 name = "albumen-scan"
-version = "0.0.1-beta.1"
+version = "0.0.1-beta.2"
 dependencies = [
  "albumen-model",
  "albumen-platform-linux",
@@ -306,7 +324,7 @@ dependencies = [
 
 [[package]]
 name = "albumen-thumb"
-version = "0.0.1-beta.1"
+version = "0.0.1-beta.2"
 dependencies = [
  "albumen-decode",
  "albumen-model",
@@ -2518,8 +2536,6 @@ dependencies = [
 [[package]]
 name = "icu_segmenter_data"
 version = "2.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "913a7d294ad056474749152107309fdee3ec17d2482d1ab70fdc61a81c64b9a3"
 
 [[package]]
 name = "idna"
@@ -3027,15 +3043,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "matchers"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d1525a2a28c7f4fa0fc98bb91ae755d1e2d1505079e05539e35bc876b5d65ae9"
-dependencies = [
- "regex-automata",
-]
-
-[[package]]
 name = "memchr"
 version = "2.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3510,6 +3517,16 @@ dependencies = [
  "block2 0.6.2",
  "objc2 0.6.5",
  "objc2-core-foundation",
+]
+
+[[package]]
+name = "objc2-image-io"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "32b0446e98cf4a784cc7a0177715ff317eeaa8463841c616cfc78aa4f953c4ea"
+dependencies = [
+ "objc2-core-foundation",
+ "objc2-core-graphics",
 ]
 
 [[package]]
@@ -5315,12 +5332,8 @@ version = "0.3.24"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9e98ad6ef3fc67ef03a0d0907ced80cb96de58862a9bcca4cb7b97405178c213"
 dependencies = [
- "matchers",
- "once_cell",
- "regex-automata",
  "sharded-slab",
  "thread_local",
- "tracing",
  "tracing-core",
 ]
 
@@ -6599,7 +6612,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "0.0.1-beta.1"
+version = "0.0.1-beta.2"
 
 [[package]]
 name = "yazi"

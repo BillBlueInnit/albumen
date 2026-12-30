@@ -92,6 +92,12 @@ fn uuid_of(source: &str) -> Option<String> {
         .map(|link| link.file_name().to_string_lossy().into_owned())
 }
 
+/// Free space for this user on the file system that holds `dir`.
+pub fn available_bytes(dir: &Path) -> Option<u64> {
+    let stat = rustix::fs::statvfs(dir).ok()?;
+    stat.f_bavail.checked_mul(stat.f_frsize)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

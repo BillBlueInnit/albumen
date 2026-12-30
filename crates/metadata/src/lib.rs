@@ -15,6 +15,7 @@
 //!   update). Never call `std::fs::write` on user files.
 #![forbid(unsafe_code)]
 
+mod apple;
 pub mod reader;
 pub mod rotate;
 pub mod tags;

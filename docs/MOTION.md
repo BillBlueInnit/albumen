@@ -54,6 +54,9 @@ menu travels while it fades in.
   the open photo, so the frame around it never leaves the middle by more than half a picture.
   Let go while it moves, and it rolls out. Photos that pass by are shown from their thumbnails.
   Decoding, metadata and playback wait until one of them stays for 120 ms.
+- **Live Photos.** The movie fades in over the photo when its first picture is there and fades
+  out when it ends, so the photo never jumps. Someone who opens the movie from the file manager
+  sees it move at once.
 - **Controls above a photo** fade after 2.5 s of inactivity. Moving the pointer or navigating by button,
   key or filmstrip resets the timer. Closing the viewer gives pointer input back to the grid
   immediately, even while the previous photo is still returning to its tile.

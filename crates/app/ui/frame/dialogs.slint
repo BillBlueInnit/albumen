@@ -4,8 +4,7 @@ import { Theme, Metrics } from "../theme.slint";
 import { Glyph } from "../widgets/glyph.slint";
 import {
     Dialog, TextField, Button, ButtonKind, IconButton, SegmentBar, Segment, Switch, CheckBox, Label, Caption, Hairline,
-    ProgressLine, MenuEntry,
-} from "../widgets/controls.slint";
+    ProgressLine, MenuEntry, Paragraph } from "../widgets/controls.slint";
 import { Library, LibraryDialog } from "../pages/library.slint";
 import { DedupeState } from "../pages/dedupe-view.slint";
 
@@ -54,13 +53,6 @@ export global DiagnosticsState {
     in property <bool> status-is-error;
     callback export();
     callback open-logs();
-}
-
-component Paragraph inherits Text {
-    color: Theme.text-secondary;
-    font-family: Metrics.font-family;
-    font-size: 13px;
-    wrap: word-wrap;
 }
 
 component NameDialog inherits Dialog {

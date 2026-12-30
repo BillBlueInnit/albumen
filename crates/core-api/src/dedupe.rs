@@ -17,6 +17,7 @@ use crate::engine::validate_rel_path;
 ///
 /// Regardless of policy, online non-cloud local files always take strict
 /// precedence over offline volumes, which take precedence over cloud placeholders.
+/// Next come Live Photos, whose moving part a copy without it would lose.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum KeepBestPolicy {
     /// Prefer highest pixel area, then clean filename without copy suffixes,
@@ -241,6 +242,25 @@ impl DedupeService {
             .collect())
     }
 
+    /// The movies that belong to Live Photos among `photos` and are files of their own.
+    /// They have to go wherever the photo goes.
+    pub fn live_movies(
+        index: &Path,
+        photos: &[FileId],
+    ) -> Result<HashMap<FileId, ResolvedDuplicatePath>, EngineError> {
+        let pairs = open_index_reader(index)?.live_movies(photos)?;
+        let ids: Vec<FileId> = pairs.iter().map(|&(_, movie)| movie).collect();
+        let mut movies: HashMap<FileId, ResolvedDuplicatePath> =
+            Self::resolve_member_paths(index, &ids)?
+                .into_iter()
+                .map(|movie| (movie.file_id, movie))
+                .collect();
+        Ok(pairs
+            .into_iter()
+            .filter_map(|(photo, movie)| Some((photo, movies.remove(&movie)?)))
+            .collect())
+    }
+
     /// Hide successfully recycled copies from subsequent scans.
     pub fn mark_missing(index: &Path, ids: &[FileId]) -> Result<(), EngineError> {
         albumen_db::IndexDb::mark_items_missing_by_ids(index, ids)?;
@@ -367,7 +387,10 @@ fn compare_keep_priority(
         u64::from(m.width.unwrap_or(0)).saturating_mul(u64::from(m.height.unwrap_or(0)))
     };
 
-    let primary = availability(a).cmp(&availability(b));
+    // Only one of two copies with the same picture may have its moving part.
+    let primary = availability(a)
+        .cmp(&availability(b))
+        .then_with(|| b.is_live.cmp(&a.is_live));
     if primary != std::cmp::Ordering::Equal {
         return primary;
     }
@@ -429,6 +452,7 @@ mod tests {
             is_online,
             is_cloud_placeholder: is_cloud,
             has_exif_time: has_exif,
+            is_live: false,
         }
     }
 

@@ -9,8 +9,11 @@ export component Glyph inherits Rectangle {
     private property <bool> solid: root.name == "heart-filled" || root.name == "play"
         || root.name == "pause" || root.name == "star-filled";
 
+    // The symbol fonts of Windows have none for Live Photos.
+    private property <bool> drawn: !Metrics.windows-chrome || root.name == "live";
+
     // Segoe Fluent Icons and Segoe MDL2 Assets share these code points.
-    if Metrics.windows-chrome : Text {
+    if !root.drawn : Text {
         width: parent.width;
         height: parent.height;
         horizontal-alignment: center;
@@ -70,11 +73,10 @@ export component Glyph inherits Rectangle {
             : root.name == "remove" ? "\u{e8bb}"
             : root.name == "undo" ? "\u{e7a7}"
             : root.name == "warning" ? "\u{e7ba}"
-            : root.name == "live" ? "\u{e9d9}"
             : "";
     }
 
-    if !Metrics.windows-chrome : Path {
+    if root.drawn : Path {
         width: 100%;
         height: 100%;
         viewbox-width: 24;

@@ -1,0 +1,83 @@
+// Writes the same information into all selected photos.
+import { Theme, Metrics } from "../theme.slint";
+import { Dialog, ProgressLine, Label, Caption, Paragraph, TextField, Button, ButtonKind } from "../widgets/controls.slint";
+
+export enum BatchInfoPhase { none, edit, working, done }
+
+export global BatchInfoState {
+    in-out property <BatchInfoPhase> phase;
+    in property <string> title;
+    in-out property <string> description;
+    in-out property <string> author;
+    in-out property <string> copyright;
+    in-out property <string> keywords;
+    in property <string> error;
+    in property <bool> can-apply;
+    in property <bool> can-undo;
+    in property <bool> can-stop;
+    in property <float> progress;
+    // How far it is, and afterwards which photos were left out and why.
+    in property <string> status;
+    in property <[string]> problems;
+    callback edited();
+    callback apply();
+    callback undo();
+    // Stops the work, or closes the dialog.
+    callback dismiss();
+}
+
+component Field inherits VerticalLayout {
+    in property <string> label;
+    in property <string> hint: @tr("Unchanged");
+    in-out property <string> text <=> input.text;
+    public function focus-input() { input.focus(); }
+    spacing: 4px;
+    Caption { text: root.label; }
+    input := TextField {
+        name: root.label;
+        placeholder: root.hint;
+        edited => { BatchInfoState.edited(); }
+        accepted => { if BatchInfoState.can-apply { BatchInfoState.apply(); } }
+    }
+}
+
+export component BatchInfoDialogs inherits Rectangle {
+    if BatchInfoState.phase == BatchInfoPhase.edit : Dialog {
+        has-input: true;
+        title: BatchInfoState.title;
+        message: @tr("Only the fields that you fill in are changed.");
+        confirm: @tr("Apply");
+        can-confirm: BatchInfoState.can-apply;
+        confirmed => { BatchInfoState.apply(); }
+        dismissed => { BatchInfoState.dismiss(); }
+        init => { first.focus-input(); }
+        first := Field { label: @tr("Description"); text <=> BatchInfoState.description; }
+        Field { label: @tr("Author"); text <=> BatchInfoState.author; }
+        Field { label: @tr("Copyright"); text <=> BatchInfoState.copyright; }
+        Field { label: @tr("Add Keywords"); hint: @tr("Separated by commas"); text <=> BatchInfoState.keywords; }
+        if BatchInfoState.error != "" : Paragraph { text: BatchInfoState.error; color: Theme.status-error; accessible-live-region: polite; }
+        if BatchInfoState.can-undo : HorizontalLayout {
+            alignment: start;
+            Button { kind: ButtonKind.subtle; icon: "undo"; label: @tr("Undo Last"); clicked => { BatchInfoState.undo(); } }
+        }
+    }
+    if BatchInfoState.phase == BatchInfoPhase.working : Dialog {
+        busy: !BatchInfoState.can-stop;
+        title: BatchInfoState.title;
+        cancel: @tr("Stop");
+        dismissed => { BatchInfoState.dismiss(); }
+        ProgressLine { ratio: BatchInfoState.progress; }
+        Caption { text: BatchInfoState.status; }
+    }
+    if BatchInfoState.phase == BatchInfoPhase.done : Dialog {
+        title: BatchInfoState.title;
+        message: BatchInfoState.status;
+        cancel: @tr("Close");
+        dismissed => { BatchInfoState.dismiss(); }
+        for problem in BatchInfoState.problems : Paragraph { text: problem; }
+        if BatchInfoState.can-undo : HorizontalLayout {
+            alignment: start;
+            Button { kind: ButtonKind.subtle; icon: "undo"; label: @tr("Undo Last"); clicked => { BatchInfoState.undo(); } }
+        }
+    }
+}
