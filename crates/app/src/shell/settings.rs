@@ -213,6 +213,7 @@ impl AppShell {
             .set_strip_size(index_of(&FILMSTRIPS, &settings.filmstrip));
         state.set_auto_scan(index_of(&AUTO_SCANS, &settings.auto_scan));
         state.set_integration_supported(shell_status.supported);
+        state.set_integration_from_package(shell_status.from_package);
         state.set_integration_enabled(settings.shell_integration_enabled);
         state.set_stale_exe_warning(stale_warning.into());
         state.set_check_on_startup(settings.check_updates_on_startup);

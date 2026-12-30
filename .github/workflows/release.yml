@@ -1,13 +1,9 @@
-# Publishes a GitHub Release when a version tag is pushed:
-#   git tag v0.1.0 && git push origin v0.1.0
-# Pre-releases (e.g. v0.2.0-beta.1) are marked `prerelease: true`.
-# The tag must match `[workspace.package].version` in Cargo.toml.
-# Asset naming (ADR 0017 & ADR 0020):
-#   - albumen-<version>-windows-x64.zip
-#   - albumen-<version>-windows-arm64.zip
-#   - albumen-<version>-windows-x64-pdb.zip
-#   - albumen-<version>-windows-arm64-pdb.zip
-#   - SHA256SUMS.txt
+# Publishes a GitHub Release for a version tag such as v0.1.0. The tag has to match
+# `[workspace.package].version` in Cargo.toml. A version with a suffix, such as
+# v0.2.0-beta.1, becomes a pre-release.
+#
+# If CI has passed for this commit on main, its packages are published as they are. Only
+# without them, everything is built here.
 name: Release
 
 on:
@@ -16,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing tag to (re)build, e.g. v0.1.0
+        description: Existing tag to publish again, e.g. v0.1.0
         required: true
         type: string
 
@@ -28,203 +24,123 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  CARGO_TERM_COLOR: always
   TAG: ${{ inputs.tag || github.ref_name }}
 
 jobs:
-  # Fail fast if the tag does not match Cargo.toml, and record whether the tag
-  # is a pre-release (`-` suffix per SemVer, e.g. v0.2.0-beta.1).
-  verify-tag:
-    name: Verify tag and version
+  prepare:
+    name: Check the tag and look for packages
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
+      actions: read
     outputs:
-      commit: ${{ steps.check.outputs.commit }}
-      version: ${{ steps.check.outputs.version }}
-      prerelease: ${{ steps.check.outputs.prerelease }}
+      commit: ${{ steps.tag.outputs.commit }}
+      version: ${{ steps.tag.outputs.version }}
+      prerelease: ${{ steps.tag.outputs.prerelease }}
+      run: ${{ steps.packages.outputs.run }}
     steps:
       - uses: actions/checkout@v7
         with:
           ref: refs/tags/${{ env.TAG }}
 
-      - id: check
-        name: Validate tag against Cargo.toml
-        shell: bash
+      - id: tag
+        name: Compare the tag with Cargo.toml
         run: |
           set -euo pipefail
-          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
-            echo "::error::Tag '$TAG' does not match SemVer format v<major>.<minor>.<patch>[-prerelease][+build]"
-            exit 1
-          fi
-          version=$(python3 - <<'PY'
-          import tomllib
-          with open("Cargo.toml", "rb") as f:
-              data = tomllib.load(f)
-          print(data["workspace"]["package"]["version"])
-          PY
-          )
-          if [ -z "$version" ]; then
-            echo "::error::Could not read [workspace.package].version from Cargo.toml"
-            exit 1
-          fi
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
           if [ "v$version" != "$TAG" ]; then
-            echo "::error::Tag '$TAG' does not match [workspace.package].version '$version' in Cargo.toml"
+            echo "::error::Tag '$TAG' does not match version '$version' in Cargo.toml"
             exit 1
           fi
-          prerelease=false
-          if [[ "$version" == *-* ]]; then
-            prerelease=true
-          fi
-          commit=$(git rev-parse HEAD)
-          echo "Verified tag $TAG (version=$version, prerelease=$prerelease, commit=$commit)"
           {
-            echo "commit=$commit"
+            echo "commit=$(git rev-parse HEAD)"
             echo "version=$version"
-            echo "prerelease=$prerelease"
+            echo "prerelease=$([[ "$version" == *-* ]] && echo true || echo false)"
           } >> "$GITHUB_OUTPUT"
 
-  # Run the full Windows CI checks, build the release binary, and package the
-  # portable zip (no .pdb) plus a separate .pdb archive for crash symbolication.
-  build:
-    needs: verify-tag
-    name: ${{ matrix.name }}
-    timeout-minutes: 90
-    permissions:
-      contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { name: Windows x64, os: windows-latest, target: x86_64-pc-windows-msvc, arch: x64 }
-          - { name: Windows arm64, os: windows-11-arm, target: aarch64-pc-windows-msvc, arch: arm64 }
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ needs.verify-tag.outputs.commit }}
-
-      # Installs the toolchain pinned in rust-toolchain.toml.
-      - uses: actions-rust-lang/setup-rust-toolchain@v2
-        with:
-          cache: false
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: release-${{ matrix.target }}
-
-      - name: Format
-        run: cargo fmt --all -- --check
-
-      - name: Repository rules
-        run: cargo xtask lint
-
-      - name: Clippy
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
-
-      - name: Tests
-        run: cargo test --workspace --locked
-
-      - name: Build release with the static CRT
+      - id: packages
+        name: Find the packages that CI has built for this commit
         env:
-          RUSTFLAGS: "-C target-feature=+crt-static -C link-arg=/OPT:REF,ICF"
-        run: cargo build --release --locked --target ${{ matrix.target }} -p albumen
-
-      - name: Package, check runtime imports and measure final assets
-        run: python scripts/package_windows.py ${{ matrix.arch }} ${{ needs.verify-tag.outputs.version }} --out out
-
-      - name: Verify portable executable and record performance
-        shell: pwsh
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ steps.tag.outputs.commit }}
         run: |
-          Expand-Archive -LiteralPath "out/albumen-${{ needs.verify-tag.outputs.version }}-windows-${{ matrix.arch }}.zip" -DestinationPath portable
-          ./scripts/test_windows.ps1 -Executable ./portable/albumen.exe -Benchmark
+          set -euo pipefail
+          run=$(gh run list --workflow ci.yml --branch main --event push --commit "$COMMIT" --status success --json databaseId --jq '.[0].databaseId // empty')
+          if [ -n "$run" ]; then
+            left=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts?per_page=100" --jq '[.artifacts[] | select((.name | startswith("package-")) and (.expired | not))] | length')
+            [ "$left" -ge 4 ] || run=
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          if [ -n "$run" ]; then
+            echo "The packages of CI run $run are published." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "CI has no packages for this commit, so they are built now." >> "$GITHUB_STEP_SUMMARY"
+          fi
 
-      - uses: actions/upload-artifact@v7
-        with:
-          name: windows-${{ matrix.arch }}
-          path: out/*
-          if-no-files-found: error
+  build:
+    needs: prepare
+    if: needs.prepare.outputs.run == ''
+    uses: ./.github/workflows/build.yml
+    with:
+      ref: ${{ needs.prepare.outputs.commit }}
 
   publish:
-    needs: [verify-tag, build]
-    name: Publish GitHub Release
+    needs: [prepare, build]
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && (needs.build.result == 'success' || needs.build.result == 'skipped') }}
+    name: Publish
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: write
+      actions: read
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ needs.verify-tag.outputs.commit }}
+          ref: ${{ needs.prepare.outputs.commit }}
           fetch-depth: 0
 
       - uses: actions/download-artifact@v8
         with:
+          pattern: package-*
           path: dist
           merge-multiple: true
+          run-id: ${{ needs.prepare.outputs.run || github.run_id }}
+          github-token: ${{ github.token }}
 
-      - name: Verify release assets and generate SHA256SUMS.txt
-        shell: bash
+      # A file that is missing or not on this list stops the release.
+      - name: Check the files and add their checksums
         env:
-          VERSION: ${{ needs.verify-tag.outputs.version }}
+          VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           set -euo pipefail
-          assets=(
-            "albumen-${VERSION}-windows-x64.zip"
-            "albumen-${VERSION}-windows-arm64.zip"
-            "albumen-${VERSION}-windows-x64-pdb.zip"
-            "albumen-${VERSION}-windows-arm64-pdb.zip"
-            "albumen-${VERSION}-windows-x64-sizes.json"
-            "albumen-${VERSION}-windows-arm64-sizes.json"
-          )
-          for asset in "${assets[@]}"; do
-            test -s "dist/$asset" || { echo "::error::Missing or empty release asset: $asset"; exit 1; }
-          done
-          (
-            cd dist
-            sha256sum "${assets[@]}" > SHA256SUMS.txt
-            cat SHA256SUMS.txt
-          )
+          cd dist
+          for file in linux-x64.{deb,pkg.tar.zst,rpm,tar.gz} windows-{arm64,x64,x86}.zip; do
+            echo "albumen-$VERSION-$file"
+          done | sort > ../expected.txt
+          ls | sort | diff ../expected.txt -
+          for file in *; do test -s "$file"; done
+          sha256sum -- * > ../SHA256SUMS.txt
+          mv ../SHA256SUMS.txt .
+          cat SHA256SUMS.txt
 
-      - name: Generate release notes with git-cliff
-        id: cliff
+      - name: Describe what is new
         uses: orhun/git-cliff-action@v4
         with:
           config: .github/cliff.toml
           args: --current --strip all
         env:
-          OUTPUT: RELEASE_NOTES.md
+          OUTPUT: NOTES.md
 
-      - name: Include exact download sizes in release notes
-        run: |
-          python3 - <<'PY'
-          import glob, json
-          with open("RELEASE_NOTES.md", "a", encoding="utf-8") as notes:
-              print("\n## Windows package sizes\n", file=notes)
-              for name in sorted(glob.glob("dist/*-sizes.json")):
-                  with open(name) as f:
-                      report = json.load(f)
-                  sizes = report["bytes"]
-                  result = "over target" if any(report["excess_bytes"].values()) else "within target"
-                  print(f"- {report['arch']} — EXE {sizes['exe']:,} bytes, portable ZIP {sizes['zip']:,} bytes ({result})", file=notes)
-          PY
+      - name: Say which file is for whom
+        run: cat .github/downloads.md >> NOTES.md
 
-      - name: Create or update GitHub Release
-        uses: softprops/action-gh-release@v3
+      - uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ env.TAG }}
           name: Albumen ${{ env.TAG }}
-          prerelease: ${{ needs.verify-tag.outputs.prerelease == 'true' }}
-          body_path: RELEASE_NOTES.md
-          generate_release_notes: false
+          prerelease: ${{ needs.prepare.outputs.prerelease == 'true' }}
+          body_path: NOTES.md
           fail_on_unmatched_files: true
           overwrite_files: true
-          files: |
-            dist/albumen-${{ needs.verify-tag.outputs.version }}-windows-x64.zip
-            dist/albumen-${{ needs.verify-tag.outputs.version }}-windows-arm64.zip
-            dist/albumen-${{ needs.verify-tag.outputs.version }}-windows-x64-pdb.zip
-            dist/albumen-${{ needs.verify-tag.outputs.version }}-windows-arm64-pdb.zip
-            dist/SHA256SUMS.txt
-            dist/albumen-${{ needs.verify-tag.outputs.version }}-windows-x64-sizes.json
-            dist/albumen-${{ needs.verify-tag.outputs.version }}-windows-arm64-sizes.json
+          files: dist/*

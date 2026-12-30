@@ -68,6 +68,8 @@ pub fn pick_library_folder(owner: isize) -> Result<Option<PathBuf>, ShellIntegra
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShellIntegrationStatus {
     pub supported: bool,
+    /// The app was installed by a package that takes care of this.
+    pub from_package: bool,
     pub portable_warning: bool,
     pub stale_registered_exe: Option<PathBuf>,
 }
@@ -77,6 +79,10 @@ pub struct ShellIntegrationStatus {
 pub fn query_status(exe_path: &Path, is_portable: bool) -> ShellIntegrationStatus {
     ShellIntegrationStatus {
         supported: cfg!(any(windows, target_os = "linux")),
+        #[cfg(target_os = "linux")]
+        from_package: albumen_platform_linux::desktop::is_from_package(exe_path),
+        #[cfg(not(target_os = "linux"))]
+        from_package: false,
         portable_warning: is_portable,
         stale_registered_exe: check_stale_registration(exe_path),
     }

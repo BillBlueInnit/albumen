@@ -29,6 +29,8 @@ export global SettingsState {
     in property <[RootItem]> roots;
 
     in property <bool> integration-supported: true;
+    // A package of the system has registered the app already.
+    in property <bool> integration-from-package;
     in property <bool> integration-enabled;
     in property <string> stale-exe-warning;
 
@@ -326,7 +328,7 @@ export component SettingsView inherits Flickable {
 
         if SettingsState.integration-supported : Section {
             title: @tr("System Integration");
-            Row {
+            if !SettingsState.integration-from-package : Row {
                 first: true;
                 icon: "system";
                 title: @tr("Open photos with Albumen");
@@ -349,13 +351,14 @@ export component SettingsView inherits Flickable {
                 }
             }
             Row {
+                first: SettingsState.integration-from-package;
                 icon: "check";
                 title: @tr("Default photo viewer");
                 description: @tr("Opens photos in Albumen when you double-click them.");
                 Trailing {
                     Button {
                         label: @tr("Set Default");
-                        is-enabled: SettingsState.integration-enabled || !SettingsState.is-portable;
+                        is-enabled: SettingsState.integration-from-package || SettingsState.integration-enabled || !SettingsState.is-portable;
                         clicked => { SettingsState.open-default-apps(); }
                     }
                 }

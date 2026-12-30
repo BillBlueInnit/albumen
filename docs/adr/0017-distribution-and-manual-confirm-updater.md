@@ -13,7 +13,7 @@
 ## Decision
 See the [release checklist](../RELEASE.md) for mandatory per-architecture measurements, portable runtime checks and size targets. The Windows release profile uses static CRT linkage, size optimization and full LTO. Keep PDB archives separate from user downloads.
 
-1. **Release Artifacts:** Publish `Albumen-<version>-windows-x64.zip` and `Albumen-<version>-windows-arm64.zip` (plus detached `.pdb` symbols as separate release assets, ADR 0020) via GitHub Actions on `v*` tag push after verifying `ci.yml` succeeded on that exact commit (BoxPilot pattern).
+1. **Release Artifacts:** Publish `albumen-<version>-windows-{x64,arm64,x86}.zip` and the Linux packages listed in [RELEASE.md](../RELEASE.md) via GitHub Actions on `v*` tag push. The files are the ones that `ci.yml` built and tested for that exact commit. Symbols and size reports are not part of a release (ADR 0020). *(Changed for 0.1: before, only x64 and ARM64 were built, and symbols were release assets.)*
 2. **Manual-Confirm Updater Workflow:**
    - Startup background check (can be disabled in Settings; **only network call in the entire app**): runs on a single std background thread using blocking **`ureq`** backed by OS TLS (**`native-tls` / Windows Schannel** — zero `tokio`, zero `aws-lc-sys`, zero `cmake`).
    - Version comparison uses the **`semver`** crate.

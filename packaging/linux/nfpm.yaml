@@ -1,0 +1,53 @@
+# The installable Linux packages: .deb, .rpm and Arch. scripts/package_linux.py fills in the
+# variables. All of them contain the same program as the archive without an installer.
+name: albumen
+arch: amd64
+platform: linux
+version: ${VERSION}
+version_schema: semver
+release: 1
+section: graphics
+priority: optional
+maintainer: BillBlueInnit <149001357+BillBlueInnit@users.noreply.github.com>
+description: |
+  Fast photo library and image viewer.
+  Browses your folders without changing or moving anything.
+homepage: https://github.com/BillBlueInnit/albumen
+license: MIT
+
+contents:
+  - src: ${STAGE}/albumen
+    dst: /usr/bin/albumen
+    expand: true
+    file_info: { mode: 0755 }
+  # Makes the app appear in the menu and in "Open with". The desktop updates its lists by
+  # itself when files arrive in these folders.
+  - src: packaging/linux/io.github.billblueinnit.albumen.desktop
+    dst: /usr/share/applications/io.github.billblueinnit.albumen.desktop
+    file_info: { mode: 0644 }
+  - src: crates/app/assets/albumen.svg
+    dst: /usr/share/icons/hicolor/scalable/apps/io.github.billblueinnit.albumen.svg
+    file_info: { mode: 0644 }
+  - src: crates/app/assets/albumen-symbolic.svg
+    dst: /usr/share/icons/hicolor/symbolic/apps/io.github.billblueinnit.albumen-symbolic.svg
+    file_info: { mode: 0644 }
+  - src: LICENSE
+    dst: /usr/share/licenses/albumen/LICENSE
+    file_info: { mode: 0644 }
+  - src: THIRD_PARTY_NOTICES.md
+    dst: /usr/share/licenses/albumen/THIRD_PARTY_NOTICES.md
+    file_info: { mode: 0644 }
+
+# Codecs and drivers are looked up at run time, so the app starts without them.
+overrides:
+  deb:
+    depends: [libc6 (>= 2.35), libfontconfig1]
+    recommends: [libheif1, libgl1, libegl1, xdg-desktop-portal]
+  rpm:
+    depends: [glibc >= 2.35, fontconfig]
+    recommends: [libheif, mesa-libGL, mesa-libEGL, xdg-desktop-portal]
+  archlinux:
+    depends: [glibc, fontconfig, libglvnd]
+
+archlinux:
+  packager: BillBlueInnit <149001357+BillBlueInnit@users.noreply.github.com>

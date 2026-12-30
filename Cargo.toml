@@ -138,7 +138,6 @@ tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", default-features = false, features = [
     "std",
     "fmt",
-    "env-filter",
 ] }
 kamadak-exif = "0.6.2"
 img-parts = "0.4.2"

@@ -57,7 +57,7 @@ flowchart LR
   - `albumen-scan`: Windows `FindFirstFileExW` parallel walk, directory-mtime pruning, volume GUID/serial tracking, OneDrive/cloud placeholder detection (`RECALL_ON_DATA_ACCESS` / `RECALL_ON_OPEN` / `OFFLINE`).
   - `albumen-decode` + `albumen-thumb`: `zune-jpeg`, `png`, `image-webp`, `gif`, plus `platform-win` WIC decoder for HEIF/AVIF; `moxcms` ICC -> sRGB; `mozjpeg-rs` encoding; 256 MB pack writer/reader; `jobs` 3-lane scheduler + `poison.journal`.
   - `albumen-metadata` foundation: 102-tag catalog, validators, and `MetadataHooks` contract (Option A **`albumen-metadata-ffi`** C ABI + header-only C++ RAII wrapper planned).
-- [x] Release workflow (`.github/workflows/release.yml`) modeled on BoxPilot (`v*` tag -> x64 + arm64 `.zip` + archived `.pdb` -> GitHub Release) and `git-cliff` config (`.github/cliff.toml`). *(Files added; live tag run verification pending.)*
+- [x] Release workflow (`.github/workflows/release.yml`) modeled on BoxPilot (`v*` tag -> packages of the CI run for that commit -> GitHub Release, see [RELEASE.md](RELEASE.md)) and `git-cliff` config (`.github/cliff.toml`). *(Files added; live tag run verification pending.)*
 
 ---
 

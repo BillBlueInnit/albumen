@@ -1,73 +1,38 @@
-# Every push and PR. The release workflow (M0 task, modelled on BoxPilot's)
-# must verify that this workflow passed on the tagged commit before building.
+# Every pull request and every commit on main. The checks run side by side, and only main
+# writes caches: GitHub keeps 10 GB, and the caches of every branch used to displace each other.
 name: CI
 
 on:
   push:
     branches: [main]
-    tags-ignore: ['v*']
   pull_request:
   workflow_dispatch:
+    inputs:
+      all:
+        description: Build the packages for every platform
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  # A release takes its packages from the run on main, which has to finish for that.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  # Nobody debugs these builds. Without line tables they compile and restore faster.
+  CARGO_PROFILE_DEV_DEBUG: 0
 
 jobs:
-  windows:
-    name: ${{ matrix.name }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { name: Windows x64, os: windows-latest, target: x86_64-pc-windows-msvc, arch: x64 }
-          - { name: Windows arm64, os: windows-11-arm, target: aarch64-pc-windows-msvc, arch: arm64 }
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v7
-
-      # Installs the toolchain pinned in rust-toolchain.toml.
-      - uses: actions-rust-lang/setup-rust-toolchain@v2
-        with:
-          cache: false
-
-      - uses: Swatinem/rust-cache@v2
-
-      - name: Format
-        run: cargo fmt --all -- --check
-
-      - name: Repository rules
-        run: cargo xtask lint
-
-      - name: Clippy
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
-
-      - name: Tests
-        run: cargo test --workspace --locked
-
-      - name: Build release
-        env:
-          RUSTFLAGS: "-C target-feature=+crt-static -C link-arg=/OPT:REF,ICF"
-        run: cargo build --release --locked --target ${{ matrix.target }} -p albumen
-
-      - name: Check portable package sizes
-        run: python scripts/package_windows.py ${{ matrix.arch }} 0.0.0-ci
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: sizes-${{ matrix.arch }}
-          path: target/packages/*-sizes.json
-          if-no-files-found: error
-
-      - name: App starts
-        shell: pwsh
-        run: ./scripts/test_windows.ps1 -Executable ./target/${{ matrix.target }}/release/albumen.exe
-
-  linux:
-    name: Linux x64
+  # Clippy for Windows runs here as well. It does not link anything, and Linux machines are
+  # twice as fast.
+  lint:
+    name: Lints
+    timeout-minutes: 30
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -75,25 +40,73 @@ jobs:
       - uses: actions-rust-lang/setup-rust-toolchain@v2
         with:
           cache: false
+          target: x86_64-pc-windows-gnu
+          components: rustfmt, clippy
+
+      - name: Format
+        run: cargo fmt --all -- --check
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: lint
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Repository rules
+        run: cargo xtask lint
 
       - name: System libraries
-        run: sudo apt-get update && sudo apt-get install -y dbus libfontconfig1-dev libssl-dev libwayland-client0 libheif1
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 libfontconfig1-dev libssl-dev
 
-      - name: Clippy
+      - name: Clippy for Linux
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Clippy for Windows
+        run: cargo clippy --workspace --all-targets --locked --target x86_64-pc-windows-gnu -- -D warnings
+
+  test:
+    name: Tests on ${{ matrix.name }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux, os: ubuntu-latest }
+          - { name: Windows, os: windows-latest }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          cache: false
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: test
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: System libraries
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends dbus libfontconfig1-dev libssl-dev libwayland-client0 libheif1
 
       - name: Tests
         run: cargo test --workspace --locked
 
       # A private session bus with a mock portal, and an in-process compositor.
       - name: Desktop integration tests
+        if: runner.os == 'Linux'
         run: dbus-run-session -- cargo test -p albumen-platform-linux --locked -- --ignored portal compositor
 
   deny:
     name: Licenses and advisories
+    timeout-minutes: 10
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: EmbarkStudios/cargo-deny-action@v2
+
+  packages:
+    name: Packages
+    uses: ./.github/workflows/build.yml
+    with:
+      all: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.all) }}
