@@ -28,3 +28,11 @@ test "$(pgrep -f "$program" | wc -l)" -eq 1
 osascript -e 'tell application "System Events" to tell appearance preferences to set dark mode to true' || true
 picture viewer-dark 5
 pkill -f "$program" || true
+
+# Not used by default. The picture shows when that can change.
+"$program" --renderer femtovg "$folder/photos/IMG_3.heic" &
+picture viewer-opengl 6
+kill %1 || true
+"$program" --locale zh_CN &
+picture library-zh 6
+kill %2 || true

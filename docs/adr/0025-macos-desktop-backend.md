@@ -20,15 +20,16 @@ The owner wants a macOS version in the style of the system, for Apple silicon on
 6. **Folders** are watched by comparing the times of all known folders every ten seconds (`crates/scan/src/poll.rs`). This is plain Rust and is tested on every system. A file that is overwritten in place is only noticed by a scan.
 7. **Everything else** uses `/usr/bin/open`, `NSFileManager` for the trash and `NSOpenPanel` for folders.
 8. **Videos** open in QuickTime Player. Live Photos show their photo.
-9. **Package:** `Albumen.app` in a ZIP, signed without a certificate. It is an alternate viewer in "Open With" and does not make itself the default.
+9. **Drawing** uses the software renderer. With OpenGL, the first photo makes the rows of the whole window as long as those of the photo on the Macs of our CI, which have no graphics hardware. FemtoVG puts the row length back after every upload, so this looks like a fault of that driver, but nobody can check it on a real Mac. `--renderer femtovg` still selects OpenGL.
+10. **Package:** `Albumen.app` in a ZIP, signed without a certificate. It is an alternate viewer in "Open With" and does not make itself the default.
 
 ## Enforcement
-`macos.yml` builds the package on macOS, runs the tests of `platform-mac` there (a HEIF file that the system made, the trash), opens a photo in the running app with `open -a` and keeps pictures of the window.
+`macos.yml` builds the package on macOS, runs the tests of `platform-mac` there (a HEIF file that the system made, the trash), opens a photo in the running app with `open -a` and keeps pictures of the window. Passing tests are not enough: the fault in the drawing was only found in a picture.
 
 ## Consequences
 - The app is labeled experimental in the release, and a release does not wait for it.
 - The updater is disabled.
 
 ## Re-evaluation Triggers
-- Somebody with a Mac joins: notarization, `AVFoundation`, `FSEvents`, VoiceOver.
+- Somebody with a Mac joins: OpenGL, notarization, `AVFoundation`, `FSEvents`, VoiceOver.
 - winit passes on files that are opened from the Finder.
