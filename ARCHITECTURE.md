@@ -138,7 +138,7 @@ Before invoking any decoder (especially OS WIC / Media Foundation C++ codecs) on
 
 ## 4. Storage Layout & Durability Split
 
-On Linux, `data/` is `~/.local/share/albumen` and `cache/` is `~/.cache/albumen` (ADR 0024). On Windows the default root is `%LOCALAPPDATA%\Albumen\` (or `<exe_dir>\` when `<exe_dir>\portable.txt` exists; see ADR 0016).
+On Linux, `data/` is `~/.local/share/albumen` and `cache/` is `~/.cache/albumen` (ADR 0024). On Windows the default root is `%LOCALAPPDATA%\Albumen\` (or `<exe_dir>\` in portable mode, which Settings switches; see ADR 0016).
 
 ```text
 <root>/

@@ -662,15 +662,17 @@ export component Dialog inherits FocusScope {
     in property <bool> has-input;
     // Return confirms. Only for what can be taken back.
     in property <bool> prefer-confirm;
+    // Something is under way that cannot be stopped, so there is nothing to answer.
+    in property <bool> busy;
     callback confirmed();
     callback dismissed();
 
     accessible-role: region;
     accessible-label: root.title;
-    init => { if root.prefer-confirm { root.focus(); } else if !root.has-input { cancel-btn.focus(); } }
+    init => { if root.prefer-confirm || root.busy { root.focus(); } else if !root.has-input { cancel-btn.focus(); } }
     key-pressed(event) => {
         if event.text == Key.Escape {
-            root.dismissed();
+            if !root.busy { root.dismissed(); }
             return EventResult.accept;
         }
         if event.text == Key.Return && root.prefer-confirm && root.can-confirm {
@@ -722,8 +724,9 @@ export component Dialog inherits FocusScope {
                     @children
                 }
                 Rectangle {
+                    visible: !root.busy;
                     background: Theme.surface-footer;
-                    height: 72px;
+                    height: root.busy ? 0px : 72px;
                     Hairline { y: 0px; }
                     HorizontalLayout {
                         padding: 20px;
@@ -732,6 +735,7 @@ export component Dialog inherits FocusScope {
                         spacing: 8px;
                         alignment: end;
                         cancel-btn := Button {
+                            is-enabled: !root.busy;
                             label: root.cancel;
                             least-width: 96px;
                             clicked => { root.dismissed(); }

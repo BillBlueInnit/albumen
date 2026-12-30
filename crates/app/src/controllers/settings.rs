@@ -401,6 +401,7 @@ mod tests {
             cache_dir: base.join("cache"),
             is_portable: true,
             custom_cache_active: false,
+            unused_data: None,
         }
     }
 

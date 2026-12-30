@@ -93,11 +93,13 @@ impl GridController {
         }
     }
 
-    /// Shows another library from its beginning.
-    pub(crate) fn replace_library(&mut self, core: CoreHandle) {
-        self.core = Some(core);
+    /// Shows another library from its beginning. Returns the one before, whose threads end
+    /// when it is dropped. That may take a moment.
+    pub(crate) fn replace_library(&mut self, core: CoreHandle) -> Option<CoreHandle> {
+        let before = self.core.replace(core);
         self.thumb_cache.clear();
         self.start_over(0.0);
+        before
     }
 
     /// Lets go of pictures that nobody has looked at for a while: those that were scrolled

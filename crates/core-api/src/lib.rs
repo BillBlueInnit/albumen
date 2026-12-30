@@ -31,6 +31,7 @@ pub mod search;
 pub mod settings;
 pub mod shell_integration;
 pub mod similar;
+pub mod storage;
 pub mod updater;
 pub mod viewer;
 

@@ -18,6 +18,7 @@ mod metadata;
 mod periods;
 mod search;
 mod settings;
+mod storage;
 mod strip;
 mod timeline;
 mod video;
@@ -306,6 +307,7 @@ fn wire(ui: &AppWindow) {
     folders::wire(ui);
     periods::wire(ui);
     settings::wire(ui);
+    storage::wire(ui);
     diagnostics::wire(ui);
     strip::wire(ui);
     viewer::wire(ui);

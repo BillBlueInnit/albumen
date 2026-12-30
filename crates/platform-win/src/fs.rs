@@ -740,6 +740,19 @@ pub fn resolve_volume(_path: &Path) -> io::Result<ResolvedVolume> {
     ))
 }
 
+/// Free space for this user on the drive that holds `dir`.
+#[cfg(windows)]
+pub fn available_bytes(dir: &Path) -> Option<u64> {
+    use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    use windows::core::HSTRING;
+    let mut available = 0u64;
+    let dir = HSTRING::from(to_extended_length_path(dir).as_os_str());
+    // SAFETY: The string ends with a zero and outlives the call, and the only output points
+    // to a live `u64`.
+    unsafe { GetDiskFreeSpaceExW(&dir, Some(&mut available), None, None) }.ok()?;
+    Some(available)
+}
+
 /// The user's Pictures folder, wherever it was moved to.
 #[cfg(windows)]
 pub fn pictures_dir() -> Option<PathBuf> {

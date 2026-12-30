@@ -44,6 +44,12 @@ msgstr "Albumen {} 可以更新"
 msgid "Albums"
 msgstr "相册"
 
+msgid "Albums and settings are in your user folder."
+msgstr "相册和设置保存在你的用户文件夹。"
+
+msgid "Albums and settings are next to the program and move with it."
+msgstr "相册和设置放在程序旁边，可以一起带走。"
+
 msgid "All"
 msgstr "全部"
 
@@ -92,6 +98,9 @@ msgstr "纯黑"
 msgid "Bring your photos together"
 msgstr "把你的照片放到一起"
 
+msgid "Cache"
+msgstr "缓存"
+
 msgid "Camera"
 msgstr "相机"
 
@@ -119,8 +128,17 @@ msgstr "选择存放照片的文件夹。照片留在原处，未经你同意不
 msgid "Clear"
 msgstr "清除"
 
+msgid "Clear Cache"
+msgstr "清理缓存"
+
 msgid "Clear Selection"
 msgstr "清除选择"
+
+msgid "Clear the cache?"
+msgstr "清理缓存？"
+
+msgid "Clearing…"
+msgstr "正在清理…"
 
 msgid "Close"
 msgstr "关闭"
@@ -230,6 +248,9 @@ msgstr "跟随系统"
 msgid "Follow Theme"
 msgstr "跟随主题"
 
+msgid "Frees {}. Previews and the index are made again. Albums, favorites and settings stay."
+msgstr "会释放 {}。缩略图和索引会重新生成，相册、收藏和设置都不受影响。"
+
 msgid "From"
 msgstr "从"
 
@@ -290,6 +311,9 @@ msgstr "推后"
 msgid "Leave full screen"
 msgstr "退出全屏"
 
+msgid "Leave portable mode?"
+msgstr "退出便携模式？"
+
 msgid "Lens"
 msgstr "镜头"
 
@@ -332,6 +356,9 @@ msgstr "已修改"
 msgid "Months"
 msgstr "月"
 
+msgid "Move"
+msgstr "移动"
+
 msgid "Move duplicates to Recycle Bin?"
 msgstr "将重复文件移至回收站？"
 
@@ -340,6 +367,9 @@ msgstr "移至回收站"
 
 msgid "Move to Recycle Bin?"
 msgstr "移至回收站？"
+
+msgid "Moving…"
+msgstr "正在移动…"
 
 msgid "Mute"
 msgstr "静音"
@@ -388,6 +418,9 @@ msgstr "这些文件夹中还没有照片或视频。"
 
 msgid "No similar photos found"
 msgstr "没有发现相似照片"
+
+msgid "Not completed"
+msgstr "没有完成"
 
 msgid "Offers Albumen in “Open with” for photos and videos."
 msgstr "在照片和视频的「打开方式」中加入 Albumen。"
@@ -458,11 +491,20 @@ msgstr "播放进度"
 msgid "Populated"
 msgstr "已有值"
 
+msgid "Portable mode"
+msgstr "便携模式"
+
 msgid "Portable mode: file associations are off, so no stale entries are left behind."
 msgstr "便携模式：文件关联已关闭，以免留下失效条目。"
 
+msgid "Previews and the index, which can be made again"
+msgstr "缩略图和索引，可以重新生成"
+
 msgid "Previous"
 msgstr "上一张"
+
+msgid "Project page"
+msgstr "GitHub 项目主页"
 
 msgid "Rating"
 msgstr "评分"
@@ -602,11 +644,8 @@ msgstr "稳定版"
 msgid "Stop Live Photo"
 msgstr "停止播放实况照片"
 
-msgid "Storage mode: Portable (portable.txt detected)"
-msgstr "存储模式：便携模式（检测到 portable.txt）"
-
-msgid "Storage mode: Standard (your user folder)"
-msgstr "存储模式：标准模式（当前用户目录）"
+msgid "Switch to portable mode?"
+msgstr "切换到便携模式？"
 
 msgid "System Integration"
 msgstr "系统集成"
@@ -617,14 +656,29 @@ msgstr "云盘服务未能完成本次下载。"
 msgid "The color around a photo that is open"
 msgstr "查看照片时四周的颜色"
 
+msgid "The data of your library moves next to the program, so you can take both with you. Your photos stay where they are. Albumen starts again afterwards."
+msgstr "图库数据会移到程序旁边，可以一起带走。照片不会移动。完成后 Albumen 会重新启动。"
+
+msgid "The data of your library moves to your user folder. Your photos stay where they are. Albumen starts again afterwards."
+msgstr "图库数据会移到你的用户文件夹，照片不会移动。完成后 Albumen 会重新启动。"
+
 msgid "The file remains online only and was not downloaded."
 msgstr "该文件仍仅保存在云端，尚未下载。"
 
 msgid "The files leave your folders. You can get them back from the recycle bin."
 msgstr "文件会从原文件夹移走，可以从回收站恢复。"
 
+msgid "The folder of the program is read-only, so everything stays in your user folder."
+msgstr "程序所在的文件夹不能写入，数据只能放在你的用户文件夹。"
+
+msgid "The old data is only deleted once the copy has been checked."
+msgstr "核对无误后才会删除旧数据。"
+
 msgid "Theme"
 msgstr "主题"
+
+msgid "There is a second library that is not used"
+msgstr "另一处还有一份没有使用的图库数据"
 
 msgid "This album is empty"
 msgstr "相册暂无照片"

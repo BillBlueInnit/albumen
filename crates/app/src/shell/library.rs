@@ -99,7 +99,7 @@ impl AppShell {
             paths: EnginePaths::new(paths.data_dir.clone(), paths.cache_dir.clone()),
             folders,
         });
-        self.grid.borrow_mut().replace_library(core);
+        let _ = self.grid.borrow_mut().replace_library(core);
         self.strip.forget_library();
         self.tell_core_about_folder();
         match self.bridge.forward("albumen-library-bridge", events) {

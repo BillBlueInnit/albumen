@@ -224,6 +224,42 @@ pub fn show_in_folder(path: &Path) -> io::Result<()> {
     }
 }
 
+/// Opens a page in the browser. Only takes `https` addresses, because anything else would
+/// let a text start a program.
+pub fn open_url(url: &str) -> io::Result<()> {
+    if !is_web_address(url) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    #[cfg(windows)]
+    {
+        albumen_platform_win::shell_reg::open_url(url)
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        albumen_platform_linux::portal::open_url(url).map_err(io::Error::other)
+    }
+
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+}
+
+fn is_web_address(url: &str) -> bool {
+    let host = url
+        .strip_prefix("https://")
+        .and_then(|rest| rest.split('/').next());
+    host.is_some_and(|host| {
+        !host.is_empty()
+            && host
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-'))
+    }) && url
+        .bytes()
+        .all(|byte| byte.is_ascii_graphic() && byte != b'"')
+}
+
 /// Opens a file with another app, which the user chooses where the system lets them.
 pub fn open_with_another_app(path: &Path) -> io::Result<()> {
     #[cfg(windows)]
@@ -257,6 +293,26 @@ fn explorer() -> io::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_web_addresses_are_opened() {
+        assert!(is_web_address(crate::REPOSITORY));
+        for other in [
+            "http://example.org",
+            "https://",
+            "https:///x",
+            "https://user@example.org",
+            "https://example.org/a b",
+            "https://example.org/\"&calc",
+            "file:///etc/passwd",
+            "ms-settings:defaultapps",
+            "C:\\Windows\\System32\\calc.exe",
+            "",
+        ] {
+            assert!(!is_web_address(other), "{other}");
+            assert!(open_url(other).is_err());
+        }
+    }
 
     #[test]
     fn portable_mode_blocks_registration_without_override() {

@@ -280,6 +280,9 @@ fn start_content(opts: &CliOptions, shell: &AppShell) {
     if opts.uses_library() && shell.has_library_roots() {
         shell.configure_library();
     }
+    if opts.is_normal_launch() {
+        shell.finish_storage_move();
+    }
 }
 
 fn apply_locale(

@@ -1,0 +1,288 @@
+//! Where the app keeps its data, and what of it can be cleared (`storage.slint`).
+#![forbid(unsafe_code)]
+
+use albumen_core_api::shell_integration::{open_folder, open_url};
+use albumen_core_api::storage::{
+    Leftovers, StorageError, cache_bytes, can_move_to, clear_cache, finish_move, move_storage,
+};
+use albumen_core_api::{CoreHandle, REPOSITORY, SyntheticConfig};
+use slint::ComponentHandle;
+
+use super::{AppShell, with_shell};
+use crate::controllers::dedupe::format_bytes_si;
+use crate::format::UiLocale;
+use crate::{AppWindow, StoragePhase, StorageState};
+
+impl AppShell {
+    /// Shows the mode and how much the cache takes up. Counting can take a moment.
+    pub(super) fn sync_storage(&self, ui: &AppWindow) {
+        let Some(paths) = self.paths.clone() else {
+            return;
+        };
+        let state = ui.global::<StorageState>();
+        state.set_is_portable(paths.is_portable);
+        state.set_place(shown(&paths.data_dir));
+        state.set_unused_place(paths.unused_data.as_deref().map(shown).unwrap_or_default());
+        self.spawn_task(
+            "albumen-storage-info",
+            move || {
+                let other = paths.other_mode();
+                let can_switch = other.as_ref().is_some_and(can_move_to);
+                (cache_bytes(&paths), can_switch)
+            },
+            |shell, (bytes, can_switch)| {
+                shell.with_ui(|_, ui| {
+                    let state = ui.global::<StorageState>();
+                    state.set_cache_size(format_bytes_si(bytes).into());
+                    state.set_can_switch(can_switch);
+                });
+            },
+        );
+    }
+
+    /// Ends everything that uses the databases. What is returned has to be dropped on
+    /// another thread, because a scan needs a moment to stop.
+    fn release_library(&self) -> impl Send + use<> {
+        let (empty, _) = CoreHandle::start_synthetic(SyntheticConfig {
+            item_count: 0,
+            ..SyntheticConfig::default()
+        });
+        let core = self.grid.borrow_mut().replace_library(empty);
+        self.strip.forget_library();
+        self.search.borrow_mut().shutdown();
+        self.dedupe.borrow_mut().shutdown();
+        self.metadata.borrow_mut().shutdown();
+        self.show_changed_library();
+        (core, self.library_events.take())
+    }
+
+    fn show_storage_phase(&self, phase: StoragePhase) {
+        self.with_ui(|_, ui| ui.global::<StorageState>().set_phase(phase));
+    }
+
+    fn storage_failed(&self, message: &str) {
+        self.with_ui(|_, ui| ui.global::<StorageState>().set_error(message.into()));
+        self.show_storage_phase(StoragePhase::Failed);
+        if self.has_library_roots() {
+            self.configure_library();
+        }
+    }
+
+    fn clear_cache(&self) {
+        let Some(paths) = self.paths.clone() else {
+            return;
+        };
+        self.show_storage_phase(StoragePhase::Clearing);
+        let library = self.release_library();
+        self.spawn_task(
+            "albumen-clear-cache",
+            move || {
+                drop(library);
+                clear_cache(&paths)
+            },
+            |shell, cleared| shell.cache_cleared(cleared.ok()),
+        );
+    }
+
+    fn cache_cleared(&self, freed: Option<u64>) {
+        let Some(freed) = freed else {
+            self.storage_failed(self.locale.pick(
+                "Some files are in use. Nothing that matters was changed.",
+                "有些文件正在使用，没有清理干净。重要的数据都没有动。",
+            ));
+            return;
+        };
+        self.show_storage_phase(StoragePhase::None);
+        let size = format_bytes_si(freed);
+        self.set_status(match self.locale {
+            UiLocale::ZhCn => format!("已释放 {size}，正在重新读取照片"),
+            UiLocale::En => format!("{size} freed. Your photos are being read again."),
+        });
+        if self.has_library_roots() {
+            self.configure_library();
+        }
+        self.with_ui(Self::sync_storage);
+    }
+
+    /// Moves everything to the folder of the program or back, and starts again there.
+    fn switch_storage(&self) {
+        let Some(from) = self.paths.clone() else {
+            return;
+        };
+        let settings = self.settings.try_borrow().ok().and_then(|settings| {
+            let settings = settings.as_ref()?;
+            (!settings.is_read_only()).then(|| settings.settings().clone())
+        });
+        let (Some(to), Some(mut settings)) = (from.other_mode(), settings) else {
+            return;
+        };
+        // Entries in the system would point nowhere once the folder is somewhere else.
+        let unregisters = to.is_portable && settings.shell_integration_enabled;
+        settings.shell_integration_enabled &= !to.is_portable;
+        self.with_ui(|_, ui| ui.global::<StorageState>().set_progress(-1.0));
+        self.show_storage_phase(StoragePhase::Moving);
+        let library = self.release_library();
+        self.spawn_task(
+            "albumen-move-storage",
+            move || {
+                drop(library);
+                let mut shown = 0;
+                move_storage(&from, &to, &settings, &mut |done, total| {
+                    let percent = done * 100 / total.max(1);
+                    if percent != shown {
+                        shown = percent;
+                        let _ = slint::invoke_from_event_loop(move || {
+                            with_shell(|shell| shell.storage_moved_by(percent));
+                        });
+                    }
+                })
+            },
+            move |shell, moved| match moved {
+                Ok(()) => shell.storage_moved(unregisters),
+                Err(err) => shell.storage_failed(&storage_error(shell.locale, &err)),
+            },
+        );
+    }
+
+    fn storage_moved_by(&self, percent: u64) {
+        self.with_ui(|_, ui| {
+            let progress = percent as f32 / 100.0;
+            ui.global::<StorageState>().set_progress(progress);
+        });
+    }
+
+    fn storage_moved(&self, unregisters: bool) {
+        if unregisters {
+            // The settings of the old place are not used any more, so only the entries matter.
+            let _ = albumen_core_api::shell_integration::unregister_shell_integration(
+                albumen_core_api::shell_integration::DEFAULT_IMAGE_EXTENSIONS,
+            );
+        }
+        self.restart_after_exit.set(true);
+        let _ = slint::quit_event_loop();
+    }
+
+    /// Deletes what the last move left behind, now that nobody uses it any more.
+    pub(crate) fn finish_storage_move(&self) {
+        let Some(paths) = self.paths.clone() else {
+            return;
+        };
+        self.spawn_task(
+            "albumen-finish-move",
+            move || finish_move(&paths, paths.other_mode().as_ref()),
+            |shell, left| {
+                if let Leftovers::Changed(dir) = left {
+                    let dir = dir.display();
+                    shell.set_status(match shell.locale {
+                        UiLocale::ZhCn => format!("旧位置的数据后来有改动，没有删除：{dir}"),
+                        UiLocale::En => format!("The old data has changed and was kept: {dir}"),
+                    });
+                }
+            },
+        );
+    }
+
+    fn open_storage(&self, unused: bool) {
+        let paths = self.paths.as_ref();
+        let dir = paths.and_then(|paths| match unused {
+            true => paths.unused_data.clone(),
+            false => Some(paths.data_dir.clone()),
+        });
+        if dir.is_none_or(|dir| open_folder(&dir).is_err()) {
+            self.set_status(self.locale.pick(
+                "The file manager could not be opened.",
+                "无法打开文件管理器。",
+            ));
+        }
+    }
+
+    fn open_project_page(&self) {
+        self.spawn_task(
+            "albumen-open-url",
+            || open_url(REPOSITORY).is_ok(),
+            |shell, opened| {
+                if !opened {
+                    shell.set_status(REPOSITORY);
+                }
+            },
+        );
+    }
+}
+
+fn shown(path: &std::path::Path) -> slint::SharedString {
+    path.to_string_lossy().as_ref().into()
+}
+
+fn storage_error(locale: UiLocale, error: &StorageError) -> String {
+    match error {
+        StorageError::NotWritable => locale
+            .pick(
+                "The folder of the program is read-only.",
+                "目标文件夹不能写入。",
+            )
+            .to_owned(),
+        StorageError::Occupied(dir) => match locale {
+            UiLocale::ZhCn => format!("那里已经有其他文件，请先移开：\n{}", dir.display()),
+            UiLocale::En => format!(
+                "There are other files already. Move them away first:\n{}",
+                dir.display()
+            ),
+        },
+        StorageError::NoSpace { needed, available } => {
+            let (needed, available) = (format_bytes_si(*needed), format_bytes_si(*available));
+            match locale {
+                UiLocale::ZhCn => format!("空间不够：需要 {needed}，还剩 {available}。"),
+                UiLocale::En => format!("Not enough space: {needed} needed, {available} free."),
+            }
+        }
+        StorageError::Damaged | StorageError::Io(_) => locale
+            .pick(
+                "Copying failed. Check the drive and try again.",
+                "复制没有完成，请检查磁盘后再试。",
+            )
+            .to_owned(),
+    }
+}
+
+pub(super) fn wire(ui: &AppWindow) {
+    let state = ui.global::<StorageState>();
+    state.set_project_page(REPOSITORY.trim_start_matches("https://").into());
+    state.on_clear_cache(|| with_shell(AppShell::clear_cache));
+    state.on_switch_mode(|| with_shell(AppShell::switch_storage));
+    state.on_open_place(|unused| with_shell(|shell| shell.open_storage(unused)));
+    state.on_open_project_page(|| with_shell(AppShell::open_project_page));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn errors_say_what_to_do() {
+        let paths = std::path::PathBuf::from("/x/data");
+        for error in [
+            StorageError::NotWritable,
+            StorageError::Occupied(paths),
+            StorageError::NoSpace {
+                needed: 2_000_000_000,
+                available: 5,
+            },
+            StorageError::Damaged,
+        ] {
+            for locale in [UiLocale::ZhCn, UiLocale::En] {
+                assert!(!storage_error(locale, &error).is_empty());
+            }
+        }
+        let text = storage_error(
+            UiLocale::En,
+            &StorageError::NoSpace {
+                needed: 2_000_000_000,
+                available: 5,
+            },
+        );
+        assert!(
+            text.contains("2.0 GB") || text.contains("2.00 GB"),
+            "{text}"
+        );
+    }
+}

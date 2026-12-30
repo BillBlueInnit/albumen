@@ -24,7 +24,7 @@
 - **Tiny Footprint & Quiet Idle / 低占用、安静常驻**
   Designed for `< 200 MB` working set on 100,000-item libraries, `~0 %` idle CPU, native Light/Dark/High-Contrast themes, and throttled background indexing (Windows EcoQoS / Linux `nice`).
 - **Strict Privacy / 严格隐私**
-  **Zero telemetry.** Library data lives locally (`%LOCALAPPDATA%\Albumen` or opt-in `portable.txt` on Windows; XDG data/cache directories on Linux). The only optional network request is checking GitHub Releases for updates on Windows.
+  **Zero telemetry.** Library data lives locally (`%LOCALAPPDATA%\Albumen` on Windows, XDG data and cache directories on Linux, or next to the program in portable mode). The only optional network request is checking GitHub Releases for updates on Windows.
 
 ---
 

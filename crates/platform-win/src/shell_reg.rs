@@ -484,9 +484,10 @@ mod win {
         }
     }
 
-    pub(super) fn open_default_apps_settings() -> io::Result<()> {
+    /// Hands `target` to the app that is registered for it.
+    pub(super) fn open(target: &str) -> io::Result<()> {
         let op = to_wide_z("open");
-        let target = to_wide_z("ms-settings:defaultapps");
+        let target = to_wide_z(target);
         // SAFETY: `op` and `target` are null-terminated UTF-16 strings; `ShellExecuteW`
         // returns an `HINSTANCE` > 32 on success.
         let res = unsafe {
@@ -503,7 +504,7 @@ mod win {
             Ok(())
         } else {
             Err(io::Error::other(format!(
-                "ShellExecuteW(ms-settings:defaultapps) failed (code {})",
+                "ShellExecuteW failed (code {})",
                 res.0 as isize
             )))
         }
@@ -533,7 +534,13 @@ pub fn check_stale_registration(exe_path: &Path) -> Option<PathBuf> {
 /// Opens Windows Default Apps settings (`ms-settings:defaultapps`).
 #[cfg(windows)]
 pub fn open_default_apps_settings() -> io::Result<()> {
-    win::open_default_apps_settings()
+    win::open("ms-settings:defaultapps")
+}
+
+/// Opens a page in the browser. The caller makes sure that `url` is one.
+#[cfg(windows)]
+pub fn open_url(url: &str) -> io::Result<()> {
+    win::open(url)
 }
 
 /// Non-Windows stub returning `ErrorKind::Unsupported`.

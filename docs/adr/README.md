@@ -22,7 +22,7 @@
 | [0013](0013-video-and-live-photo-os-media-backend.md) | Video & Live/Motion Photos via OS Media Frameworks (`IMFMediaEngine`) | Accepted | `xtask lint` (`ffmpeg`/`mpv` banned) |
 | [0014](0014-color-management-roadmap.md) | Color Management: Embedded ICC to sRGB (`moxcms`) First, Wide-Gamut/HDR Later | Accepted | `albumen-thumb` pipeline |
 | [0015](0015-theme-dark-mode-and-color-lint.md) | Theme & Dark Mode: Live System Sync, DWM/Mica & Single `theme.slint` Token Source | Accepted | `xtask lint` |
-| [0016](0016-data-layout-portable-mode-and-shell-integration.md) | Data Layout (`%LOCALAPPDATA%` + `portable.txt`), Reversible HKCU & Fast Viewer IPC | Accepted | Integration tests |
+| [0016](0016-data-layout-portable-mode-and-shell-integration.md) | Data Layout (`%LOCALAPPDATA%` or next to the program), Reversible HKCU & Fast Viewer IPC | Accepted | Integration tests |
 | [0017](0017-distribution-and-manual-confirm-updater.md) | Unsigned GitHub Portable Zip & Manual-Confirm In-Place Updater (`ureq` + `semver`) | Accepted | `xtask lint`, unit tests |
 | [0018](0018-versioning-ci-and-schema-downgrade-protection.md) | Trunk PR Workflow, Pinned Toolchain, `git-cliff` & DB Downgrade Protection | Accepted | `.github/workflows/ci.yml` |
 | [0019](0019-testing-corpus-fuzzing-and-benchmarks.md) | Layered Testing: `exiftool` Round-Trips, External Sample Corpus, Fuzzing & 100k Bench | Accepted | CI workflows |

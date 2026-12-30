@@ -194,9 +194,6 @@ impl AppShell {
         } else {
             ""
         };
-        let dir_label = |en, zh, dir: &Path| -> SharedString {
-            format!("{}  {}", self.locale.pick(en, zh), dir.display()).into()
-        };
         let roots: Vec<RootItem> = settings
             .library_roots
             .iter()
@@ -206,8 +203,6 @@ impl AppShell {
             })
             .collect();
 
-        state.set_data_dir(dir_label("Data", "数据", &paths.data_dir));
-        state.set_cache_dir(dir_label("Cache", "缓存", &paths.cache_dir));
         state.set_is_portable(paths.is_portable);
         state.set_read_only(read_only);
         state.set_warning(warning);

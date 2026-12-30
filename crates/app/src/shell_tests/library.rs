@@ -82,7 +82,7 @@ fn the_settings_show_a_strip_as_soon_as_there_are_photos() {
 
     // The first photos are found while the settings are open.
     let (core, events) = library(500);
-    grid.borrow_mut().replace_library(core);
+    let _ = grid.borrow_mut().replace_library(core);
     with_shell(|shell| shell.apply_core_events(vec![CoreEvent::LibraryChanged]));
     assert!(state.get_has_strip());
     let (_, wanted) = strip(&ui);
@@ -107,7 +107,7 @@ fn a_picture_that_failed_is_asked_for_again() {
     let (ui, grid) = start();
     let (core, events) = library(500);
     let first = core.newest_items(1).remove(0).id;
-    grid.borrow_mut().replace_library(core);
+    let _ = grid.borrow_mut().replace_library(core);
     ui.global::<Library>().invoke_open_view(AppView::Settings);
     let (_, wanted) = strip(&ui);
 

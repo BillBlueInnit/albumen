@@ -44,6 +44,12 @@ msgstr "Albumen {} is available"
 msgid "Albums"
 msgstr "Albums"
 
+msgid "Albums and settings are in your user folder."
+msgstr "Albums and settings are in your user folder."
+
+msgid "Albums and settings are next to the program and move with it."
+msgstr "Albums and settings are next to the program and move with it."
+
 msgid "All"
 msgstr "All"
 
@@ -92,6 +98,9 @@ msgstr "Black"
 msgid "Bring your photos together"
 msgstr "Bring your photos together"
 
+msgid "Cache"
+msgstr "Cache"
+
 msgid "Camera"
 msgstr "Camera"
 
@@ -119,8 +128,17 @@ msgstr "Choose the folders with your photos. They stay where they are and are ne
 msgid "Clear"
 msgstr "Clear"
 
+msgid "Clear Cache"
+msgstr "Clear Cache"
+
 msgid "Clear Selection"
 msgstr "Clear Selection"
+
+msgid "Clear the cache?"
+msgstr "Clear the cache?"
+
+msgid "Clearing…"
+msgstr "Clearing…"
 
 msgid "Close"
 msgstr "Close"
@@ -230,6 +248,9 @@ msgstr "Follow System"
 msgid "Follow Theme"
 msgstr "Follow Theme"
 
+msgid "Frees {}. Previews and the index are made again. Albums, favorites and settings stay."
+msgstr "Frees {}. Previews and the index are made again. Albums, favorites and settings stay."
+
 msgid "From"
 msgstr "From"
 
@@ -290,6 +311,9 @@ msgstr "Later"
 msgid "Leave full screen"
 msgstr "Leave full screen"
 
+msgid "Leave portable mode?"
+msgstr "Leave portable mode?"
+
 msgid "Lens"
 msgstr "Lens"
 
@@ -332,6 +356,9 @@ msgstr "Modified"
 msgid "Months"
 msgstr "Months"
 
+msgid "Move"
+msgstr "Move"
+
 msgid "Move duplicates to Recycle Bin?"
 msgstr "Move duplicates to Recycle Bin?"
 
@@ -340,6 +367,9 @@ msgstr "Move to Recycle Bin"
 
 msgid "Move to Recycle Bin?"
 msgstr "Move to Recycle Bin?"
+
+msgid "Moving…"
+msgstr "Moving…"
 
 msgid "Mute"
 msgstr "Mute"
@@ -388,6 +418,9 @@ msgstr "No photos or videos were found in these folders."
 
 msgid "No similar photos found"
 msgstr "No similar photos found"
+
+msgid "Not completed"
+msgstr "Not completed"
 
 msgid "Offers Albumen in “Open with” for photos and videos."
 msgstr "Offers Albumen in “Open with” for photos and videos."
@@ -458,11 +491,20 @@ msgstr "Playback position"
 msgid "Populated"
 msgstr "Populated"
 
+msgid "Portable mode"
+msgstr "Portable mode"
+
 msgid "Portable mode: file associations are off, so no stale entries are left behind."
 msgstr "Portable mode: file associations are off, so no stale entries are left behind."
 
+msgid "Previews and the index, which can be made again"
+msgstr "Previews and the index, which can be made again"
+
 msgid "Previous"
 msgstr "Previous"
+
+msgid "Project page"
+msgstr "Project page"
 
 msgid "Rating"
 msgstr "Rating"
@@ -602,11 +644,8 @@ msgstr "Stable"
 msgid "Stop Live Photo"
 msgstr "Stop Live Photo"
 
-msgid "Storage mode: Portable (portable.txt detected)"
-msgstr "Storage mode: Portable (portable.txt detected)"
-
-msgid "Storage mode: Standard (your user folder)"
-msgstr "Storage mode: Standard (your user folder)"
+msgid "Switch to portable mode?"
+msgstr "Switch to portable mode?"
 
 msgid "System Integration"
 msgstr "System Integration"
@@ -617,14 +656,29 @@ msgstr "The cloud provider could not complete this download."
 msgid "The color around a photo that is open"
 msgstr "The color around a photo that is open"
 
+msgid "The data of your library moves next to the program, so you can take both with you. Your photos stay where they are. Albumen starts again afterwards."
+msgstr "The data of your library moves next to the program, so you can take both with you. Your photos stay where they are. Albumen starts again afterwards."
+
+msgid "The data of your library moves to your user folder. Your photos stay where they are. Albumen starts again afterwards."
+msgstr "The data of your library moves to your user folder. Your photos stay where they are. Albumen starts again afterwards."
+
 msgid "The file remains online only and was not downloaded."
 msgstr "The file remains online only and was not downloaded."
 
 msgid "The files leave your folders. You can get them back from the recycle bin."
 msgstr "The files leave your folders. You can get them back from the recycle bin."
 
+msgid "The folder of the program is read-only, so everything stays in your user folder."
+msgstr "The folder of the program is read-only, so everything stays in your user folder."
+
+msgid "The old data is only deleted once the copy has been checked."
+msgstr "The old data is only deleted once the copy has been checked."
+
 msgid "Theme"
 msgstr "Theme"
+
+msgid "There is a second library that is not used"
+msgstr "There is a second library that is not used"
 
 msgid "This album is empty"
 msgstr "This album is empty"

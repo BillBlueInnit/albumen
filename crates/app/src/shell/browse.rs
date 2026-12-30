@@ -140,6 +140,7 @@ impl AppShell {
             AppView::Settings => self.with_ui(|shell, ui| {
                 shell.sync_settings(ui);
                 shell.sync_diag(ui);
+                shell.sync_storage(ui);
             }),
             AppView::Duplicates => self.update_dedupe(DedupeController::scan_if_needed),
             _ => {}
