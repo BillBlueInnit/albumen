@@ -7,6 +7,7 @@
 //! never holds a reference that would keep the controllers alive.
 #![forbid(unsafe_code)]
 
+mod batch_info;
 mod batch_time;
 mod browse;
 mod dedupe;
@@ -126,6 +127,7 @@ pub(crate) struct AppShell {
     hydration: RefCell<CloudHydrationController>,
     metadata: RefCell<MetadataController>,
     batch_time: RefCell<BatchTimeController>,
+    batch_info: batch_info::BatchInfo,
     search: RefCell<SearchController>,
     dedupe: RefCell<DedupeController>,
     dedupe_rows: RefCell<dedupe::Rows>,
@@ -206,6 +208,7 @@ impl AppShell {
             hydration: RefCell::new(CloudHydrationController::new()),
             metadata: RefCell::new(metadata),
             batch_time: RefCell::new(BatchTimeController::new(locale)),
+            batch_info: batch_info::BatchInfo::default(),
             search: RefCell::new(search),
             dedupe: RefCell::new(dedupe),
             dedupe_rows: RefCell::default(),
@@ -234,6 +237,7 @@ impl AppShell {
     /// next when the user asked to restart into an update.
     pub(crate) fn close() -> Option<PathBuf> {
         let shell = ACTIVE_SHELL.take()?;
+        shell.stop_info();
         for task in shell.tasks.take() {
             let _ = task.join();
         }
@@ -311,6 +315,7 @@ fn wire(ui: &AppWindow) {
     periods::wire(ui);
     settings::wire(ui);
     storage::wire(ui);
+    batch_info::wire(ui);
     diagnostics::wire(ui);
     strip::wire(ui);
     viewer::wire(ui);

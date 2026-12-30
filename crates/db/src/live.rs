@@ -12,8 +12,6 @@ use crate::index::IndexReader;
 use crate::schema::{file_status_to_i64, image_format_to_i64, media_kind_to_i64};
 use crate::{DbError, map_sqlite};
 
-/// Movies of Live Photos last up to three seconds, on some phones a little longer.
-const LONGEST_CLIP_MS: i64 = 5_000;
 /// How the photo next to a movie may be called.
 const PHOTO_EXTENSIONS: [&str; 6] = ["HEIC", "heic", "JPG", "jpg", "JPEG", "jpeg"];
 
@@ -42,7 +40,8 @@ impl Half {
         let is_movie = row.get::<_, i64>(2)? == media_kind_to_i64(MediaKind::Video);
         let rel_path: String = row.get(1)?;
         let duration: Option<i64> = row.get(6)?;
-        let is_short = duration.is_some_and(|ms| (1..=LONGEST_CLIP_MS).contains(&ms));
+        let is_short =
+            duration.is_some_and(|ms| (1..=albumen_model::LONGEST_CLIP_MS).contains(&ms));
         Ok(Self {
             id: row.get(0)?,
             is_movie,
@@ -139,7 +138,7 @@ fn read_halves(conn: &Connection, volume: VolumeId) -> Result<Vec<Half>, DbError
             volume.0,
             file_status_to_i64(FileStatus::Online),
             file_status_to_i64(FileStatus::Offline),
-            LONGEST_CLIP_MS,
+            albumen_model::LONGEST_CLIP_MS,
         ],
         Half::read,
     )

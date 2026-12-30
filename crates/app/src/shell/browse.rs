@@ -949,6 +949,7 @@ pub(super) fn wire(ui: &AppWindow) {
         with_shell(|shell| shell.toggle_favorite(shell.targets(menu)));
     });
     library.on_choose_album(|menu| with_shell(|shell| shell.choose_album(shell.targets(menu))));
+    library.on_edit_info(|menu| with_shell(|shell| shell.edit_info_of(shell.targets(menu))));
     library.on_remove_from_album(|menu| {
         with_shell(|shell| {
             if let Some(album) = shell.browse.album() {

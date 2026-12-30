@@ -23,7 +23,7 @@ use std::path::Path;
 
 mod live;
 mod playback;
-pub use live::{embedded_clip, movie_identifier};
+pub use live::{embedded_clip, movie_identifier, movie_length_ms};
 pub use playback::{
     PlaybackError, VideoBackend, VideoFrame, VideoSnapshot, open_video, playback_supported,
 };
@@ -115,6 +115,27 @@ mod tests {
             data[11] = 23;
             assert_eq!(creation_time(&mut Cursor::new(&data)), None);
         }
+    }
+
+    #[test]
+    fn the_length_is_read_from_both_kinds_of_headers() {
+        let movie = |header: &[u8]| {
+            let size = |body: usize| u32::try_from(body + 8).unwrap().to_be_bytes();
+            let header = [&size(header.len()), b"mvhd", header].concat();
+            [&size(header.len()), &b"moov"[..], &header].concat()
+        };
+        let units = 600u32.to_be_bytes();
+        let short = [&[0; 12][..], &units, &1500u32.to_be_bytes(), &[0; 80]].concat();
+        let long = [&[1][..], &[0; 19], &units, &1500u64.to_be_bytes(), &[0; 80]].concat();
+        for header in [&short, &long] {
+            let length = movie_length_ms(&mut Cursor::new(movie(header)));
+            assert_eq!(length, Some(2500));
+            assert_eq!(
+                movie_length_ms(&mut Cursor::new(movie(&header[..14]))),
+                None
+            );
+        }
+        assert_eq!(movie_length_ms(&mut Cursor::new(movie(&[0; 30]))), None);
     }
 
     #[test]

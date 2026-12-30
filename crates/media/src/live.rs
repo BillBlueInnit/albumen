@@ -76,6 +76,25 @@ pub(crate) fn find(
     None
 }
 
+/// How long a movie is, as its header says.
+pub fn movie_length_ms(file: &mut (impl Read + Seek)) -> Option<i64> {
+    let end = length(file)?;
+    let movie = find(file, 0..end, b"moov")?;
+    let header = find(file, movie, b"mvhd")?;
+    // Newer headers store times in eight bytes instead of four.
+    let is_long = read::<1>(file, &header)? == [1];
+    let at = header.start + if is_long { 20 } else { 12 };
+    let units: [u8; 4] = read(file, &(at..header.end))?;
+    let rest = at + 4..header.end;
+    let length = if is_long {
+        u64::from_be_bytes(read(file, &rest)?)
+    } else {
+        u32::from_be_bytes(read(file, &rest)?).into()
+    };
+    let units = u64::from(u32::from_be_bytes(units));
+    i64::try_from(length.checked_mul(1000)?.checked_div(units)?).ok()
+}
+
 /// Four letters for how the pictures of a movie are compressed, such as `avc1`.
 #[cfg(any(target_os = "linux", test))]
 pub(crate) fn codec(file: &mut (impl Read + Seek)) -> Option<String> {

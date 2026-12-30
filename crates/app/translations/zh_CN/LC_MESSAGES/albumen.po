@@ -17,6 +17,9 @@ msgstr "关于"
 msgid "Add Folder"
 msgstr "添加文件夹"
 
+msgid "Add Keywords"
+msgstr "添加关键字"
+
 msgid "Add more photos"
 msgstr "添加更多照片"
 
@@ -86,6 +89,9 @@ msgstr "仅启动时"
 msgid "At startup and as soon as something changes in your folders"
 msgstr "启动时扫描，文件夹有变化时立即更新"
 
+msgid "Author"
+msgstr "作者"
+
 msgid "Back"
 msgstr "返回"
 
@@ -152,6 +158,9 @@ msgstr "关闭查看器"
 msgid "Comparing your photos…"
 msgstr "正在比对照片…"
 
+msgid "Copyright"
+msgstr "版权"
+
 msgid "Corrects a camera clock that was set wrong. The photo files stay as they are."
 msgstr "用来修正相机时钟的误差，不会改动照片文件。"
 
@@ -178,6 +187,9 @@ msgstr "删除相册"
 
 msgid "Delete Album?"
 msgstr "删除相册？"
+
+msgid "Description"
+msgstr "描述"
 
 msgid "Diagnostics"
 msgstr "诊断"
@@ -208,6 +220,9 @@ msgstr "提前"
 
 msgid "Edit in a large view"
 msgstr "展开编辑"
+
+msgid "Edit Info"
+msgstr "编辑信息"
 
 msgid "Exact Duplicates"
 msgstr "完全相同"
@@ -434,6 +449,9 @@ msgstr "每组始终保留一张，其余移到回收站，随时可以恢复。
 msgid "One copy of each photo stays, with its albums and favorites. You can get the others back from the recycle bin."
 msgstr "每组保留一张，所在相册和收藏不受影响。其余的可以从回收站恢复。"
 
+msgid "Only the fields that you fill in are changed."
+msgstr "只会修改你填写的项目，留空的保持不变。"
+
 msgid "Only when you ask for it"
 msgstr "只在手动扫描时更新"
 
@@ -605,6 +623,9 @@ msgstr "选中照片后点心形按钮，就会出现在这里。"
 msgid "Select photos in the timeline and add them to this album."
 msgstr "在时间轴中选中照片，然后加入这个相册。"
 
+msgid "Separated by commas"
+msgstr "用逗号分隔"
+
 msgid "Set Default"
 msgstr "设为默认"
 
@@ -646,6 +667,9 @@ msgstr "缩小缩略图"
 
 msgid "Stable"
 msgstr "稳定版"
+
+msgid "Stop"
+msgstr "停止"
 
 msgid "Stop Live Photo"
 msgstr "停止播放实况照片"
@@ -724,6 +748,9 @@ msgstr "系统设置里已关闭动画"
 
 msgid "Unable to play this video."
 msgstr "无法播放此视频。"
+
+msgid "Unchanged"
+msgstr "保持不变"
 
 msgid "Undo Last"
 msgstr "撤销上次"

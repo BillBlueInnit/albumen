@@ -14,6 +14,9 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ContentHash(pub [u8; 32]);
 
+/// Movies of Live Photos last up to three seconds, on some phones a little longer.
+pub const LONGEST_CLIP_MS: i64 = 5_000;
+
 /// Apple's `ContentIdentifier`. The photo and the movie of a Live Photo carry the same one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct LiveId(pub [u8; 16]);

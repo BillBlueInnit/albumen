@@ -11,7 +11,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use albumen_metadata::read_embedded_fields;
-use albumen_model::{ByteRange, ImageFormat};
+use albumen_model::{ByteRange, ImageFormat, LONGEST_CLIP_MS};
 use albumen_scan::{open_local, read_local_file};
 
 use crate::viewer::{enumerate_siblings, is_video};
@@ -95,11 +95,17 @@ fn stem(path: &Path) -> PathBuf {
     PathBuf::from(path.to_string_lossy().to_lowercase())
 }
 
-/// Only phones write this into a movie, and only for a Live Photo. A video of the same name
-/// that a camera made does not have it.
-fn has_identifier(movie: &Path) -> bool {
-    let file = open_local(movie).ok();
-    file.is_some_and(|file| albumen_media::movie_identifier(&mut BufReader::new(file)).is_some())
+/// Whether a movie belongs to the photo of the same name, by the rules of the library. Phones
+/// write an identifier into it. Where that was lost, which happens when photos are converted,
+/// it is at least short. Cameras give a video a number of its own.
+fn is_clip(movie: &Path) -> bool {
+    let Ok(file) = open_local(movie) else {
+        return false;
+    };
+    let mut file = BufReader::new(file);
+    albumen_media::movie_identifier(&mut file).is_some()
+        || albumen_media::movie_length_ms(&mut file)
+            .is_some_and(|ms| (1..=LONGEST_CLIP_MS).contains(&ms))
 }
 
 /// The candidates that are Live Photos. A folder may have thousands of them.
@@ -111,7 +117,7 @@ fn belonging<'a>(candidates: &[(&'a PathBuf, &'a PathBuf)]) -> Vec<(&'a PathBuf,
     let check = || {
         let mut found = Vec::new();
         while let Some(&(photo, movie)) = candidates.get(next.fetch_add(1, Ordering::Relaxed)) {
-            if has_identifier(movie) {
+            if is_clip(movie) {
                 found.push((photo, movie));
             }
             if start.elapsed() > PATIENCE {

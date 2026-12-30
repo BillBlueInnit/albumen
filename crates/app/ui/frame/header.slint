@@ -255,6 +255,15 @@ export component Header inherits Rectangle {
                     clicked => { root.toggle-info(); }
                 }
             }
+            if GridState.selected-count > 1 : Rectangle {
+                width: 34px;
+                IconButton {
+                    enabled: root.interactive;
+                    icon: "edit";
+                    label: @tr("Edit Info");
+                    clicked => { Library.edit-info(false); }
+                }
+            }
             Separator {}
             if Library.is-custom-album : Rectangle {
                 width: remove.width + 4px;

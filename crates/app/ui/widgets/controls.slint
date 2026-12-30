@@ -650,6 +650,14 @@ export component EmptyState inherits Rectangle {
 }
 
 // Asks before something happens that cannot be undone with a click.
+// Longer text in a dialog.
+export component Paragraph inherits Text {
+    color: Theme.text-secondary;
+    font-family: Metrics.font-family;
+    font-size: 13px;
+    wrap: word-wrap;
+}
+
 export component Dialog inherits FocusScope {
     in property <string> title;
     in property <string> message;

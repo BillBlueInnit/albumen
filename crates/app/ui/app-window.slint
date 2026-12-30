@@ -15,6 +15,7 @@ import { Header } from "frame/header.slint";
 import { SearchState, SearchBar, SearchHint } from "pages/search-view.slint";
 import { SettingsState, SettingsView, RootItem } from "pages/settings-view.slint";
 import { StorageState, StoragePhase, StorageDialogs } from "pages/storage.slint";
+import { BatchInfoState, BatchInfoPhase, BatchInfoDialogs } from "pages/batch-info.slint";
 import { DedupeState, DedupeView, DedupeMode, DedupeMemberItem, DedupeGroupItem } from "pages/dedupe-view.slint";
 import { MetaState, MetadataEditor, InfoLine, MetadataFilterMode, MetadataSectionItem, MetadataFieldItem } from "viewer/metadata-editor.slint";
 import { ViewerState, PhotoViewer } from "viewer/viewer.slint";
@@ -27,7 +28,7 @@ import {
 
 export {
     Theme, Metrics, ViewerBackground, DesktopStyle, Library, LibraryDialog, AppView, CardItem, NavItem, FolderPicker, FolderRow, GridState,
-    TileData, HeaderData, MediaBadgeKind, SearchState, SettingsState, RootItem, StorageState, StoragePhase, DedupeState, DedupeMode,
+    TileData, HeaderData, MediaBadgeKind, SearchState, SettingsState, RootItem, StorageState, StoragePhase, BatchInfoState, BatchInfoPhase, DedupeState, DedupeMode,
     DedupeMemberItem, DedupeGroupItem, MetaState, InfoLine, MetadataFilterMode, MetadataSectionItem, MetadataFieldItem,
     Periods, PeriodLevel, PeriodCard, PeriodHeading, ViewerState, StripItem, CloudState, HydrationOverlayPhase, TimeShiftState, TimeShiftDiffItem, DiagnosticsState,
 }
@@ -104,7 +105,7 @@ export component AppWindow inherits Window {
     out property <length> content-top: Metrics.toolbar-height + root.header-height + body.grid-y;
 
     private property <bool> asking: Library.dialog != LibraryDialog.none || DedupeState.confirm-open
-        || TimeShiftState.open || DiagnosticsState.open || StorageState.phase != StoragePhase.none || CloudState.phase != HydrationOverlayPhase.hidden;
+        || TimeShiftState.open || DiagnosticsState.open || StorageState.phase != StoragePhase.none || BatchInfoState.phase != BatchInfoPhase.none || CloudState.phase != HydrationOverlayPhase.hidden;
     private property <bool> covered: root.asking || ViewerState.open;
     changed covered => { if !self.covered { root.focus-page(); } }
     // A dialog above the viewer gives the keyboard back to the viewer.
@@ -377,6 +378,7 @@ export component AppWindow inherits Window {
     if TimeShiftState.open : TimeShiftDialog {}
     if DiagnosticsState.open : DiagnosticsDialog {}
     StorageDialogs { visible: StorageState.phase != StoragePhase.none; }
+    BatchInfoDialogs { visible: BatchInfoState.phase != BatchInfoPhase.none; }
     CloudDialog { visible: CloudState.phase != HydrationOverlayPhase.hidden; }
 
     // What can be done with a photo, opened with the right mouse button.
@@ -426,6 +428,11 @@ export component AppWindow inherits Window {
                         icon: "remove";
                         label: @tr("Remove from Album");
                         clicked => { menu.close(); Library.remove-from-album(true); }
+                    }
+                    if !Library.menu-is-single : MenuEntry {
+                        icon: "edit";
+                        label: @tr("Edit Info");
+                        clicked => { menu.close(); Library.edit-info(true); }
                     }
                     if Library.menu-is-single : MenuEntry {
                         icon: "folder";

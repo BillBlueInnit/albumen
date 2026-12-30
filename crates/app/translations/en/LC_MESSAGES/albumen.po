@@ -17,6 +17,9 @@ msgstr "About"
 msgid "Add Folder"
 msgstr "Add Folder"
 
+msgid "Add Keywords"
+msgstr "Add Keywords"
+
 msgid "Add more photos"
 msgstr "Add more photos"
 
@@ -86,6 +89,9 @@ msgstr "At startup"
 msgid "At startup and as soon as something changes in your folders"
 msgstr "At startup and as soon as something changes in your folders"
 
+msgid "Author"
+msgstr "Author"
+
 msgid "Back"
 msgstr "Back"
 
@@ -152,6 +158,9 @@ msgstr "Close viewer"
 msgid "Comparing your photos…"
 msgstr "Comparing your photos…"
 
+msgid "Copyright"
+msgstr "Copyright"
+
 msgid "Corrects a camera clock that was set wrong. The photo files stay as they are."
 msgstr "Corrects a camera clock that was set wrong. The photo files stay as they are."
 
@@ -178,6 +187,9 @@ msgstr "Delete Album"
 
 msgid "Delete Album?"
 msgstr "Delete Album?"
+
+msgid "Description"
+msgstr "Description"
 
 msgid "Diagnostics"
 msgstr "Diagnostics"
@@ -208,6 +220,9 @@ msgstr "Earlier"
 
 msgid "Edit in a large view"
 msgstr "Edit in a large view"
+
+msgid "Edit Info"
+msgstr "Edit Info"
 
 msgid "Exact Duplicates"
 msgstr "Exact Duplicates"
@@ -434,6 +449,9 @@ msgstr "One copy always stays. The others go to the recycle bin, where you can g
 msgid "One copy of each photo stays, with its albums and favorites. You can get the others back from the recycle bin."
 msgstr "One copy of each photo stays, with its albums and favorites. You can get the others back from the recycle bin."
 
+msgid "Only the fields that you fill in are changed."
+msgstr "Only the fields that you fill in are changed."
+
 msgid "Only when you ask for it"
 msgstr "Only when you ask for it"
 
@@ -605,6 +623,9 @@ msgstr "Select photos and press the heart to find them here."
 msgid "Select photos in the timeline and add them to this album."
 msgstr "Select photos in the timeline and add them to this album."
 
+msgid "Separated by commas"
+msgstr "Separated by commas"
+
 msgid "Set Default"
 msgstr "Set Default"
 
@@ -646,6 +667,9 @@ msgstr "Smaller thumbnails"
 
 msgid "Stable"
 msgstr "Stable"
+
+msgid "Stop"
+msgstr "Stop"
 
 msgid "Stop Live Photo"
 msgstr "Stop Live Photo"
@@ -724,6 +748,9 @@ msgstr "Turned off in the system settings"
 
 msgid "Unable to play this video."
 msgstr "Unable to play this video."
+
+msgid "Unchanged"
+msgstr "Unchanged"
 
 msgid "Undo Last"
 msgstr "Undo Last"
