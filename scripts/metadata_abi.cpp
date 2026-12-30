@@ -2,6 +2,9 @@
 #include <cassert>
 #include <cstdio>
 #include <string>
+#ifdef _WIN32
+#include <filesystem>
+#endif
 
 int main(int argc, char **argv) {
     using namespace albumen::metadata;
@@ -11,7 +14,14 @@ int main(int argc, char **argv) {
     Hooks hooks;
     hooks.before_replace = [](auto) { return 0; };
     hooks.replace_atomic = [](auto target, auto staged) {
+#ifdef _WIN32
+        // CRT rename fails if the target exists. Use the C++17 replacement semantics.
+        std::error_code error;
+        std::filesystem::rename(std::filesystem::u8path(staged), std::filesystem::u8path(target), error);
+        return error ? -1 : 0;
+#else
         return std::rename(std::string(staged).c_str(), std::string(target).c_str());
+#endif
     };
     const auto result = apply_edits(argv[1], ALBUMEN_IMAGE_FORMAT_PNG,
                                     {{"IFD0:Artist", "AbiSample"}}, hooks);
