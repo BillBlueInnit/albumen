@@ -96,7 +96,8 @@ jobs:
       - name: Tests
         env:
           ALBUMEN_TEST_FRAMES: ${{ runner.temp }}/frames
-        run: cargo test --workspace --locked
+        # All failures at once, instead of one per run.
+        run: cargo test --workspace --locked --no-fail-fast
 
       - name: Encode interaction frames
         if: always()

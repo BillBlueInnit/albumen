@@ -370,9 +370,6 @@ mod tests {
             ".snapshots/1/a.jpg",
             "timeshift/snapshots/a.jpg",
             "home/u/snap/firefox/common/a.jpg",
-            "run/timeshift/backup/a.jpg",
-            "run/docker/overlay/a.jpg",
-            "opt/app/a.jpg",
             "home/u/.mozilla/firefox/a.jpg",
             "home/u/Games/steamapps/common/a.jpg",
             "home/u/web/node_modules/x/a.png",
@@ -385,6 +382,9 @@ mod tests {
         }
         #[cfg(unix)]
         {
+            assert!(!reader.allowed(Path::new("/run/timeshift/backup/a.jpg")));
+            assert!(!reader.allowed(Path::new("/run/docker/overlay/a.jpg")));
+            assert!(!reader.allowed(Path::new("/opt/app/a.jpg")));
             assert!(reader.allowed(Path::new("/run/media/u/USB/DCIM/a.jpg")));
             assert!(reader.allowed(Path::new("/media/u/SD/a.jpg")));
             assert!(reader.allowed(Path::new("/home/u/Pictures/Windows/shot.jpg")));
