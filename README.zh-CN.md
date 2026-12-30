@@ -4,37 +4,55 @@
 
 [![CI](https://github.com/BillBlueInnit/albumen/actions/workflows/ci.yml/badge.svg)](https://github.com/BillBlueInnit/albumen/actions/workflows/ci.yml) [![MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-基于 Rust 和 Slint 的本地相册与看图工具。无需账号，离线可用，无遥测。建立索引不会移动、修改或上传原始文件。
+基于 Rust 和 Slint 的本地相册与看图工具，支持 **Windows 和 Linux**（另提供实验性 macOS 构建）。无需账号，离线可用，无遥测。建立索引不会移动、重命名或上传原始文件。
 
-首次打开显示空时间轴。点击「开始索引」后才会询问是否扫描本地磁盘，包括已连接的移动磁盘。取消不写入配置。要限制范围，可先在设置里添加文件夹。移除最后一个文件夹前会再次确认是否扩大范围。
+## 界面预览
 
-## 功能
-
-- 时间轴、搜索、收藏。相册与磁盘上的真实文件夹一一对应。更改相册名会同时重命名文件夹。
-- 单击打开，按住 Ctrl/Cmd 或进入选择模式可多选。鼠标停在缩略图上按空格速览，视频和实况照片自动播放。再按空格或 Esc 返回。
-- 左右键或双指横滑翻页，捏合缩放。看实况照片时按住空格播放，松开恢复封面；点击实况按钮播放一次。
-- 图片与视频浏览、实况照片识别和手动确认配对、精确与相似图片去重。
-- EXIF/XMP 元数据编辑、批量修改与撤销。详情面板显示只读 RGB 和亮度直方图。
-- 裁剪、校正角度、旋转、调整尺寸、涂鸦和打码。点击保存后选择另存副本或确认覆盖可写原图。打码仅导出扁平化的 PNG 副本。
-- 便携模式、离线磁盘支持。索引时不会自动下载云端占位文件。
+待 beta.3 界面定稿后，将使用合成照片在 [`docs/images/`](docs/images/README.md) 放置截图（`home-light.png`、`home-dark.png`、`viewer-dark.png`、`quick-view.png`、`editor.png`）。
 
 ## 下载
 
-目前处于早期 Beta 阶段。Windows 是主要开发平台，Linux 已支持，macOS 为实验性版本。
+当前为早期 Beta 阶段。**Windows 和 Linux** 同步支持，**macOS** 为实验性版本。
 
-| 平台 | 安装包 | 系统要求 |
-| --- | --- | --- |
-| Windows x64 / ARM64 / x86 | `.zip` | Windows 10 22H2+ 或 11 |
-| Linux x64 | `.deb`、`.rpm`、`.pkg.tar.zst`、`.tar.gz` | glibc 2.35+ |
-| macOS ARM64 | `.zip` | macOS 13+，Apple 芯片 |
+| 平台 | 安装包 | 系统要求 | 说明 |
+| --- | --- | --- | --- |
+| Windows x64 / ARM64 / x86 | `.zip` | Windows 10 22H2+ 或 11 | 程序未签名，首次运行可能弹出 SmartScreen 提示 |
+| Linux x64 | `.deb`、`.rpm`、`.pkg.tar.zst`、`.tar.gz` | glibc 2.35+ | HEIF/HEIC 使用可选的系统 `libheif` |
+| macOS ARM64 | `.zip` | macOS 13+，Apple 芯片 | 实验性版本，未公证 |
 
-在 [Releases](https://github.com/BillBlueInnit/albumen/releases) 下载对应版本。Windows 解压后运行 `albumen.exe`。macOS 将 `Albumen.app` 拖入「应用程序」，由于尚未公证，首次打开可能需要在「隐私与安全性」中授权。
+在 [Releases](https://github.com/BillBlueInnit/albumen/releases) 下载对应版本。
 
-JPEG、PNG、WebP、GIF 使用 Rust 解码器。HEIF/HEIC、AVIF 依赖系统解码器（Linux 使用可选的 libheif）。Windows、Linux、macOS 分别通过 Media Foundation、GStreamer、AVFoundation 在应用内播放视频。H.264 和 HEVC 取决于系统解码能力，不内置 FFmpeg 或 libmpv。macOS 播放仍在实验阶段。共享查看器支持 SDR 下的 ICC 转换，当前 8 位显示路径在 HDR 屏幕上也输出 SDR。
+- **Windows**：解压压缩包并运行 `albumen.exe`。由于可执行文件没有代码签名，首次运行可能会触发 SmartScreen 提示。
+- **Linux**：安装 `.deb` / `.rpm` / `.pkg.tar.zst` 可获得菜单项与「打开方式」集成；也可解压 `.tar.gz` 直接运行。
+- **macOS**：将 `Albumen.app` 拖入「应用程序」。由于尚未公证，首次打开可能需要在「隐私与安全性」中授权。
 
-## 源码构建
+## 首次使用
 
-安装 [rustup](https://rustup.rs/)，Windows 需要 MSVC Build Tools，Linux 需要 C 编译器、pkg-config、fontconfig 和 OpenSSL 开发头文件。仓库已固定 Rust 工具链版本。
+首次打开显示空时间轴。点击「开始索引」后才会弹窗确认是否扫描本地磁盘（包括已连接的移动磁盘）。取消不会写入配置。如需仅扫描指定文件夹，请在「设置」中添加；移除最后一个文件夹前会再次确认是否扩大范围至本地磁盘。
+
+相册与磁盘上的真实文件夹一一对应，重命名相册会同时重命名真实文件夹。
+
+## 功能
+
+- 时间轴、搜索、收藏与基于真实文件夹的相册。
+- 单击打开照片；按住 Ctrl/Cmd 或进入选择模式可多选。
+- 指针停在缩略图上按 **空格** 打开 **速览**（视频和实况照片自动播放）；再按空格或 Esc 关闭，保留原选择和滚动位置。
+- 左右方向键或触控板双指横滑翻页，双指捏合缩放。在完整查看器中，按住空格播放实况照片、松开恢复封面，或点击实况按钮播放一次。
+- 视频播放、实况照片与动态照片识别、精确与相似图片去重。
+- EXIF/XMP 元数据编辑、批量修改与撤销，信息面板中显示只读 RGB 和亮度直方图。
+- 整页编辑器支持裁剪框、校正角度标尺、旋转、调整尺寸、涂鸦与打码（打码仅导出扁平化 PNG 副本）。点击保存后优先另存副本，覆盖可写原图需单独确认。
+- 便携模式、离线磁盘记录保留，索引时不会自动下载云端占位文件。
+
+## 格式与当前限制
+
+- JPEG、PNG、WebP、GIF 使用 Rust 解码器；HEIF/HEIC、AVIF 使用系统解码器（Linux 使用可选的 `libheif`）。
+- 视频播放在 Windows 使用 Media Foundation，在 Linux 使用 GStreamer，在 macOS 使用实验性 AVFoundation。H.264 与 HEVC 可用性取决于系统编解码器，不内置 FFmpeg 或 libmpv。
+- **HDR 输出尚未完成。** 共享的 8 位查看器支持将源 ICC 转换到 SDR，目前在 HDR 显示器上也输出 SDR。
+- **HEIF 元数据原位写入为只读**，相关修改保存在图库数据库中。
+
+## 从源码构建
+
+安装 [rustup](https://rustup.rs/)。Windows 需要 MSVC Build Tools；Linux 需要 C 编译器、`pkg-config`、`fontconfig` 和 OpenSSL 开发头文件（`libheif` 运行时可选）。仓库通过 [`rust-toolchain.toml`](rust-toolchain.toml) 固定 Rust 工具链版本。
 
 ```sh
 cargo run -p albumen
@@ -42,8 +60,8 @@ cargo build --release --locked -p albumen
 cargo test --workspace --locked
 ```
 
-开发与测试见 [CONTRIBUTING.md](CONTRIBUTING.md)，内部设计见 [ARCHITECTURE.md](ARCHITECTURE.md)，当前进度见 [路线图](docs/ROADMAP.md)。
+开发环境与检查见 [CONTRIBUTING.md](CONTRIBUTING.md)，架构说明见 [ARCHITECTURE.md](ARCHITECTURE.md)，打包与发布条件见 [docs/RELEASE.md](docs/RELEASE.md)，当前进度见 [docs/ROADMAP.md](docs/ROADMAP.md)。
 
 ## 许可证
 
-Albumen 原创代码与资源采用 MIT 协议。Slint 使用 Royalty-Free Desktop License 2.0（Made with Slint）。第三方依赖和编解码器的许可见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+Albumen 原创代码与资源采用 MIT 协议。Slint 使用 Royalty-Free Desktop License 2.0（Made with Slint）。第三方依赖与编解码器许可见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

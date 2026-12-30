@@ -24,7 +24,7 @@ msgid "Add folders to restrict indexing to those locations."
 msgstr "添加文件夹后，将只扫描指定的文件夹。"
 
 msgid "Add Keywords"
-msgstr "添加关键字"
+msgstr "添加关键词"
 
 msgid "Add more photos"
 msgstr "添加更多照片"
@@ -87,7 +87,7 @@ msgid "Apply"
 msgstr "应用"
 
 msgid "Applying..."
-msgstr "正在应用..."
+msgstr "正在应用…"
 
 msgid "At startup"
 msgstr "仅启动时"
@@ -207,7 +207,7 @@ msgid "Download from cloud?"
 msgstr "从云端下载？"
 
 msgid "Downloading original..."
-msgstr "正在下载原图..."
+msgstr "正在下载原图…"
 
 msgid "Drag over what nobody should see. It is removed from the saved photo for good."
 msgstr "拖动选出要遮住的内容，保存后会彻底去除，无法还原。"
@@ -240,7 +240,7 @@ msgid "Export Diagnostic Zip"
 msgstr "导出诊断压缩包"
 
 msgid "Exporting..."
-msgstr "正在导出..."
+msgstr "正在导出…"
 
 msgid "Favorites"
 msgstr "收藏"
@@ -462,7 +462,7 @@ msgid "On"
 msgstr "开启"
 
 msgid "One copy always stays. The others go to the recycle bin, where you can get them back."
-msgstr "每组始终保留一张，其余移到回收站，随时可以恢复。"
+msgstr "每组始终保留一张，其余移至回收站，随时可以恢复。"
 
 msgid "One copy of each photo stays, with its albums and favorites. You can get the others back from the recycle bin."
 msgstr "每组保留一张，所在相册和收藏不受影响。其余的可以从回收站恢复。"
@@ -501,7 +501,7 @@ msgid "Pause"
 msgstr "暂停"
 
 msgid "Pause indexing"
-msgstr "暂停建立索引"
+msgstr "暂停索引"
 
 msgid "Photo"
 msgstr "照片"
@@ -624,7 +624,7 @@ msgid "Restart to finish"
 msgstr "重启以完成更新"
 
 msgid "Resume indexing"
-msgstr "继续建立索引"
+msgstr "继续索引"
 
 msgid "Rotate left 90°"
 msgstr "向左旋转 90°"
@@ -675,7 +675,7 @@ msgid "Select a photo to see when, where and how it was taken."
 msgstr "选中一张照片，查看它的拍摄时间、地点和参数。"
 
 msgid "Select All Extras"
-msgstr "选中所有多余的"
+msgstr "选中多余副本"
 
 msgid "Select photos and press the heart to find them here."
 msgstr "选中照片后点心形按钮，就会出现在这里。"
@@ -891,7 +891,7 @@ msgid "Volume"
 msgstr "音量"
 
 msgid "Waiting for cloud provider..."
-msgstr "正在等待云盘服务..."
+msgstr "正在等待云盘服务…"
 
 msgid "What is new"
 msgstr "更新内容"
@@ -918,10 +918,10 @@ msgid "Yellow"
 msgstr "黄色"
 
 msgid "You have unsaved changes."
-msgstr "您有未保存的更改。"
+msgstr "你有未保存的更改。"
 
 msgid "Zero telemetry. Logs redact paths and exclude GPS."
-msgstr "零遥测。日志自动脱敏路径并排除 GPS 信息。"
+msgstr "无遥测。日志会隐藏路径，不包含 GPS 信息。"
 
 msgid "Zoom"
 msgstr "缩放"
