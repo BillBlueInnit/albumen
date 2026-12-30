@@ -108,6 +108,18 @@ pub struct Player {
     looping: bool,
     playing: bool,
     ended: bool,
+    // Fields drop in order. Return the freed codec arenas only after the
+    // last native reference and file descriptor have been released.
+    _trim: Option<TrimPlayback>,
+}
+
+#[derive(Debug)]
+struct TrimPlayback;
+
+impl Drop for TrimPlayback {
+    fn drop(&mut self) {
+        crate::memory::return_unused();
+    }
 }
 
 impl Player {
@@ -174,6 +186,8 @@ impl Player {
             looping: false,
             playing: false,
             ended: false,
+            // Posters may be generated in bulk. Only trim for a viewer session.
+            _trim: max_edge.map(|_| TrimPlayback),
         })
     }
 
@@ -334,6 +348,8 @@ impl Player {
 
 impl Drop for Player {
     fn drop(&mut self) {
+        // Stop audio before decoder shutdown, including on navigation.
+        let _ = self.set_muted(true);
         // Frees the decoder and the sound device. It must be done before the last reference
         // goes.
         let _ = self.set_state(STATE_NULL);
@@ -343,7 +359,7 @@ impl Drop for Player {
 /// Copies the movie out of a photo into memory. GStreamer has no source for a part of a file.
 fn extract(mut photo: File, part: Range<u64>) -> io::Result<File> {
     let length = part.end.saturating_sub(part.start);
-    if length == 0 || length > MAX_PART_BYTES {
+    if length == 0 || length > MAX_PART_BYTES || part.end > photo.metadata()?.len() {
         return Err(io::ErrorKind::InvalidData.into());
     }
     photo.seek(SeekFrom::Start(part.start))?;
@@ -463,6 +479,8 @@ struct Api {
     init_check: unsafe extern "C" fn(*mut c_int, *mut c_void, *mut *mut c_void) -> c_int,
     parse_launch: unsafe extern "C" fn(*const c_char, *mut *mut c_void) -> *mut c_void,
     parse_bin: unsafe extern "C" fn(*const c_char, c_int, *mut *mut c_void) -> *mut c_void,
+    #[cfg(test)]
+    object_get: unsafe extern "C" fn(*mut c_void, *const c_char, ...),
     object_set: unsafe extern "C" fn(*mut c_void, *const c_char, ...),
     object_ref_sink: GetObject,
     object_unref: Unref,
@@ -514,6 +532,8 @@ impl Api {
             init_check: symbol!(core, b"gst_init_check\0"),
             parse_launch: symbol!(core, b"gst_parse_launch\0"),
             parse_bin: symbol!(core, b"gst_parse_bin_from_description\0"),
+            #[cfg(test)]
+            object_get: symbol!(gobject, b"g_object_get\0"),
             object_set: symbol!(gobject, b"g_object_set\0"),
             object_ref_sink: symbol!(core, b"gst_object_ref_sink\0"),
             object_unref: symbol!(core, b"gst_object_unref\0"),
@@ -642,6 +662,50 @@ mod tests {
             assert!(start.elapsed() < Duration::from_secs(20), "{snapshot:?}");
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    #[test]
+    #[ignore = "needs GStreamer with its base and good plugins"]
+    fn active_drop_mutes_and_stops_the_native_pipeline() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut player = Player::open(&movie(dir.path(), 0), None).unwrap();
+        player.set_muted(false).unwrap();
+        player.set_volume(0.35).unwrap();
+        player.play().unwrap();
+        wait(&mut player, |s| s.playing && s.position_ms > 100);
+
+        let api = player.pipeline.api;
+        // SAFETY: build() already sank this pipeline. ref_sink adds an
+        // ordinary reference so we can inspect it after dropping the player.
+        let retained = unsafe { (api.object_ref_sink)(player.pipeline.ptr()) };
+        let pipeline = Object::new(api, retained).unwrap();
+        let audio = || {
+            let mut mute: c_int = 0;
+            let mut volume = 0_f64;
+            // SAFETY: playbin exposes mute as gboolean and volume as gdouble.
+            // Both outputs are live until the null-terminated call returns.
+            unsafe {
+                (api.object_get)(
+                    pipeline.ptr(),
+                    c"mute".as_ptr(),
+                    &raw mut mute,
+                    c"volume".as_ptr(),
+                    &raw mut volume,
+                    null_mut::<c_void>(),
+                );
+            }
+            (mute, volume)
+        };
+        let (mute, volume) = audio();
+        assert_eq!(mute, 0);
+        assert!((volume - 0.35).abs() < 0.001);
+        drop(player);
+        assert_ne!(audio().0, 0);
+        let mut state = 0;
+        // SAFETY: pipeline is retained and the state output is initialized.
+        let result =
+            unsafe { (api.element_get_state)(pipeline.ptr(), &raw mut state, null_mut(), 0) };
+        assert_eq!((result, state), (STATE_CHANGE_SUCCESS, STATE_NULL));
     }
 
     #[test]

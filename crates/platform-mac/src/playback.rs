@@ -11,7 +11,8 @@ use std::collections::HashMap;
 use std::io;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 mod clip;
@@ -61,6 +62,7 @@ fn invalid() -> io::Error {
 
 pub struct Player {
     id: u64,
+    closed: Arc<AtomicBool>,
     source: Option<Source>,
     pending: Option<Receiver<io::Result<Snapshot>>>,
     controls: Controls,
@@ -78,6 +80,7 @@ impl Player {
     pub fn open(path: &Path, part: Option<Range<u64>>) -> io::Result<Self> {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         Ok(Self {
+            closed: Arc::default(),
             id: NEXT.fetch_add(1, Ordering::Relaxed),
             source: Some(Source::open(path, part)?),
             pending: None,
@@ -137,10 +140,20 @@ impl Player {
         let id = self.id;
         let (tx, rx) = mpsc::channel();
         self.pending = Some(rx);
+        let closed = self.closed.clone();
         DispatchQueue::main().exec_async(move || {
+            // Closing can overtake a queued poll. Do not create a stale
+            // AVPlayer or restart its audio while waiting for removal.
+            if closed.load(Ordering::Acquire) {
+                return;
+            }
             let result = MOVIES.with_borrow_mut(|movies| {
                 if let Some(source) = source {
                     movies.insert(id, Movie::new(source)?);
+                }
+                if closed.load(Ordering::Acquire) {
+                    movies.remove(&id);
+                    return Err(invalid());
                 }
                 movies.get_mut(&id).ok_or_else(invalid)?.poll(controls)
             });
@@ -151,6 +164,10 @@ impl Player {
 }
 impl Drop for Player {
     fn drop(&mut self) {
+        self.closed.store(true, Ordering::Release);
+        if self.source.is_some() {
+            return;
+        }
         let id = self.id;
         DispatchQueue::main().exec_async(move || {
             MOVIES.with_borrow_mut(|movies| {
@@ -315,9 +332,17 @@ impl Drop for Movie {
         // SAFETY: exactly one paired removal on the same queue, before
         // releasing the retained objects and the embedded clip reader.
         unsafe {
+            self.player.setMuted(true);
             self.player.pause();
             self.item.removeOutput(&self.output);
             self.player.replaceCurrentItemWithPlayerItem(None);
         }
     }
+}
+
+/// Run the system event loop for standalone playback tools without a UI
+/// framework. AVFoundation dispatches all player operations to this queue.
+pub fn run_main_loop() {
+    let main = MainThreadMarker::new().expect("start playback loop on the main thread");
+    objc2_app_kit::NSApplication::sharedApplication(main).run();
 }
