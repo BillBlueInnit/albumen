@@ -100,6 +100,7 @@ pub(crate) struct AppShell {
     chrome: Rc<AppChrome>,
     restart_after_exit: Cell<bool>,
     picking_folder: Cell<bool>,
+    index_candidate: RefCell<Option<PathBuf>>,
 
     grid: Rc<RefCell<GridController>>,
     bridge: Arc<EventBridge>,
@@ -189,6 +190,7 @@ impl AppShell {
             chrome,
             restart_after_exit: Cell::new(false),
             picking_folder: Cell::new(false),
+            index_candidate: RefCell::default(),
             grid,
             bridge,
             library_events: RefCell::new(None),

@@ -54,6 +54,12 @@ export global Library {
     in property <bool> can-add-folder;
     // The desktop's folder for pictures, offered as the first one.
     in property <string> pictures-folder;
+    in property <bool> setup-open;
+    in property <string> setup-path;
+    in property <string> setup-error;
+    in property <bool> scan-paused;
+    callback finish-setup(bool);
+    callback pause-scan();
 
     in property <string> selection-label;
     in property <bool> selection-is-favorite;

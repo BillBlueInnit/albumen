@@ -196,6 +196,16 @@ impl SettingsController {
         self.set_option(|settings| &mut settings.check_updates_on_startup, value)
     }
 
+    pub(crate) fn should_offer_index(&self) -> bool {
+        !self.is_read_only()
+            && !self.settings.index_setup_seen
+            && self.settings.library_roots.is_empty()
+    }
+
+    pub(crate) fn skip_index_setup(&mut self) -> Result<(), SettingsError> {
+        self.set_option(|settings| &mut settings.index_setup_seen, true)
+    }
+
     /// Adds a folder. One that lies inside another would show its photos twice, so an
     /// outer folder replaces those inside it, and an inner one is not added.
     pub(crate) fn add_library_root(&mut self, root: PathBuf) -> Result<AddedRoot, SettingsError> {
@@ -207,7 +217,9 @@ impl SettingsController {
         let previous = roots.clone();
         roots.retain(|known| !known.starts_with(&root));
         roots.push(root);
+        let seen = std::mem::replace(&mut self.settings.index_setup_seen, true);
         if let Err(err) = self.persist() {
+            self.settings.index_setup_seen = seen;
             self.settings.library_roots = previous;
             return Err(err);
         }
@@ -409,6 +421,25 @@ mod tests {
             custom_cache_active: false,
             unused_data: None,
         }
+    }
+
+    #[test]
+    fn first_launch_is_explicit_and_skip_is_persistent() {
+        let dir = TempDir::new("first-index");
+        let paths = test_paths(&dir.0);
+        let load = || SettingsController::load(dir.0.join("albumen.exe"), paths.clone());
+        let mut ctrl = load();
+        assert!(ctrl.should_offer_index());
+        assert!(ctrl.settings().library_roots.is_empty());
+        assert!(!paths.library_db_path().exists());
+        ctrl.skip_index_setup().unwrap();
+        assert!(!load().should_offer_index());
+        assert!(load().settings().library_roots.is_empty());
+        assert!(!paths.library_db_path().exists());
+        ctrl.add_library_root(dir.0.join("Photos")).unwrap();
+        assert!(!load().should_offer_index());
+        ctrl.remove_library_root(&dir.0.join("Photos")).unwrap();
+        assert!(!load().should_offer_index());
     }
 
     #[test]

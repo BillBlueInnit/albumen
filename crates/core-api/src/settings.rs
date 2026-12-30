@@ -110,6 +110,8 @@ pub struct AppSettings {
     #[serde(default)]
     pub library_roots: Vec<PathBuf>,
     #[serde(default)]
+    pub index_setup_seen: bool,
+    #[serde(default)]
     pub auto_scan: AutoScanSetting,
     #[serde(default)]
     pub custom_cache_dir: Option<PathBuf>,
@@ -133,6 +135,7 @@ impl Default for AppSettings {
             update_channel: UpdateChannel::Stable,
             locale: None,
             library_roots: Vec::new(),
+            index_setup_seen: false,
             auto_scan: AutoScanSetting::default(),
             custom_cache_dir: None,
             check_updates_on_startup: true,

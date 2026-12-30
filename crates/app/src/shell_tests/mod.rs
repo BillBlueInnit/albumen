@@ -108,6 +108,7 @@ fn large_photo_switches_between_overview_and_detail() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     platform::set_platform(Box::new(TestPlatform(window.clone()))).expect("software backend");
     let ui = AppWindow::new().unwrap();
+    chrome::apply_desktop_style(&ui, UiLocale::En);
     ui.global::<Metrics>().set_reduced_motion(true);
     ui.show().unwrap();
     window.set_size(LogicalSize::new(800., 540.));
@@ -229,6 +230,24 @@ fn large_photo_switches_between_overview_and_detail() {
     batch.set_phase(crate::BatchInfoPhase::Edit);
     window.set_size(LogicalSize::new(360., 240.));
     render(&window, "batch-small");
+    batch.set_phase(crate::BatchInfoPhase::None);
+    let library = ui.global::<Library>();
+    library.set_can_add_folder(true);
+    chrome::apply_desktop_style(&ui, UiLocale::ZhCn);
+    slint::select_bundled_translation("zh_CN").unwrap();
+    ui.global::<Theme>().set_prefers_dark(false);
+    window.set_size(LogicalSize::new(1160., 760.));
+    library.set_setup_open(true);
+    library.set_setup_path("/home/demo/Pictures".into());
+    let response = Rc::new(Cell::new(None));
+    let called = response.clone();
+    library.on_finish_setup(move |confirm| called.set(Some(confirm)));
+    render(&window, "Albumen-first-launch");
+    assert!(response.get().is_none());
+    press(&window, slint::platform::Key::Escape);
+    assert_eq!(response.get(), Some(false));
+    library.set_setup_open(false);
+    render(&window, "Albumen-empty-library");
     ui.hide().unwrap();
 }
 
@@ -285,11 +304,19 @@ fn library_shell_across_sizes() {
         assert_eq!(adds.get(), before + 1, "add folder at {size}");
 
         // Opening the navigation above the content never resizes the photo grid.
-        click(&window, 24., 24.);
+        click(
+            &window,
+            ui.get_client_left_x() + ui.get_client_left_w() / 2.,
+            24.,
+        );
         render(&window, "pane");
         if width >= 1008. {
             assert_eq!(ui.get_sidebar_width(), 48.);
-            click(&window, 24., 24.);
+            click(
+                &window,
+                ui.get_client_left_x() + ui.get_client_left_w() / 2.,
+                24.,
+            );
         } else {
             assert_eq!(ui.get_sidebar_width(), sidebar);
         }
@@ -424,13 +451,21 @@ fn sidebar_unfolds(window: &MinimalSoftwareWindow, ui: &AppWindow) {
     film("unfold");
 
     // The narrow pane has no room for them. Clicks go to the page below instead.
-    click(window, 24., 24.);
+    click(
+        window,
+        ui.get_client_left_x() + ui.get_client_left_w() / 2.,
+        24.,
+    );
     film("close");
     assert_eq!(ui.get_sidebar_width(), 48.);
     library.invoke_open_view(AppView::Timeline);
     click(window, 24., 698.);
     assert_eq!(library.get_view(), AppView::Duplicates);
-    click(window, 24., 24.);
+    click(
+        window,
+        ui.get_client_left_x() + ui.get_client_left_w() / 2.,
+        24.,
+    );
     film("open");
     opened.set(-1);
     click(window, 100., first);

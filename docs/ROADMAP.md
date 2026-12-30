@@ -13,11 +13,14 @@ Use a disposable portable directory with a `data/config.toml` that lists test fo
 ### 0.0.1-beta.3 · 进行中
 
 - 大图按可见区域加载细节，验证连续缩放、平移、切图、跨屏和渲染回退。
-- SDR 依据源和显示器配置转换颜色，未知配置回退 sRGB。HDR 后续再做。
+- SDR 依据源和显示器配置转换颜色，未知配置回退 sRGB。Windows Advanced Color、macOS EDR、支持的 Wayland 需要高位深 HDR 输出，并明确显示 SDR 回退状态。
 - 实际文件夹作为相册，喜欢单列，查重放在设置上方。单击打开，修饰键或选择模式多选。
 - 实况照片只按可靠标识自动合并，支持确认候选和解除配对。
 - 批量元数据跨重启撤销、冲突保护、逐项结果和小窗布局。
 - 基础编辑、扁平化打码、另存和直方图。
+- 初次启动明确提示本地索引和访问范围，确认前不扫描。允许选择位置、稍后设置、暂停和继续。空图库使用两行文案。
+- EXIF/XMP 保持独立 Rust 库和 C/C++ ABI，独立构建、测试，界面批量操作通过 facade。
+- macOS 系统 AVFoundation 内嵌视频、实况播放，HEIF 广色域、HDR 原生 EDR 呈现与 SDR 回退。HDR 高光需真机验证。
 - Windows 优先，Linux 同步，macOS 实验性。打包、视觉和媒体测试通过后再发布。
 
 ### 产品原则
@@ -77,7 +80,7 @@ Use a disposable portable directory with a `data/config.toml` that lists test fo
 
 ### 还没做
 
-- macOS 的视频和实况照片播放（AVFoundation）、公证、自动更新。
+- macOS 的公证、自动更新。
 - 在真实的 Windows、GNOME、KDE 和 Mac 上完整走一遍 [发布检查表](RELEASE.md#release-checklist)。
 - HEIF 直接写回文件。目前改动保存在图库里。
 

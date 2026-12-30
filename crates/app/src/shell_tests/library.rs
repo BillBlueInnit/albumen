@@ -29,11 +29,18 @@ fn library(item_count: usize) -> (CoreHandle, Receiver<CoreEvent>) {
 /// Starts the shell with a library that is still empty.
 fn start() -> (AppWindow, Rc<std::cell::RefCell<GridController>>) {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    setup(window, UiLocale::En)
+}
+
+fn setup(
+    window: Rc<MinimalSoftwareWindow>,
+    locale: UiLocale,
+) -> (AppWindow, Rc<std::cell::RefCell<GridController>>) {
     platform::set_platform(Box::new(TestPlatform(window.clone()))).expect("software backend");
     let ui = AppWindow::new().expect("window");
     window.set_size(LogicalSize::new(1160., 760.));
     let generation = Arc::new(AtomicU64::new(0));
-    let grid = GridController::new(&ui, library(0).0, UiLocale::En, generation.clone());
+    let grid = GridController::new(&ui, library(0).0, locale, generation.clone());
     let animations = albumen_core_api::settings::AnimationSetting::Reduced;
     AppShell::install(
         &ui,
@@ -46,7 +53,7 @@ fn start() -> (AppWindow, Rc<std::cell::RefCell<GridController>>) {
             paths: None,
             exe_path: None,
             renderer: "software",
-            locale: UiLocale::En,
+            locale,
         },
     );
     ui.show().expect("offscreen show");
@@ -157,5 +164,81 @@ fn a_picture_that_failed_is_asked_for_again() {
 
     with_shell(|shell| shell.apply_core_events(vec![CoreEvent::LibraryChanged]));
     pump(&events, || strip(&ui).0 == wanted);
+    AppShell::close();
+}
+
+/// Captures the real scanner, thumbnail workers and shell with synthetic media.
+#[test]
+#[ignore = "needs ALBUMEN_TEST_LIBRARY with a synthetic photos folder"]
+fn populated_home() {
+    use albumen_core_api::{
+        CoreCommand, EnginePaths, LibraryConfig, LibraryEdit, LibraryFolders,
+        settings::AutoScanSetting,
+    };
+    let base = PathBuf::from(std::env::var_os("ALBUMEN_TEST_LIBRARY").unwrap());
+    let job = base.join(format!("run-{}", std::process::id()));
+    std::fs::create_dir(&job).unwrap();
+    let paths = EnginePaths::new(job.join("data"), job.join("cache"));
+    let config = LibraryConfig {
+        paths,
+        folders: LibraryFolders {
+            roots: vec![base.join("photos")],
+            auto_scan: AutoScanSetting::Startup,
+        },
+    };
+    let (mut core, events) = CoreHandle::start_library(config);
+    let wait = |done: fn(&CoreEvent) -> bool| {
+        loop {
+            let e = events
+                .recv_timeout(Duration::from_secs(30))
+                .expect("library events");
+            assert!(!matches!(e, CoreEvent::LibraryFailed));
+            if done(&e) {
+                break;
+            }
+        }
+    };
+    wait(|e| matches!(e, CoreEvent::ScanFinished { incomplete: false }));
+    core.refresh();
+    let ids = core.query_item_ids(0, 100);
+    assert!(ids.len() >= 12);
+    core.send(CoreCommand::Edit(LibraryEdit::SetFavorite {
+        items: ids.iter().skip(1).step_by(4).copied().collect(),
+        favorite: true,
+    }));
+    wait(|e| matches!(e, CoreEvent::EditFinished(_)));
+    core.refresh();
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let (ui, grid) = setup(window.clone(), UiLocale::ZhCn);
+    slint::select_bundled_translation("zh_CN").unwrap();
+    chrome::apply_desktop_style(&ui, UiLocale::ZhCn);
+    ui.global::<Metrics>().set_reduced_motion(true);
+    window.set_size(LogicalSize::new(1320., 840.));
+    let _ = grid.borrow_mut().replace_library(core);
+    with_shell(|s| s.apply_core_events(vec![CoreEvent::LibraryChanged]));
+    ui.global::<Library>().invoke_open_view(AppView::Timeline);
+    draw(&window);
+    advance(500);
+    let loaded = || {
+        ui.global::<crate::GridState>()
+            .get_tiles()
+            .iter()
+            .filter(|t| t.valid && t.has_image)
+            .count()
+    };
+    loop {
+        let Ok(event) = events.recv_timeout(Duration::from_millis(1200)) else {
+            break;
+        };
+        with_shell(|s| s.apply_core_events(vec![event]));
+    }
+    assert!(loaded() >= 12, "only {} thumbnails ready", loaded());
+    for (dark, tag) in [
+        (false, "Albumen-beta3-home-light"),
+        (true, "Albumen-beta3-home-dark"),
+    ] {
+        ui.global::<Theme>().set_prefers_dark(dark);
+        render(&window, tag);
+    }
     AppShell::close();
 }

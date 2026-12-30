@@ -5,7 +5,7 @@
 // moves while nothing happens (ADR 0021).
 import { Motion, Page, Entrance } from "motion.slint";
 import { Theme, Metrics, ViewerBackground, DesktopStyle } from "theme.slint";
-import { Tip, IconButton, TextField, EmptyState, Label, Caption, MenuPanel, MenuEntry } from "widgets/controls.slint";
+import { Dialog, Paragraph, Button, Tip, IconButton, TextField, EmptyState, Label, Caption, MenuPanel, MenuEntry } from "widgets/controls.slint";
 import { TimelineGrid, GridState, TileData, HeaderData, MediaBadgeKind } from "pages/timeline-grid.slint";
 import { Library, LibraryDialog, AppView, CardItem, NavItem, CollectionOverview } from "pages/library.slint";
 import { FolderStrip, FolderPicker, FolderRow } from "pages/folder-picker.slint";
@@ -105,7 +105,7 @@ export component AppWindow inherits Window {
     // Where the photo grid starts, so that Rust can place the opening photo on its tile.
     out property <length> content-top: Metrics.toolbar-height + root.header-height + body.grid-y;
 
-    private property <bool> asking: Library.dialog != LibraryDialog.none || DedupeState.confirm-open
+    private property <bool> asking: Library.setup-open || Library.dialog != LibraryDialog.none || DedupeState.confirm-open
         || TimeShiftState.open || DiagnosticsState.open || StorageState.phase != StoragePhase.none || BatchInfoState.phase != BatchInfoPhase.none || CloudState.phase != HydrationOverlayPhase.hidden;
     private property <bool> covered: root.asking || ViewerState.open;
     changed covered => { if !self.covered { root.focus-page(); } }
@@ -277,7 +277,7 @@ export component AppWindow inherits Window {
                     message: Library.view == AppView.favorites ? @tr("Select photos and press the heart to find them here.")
                         : Library.view == AppView.albums ? @tr("Albums show photos and videos directly inside each folder.")
                         : Library.view != AppView.timeline || Library.scan-active ? ""
-                        : Library.has-folders ? "" : @tr("Choose the folders with your photos. They stay where they are and are never changed without asking.");
+                        : Library.has-folders ? "" : @tr("Scan the folders you select to index your photos.") + "\n" + @tr("Photos stay in place. Nothing is uploaded or moved.");
                     private property <bool> can-add: Library.view == AppView.timeline && Library.can-add-folder && !Library.scan-active;
                     private property <bool> offers-pictures: self.can-add && !Library.has-folders && Library.pictures-folder != "";
                     action: self.offers-pictures ? @tr("Add “{}”", Library.pictures-folder) : self.can-add ? @tr("Add Folder") : "";
@@ -376,6 +376,24 @@ export component AppWindow inherits Window {
         glass: viewer.buttons-glass;
     }
 
+    if Library.setup-open : Dialog {
+        title: @tr("Set up your photo library");
+        message: @tr("Albumen will read photos and videos in the selected drive or folder, including its subfolders, to build a local index and thumbnails.");
+        card-width: 488px;
+        confirm: @tr("Start indexing");
+        cancel: @tr("Later");
+        can-confirm: Library.setup-path != "";
+        confirmed => { Library.finish-setup(true); }
+        dismissed => { Library.finish-setup(false); }
+        Paragraph { text: @tr("Your originals stay in place. Photos and videos are never uploaded or moved."); color: Theme.text-primary; }
+        if Library.setup-path != "" : Paragraph { text: Library.setup-path; color: Theme.text-primary; }
+        HorizontalLayout {
+            alignment: start;
+            Button { label: @tr("Choose a drive or folder"); icon: "folder"; clicked => { Library.add-folder(); } }
+        }
+        Caption { text: @tr("You can pause indexing or add more folders in Settings."); wrap: word-wrap; }
+        if Library.setup-error != "" : Paragraph { text: Library.setup-error; color: Theme.status-error; }
+    }
     LibraryDialogs { visible: Library.dialog != LibraryDialog.none || DedupeState.confirm-open; }
     if TimeShiftState.open : TimeShiftDialog {}
     if DiagnosticsState.open : DiagnosticsDialog {}

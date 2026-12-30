@@ -907,3 +907,39 @@ msgstr "RGB 和亮度"
 
 msgid "Video and Live Photo playback are unavailable on this system."
 msgstr "当前系统不支持播放视频和实况照片。"
+
+msgid "Scan the folders you select to index your photos."
+msgstr "扫描你选择的文件夹，建立照片索引"
+
+msgid "Photos stay in place. Nothing is uploaded or moved."
+msgstr "照片保留在原处，不会上传或移动"
+
+msgid "Set up your photo library"
+msgstr "建立照片索引"
+
+msgid "Albumen will read photos and videos in the selected drive or folder, including its subfolders, to build a local index and thumbnails."
+msgstr "Albumen 将访问所选磁盘或文件夹及其子文件夹中的照片和视频，在本机建立索引并生成缩略图。"
+
+msgid "Your originals stay in place. Photos and videos are never uploaded or moved."
+msgstr "原件保留在原处，不会上传或移动。"
+
+msgid "Choose a drive or folder"
+msgstr "选择磁盘或文件夹"
+
+msgid "Start indexing"
+msgstr "开始建立索引"
+
+msgid "Pause indexing"
+msgstr "暂停建立索引"
+
+msgid "Resume indexing"
+msgstr "继续建立索引"
+
+msgid "Indexing paused"
+msgstr "索引已暂停"
+
+msgid "Choose a folder to get started. You can add more in Settings."
+msgstr "请选择要扫描的位置。之后可以在设置中添加更多文件夹。"
+
+msgid "You can pause indexing or add more folders in Settings."
+msgstr "扫描中可随时暂停。之后可以在设置中添加更多文件夹。"

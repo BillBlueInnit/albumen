@@ -225,8 +225,12 @@ fn folder_album_rename_is_exclusive_and_updates_roots() {
         "plain directory ancestry"
     );
     assert_eq!(
-        load_settings(&config).unwrap().settings.library_roots,
-        [old.clone()]
+        load_settings(&config)
+            .unwrap()
+            .settings
+            .library_roots
+            .as_slice(),
+        std::slice::from_ref(&old)
     );
     fs::create_dir(&new).unwrap();
     assert_eq!(

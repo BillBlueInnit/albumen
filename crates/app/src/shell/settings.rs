@@ -267,6 +267,95 @@ impl AppShell {
         }
     }
 
+    pub(crate) fn offer_index(&self) {
+        if !self
+            .settings
+            .borrow()
+            .as_ref()
+            .is_some_and(SettingsController::should_offer_index)
+        {
+            return;
+        }
+        self.with_ui(|_, ui| ui.global::<Library>().set_setup_open(true));
+        self.suggest_root(pictures_dir().filter(|p| p.is_absolute() && p.parent().is_some()));
+    }
+
+    fn suggest_root(&self, root: Option<PathBuf>) {
+        self.with_ui(|_, ui| {
+            let state = ui.global::<Library>();
+            state.set_setup_path(
+                root.as_deref()
+                    .map(|p| p.to_string_lossy().as_ref().into())
+                    .unwrap_or_default(),
+            );
+            state.set_setup_error(Default::default());
+        });
+        self.index_candidate.replace(root);
+    }
+
+    fn finish_index_setup(&self, confirm: bool) {
+        // A late picker result must never take the normal add-and-scan path.
+        if self.picking_folder.get() {
+            return;
+        }
+        if !self
+            .ui
+            .upgrade()
+            .is_some_and(|ui| ui.global::<Library>().get_setup_open())
+        {
+            return;
+        }
+        let mut saved = false;
+        if confirm {
+            let Some(root) = self.index_candidate.borrow().clone() else {
+                return;
+            };
+            if root.is_absolute()
+                && root.is_dir()
+                && matches!(
+                    albumen_core_api::metadata_api::probe_is_cloud_placeholder(&root),
+                    Ok(false)
+                )
+            {
+                self.update_settings(|s| saved = s.add_library_root(root).is_ok());
+            }
+        } else {
+            self.update_settings(|s| saved = s.skip_index_setup().is_ok());
+        }
+        if !saved && confirm {
+            self.with_ui(|s, ui| {
+                ui.global::<Library>().set_setup_error(
+                    s.locale
+                        .pick(
+                            "Check the folder and your permissions.",
+                            "请检查目录是否可用及访问权限。",
+                        )
+                        .into(),
+                )
+            });
+            return;
+        }
+        if !saved {
+            self.set_status(self.locale.pick(
+                "Could not save your choice. Setup may appear again.",
+                "未能保存设置，下次启动可能再次显示。",
+            ));
+        }
+        self.index_candidate.take();
+        self.with_ui(|_, ui| ui.global::<Library>().set_setup_open(false));
+        if confirm {
+            self.configure_library();
+            if self
+                .settings
+                .borrow()
+                .as_ref()
+                .is_some_and(|s| s.settings().auto_scan == AutoScanSetting::Off)
+            {
+                self.scan_now();
+            }
+        }
+    }
+
     fn add_folder(&self) {
         let Some(ui) = self.ui.upgrade() else {
             return;
@@ -293,6 +382,14 @@ impl AppShell {
         self.picking_folder.set(false);
         match picked {
             Ok(None) => {}
+            Ok(Some(root))
+                if self
+                    .ui
+                    .upgrade()
+                    .is_some_and(|ui| ui.global::<Library>().get_setup_open()) =>
+            {
+                self.suggest_root(Some(root))
+            }
             Ok(Some(root)) => self.add_root(root),
             Err(_) => self.set_status(self.locale.pick(
                 "The folder dialog could not be opened.",
@@ -415,6 +512,8 @@ fn with_settings(change: impl FnOnce(&mut SettingsController)) {
 
 pub(super) fn wire(ui: &AppWindow) {
     let library = ui.global::<Library>();
+    library.on_finish_setup(|confirm| with_shell(|s| s.finish_index_setup(confirm)));
+    library.on_pause_scan(|| with_shell(AppShell::pause_scan));
     library.on_add_folder(|| with_shell(AppShell::add_folder));
     library.on_add_pictures_folder(|| {
         with_shell(|shell| {

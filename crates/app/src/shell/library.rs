@@ -84,7 +84,10 @@ impl AppShell {
             return;
         };
         let has_folders = !folders.roots.is_empty();
-        self.with_ui(|_, ui| ui.global::<Library>().set_has_folders(has_folders));
+        self.with_ui(|_, ui| {
+            ui.global::<Library>().set_has_folders(has_folders);
+            ui.global::<Library>().set_scan_paused(false);
+        });
         self.scan_started(has_folders);
         if self.library_events.borrow().is_some() {
             if let Ok(grid) = self.grid.try_borrow() {
@@ -111,6 +114,28 @@ impl AppShell {
     }
 
     /// Compares every file with the index, because the user asked for it.
+    pub(super) fn pause_scan(&self) {
+        let Some(mut folders) = self.library_folders() else {
+            return;
+        };
+        self.with_ui(|s, ui| {
+            let library = ui.global::<Library>();
+            if library.get_scan_paused() {
+                s.configure_library();
+                if folders.auto_scan == albumen_core_api::settings::AutoScanSetting::Off {
+                    s.scan_now();
+                }
+            } else if library.get_scan_active() {
+                // Reconfigure interrupts the active scan and drops filesystem
+                // watchers. Keep the persisted scan preference for resume.
+                folders.auto_scan = albumen_core_api::settings::AutoScanSetting::Off;
+                library.set_scan_paused(true);
+                s.grid.borrow().send(CoreCommand::Configure(folders));
+                s.scan_finished(false);
+            }
+        })
+    }
+
     pub(super) fn scan_now(&self) {
         self.scan_started(true);
         let known = self.photo_total();
@@ -272,7 +297,7 @@ impl AppShell {
         drop(scan);
         self.with_ui(|_, ui| {
             let library = ui.global::<Library>();
-            library.set_scan_active(active);
+            library.set_scan_active(active && !library.get_scan_paused());
             library.set_scan_ratio(ratio);
             library.set_scan_status(SharedString::from(status));
         });

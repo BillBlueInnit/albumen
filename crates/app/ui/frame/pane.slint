@@ -165,16 +165,18 @@ component ScanStatus inherits Rectangle {
     clip: root.busy > 0 && root.busy < 1;
 
     // The button is at the edge of the open pane, and on its own in the narrow one.
-    if !Library.scan-active || root.compact : IconButton {
+    IconButton {
         x: (PaneSize.content - 36px) * root.openness;
         y: 2px * root.openness;
         size: 40px - 8px * root.openness;
         enabled: root.interactive;
-        is-enabled: !Library.scan-active;
-        icon: "refresh";
-        label: Library.scan-active ? Library.scan-status : @tr("Scan now");
+        icon: Library.scan-active ? "pause" : Library.scan-paused ? "play" : "refresh";
+        label: Library.scan-active ? @tr("Pause indexing") : Library.scan-paused ? @tr("Resume indexing") : @tr("Scan now");
         tip-above: true;
-        clicked => { Library.scan-now(); }
+        clicked => {
+            if Library.scan-active || Library.scan-paused { Library.pause-scan(); }
+            else { Library.scan-now(); }
+        }
     }
     Caption {
         visible: root.openness > 0.01;
@@ -182,8 +184,8 @@ component ScanStatus inherits Rectangle {
         x: 12px;
         y: 8px * root.busy;
         height: 36px - 16px * root.busy;
-        width: PaneSize.content - (Library.scan-active ? 24px : 52px);
-        text: Library.scan-status;
+        width: PaneSize.content - 52px;
+        text: Library.scan-paused ? @tr("Indexing paused") : Library.scan-status;
         accessible-role: text;
         accessible-live-region: polite;
     }

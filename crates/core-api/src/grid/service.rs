@@ -128,8 +128,7 @@ impl Service {
                 self.folders = folders;
                 drop(watchers);
                 watchers = self.watch();
-                let idle = work.scope == ScanScope::default() && !work.asked;
-                if same_roots && idle && self.folders.auto_scan == AutoScanSetting::Off {
+                if same_roots && !work.asked && self.folders.auto_scan == AutoScanSetting::Off {
                     self.emit(CoreEvent::ScanFinished { incomplete: false });
                     continue;
                 }

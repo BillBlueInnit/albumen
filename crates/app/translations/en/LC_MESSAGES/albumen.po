@@ -907,3 +907,39 @@ msgstr "RGB and luminance"
 
 msgid "Video and Live Photo playback are unavailable on this system."
 msgstr "Video and Live Photo playback are unavailable on this system."
+
+msgid "Scan the folders you select to index your photos."
+msgstr "Scan the folders you select to index your photos."
+
+msgid "Photos stay in place. Nothing is uploaded or moved."
+msgstr "Photos stay in place. Nothing is uploaded or moved."
+
+msgid "Set up your photo library"
+msgstr "Set up your photo library"
+
+msgid "Albumen will read photos and videos in the selected drive or folder, including its subfolders, to build a local index and thumbnails."
+msgstr "Albumen will read photos and videos in the selected drive or folder, including its subfolders, to build a local index and thumbnails."
+
+msgid "Your originals stay in place. Photos and videos are never uploaded or moved."
+msgstr "Your originals stay in place. Photos and videos are never uploaded or moved."
+
+msgid "Choose a drive or folder"
+msgstr "Choose a drive or folder"
+
+msgid "Start indexing"
+msgstr "Start indexing"
+
+msgid "Pause indexing"
+msgstr "Pause indexing"
+
+msgid "Resume indexing"
+msgstr "Resume indexing"
+
+msgid "Indexing paused"
+msgstr "Indexing paused"
+
+msgid "Choose a folder to get started. You can add more in Settings."
+msgstr "Choose a folder to get started. You can add more in Settings."
+
+msgid "You can pause indexing or add more folders in Settings."
+msgstr "You can pause indexing or add more folders in Settings."
