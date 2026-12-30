@@ -246,6 +246,9 @@ fn window_buttons_join_the_viewer(window: &MinimalSoftwareWindow, ui: &AppWindow
     ui.global::<Library>().invoke_open_view(AppView::Timeline);
     metrics.set_reduced_motion(false);
     ui.global::<Theme>().set_prefers_dark(false);
+    // The host can be macOS. Windows has no traffic lights on the left.
+    let host_buttons = (metrics.get_buttons_left(), metrics.get_buttons_right());
+    metrics.set_buttons_left(0.);
     metrics.set_windows_chrome(true);
     metrics.set_buttons_right(138.);
     viewer.set_in_library(true);
@@ -366,6 +369,8 @@ fn window_buttons_join_the_viewer(window: &MinimalSoftwareWindow, ui: &AppWindow
             advance(500);
         }
     }
+    metrics.set_buttons_left(host_buttons.0);
+    metrics.set_buttons_right(host_buttons.1);
     chrome::apply_desktop_style(ui, UiLocale::En);
 }
 
