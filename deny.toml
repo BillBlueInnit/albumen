@@ -12,9 +12,6 @@ all-features = true
 [advisories]
 version = 2
 yanked = "deny"
-ignore = [
-  { id = "RUSTSEC-2026-0724", reason = "Linux-only zbus 5.19.0 transitive dep from slint 1.19.1 (accesskit_unix/atspi/i-slint-backend-winit pin ^5.x; fix is zbus 6.0). Unused on Windows. Our own portal code uses zbus 6 (ADR 0024). Remove once slint upgrades." },
-]
 
 [licenses]
 version = 2
