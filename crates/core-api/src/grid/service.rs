@@ -41,6 +41,8 @@ pub struct LibraryConfig {
 /// The folders of a library and how it follows changes in them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LibraryFolders {
+    /// Explicit consent is required independently of an empty roots list.
+    pub all_local_disks: bool,
     pub roots: Vec<PathBuf>,
     pub auto_scan: AutoScanSetting,
 }

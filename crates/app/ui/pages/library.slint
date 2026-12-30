@@ -52,10 +52,9 @@ export global Library {
     // Folders are configured. Without any, the app asks for the first one.
     in property <bool> has-folders;
     in property <bool> can-add-folder;
-    // The desktop's folder for pictures, offered as the first one.
-    in property <string> pictures-folder;
+    // The empty scope needs a separate grant for disk discovery.
     in property <bool> setup-open;
-    in property <string> setup-path;
+    in property <bool> expanding-scope;
     in property <string> setup-error;
     in property <bool> scan-paused;
     callback finish-setup(bool);
@@ -83,7 +82,7 @@ export global Library {
     callback open-crumb(int);
     callback go-back();
     callback add-folder();
-    callback add-pictures-folder();
+    callback index-photos();
     callback scan-now();
     // With `true` these act on the photos of the menu, otherwise on the selection. An
     // action never has to guess which photos are meant.

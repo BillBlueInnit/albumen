@@ -196,14 +196,18 @@ impl SettingsController {
         self.set_option(|settings| &mut settings.check_updates_on_startup, value)
     }
 
-    pub(crate) fn should_offer_index(&self) -> bool {
-        !self.is_read_only()
-            && !self.settings.index_setup_seen
-            && self.settings.library_roots.is_empty()
-    }
-
-    pub(crate) fn skip_index_setup(&mut self) -> Result<(), SettingsError> {
-        self.set_option(|settings| &mut settings.index_setup_seen, true)
+    /// The only transition to disk-wide access. Removing the last custom
+    /// root and recording consent are a single atomic settings write.
+    pub(crate) fn authorize_local_disks(&mut self) -> Result<(), SettingsError> {
+        self.ensure_writable()?;
+        let previous = std::mem::take(&mut self.settings.library_roots);
+        let before = std::mem::replace(&mut self.settings.all_local_disks_authorized, true);
+        if let Err(error) = self.persist() {
+            self.settings.library_roots = previous;
+            self.settings.all_local_disks_authorized = before;
+            return Err(error);
+        }
+        Ok(())
     }
 
     /// Adds a folder. One that lies inside another would show its photos twice, so an
@@ -217,9 +221,9 @@ impl SettingsController {
         let previous = roots.clone();
         roots.retain(|known| !known.starts_with(&root));
         roots.push(root);
-        let seen = std::mem::replace(&mut self.settings.index_setup_seen, true);
+        let seen = std::mem::replace(&mut self.settings.all_local_disks_authorized, false);
         if let Err(err) = self.persist() {
-            self.settings.index_setup_seen = seen;
+            self.settings.all_local_disks_authorized = seen;
             self.settings.library_roots = previous;
             return Err(err);
         }
@@ -234,6 +238,10 @@ impl SettingsController {
 
     pub(crate) fn remove_library_root(&mut self, root: &Path) -> Result<(), SettingsError> {
         self.ensure_writable()?;
+        // Dropping the last root needs separate, explicit disk-wide consent.
+        if self.settings.library_roots.len() <= 1 {
+            return Ok(());
+        }
         let prev = self.settings.library_roots.clone();
         self.settings.library_roots.retain(|r| r != root);
         if let Err(err) = self.persist() {
@@ -424,22 +432,23 @@ mod tests {
     }
 
     #[test]
-    fn first_launch_is_explicit_and_skip_is_persistent() {
-        let dir = TempDir::new("first-index");
+    fn empty_scope_requires_independent_disk_consent_and_narrowing_revokes_it() {
+        let dir = TempDir::new("all-disks");
         let paths = test_paths(&dir.0);
         let load = || SettingsController::load(dir.0.join("albumen.exe"), paths.clone());
         let mut ctrl = load();
-        assert!(ctrl.should_offer_index());
+        assert!(!ctrl.settings().all_local_disks_authorized);
         assert!(ctrl.settings().library_roots.is_empty());
-        assert!(!paths.library_db_path().exists());
-        ctrl.skip_index_setup().unwrap();
-        assert!(!load().should_offer_index());
+        ctrl.authorize_local_disks().unwrap();
+        assert!(load().settings().all_local_disks_authorized);
+        let photos = dir.0.join("Photos");
+        ctrl.add_library_root(photos.clone()).unwrap();
+        assert!(!load().settings().all_local_disks_authorized);
+        ctrl.remove_library_root(&photos).unwrap();
+        assert_eq!(load().settings().library_roots, vec![photos]);
+        ctrl.authorize_local_disks().unwrap();
         assert!(load().settings().library_roots.is_empty());
-        assert!(!paths.library_db_path().exists());
-        ctrl.add_library_root(dir.0.join("Photos")).unwrap();
-        assert!(!load().should_offer_index());
-        ctrl.remove_library_root(&dir.0.join("Photos")).unwrap();
-        assert!(!load().should_offer_index());
+        assert!(load().settings().all_local_disks_authorized);
     }
 
     #[test]

@@ -265,7 +265,7 @@ export component AppWindow inherits Window {
                     y: body.grid-y;
                     height: parent.height - self.y;
                     icon: Library.view == AppView.favorites ? "heart" : Library.view == AppView.albums ? "albums"
-                        : Library.has-folders ? "timeline" : "add-folder";
+                        : Library.has-folders ? "timeline" : "search";
                     busy: Library.scan-active && Library.view == AppView.timeline;
                     ratio: Library.scan-ratio;
                     title: Library.view == AppView.favorites ? @tr("No favorites yet")
@@ -273,18 +273,15 @@ export component AppWindow inherits Window {
                         : Library.view == AppView.folders ? @tr("No photos in this folder")
                         : Library.scan-active ? Library.scan-status
                         : Library.has-folders ? @tr("No photos or videos were found in these folders.")
-                        : @tr("Bring your photos together");
+                        : @tr("Index photos");
                     message: Library.view == AppView.favorites ? @tr("Select photos and press the heart to find them here.")
                         : Library.view == AppView.albums ? @tr("Albums show photos and videos directly inside each folder.")
                         : Library.view != AppView.timeline || Library.scan-active ? ""
-                        : Library.has-folders ? "" : @tr("Scan the folders you select to index your photos.") + "\n" + @tr("Photos stay in place. Nothing is uploaded or moved.");
+                        : Library.has-folders ? "" : @tr("Find photos and videos on your drives and browse them together in Albumen.");
                     private property <bool> can-add: Library.view == AppView.timeline && Library.can-add-folder && !Library.scan-active;
-                    private property <bool> offers-pictures: self.can-add && !Library.has-folders && Library.pictures-folder != "";
-                    action: self.offers-pictures ? @tr("Add “{}”", Library.pictures-folder) : self.can-add ? @tr("Add Folder") : "";
-                    action-icon: "add-folder";
-                    second-action: self.offers-pictures ? @tr("Choose another folder") : "";
-                    clicked => { if self.offers-pictures { Library.add-pictures-folder(); } else { Library.add-folder(); } }
-                    second-clicked => { Library.add-folder(); }
+                    action: self.can-add ? @tr("Start indexing") : "";
+                    action-icon: "search";
+                    clicked => { Library.index-photos(); }
                 }
                 if body.searching && GridState.item-count == 0 : SearchHint {
                     y: body.grid-y;
@@ -305,9 +302,9 @@ export component AppWindow inherits Window {
                         empty-icon: "albums";
                         empty-title: @tr("No albums yet");
                         empty-message: @tr("Albums show photos and videos directly inside each folder.");
-                        empty-action: @tr("Add Folder");
-                        empty-action-icon: "plus";
-                        empty-clicked => { Library.add-folder(); }
+                        empty-action: Library.can-add-folder && !Library.scan-active ? @tr("Start indexing") : "";
+                        empty-action-icon: "search";
+                        empty-clicked => { Library.index-photos(); }
                     }
                     if Library.view == AppView.duplicates : DedupeView {}
                     if Library.view == AppView.settings : SettingsView {}
@@ -377,21 +374,18 @@ export component AppWindow inherits Window {
     }
 
     if Library.setup-open : Dialog {
-        title: @tr("Set up your photo library");
-        message: @tr("Albumen will read photos and videos in the selected drive or folder, including its subfolders, to build a local index and thumbnails.");
+        title: @tr("Scan local drives?");
+        message: @tr("Albumen will scan local drives for photos and videos and build an index. Your files won’t be moved, changed, or uploaded. You can adjust the scan scope in Settings at any time.");
         card-width: 488px;
-        confirm: @tr("Start indexing");
-        cancel: @tr("Later");
-        can-confirm: Library.setup-path != "";
+        confirm: @tr("Start scan");
+        cancel: @tr("Cancel");
+        can-confirm: true;
         confirmed => { Library.finish-setup(true); }
         dismissed => { Library.finish-setup(false); }
-        Paragraph { text: @tr("Your originals stay in place. Photos and videos are never uploaded or moved."); color: Theme.text-primary; }
-        if Library.setup-path != "" : Paragraph { text: Library.setup-path; color: Theme.text-primary; }
-        HorizontalLayout {
-            alignment: start;
-            Button { label: @tr("Choose a drive or folder"); icon: "folder"; clicked => { Library.add-folder(); } }
+        if Library.expanding-scope : Paragraph {
+            text: @tr("Removing the last folder expands the scan to all local drives, including connected removable drives.");
+            color: Theme.text-primary;
         }
-        Caption { text: @tr("You can pause indexing or add more folders in Settings."); wrap: word-wrap; }
         if Library.setup-error != "" : Paragraph { text: Library.setup-error; color: Theme.status-error; }
     }
     LibraryDialogs { visible: Library.dialog != LibraryDialog.none || DedupeState.confirm-open; }

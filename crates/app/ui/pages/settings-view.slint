@@ -202,8 +202,8 @@ export component SettingsView inherits Flickable {
             Row {
                 first: SettingsState.roots.length == 0;
                 icon: "add-folder";
-                title: SettingsState.roots.length == 0 ? @tr("No folders configured yet") : @tr("Add more photos");
-                description: @tr("Photos stay where they are. Nothing is copied or moved.");
+                title: SettingsState.roots.length == 0 ? @tr("All local drives") : @tr("Add more photos");
+                description: SettingsState.roots.length == 0 ? @tr("Add folders to restrict indexing to those locations.") : @tr("Photos stay where they are. Nothing is copied or moved.");
                 Trailing {
                     Button {
                         label: @tr("Add Folder");
@@ -240,7 +240,7 @@ export component SettingsView inherits Flickable {
                 if !Library.scan-active : Trailing {
                     Button {
                         label: @tr("Scan now");
-                        is-enabled: SettingsState.roots.length > 0;
+                        is-enabled: !SettingsState.read-only;
                         clicked => { Library.scan-now(); }
                     }
                 }

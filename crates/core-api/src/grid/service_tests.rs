@@ -67,6 +67,7 @@ fn with_exif(tiff: &[u8]) -> Vec<u8> {
 
 fn folders(roots: &[&Path], auto_scan: AutoScanSetting) -> LibraryFolders {
     LibraryFolders {
+        all_local_disks: false,
         roots: roots.iter().map(|root| root.to_path_buf()).collect(),
         auto_scan,
     }

@@ -66,13 +66,15 @@ impl ScanReport {
 impl AppShell {
     pub(crate) fn has_library_roots(&self) -> bool {
         self.library_folders()
-            .is_some_and(|folders| !folders.roots.is_empty())
+            .is_some_and(|folders| folders.all_local_disks || !folders.roots.is_empty())
     }
 
     fn library_folders(&self) -> Option<LibraryFolders> {
         let settings = self.settings.borrow();
         let settings = settings.as_ref()?.settings();
         Some(LibraryFolders {
+            all_local_disks: settings.library_roots.is_empty()
+                && settings.all_local_disks_authorized,
             roots: settings.library_roots.clone(),
             auto_scan: settings.auto_scan,
         })
@@ -83,7 +85,7 @@ impl AppShell {
         let Some(folders) = self.library_folders() else {
             return;
         };
-        let has_folders = !folders.roots.is_empty();
+        let has_folders = folders.all_local_disks || !folders.roots.is_empty();
         self.with_ui(|_, ui| {
             ui.global::<Library>().set_has_folders(has_folders);
             ui.global::<Library>().set_scan_paused(false);
@@ -137,6 +139,10 @@ impl AppShell {
     }
 
     pub(super) fn scan_now(&self) {
+        if !self.has_library_roots() {
+            self.open_index_setup();
+            return;
+        }
         self.scan_started(true);
         let known = self.photo_total();
         self.scan.borrow_mut().asked_with = Some(known);

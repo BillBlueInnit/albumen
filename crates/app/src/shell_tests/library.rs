@@ -36,6 +36,14 @@ fn setup(
     window: Rc<MinimalSoftwareWindow>,
     locale: UiLocale,
 ) -> (AppWindow, Rc<std::cell::RefCell<GridController>>) {
+    setup_with_settings(window, locale, None)
+}
+
+fn setup_with_settings(
+    window: Rc<MinimalSoftwareWindow>,
+    locale: UiLocale,
+    settings: Option<crate::controllers::settings::SettingsController>,
+) -> (AppWindow, Rc<std::cell::RefCell<GridController>>) {
     platform::set_platform(Box::new(TestPlatform(window.clone()))).expect("software backend");
     let ui = AppWindow::new().expect("window");
     window.set_size(LogicalSize::new(1160., 760.));
@@ -48,7 +56,7 @@ fn setup(
             grid: grid.clone(),
             bridge: EventBridge::new(generation),
             viewer: ViewerController::new(None),
-            settings: None,
+            settings,
             chrome: AppChrome::attach(&ui, ThemeMode::Dark, animations, None, false, None, |_| {}),
             paths: None,
             exe_path: None,
@@ -176,12 +184,20 @@ fn populated_home() {
         settings::AutoScanSetting,
     };
     let base = PathBuf::from(std::env::var_os("ALBUMEN_TEST_LIBRARY").unwrap());
-    let job = base.join(format!("run-{}", std::process::id()));
+    let job = base.join(format!(
+        "run-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
     std::fs::create_dir(&job).unwrap();
     let paths = EnginePaths::new(job.join("data"), job.join("cache"));
     let config = LibraryConfig {
         paths,
         folders: LibraryFolders {
+            all_local_disks: false,
             roots: vec![base.join("photos")],
             auto_scan: AutoScanSetting::Startup,
         },
@@ -238,4 +254,69 @@ fn populated_home() {
         render(&window, tag);
     }
     AppShell::close();
+}
+
+#[test]
+fn first_run_requires_confirmation_even_after_reopening_the_guide() {
+    use crate::controllers::settings::SettingsController;
+    use albumen_core_api::paths::AppPaths;
+    let base = std::env::temp_dir().join(format!(
+        "albumen-opt-in-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let photos = base.join("Pictures");
+    std::fs::create_dir_all(&photos).unwrap();
+    let paths = AppPaths {
+        data_dir: base.join("data"),
+        cache_dir: base.join("cache"),
+        is_portable: true,
+        custom_cache_active: false,
+        unused_data: None,
+    };
+    let load = || SettingsController::load(base.join("albumen"), paths.clone());
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let (ui, _grid) = setup_with_settings(window.clone(), UiLocale::ZhCn, Some(load()));
+    let state = ui.global::<Library>();
+    assert!(!state.get_setup_open());
+    assert!(!state.get_scan_active());
+    assert!(!load().settings().all_local_disks_authorized);
+    slint::select_bundled_translation("zh_CN").unwrap();
+    chrome::apply_desktop_style(&ui, UiLocale::ZhCn);
+    ui.global::<Metrics>().set_reduced_motion(true);
+    window.dispatch_event(WindowEvent::WindowActiveChanged(true));
+    for (view, tag) in [
+        (AppView::Timeline, "Albumen-disk-home"),
+        (AppView::Albums, "Albumen-disk-albums"),
+    ] {
+        state.invoke_open_view(view);
+        render(&window, tag);
+        for y in (145..700).step_by(8) {
+            if state.get_setup_open() {
+                break;
+            }
+            click(&window, 704., y as f32);
+        }
+        assert!(state.get_setup_open(), "no consent on {tag}");
+        assert!(!state.get_scan_active());
+        assert!(!load().settings().all_local_disks_authorized);
+        if view == AppView::Timeline {
+            render(&window, "Albumen-disk-confirm");
+        }
+        state.invoke_finish_setup(false);
+        assert!(!state.get_setup_open());
+        assert!(!load().settings().all_local_disks_authorized);
+        assert!(!paths.config_path().exists());
+    }
+    // No real disk access in this test. The synthetic shell has no engine paths.
+    state.invoke_index_photos();
+    state.invoke_finish_setup(true);
+    assert!(load().settings().all_local_disks_authorized);
+    assert!(load().settings().library_roots.is_empty());
+    assert!(!state.get_setup_open());
+    AppShell::close();
+    std::fs::remove_dir_all(base).unwrap();
 }

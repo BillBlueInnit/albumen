@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 use std::thread;
 
 use albumen_core_api::appearance::ThemeMode;
-use albumen_core_api::paths::pictures_dir;
 use albumen_core_api::settings::{
     AnimationSetting, AutoScanSetting, FilmstripSetting, ThemeModeSetting, UpdateChannel,
     ViewerBackdropSetting,
@@ -225,10 +224,8 @@ impl AppShell {
         state.set_update_version(update.version.into());
         state.set_update_notes(update.notes.into());
         let library = ui.global::<Library>();
-        library.set_has_folders(!roots.is_empty());
+        library.set_has_folders(!roots.is_empty() || settings.all_local_disks_authorized);
         library.set_can_add_folder(!read_only);
-        let pictures = pictures_dir().map(|dir| folder_name(&dir));
-        library.set_pictures_folder(pictures.unwrap_or_default().into());
         state.set_roots(ModelRc::new(VecModel::from(roots)));
     }
 
@@ -267,92 +264,68 @@ impl AppShell {
         }
     }
 
-    pub(crate) fn offer_index(&self) {
-        if !self
-            .settings
-            .borrow()
-            .as_ref()
-            .is_some_and(SettingsController::should_offer_index)
-        {
+    pub(super) fn open_index_setup(&self) {
+        if self.has_library_roots() {
+            self.scan_now();
             return;
         }
-        self.with_ui(|_, ui| ui.global::<Library>().set_setup_open(true));
-        self.suggest_root(pictures_dir().filter(|p| p.is_absolute() && p.parent().is_some()));
+        self.request_disk_access(None);
     }
 
-    fn suggest_root(&self, root: Option<PathBuf>) {
-        self.with_ui(|_, ui| {
-            let state = ui.global::<Library>();
-            state.set_setup_path(
-                root.as_deref()
-                    .map(|p| p.to_string_lossy().as_ref().into())
-                    .unwrap_or_default(),
-            );
-            state.set_setup_error(Default::default());
+    fn request_disk_access(&self, previous: Option<PathBuf>) {
+        self.with_ui(|s, ui| {
+            let library = ui.global::<Library>();
+            if !library.get_can_add_folder() || s.picking_folder.get() || library.get_setup_open() {
+                return;
+            }
+            library.set_setup_error(Default::default());
+            library.set_expanding_scope(previous.is_some());
+            s.index_candidate.replace(previous);
+            library.set_setup_open(true);
         });
-        self.index_candidate.replace(root);
     }
 
     fn finish_index_setup(&self, confirm: bool) {
-        // A late picker result must never take the normal add-and-scan path.
-        if self.picking_folder.get() {
+        let Some(ui) = self.ui.upgrade() else {
+            return;
+        };
+        let library = ui.global::<Library>();
+        if !library.get_setup_open() {
             return;
         }
-        if !self
-            .ui
-            .upgrade()
-            .is_some_and(|ui| ui.global::<Library>().get_setup_open())
-        {
+        if !confirm {
+            self.index_candidate.take();
+            library.set_setup_open(false);
             return;
         }
         let mut saved = false;
-        if confirm {
-            let Some(root) = self.index_candidate.borrow().clone() else {
-                return;
-            };
-            if root.is_absolute()
-                && root.is_dir()
-                && matches!(
-                    albumen_core_api::metadata_api::probe_is_cloud_placeholder(&root),
-                    Ok(false)
-                )
-            {
-                self.update_settings(|s| saved = s.add_library_root(root).is_ok());
+        let previous = self.index_candidate.borrow().clone();
+        self.update_settings(|s| {
+            if s.settings().library_roots.as_slice() == previous.as_slice() {
+                saved = s.authorize_local_disks().is_ok();
             }
-        } else {
-            self.update_settings(|s| saved = s.skip_index_setup().is_ok());
-        }
-        if !saved && confirm {
-            self.with_ui(|s, ui| {
-                ui.global::<Library>().set_setup_error(
-                    s.locale
-                        .pick(
-                            "Check the folder and your permissions.",
-                            "请检查目录是否可用及访问权限。",
-                        )
-                        .into(),
-                )
-            });
+        });
+        if !saved {
+            library.set_setup_error(
+                self.locale
+                    .pick(
+                        "Unable to save the scan scope. Please check Settings.",
+                        "无法保存扫描范围，请检查设置。",
+                    )
+                    .into(),
+            );
             return;
         }
-        if !saved {
-            self.set_status(self.locale.pick(
-                "Could not save your choice. Setup may appear again.",
-                "未能保存设置，下次启动可能再次显示。",
-            ));
-        }
         self.index_candidate.take();
-        self.with_ui(|_, ui| ui.global::<Library>().set_setup_open(false));
-        if confirm {
-            self.configure_library();
-            if self
-                .settings
-                .borrow()
-                .as_ref()
-                .is_some_and(|s| s.settings().auto_scan == AutoScanSetting::Off)
-            {
-                self.scan_now();
-            }
+        library.set_setup_open(false);
+        self.configure_library();
+        if self
+            .settings
+            .borrow()
+            .as_ref()
+            .is_some_and(|s| s.settings().auto_scan == AutoScanSetting::Off)
+        {
+            self.scan_now();
         }
     }
 
@@ -385,14 +358,6 @@ impl AppShell {
         self.picking_folder.set(false);
         match picked {
             Ok(None) => {}
-            Ok(Some(root))
-                if self
-                    .ui
-                    .upgrade()
-                    .is_some_and(|ui| ui.global::<Library>().get_setup_open()) =>
-            {
-                self.suggest_root(Some(root))
-            }
             Ok(Some(root)) => self.add_root(root),
             Err(_) => self.set_status(self.locale.pick(
                 "The folder dialog could not be opened.",
@@ -421,6 +386,16 @@ impl AppShell {
     }
 
     fn remove_folder(&self, index: i32) {
+        let last = self.settings.borrow().as_ref().and_then(|s| {
+            match s.settings().library_roots.as_slice() {
+                [root] if index == 0 => Some(root.clone()),
+                _ => None,
+            }
+        });
+        if let Some(root) = last {
+            self.request_disk_access(Some(root));
+            return;
+        }
         let mut removed = None;
         self.update_settings(|s| {
             let root = usize::try_from(index)
@@ -518,13 +493,7 @@ pub(super) fn wire(ui: &AppWindow) {
     library.on_finish_setup(|confirm| with_shell(|s| s.finish_index_setup(confirm)));
     library.on_pause_scan(|| with_shell(AppShell::pause_scan));
     library.on_add_folder(|| with_shell(AppShell::add_folder));
-    library.on_add_pictures_folder(|| {
-        with_shell(|shell| {
-            if let Some(dir) = pictures_dir() {
-                shell.add_root(dir);
-            }
-        });
-    });
+    library.on_index_photos(|| with_shell(AppShell::open_index_setup));
     library.on_scan_now(|| with_shell(AppShell::scan_now));
 
     let state = ui.global::<SettingsState>();

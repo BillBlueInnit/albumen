@@ -238,16 +238,15 @@ fn large_photo_switches_between_overview_and_detail() {
     ui.global::<Theme>().set_prefers_dark(false);
     window.set_size(LogicalSize::new(1160., 760.));
     library.set_setup_open(true);
-    library.set_setup_path("/home/demo/Pictures".into());
     let response = Rc::new(Cell::new(None));
     let called = response.clone();
     library.on_finish_setup(move |confirm| called.set(Some(confirm)));
-    render(&window, "Albumen-first-launch");
+    render(&window, "Albumen-confirm-drives");
     assert!(response.get().is_none());
     press(&window, slint::platform::Key::Escape);
     assert_eq!(response.get(), Some(false));
     library.set_setup_open(false);
-    render(&window, "Albumen-empty-library");
+    render(&window, "Albumen-start-home");
     ui.hide().unwrap();
 }
 
@@ -262,7 +261,7 @@ fn library_shell_across_sizes() {
     follow_navigation(&ui);
     let adds = Rc::new(Cell::new(0));
     let calls = adds.clone();
-    library.on_add_folder(move || calls.set(calls.get() + 1));
+    library.on_index_photos(move || calls.set(calls.get() + 1));
     ui.show().expect("offscreen show");
     window.dispatch_event(WindowEvent::WindowActiveChanged(true));
     for (width, height, scale, language) in [

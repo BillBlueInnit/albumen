@@ -189,10 +189,6 @@ impl CliOptions {
     }
 
     /// Whether the timeline shows indexed folders instead of synthetic items.
-    pub(crate) const fn offers_index(&self) -> bool {
-        self.is_normal_launch() && self.uses_library() && self.open_file.is_none()
-    }
-
     pub(crate) const fn uses_library(&self) -> bool {
         self.smoke_library || (self.is_normal_launch() && !self.items_explicit)
     }
@@ -269,17 +265,6 @@ mod tests {
         list.iter().map(|s| (*s).to_string()).collect()
     }
 
-    #[test]
-    fn only_an_ordinary_empty_launch_offers_indexing() {
-        for command in [&["photo.jpg"][..], &["--smoke-test"], &["--items", "50"]] {
-            assert!(
-                !CliOptions::parse_from(args(command))
-                    .unwrap()
-                    .offers_index()
-            );
-        }
-        assert!(CliOptions::parse_from(Vec::new()).unwrap().offers_index());
-    }
     #[test]
     fn cli_parse_valid_flags_and_help() {
         let h = CliOptions::parse_from(args(&["--help"])).unwrap();

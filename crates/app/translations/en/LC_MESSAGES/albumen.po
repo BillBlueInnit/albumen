@@ -908,24 +908,6 @@ msgstr "RGB and luminance"
 msgid "Video and Live Photo playback are unavailable on this system."
 msgstr "Video and Live Photo playback are unavailable on this system."
 
-msgid "Scan the folders you select to index your photos."
-msgstr "Scan the folders you select to index your photos."
-
-msgid "Photos stay in place. Nothing is uploaded or moved."
-msgstr "Photos stay in place. Nothing is uploaded or moved."
-
-msgid "Set up your photo library"
-msgstr "Set up your photo library"
-
-msgid "Albumen will read photos and videos in the selected drive or folder, including its subfolders, to build a local index and thumbnails."
-msgstr "Albumen will read photos and videos in the selected drive or folder, including its subfolders, to build a local index and thumbnails."
-
-msgid "Your originals stay in place. Photos and videos are never uploaded or moved."
-msgstr "Your originals stay in place. Photos and videos are never uploaded or moved."
-
-msgid "Choose a drive or folder"
-msgstr "Choose a drive or folder"
-
 msgid "Start indexing"
 msgstr "Start indexing"
 
@@ -938,8 +920,26 @@ msgstr "Resume indexing"
 msgid "Indexing paused"
 msgstr "Indexing paused"
 
-msgid "Choose a folder to get started. You can add more in Settings."
-msgstr "Choose a folder to get started. You can add more in Settings."
+msgid "Index photos"
+msgstr "Index photos"
 
-msgid "You can pause indexing or add more folders in Settings."
-msgstr "You can pause indexing or add more folders in Settings."
+msgid "Find photos and videos on your drives and browse them together in Albumen."
+msgstr "Find photos and videos on your drives and browse them together in Albumen."
+
+msgid "Scan local drives?"
+msgstr "Scan local drives?"
+
+msgid "Albumen will scan local drives for photos and videos and build an index. Your files won’t be moved, changed, or uploaded. You can adjust the scan scope in Settings at any time."
+msgstr "Albumen will scan local drives for photos and videos and build an index. Your files won’t be moved, changed, or uploaded. You can adjust the scan scope in Settings at any time."
+
+msgid "Start scan"
+msgstr "Start scan"
+
+msgid "All local drives"
+msgstr "All local drives"
+
+msgid "Removing the last folder expands the scan to all local drives, including connected removable drives."
+msgstr "Removing the last folder expands the scan to all local drives, including connected removable drives."
+
+msgid "Add folders to restrict indexing to those locations."
+msgstr "Add folders to restrict indexing to those locations."
