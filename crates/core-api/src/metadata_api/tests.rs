@@ -430,3 +430,11 @@ fn refuses_cloud_placeholders_and_compressed_unreadable_xmp() {
         }
     ));
 }
+
+#[test]
+fn macos_dataless_flag_matches_only_uf_dataless_bit() {
+    assert!(!is_macos_dataless_flags(0));
+    assert!(!is_macos_dataless_flags(0x0000_0002));
+    assert!(is_macos_dataless_flags(0x4000_0000));
+    assert!(is_macos_dataless_flags(0x4000_0002));
+}

@@ -267,7 +267,20 @@ pub fn probe_is_cloud_placeholder(path: &Path) -> Result<bool, MetadataApiError>
             return Ok(true);
         }
     }
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::macos::fs::MetadataExt;
+        if is_macos_dataless_flags(meta.st_flags()) {
+            return Ok(true);
+        }
+    }
     Ok(false)
+}
+
+#[cfg(any(target_os = "macos", test))]
+const fn is_macos_dataless_flags(st_flags: u32) -> bool {
+    const UF_DATALESS: u32 = 0x4000_0000;
+    st_flags & UF_DATALESS != 0
 }
 
 /// Computes the two-level BLAKE3 [`ContentHash`] for a verified local file,
