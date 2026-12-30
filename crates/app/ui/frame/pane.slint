@@ -11,6 +11,7 @@ global PaneSize {
     out property <length> narrow: 48px;
     out property <length> open: 248px;
     out property <length> content: self.open - 8px;
+    out property <length> rail: self.narrow - 8px;
 }
 
 component NavButton inherits FocusScope {
@@ -66,7 +67,7 @@ component NavButton inherits FocusScope {
         }
     }
     Glyph {
-        x: root.nested ? 40px : 12px;
+        x: root.nested ? 40px : (PaneSize.rail - self.width) / 2;
         y: (parent.height - self.height) / 2;
         width: root.nested ? 16px : 18px;
         height: self.width;
@@ -168,7 +169,9 @@ component ScanStatus inherits Rectangle {
     IconButton {
         x: (PaneSize.content - 36px) * root.openness;
         y: 2px * root.openness;
-        size: 40px - 8px * root.openness;
+        width: PaneSize.rail + (32px - PaneSize.rail) * root.openness;
+        size: 36px - 4px * root.openness;
+        icon-size: 18px;
         enabled: root.interactive;
         icon: Library.scan-active ? "pause" : Library.scan-paused ? "play" : "refresh";
         label: Library.scan-active ? @tr("Pause indexing") : Library.scan-paused ? @tr("Resume indexing") : @tr("Scan now");

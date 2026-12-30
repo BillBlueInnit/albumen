@@ -1,6 +1,7 @@
 //! Quick viewer: opening, navigation, zoom and the transition back to the grid.
 #![forbid(unsafe_code)]
 
+mod gestures;
 #[cfg(test)]
 mod navigation_tests;
 
@@ -865,8 +866,39 @@ pub(super) fn wire(ui: &AppWindow) {
     state.on_actual_size(|| zoom(ViewerController::actual_pixels_1to1));
     state.on_toggle_zoom(|x, y| zoom(|v| v.toggle_zoom(x.into(), y.into())));
     state.on_open_elsewhere(|| with_shell(AppShell::open_elsewhere));
-    state.on_zoom_by(|factor, x, y| {
-        zoom(|v| v.zoom_at_cursor(factor.into(), x.into(), y.into()));
+    let gestures = std::rc::Rc::new(std::cell::RefCell::new(gestures::Gestures::default()));
+    let pinch = gestures.clone();
+    state.on_pinch(move |factor, x, y| {
+        pinch.borrow_mut().pinched(Instant::now());
+        if factor.is_finite() && factor > 0. && factor != 1. {
+            follow(|v| v.zoom_at_cursor(factor.into(), x.into(), y.into()));
+        }
+    });
+    let reset = gestures.clone();
+    state.on_reset_gestures(move || {
+        reset.replace(gestures::Gestures::default());
+    });
+    state.on_scroll_photo(move |dx, dy, control, x, y, strip| {
+        let input = gestures.borrow_mut().input(dx, dy, control, Instant::now());
+        match input {
+            gestures::Input::Page(by) => by,
+            gestures::Input::Zoom(_, true) if strip => {
+                if dy > 0. {
+                    -1
+                } else {
+                    1
+                }
+            }
+            gestures::Input::Zoom(factor, animate) if !strip => {
+                with_shell(|shell| {
+                    shell.update_viewport(animate, |v| {
+                        v.zoom_at_cursor(factor.into(), x.into(), y.into())
+                    })
+                });
+                0
+            }
+            _ => 0,
+        }
     });
     state.on_pan_by(|dx, dy| follow(|v| v.pan_by(dx.into(), dy.into())));
     state.on_resized(|w, h| {

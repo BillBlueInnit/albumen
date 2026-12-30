@@ -133,6 +133,7 @@ menu travels while it fades in.
 
 ### Patterns
 
+- **Quick View.** Space over a grid tile opens a temporary preview. Keep the selection and scroll position. Start the movie of a Live Photo or video automatically and stop it on dismissal. Space, Escape and a click outside return to the grid. Start at the tile and let the transition reverse mid-flight. Use the spatial spring for bounds, a non-overshooting effects curve for the backdrop, and only a fade with reduced motion. See [Apple, Animate with springs](https://developer.apple.com/videos/play/wwdc2023/10158/) and [Google, Material 3 MotionScheme](https://developer.android.com/reference/kotlin/androidx/compose/material3/MotionScheme).
 - **Opening a photo.** The photo grows out of its tile and returns to the tile of the photo
   that is shown last. Decoding starts when the mouse button goes down.
 - **Buttons of the window.** Where the app draws them (Windows), there is one set. When a photo
@@ -151,15 +152,18 @@ menu travels while it fades in.
 - **Scrolling.** A turn of the wheel glides to its target (a critically damped spring of 0.3 s).
   Slow notches are small and all alike, fast ones cover up to six times the distance. Touchpads
   report the movement of the finger and are followed directly.
-- **Many photos at once.** Holding a button or an arrow key rolls the strip below the photo,
-  faster after a moment, and pulling the strip does the same by hand. What is in the middle is
+- **Many photos at once.** The system repeats arrow keys. Each event takes one step through
+  the same local files as the strip. Holding an on-screen button accelerates. A horizontal
+  swipe accumulates steps with a smooth speed curve. Pinch magnifies around the pointer.
+  Ignore continuous vertical scrolling over photos. What is in the middle is
   the open photo, so the frame around it never leaves the middle by more than half a picture.
   Let go while it moves, and it rolls out. Photos that pass by are shown from their thumbnails.
   Decoding, metadata and playback wait until one of them stays for 120 ms.
-- **Live Photos.** The movie fades in over the photo when its first picture is there and fades
+- **Live Photos.** A click plays once. Holding Space plays until release or the end of the clip.
+  The movie fades in over the photo when its first picture is there and fades
   out when it ends, so the photo never jumps. Someone who opens the movie from the file manager
   sees it move at once.
-- **Controls above a photo** fade after 2.5 s of inactivity. Moving the pointer or navigating by button,
+- **Controls above a photo** fade after 1.2 s on first open and after 3 s of inactivity following interaction. Moving the pointer or navigating by button,
   key or filmstrip resets the timer. Closing the viewer gives pointer input back to the grid
   immediately, even while the previous photo is still returning to its tile.
 

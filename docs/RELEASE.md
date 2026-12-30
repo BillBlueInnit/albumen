@@ -102,6 +102,8 @@ Development builds such as `release-fast` do not qualify for size reports. Secti
 
 ## Mixed-library regression fixture
 
+For the numbered navigation check, use a disposable portable library restricted to 24 synthetic JPEGs named `Albumen-01.jpg` through `Albumen-24.jpg` in that timeline order. Set `ALBUMEN_TEST_NAVIGATION` to a new empty output directory and run `albumen --smoke-library --locale zh_CN`. The harness clicks the first tile in the running window, dispatches 25 arrow steps at 32 ms intervals, checks the title, position and strip on each step and waits for the last decode. Inspect the home, collapsed sidebar, viewer and editor frames with `scripts/frames_png.py`. Repeat with `--renderer software` in a fresh directory. Use only synthetic files. Test physical keys, touchpad and cross-display behavior separately.
+
 Create a disposable portable directory and put a local 320×180, two-second H.264 MP4 in its test folder. Set `ALBUMEN_VIDEO_FIXTURE` to the absolute movie path. Check the duration, poster, playback controls and frame delivery through both renderers.
 
 ```powershell

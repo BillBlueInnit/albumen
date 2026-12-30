@@ -106,24 +106,6 @@ export component Header inherits Rectangle {
                     clicked => { Library.rename-path = Library.album-path; Library.dialog-text = Library.title; Library.dialog = LibraryDialog.rename-album; }
                 }
             }
-            if Library.can-add-folder && Library.has-folders && (Library.view == AppView.timeline || Library.view == AppView.albums) && !Library.is-open : Rectangle {
-                width: root.narrow ? 34px : add-folder.width + 4px;
-                add-folder := Button {
-                    visible: !root.narrow;
-                    y: (parent.height - self.height) / 2;
-                    enabled: root.interactive && !root.selecting && !root.narrow;
-                    kind: ButtonKind.subtle;
-                    icon: "add-folder";
-                    label: @tr("Add Folder");
-                    clicked => { Library.add-folder(); }
-                }
-                if root.narrow : IconButton {
-                    enabled: root.interactive && !root.selecting;
-                    icon: "add-folder";
-                    label: @tr("Add Folder");
-                    clicked => { Library.add-folder(); }
-                }
-            }
             // Nothing here moves when the level changes, so the same button stays under the pointer.
             if (Library.shows-grid || root.levelled) && GridState.item-count > 0 && !root.tiny : Rectangle {
                 width: 68px;

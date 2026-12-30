@@ -11,6 +11,7 @@ pub(super) fn exercise(window: &MinimalSoftwareWindow, ui: &AppWindow) {
     window_buttons_join_the_viewer(window, ui);
     the_top_moves_the_window(window, ui);
     a_held_button_goes_on(window, ui);
+    live_photo_input(window, ui);
     the_strip_can_be_pulled(window, ui);
 }
 
@@ -206,8 +207,19 @@ fn viewer_navigation_renews_controls(window: &MinimalSoftwareWindow, ui: &AppWin
     advance(500);
     draw(window);
 
-    // Each click is less than 2.5 s after the last. The sequence crosses
-    // the original deadline twice, with time for the fade to finish.
+    // A first look is brief. Moving the pointer reveals the buttons for longer.
+    advance(800);
+    draw(window);
+    advance(250);
+    draw(window);
+    click(window, 762., 300.);
+    assert_eq!(clicks.get(), 0, "the first look should have ended");
+    window.dispatch_event(WindowEvent::PointerMoved {
+        position: LogicalPosition::new(410., 300.),
+    });
+    draw(window);
+    advance(250);
+    draw(window);
     for expected in 1..=4 {
         advance(1500);
         draw(window);
@@ -216,7 +228,7 @@ fn viewer_navigation_renews_controls(window: &MinimalSoftwareWindow, ui: &AppWin
         click(window, 762., 300.);
         assert_eq!(clicks.get(), expected, "next button vanished while paging");
     }
-    advance(2600);
+    advance(3100);
     draw(window);
     advance(500);
     draw(window);
@@ -414,6 +426,45 @@ fn the_top_moves_the_window(window: &MinimalSoftwareWindow, ui: &AppWindow) {
     chrome::apply_desktop_style(ui, UiLocale::En);
 }
 
+fn live_photo_input(window: &MinimalSoftwareWindow, ui: &AppWindow) {
+    let state = ui.global::<ViewerState>();
+    let weak = ui.as_weak();
+    state.on_toggle_live(move || {
+        let ui = weak.unwrap();
+        let state = ui.global::<ViewerState>();
+        state.set_live_playing(!state.get_live_playing());
+    });
+    state.set_is_live(true);
+    open_at_800(window, ui);
+    let space = || slint::platform::Key::Space.into();
+    window.dispatch_event(WindowEvent::KeyPressed { text: space() });
+    assert!(state.get_live_playing());
+    window.dispatch_event(WindowEvent::KeyPressRepeated { text: space() });
+    assert!(state.get_live_playing());
+    window.dispatch_event(WindowEvent::KeyReleased { text: space() });
+    assert!(!state.get_live_playing());
+    // The compact layout starts with the Live button, followed by the disclosure.
+    window.set_size(LogicalSize::new(500., 400.));
+    draw(window);
+    click(window, ui.get_client_right_x() + 20., 28.);
+    assert!(
+        state.get_live_playing(),
+        "a click plays past pointer release"
+    );
+    state.set_live_playing(false);
+    window.dispatch_event(WindowEvent::KeyPressed { text: space() });
+    assert!(state.get_live_playing());
+    state.set_live_playing(false);
+    window.dispatch_event(WindowEvent::KeyPressRepeated { text: space() });
+    window.dispatch_event(WindowEvent::KeyReleased { text: space() });
+    assert!(
+        !state.get_live_playing(),
+        "ending while held must not restart playback"
+    );
+    state.set_is_live(false);
+    close(window, ui);
+}
+
 fn frames(window: &MinimalSoftwareWindow, count: usize) {
     for frame in 0..count {
         advance(16);
@@ -525,7 +576,11 @@ fn the_strip_can_be_pulled(window: &MinimalSoftwareWindow, ui: &AppWindow) {
             window.dispatch_event(WindowEvent::PointerMoved { position: at(x) });
             frames(window, 1);
             let off = off_center(window);
-            assert!(off < 24., "the open photo stays in the middle: {off}");
+            assert!(
+                off < 24.,
+                "the open photo stays in the middle: {off}, to {to}, step {step}, at {}",
+                viewer.get_strip_place()
+            );
         }
         frames(window, hold);
         window.dispatch_event(WindowEvent::PointerReleased {

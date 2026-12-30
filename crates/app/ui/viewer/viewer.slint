@@ -86,7 +86,9 @@ export global ViewerState {
     // Between the whole photo and its actual size, around a point.
     callback toggle-zoom(length, length);
     callback open-elsewhere();
-    callback zoom-by(float, length, length);
+    callback scroll-photo(length, length, bool, length, length, bool) -> int;
+    callback pinch(float, length, length);
+    callback reset-gestures();
     callback pan-by(length, length);
     callback resized(length, length);
     // Small pictures of the photos around the open one.
@@ -231,6 +233,61 @@ component ZoomButton inherits FocusScope {
     touch := TouchArea { enabled: root.enabled; clicked => { ViewerState.toggle-actual-size(); } }
 }
 
+// One play target. The disclosure to its right always selects a half of the pair.
+component LiveButton inherits FocusScope {
+    in property <bool> compact;
+    callback play();
+    width: root.compact ? 32px : 38px + caption.preferred-width;
+    height: 32px;
+    enabled: ViewerState.open;
+    accessible-role: button;
+    accessible-label: ViewerState.live-playing ? @tr("Stop Live Photo") : @tr("Play Live Photo");
+    accessible-action-default => { root.play(); }
+    key-pressed(event) => {
+        if event.text == Key.Return {
+            if !event.repeat { root.play(); }
+            return EventResult.accept;
+        }
+        EventResult.reject
+    }
+    private property <color> ink: ViewerState.live-playing ? Theme.live-ink
+        : touch.has-hover && Theme.high-contrast ? Theme.text-on-hover : Theme.glass-ink;
+    animate ink { duration: Motion.effects-fast; easing: Motion.effects-curve; }
+    Rectangle {
+        border-radius: 16px;
+        background: ViewerState.live-playing || touch.pressed ? Theme.glass-active
+            : touch.has-hover ? Theme.glass-hover : transparent;
+        animate background { duration: Motion.effects-fast; easing: Motion.effects-curve; }
+    }
+    Rectangle {
+        width: touch.pressed ? 16px : 18px;
+        animate width { duration: Motion.spatial-fast; easing: Motion.effects-curve; }
+        height: self.width;
+        x: 16px - self.width / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: self.width / 2;
+        border-width: 1.4px;
+        border-color: root.ink;
+        Path {
+            width: parent.width; height: parent.height;
+            viewbox-width: 18; viewbox-height: 18;
+            fill: root.ink;
+            commands: ViewerState.live-playing ? "M6 6H12V12H6Z" : "M7 5.4L13 9L7 12.6Z";
+        }
+    }
+    caption := GlassText {
+        visible: !root.compact;
+        x: 29px;
+        height: parent.height;
+        text: @tr("LIVE");
+        font-size: 12px;
+        font-weight: 600;
+        color: root.ink;
+    }
+    touch := TouchArea { clicked => { root.play(); } }
+    if root.has-focus : FocusRing { ring-radius: 16px; }
+}
+
 export component PhotoViewer inherits FocusScope {
     // Parts of the title bar that react to clicks instead of moving the window.
     out property <length> left-area-x: root.room-left > 0px ? root.room-left : 12px;
@@ -299,7 +356,8 @@ export component PhotoViewer inherits FocusScope {
     private property <float> controls-opacity: root.controls * root.shown;
     private property <bool> over-controls: left-hover.has-hover || right-hover.has-hover || bottom-hover.has-hover || strip.has-hover || strip.busy
         || root.hovered-button != 0;
-    function wake() { root.resting = false; rest.restart(); }
+    private property <bool> first-look;
+    function wake() { root.first-look = false; root.resting = false; rest.restart(); }
     // Clicking again at the same position does not move the pointer.
     function navigate(by: int) {
         strip.stop();
@@ -310,11 +368,13 @@ export component PhotoViewer inherits FocusScope {
     private property <int> arrow;
     function arrow-step(by: int, repeated: bool) {
         if repeated && root.arrow != by { return; }
+        ViewerState.reset-gestures();
         root.hurry = 0;
         root.arrow = by;
         root.navigate(by);
     }
     function stop-navigation() {
+        ViewerState.reset-gestures();
         root.arrow = 0;
         root.hurry = 0;
         strip.stop();
@@ -324,8 +384,17 @@ export component PhotoViewer inherits FocusScope {
     private property <float> pace;
     private property <float> due;
     changed hurry => { if self.hurry != 0 { self.pace = 5; self.due = 0; } }
-    changed has-focus => { if !self.has-focus { self.stop-navigation(); } }
+    private property <bool> space-held;
+    function release-live() {
+        if root.space-held && ViewerState.live-playing { ViewerState.toggle-live(); }
+        root.space-held = false;
+    }
+    changed has-focus => { if !self.has-focus { self.stop-navigation(); self.release-live(); } }
     key-released(event) => {
+        if event.text == Key.Space && root.space-held {
+            root.release-live();
+            return EventResult.accept;
+        }
         if event.text == Key.LeftArrow || event.text == Key.RightArrow {
             if root.arrow == (event.text == Key.LeftArrow ? -1 : 1) { root.arrow = 0; }
             return EventResult.accept;
@@ -333,7 +402,7 @@ export component PhotoViewer inherits FocusScope {
         EventResult.reject
     }
     rest := Timer {
-        interval: 2500ms;
+        interval: root.first-look ? 1200ms : 3000ms;
         running: ViewerState.open && !root.resting;
         triggered => { if !root.over-controls { root.resting = true; } }
     }
@@ -364,8 +433,13 @@ export component PhotoViewer inherits FocusScope {
     accessible-label: ViewerState.filename != "" ? ViewerState.filename : @tr("Photo viewer");
 
     changed is-open => {
-        if self.is-open { root.wake(); self.focus(); }
-        else { root.dragging = false; root.stop-navigation(); }
+        if self.is-open {
+            root.first-look = true;
+            root.resting = false;
+            rest.restart();
+            self.focus();
+        }
+        else { root.dragging = false; root.stop-navigation(); root.release-live(); }
     }
     private property <bool> is-video: ViewerState.is-video;
     // Going to the next item can remove the focused button from the item tree.
@@ -398,15 +472,18 @@ export component PhotoViewer inherits FocusScope {
         } else if event.text == Key.Delete && ViewerState.in-library {
             ViewerState.recycle();
         } else if ViewerState.is-video && !ViewerState.failed && event.text == Key.Space {
-            ViewerState.toggle-play();
+            if !event.repeat { ViewerState.toggle-play(); }
         } else if ViewerState.is-video && !ViewerState.failed && (event.text == "m" || event.text == "M") {
             ViewerState.toggle-mute();
         } else if ViewerState.is-video && !ViewerState.failed && event.text == Key.UpArrow {
             ViewerState.set-volume(min(1, ViewerState.volume + 0.05));
         } else if ViewerState.is-video && !ViewerState.failed && event.text == Key.DownArrow {
             ViewerState.set-volume(max(0, ViewerState.volume - 0.05));
-        } else if ViewerState.is-live && event.text == Key.Space {
-            ViewerState.toggle-live();
+        } else if ViewerState.is-live && !ViewerState.is-video && event.text == Key.Space {
+            if !event.repeat && !root.space-held {
+                root.space-held = true;
+                if !ViewerState.live-playing { ViewerState.toggle-live(); }
+            }
         } else if ViewerState.is-video {
             return EventResult.reject;
         } else if event.text == "0" {
@@ -434,10 +511,32 @@ export component PhotoViewer inherits FocusScope {
             mouse-cursor: root.dragging ? MouseCursor.grabbing : root.controls-wanted ? MouseCursor.default : MouseCursor.none;
             changed mouse-x => { root.wake(); }
             changed mouse-y => { root.wake(); }
+            changed has-hover => { if self.has-hover && root.resting { root.wake(); } }
             scroll-event(event) => {
-                if ViewerState.is-video || event.delta-y == 0px { return EventResult.reject; }
-                ViewerState.zoom-by(event.delta-y > 0px ? 1.15 : 0.87, self.mouse-x, self.mouse-y);
+                if pinch.active || root.dragging { return EventResult.accept; }
+                if ViewerState.is-video && event.delta-x == 0px { return EventResult.reject; }
+                let step = ViewerState.scroll-photo(event.delta-x, event.delta-y,
+                    event.modifiers.control, self.mouse-x, self.mouse-y, false);
+                if step != 0 { root.navigate(step); }
                 EventResult.accept
+            }
+            pinch := ScaleRotateGestureHandler {
+                enabled: ViewerState.open && !ViewerState.is-video;
+                private property <float> previous: 1;
+                started => {
+                    root.dragging = false;
+                    root.stop-navigation();
+                    self.previous = 1;
+                    ViewerState.pinch(1, self.center.x, self.center.y);
+                }
+                updated => {
+                    if self.scale > 0 {
+                        ViewerState.pinch(self.scale / self.previous, self.center.x, self.center.y);
+                        self.previous = self.scale;
+                    }
+                }
+                ended => { ViewerState.pinch(1, self.center.x, self.center.y); }
+                cancelled => { root.dragging = false; }
             }
             pointer-event(event) => {
                 if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
@@ -687,21 +786,28 @@ export component PhotoViewer inherits FocusScope {
                             }
                         }
                     }
-                    if ViewerState.is-live : IconButton {
-                        glass: true;
-                        is-enabled: ViewerState.open;
-                        checkable: true;
-                        active: ViewerState.live-playing;
-                        icon: "live";
-                        keys: "Space";
-                        label: ViewerState.live-playing ? @tr("Stop Live Photo") : @tr("Play Live Photo");
-                        clicked => { ViewerState.toggle-live(); }
-                    }
                     if ViewerState.is-live : Rectangle {
-                        width: 18px;
+                        width: play.width + 24px;
+                        height: 32px;
+                        border-radius: 16px;
+                        background: Theme.glass-border;
+                        play := LiveButton {
+                            x: 0px;
+                            compact: root.narrow;
+                            play => {
+                                root.space-held = false;
+                                root.wake();
+                                ViewerState.toggle-live();
+                            }
+                        }
+                        Rectangle {
+                            x: play.width; width: 1px; height: 14px;
+                            background: Theme.glass-border;
+                        }
                         IconButton {
-                            x: -2px;
-                            width: 20px;
+                            x: play.width;
+                            width: 24px;
+                            round: true;
                             glass: true;
                             is-enabled: ViewerState.open;
                             icon-size: 10px;
@@ -779,6 +885,10 @@ export component PhotoViewer inherits FocusScope {
 
         strip := Filmstrip {
             private property <length> room: parent.width - root.info-room;
+            // A pointer can enter while opacity is still fading out, before
+            // the underlying surface would receive the move.
+            changed has-hover => { if self.has-hover { root.wake(); } }
+            changed mouse-x => { if self.has-hover { root.wake(); } }
             visible: root.has-strip && self.opacity > 0.01;
             enabled: ViewerState.open;
             opacity: root.controls-opacity;
@@ -792,10 +902,13 @@ export component PhotoViewer inherits FocusScope {
             last: ViewerState.strip-last;
             glides: ViewerState.strip-glides;
             quick: ViewerState.strip-quick;
-            grabbed => { root.hurry = 0; root.arrow = 0; }
+            grabbed => { root.wake(); root.hurry = 0; root.arrow = 0; ViewerState.reset-gestures(); }
             pulled(at) => { root.wake(); ViewerState.skim-to(at); }
             chosen(at) => { root.wake(); ViewerState.open-from-strip(at); }
-            step(by) => { root.navigate(by); }
+            scroll(dx, dy, ctrl) => {
+                let by = ViewerState.scroll-photo(dx, dy, ctrl, 0px, 0px, true);
+                if by != 0 { root.navigate(by); }
+            }
         }
         bottom-hover := TouchArea {
             enabled: ViewerState.open && ViewerState.is-video;

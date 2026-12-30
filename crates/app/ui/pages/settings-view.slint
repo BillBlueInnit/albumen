@@ -150,7 +150,10 @@ component StripPreview inherits Rectangle {
             glides: true;
             pulled(at) => { root.tried = clamp(at - ViewerState.strip-place, -8, 8); }
             chosen(at) => { root.tried = clamp(at - ViewerState.strip-place, -8, 8); }
-            step(by) => { root.tried = clamp(root.tried + by, -8, 8); }
+            scroll(dx, dy, ctrl) => {
+                let by = ViewerState.scroll-photo(dx, dy, ctrl, 0px, 0px, true);
+                root.tried = clamp(root.tried + by, -8, 8);
+            }
         }
     }
 }

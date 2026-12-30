@@ -338,6 +338,9 @@ msgstr "图库"
 msgid "Light"
 msgstr "浅色"
 
+msgid "LIVE"
+msgstr "实况"
+
 msgid "Live Photos"
 msgstr "实况照片"
 

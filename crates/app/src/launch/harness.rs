@@ -16,6 +16,7 @@ use crate::launch::{DEFAULT_WINDOW_HEIGHT_PX, DEFAULT_WINDOW_WIDTH_PX};
 use crate::{AppWindow, ViewerState};
 
 mod media;
+mod navigation;
 mod zoom;
 
 const SMOKE_TEST_HOLD: Duration = Duration::from_millis(200);
@@ -133,6 +134,15 @@ impl Harness {
             && let Some(folder) = std::env::var_os("ALBUMEN_TEST_ZOOM")
         {
             Some(zoom::check_zoom(ui, folder.into(), resize_passed.clone()))
+        } else if opts.smoke_library
+            && let Some(out) = std::env::var_os("ALBUMEN_TEST_NAVIGATION")
+        {
+            Some(navigation::exercise(
+                ui,
+                grid.clone(),
+                out.into(),
+                resize_passed.clone(),
+            ))
         } else if opts.smoke_library {
             let grid = grid.clone();
             Some(quit_when(started, move || {

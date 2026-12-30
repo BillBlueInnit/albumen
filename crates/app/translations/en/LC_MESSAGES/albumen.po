@@ -338,6 +338,9 @@ msgstr "Library"
 msgid "Light"
 msgstr "Light"
 
+msgid "LIVE"
+msgstr "LIVE"
+
 msgid "Live Photos"
 msgstr "Live Photos"
 
