@@ -12,6 +12,8 @@ use super::*;
 use crate::EnginePaths;
 use crate::settings::AutoScanSetting;
 
+use super::test_files::{LIVE_ID, live_movie};
+
 mod bench;
 
 const TIMEOUT: Duration = Duration::from_secs(15);
@@ -28,8 +30,6 @@ fn make_jpeg(width: u32, height: u32) -> Vec<u8> {
     encode_srgb_jpeg(width, height, &rgba, 82).unwrap()
 }
 
-const LIVE_ID: &str = "4A1F0E6C-93B2-4C5D-8E7F-0123456789AB";
-
 /// `make_jpeg` with the note in which an iPhone stores the identifier of a Live Photo.
 fn live_jpeg() -> Vec<u8> {
     let mut note = b"Apple iOS\0\0\x01MM\0\x01\0\x11\0\x02\0\0\0\x25\0\0\0\x20\0\0\0\0".to_vec();
@@ -41,32 +41,6 @@ fn live_jpeg() -> Vec<u8> {
     tiff.extend([0, 0, 0, 44, 0, 0, 0, 0]);
     tiff.extend(note);
     with_exif(&tiff)
-}
-
-fn atom(kind: &[u8], body: &[u8]) -> Vec<u8> {
-    let size = (body.len() as u32 + 8).to_be_bytes();
-    [&size, kind, body].concat()
-}
-
-/// The skeleton of a movie, with the identifier of a Live Photo.
-fn live_movie() -> Vec<u8> {
-    let key = atom(b"mdta", b"com.apple.quicktime.content.identifier");
-    let keys = atom(
-        b"keys",
-        &[&[0, 0, 0, 0, 0, 0, 0, 1], key.as_slice()].concat(),
-    );
-    let value = atom(
-        b"data",
-        &[&[0, 0, 0, 1, 0, 0, 0, 0], LIVE_ID.as_bytes()].concat(),
-    );
-    let list = atom(b"ilst", &atom(&[0, 0, 0, 1], &value));
-    let meta = atom(b"meta", &[atom(b"hdlr", &[0; 24]), keys, list].concat());
-    [
-        atom(b"ftyp", b"qt  \0\0\0\0"),
-        atom(b"mdat", &[7; 64]),
-        atom(b"moov", &meta),
-    ]
-    .concat()
 }
 
 /// `make_jpeg` with a capture time.

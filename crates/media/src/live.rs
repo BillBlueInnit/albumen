@@ -76,6 +76,32 @@ pub(crate) fn find(
     None
 }
 
+/// Four letters for how the pictures of a movie are compressed, such as `avc1`.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn codec(file: &mut (impl Read + Seek)) -> Option<String> {
+    let end = length(file)?;
+    let mut tracks = find(file, 0..end, b"moov")?;
+    for _ in 0..MAX_BOXES {
+        let track = atom_at(file, &tracks)?;
+        tracks.start = track.body.end;
+        if track.kind != *b"trak" {
+            continue;
+        }
+        let media = find(file, track.body, b"mdia")?;
+        let info = find(file, media, b"minf")?;
+        if find(file, info.clone(), b"vmhd").is_none() {
+            continue;
+        }
+        let table = find(file, info, b"stbl")?;
+        let entries = find(file, table, b"stsd")?;
+        // Version, flags, number of entries, then the size and the name of the first one.
+        let head: [u8; 16] = read(file, &entries)?;
+        let name = head[12..].iter().all(u8::is_ascii_graphic);
+        return name.then(|| String::from_utf8_lossy(&head[12..]).into_owned());
+    }
+    None
+}
+
 /// The identifier that a movie from an iPhone shares with its photo.
 pub fn movie_identifier(file: &mut (impl Read + Seek)) -> Option<LiveId> {
     let end = length(file)?;

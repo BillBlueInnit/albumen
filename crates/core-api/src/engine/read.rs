@@ -159,8 +159,8 @@ impl ReadContext {
             status: FileStatus::Online,
         };
         let Some(probe) = probe else {
-            // Where videos cannot be read at all, an empty codec keeps later scans from
-            // trying again.
+            // On Linux, formats are often missing. An empty codec keeps later scans from
+            // trying again until the next start, when they may have been installed.
             contents.video = (!cfg!(windows)).then(|| VideoContents {
                 duration_ms: None,
                 codec: String::new(),

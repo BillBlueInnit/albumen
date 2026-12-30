@@ -7,9 +7,9 @@ use rusqlite::Connection;
 use crate::DbError;
 use crate::index::{
     FileContents, IndexDb, mark_deleted_in_dir_conn, mark_poisoned_batch_conn, mark_poisoned_conn,
-    mark_subdir_deleted_conn, mark_volume_online_conn, store_contents_conn, update_item_dhash_conn,
-    update_item_status_conn, update_thumb_location_conn, upsert_dirs_conn, upsert_items_conn,
-    upsert_volume_conn,
+    mark_subdir_deleted_conn, mark_volume_online_conn, retry_videos_conn, store_contents_conn,
+    update_item_dhash_conn, update_item_status_conn, update_thumb_location_conn, upsert_dirs_conn,
+    upsert_items_conn, upsert_volume_conn,
 };
 use crate::live::pair_live_photos;
 
@@ -69,6 +69,8 @@ pub enum DbWriteCmd {
     },
     /// Finds out again which photos and movies of a folder belong together.
     PairLivePhotos(VolumeId),
+    /// Videos that could not be read count as new again.
+    RetryVideos,
     MarkPoisoned {
         volume_id: VolumeId,
         rel_path: String,
@@ -342,6 +344,7 @@ fn execute_non_reply_cmd(conn: &Connection, cmd: &DbWriteCmd) -> Result<(), DbEr
             update_item_dhash_conn(conn, *id, Some(*dhash))
         }
         DbWriteCmd::PairLivePhotos(volume_id) => pair_live_photos(conn, *volume_id),
+        DbWriteCmd::RetryVideos => retry_videos_conn(conn),
         DbWriteCmd::MarkPoisoned {
             volume_id,
             rel_path,

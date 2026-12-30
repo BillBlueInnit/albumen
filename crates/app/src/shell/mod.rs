@@ -113,6 +113,8 @@ pub(crate) struct AppShell {
     viewer_items: RefCell<HashMap<PathBuf, FileId>>,
     /// Where the open photo is from, unless that is the library.
     viewer_folder: RefCell<Option<viewer_folder::OpenFolder>>,
+    /// The open Live Photo starts to move as soon as it is there.
+    plays_when_shown: Cell<bool>,
     strip: strip::Strip,
     viewer_clear_timer: Timer,
     viewer_nav_timer: Timer,
@@ -193,6 +195,7 @@ impl AppShell {
             video: VideoController::new(journal, video::wake_ui),
             viewer_items: RefCell::default(),
             viewer_folder: RefCell::default(),
+            plays_when_shown: Cell::default(),
             strip: strip::Strip::default(),
             viewer_clear_timer: Timer::default(),
             viewer_nav_timer: Timer::default(),

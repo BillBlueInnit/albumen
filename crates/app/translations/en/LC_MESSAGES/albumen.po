@@ -461,6 +461,12 @@ msgstr "Opens photos in Albumen when you double-click them."
 msgid "Pause"
 msgstr "Pause"
 
+msgid "Photo"
+msgstr "Photo"
+
+msgid "Photo or Video"
+msgstr "Photo or Video"
+
 msgid "Photo Strip"
 msgstr "Photo Strip"
 
@@ -745,6 +751,9 @@ msgstr "UTC offset"
 
 msgid "Version {}"
 msgstr "Version {}"
+
+msgid "Video"
+msgstr "Video"
 
 msgid "Videos"
 msgstr "Videos"

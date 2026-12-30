@@ -461,6 +461,12 @@ msgstr "双击照片时用 Albumen 打开。"
 msgid "Pause"
 msgstr "暂停"
 
+msgid "Photo"
+msgstr "照片"
+
+msgid "Photo or Video"
+msgstr "照片或视频"
+
 msgid "Photo Strip"
 msgstr "照片预览条"
 
@@ -745,6 +751,9 @@ msgstr "UTC 偏移"
 
 msgid "Version {}"
 msgstr "版本 {}"
+
+msgid "Video"
+msgstr "视频"
 
 msgid "Videos"
 msgstr "视频"

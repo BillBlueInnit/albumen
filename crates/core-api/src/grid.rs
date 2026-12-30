@@ -23,6 +23,8 @@ mod service;
 #[cfg(test)]
 mod service_tests;
 mod snapshot;
+#[cfg(test)]
+pub(crate) mod test_files;
 mod view;
 
 use edit::EditJob;

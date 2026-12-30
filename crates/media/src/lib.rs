@@ -6,14 +6,16 @@
 //!   `TransferVideoFrame` into a D3D11 texture. v1 reads it back to CPU and
 //!   hands an RGBA buffer to Slint; GPU interop (e.g. `WGL_NV_DX_interop2`
 //!   with the FemtoVG/OpenGL renderer) is a later optimization.
-//! * macOS: AVFoundation. Linux: GStreamer. (Later phases.)
+//! * Linux: GStreamer's `playbin`, loaded at run time, with an `appsink` for the pictures.
+//! * macOS: AVFoundation. (Later.)
 //!
 //! Live/Motion Photos are detected at index time:
 //! * Apple Live Photo: HEIC + MOV pair sharing a `ContentIdentifier`.
 //! * Google/Samsung Motion Photo: MP4 appended to the JPEG, located through
 //!   the XMP `Container` directory (or legacy `MicroVideoOffset`).
 //!
-//! For playback the byte range is wrapped as an `IMFByteStream`.
+//! For playback the byte range is wrapped as an `IMFByteStream`, or copied into memory on
+//! Linux.
 //! No bundled FFmpeg/libmpv (size, HEVC/AAC patents, C build).
 #![forbid(unsafe_code)]
 
@@ -23,7 +25,7 @@ mod live;
 mod playback;
 pub use live::{embedded_clip, movie_identifier};
 pub use playback::{
-    PLAYBACK_SUPPORTED, PlaybackError, VideoBackend, VideoFrame, VideoSnapshot, open_video,
+    PlaybackError, VideoBackend, VideoFrame, VideoSnapshot, open_video, playback_supported,
 };
 
 /// Metadata survives a missing video decoder. The poster is optional RGB32 converted to RGBA.
@@ -53,13 +55,29 @@ pub fn probe_video(path: &Path) -> Option<VideoProbe> {
         poster: info.poster,
     })
 }
-#[cfg(not(windows))]
+
+/// Call only on an indexing worker under the poison journal guard.
+#[cfg(target_os = "linux")]
+pub fn probe_video(path: &Path) -> Option<VideoProbe> {
+    let poster = albumen_platform_linux::playback::poster(path).ok()?;
+    let mut file = std::fs::File::open(path).ok()?;
+    Some(VideoProbe {
+        width: poster.frame.width,
+        height: poster.frame.height,
+        duration_ms: poster.duration_ms,
+        created_ms: creation_time(&mut file),
+        codec: live::codec(&mut file).unwrap_or_else(|| "unknown".into()),
+        poster: Some(poster.frame.rgba),
+    })
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn probe_video(_: &Path) -> Option<VideoProbe> {
     None
 }
 
 // ISO BMFF timestamps count from 1904-01-01 UTC.
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "linux", test))]
 fn creation_time(file: &mut (impl std::io::Read + std::io::Seek)) -> Option<i64> {
     let end = live::length(file)?;
     let movie = live::find(file, 0..end, b"moov")?;
@@ -97,5 +115,30 @@ mod tests {
             data[11] = 23;
             assert_eq!(creation_time(&mut Cursor::new(&data)), None);
         }
+    }
+
+    #[test]
+    fn the_codec_is_the_one_of_the_pictures() {
+        let atom = |kind: &[u8; 4], body: &[u8]| {
+            let mut atom = u32::try_from(body.len() + 8)
+                .unwrap()
+                .to_be_bytes()
+                .to_vec();
+            atom.extend(kind);
+            atom.extend(body);
+            atom
+        };
+        let track = |header: &[u8; 4], codec: &[u8; 4]| {
+            let entry = [&[0, 0, 0, 0, 0, 0, 0, 1], &atom(codec, &[0; 30])[..]].concat();
+            let table = atom(b"stbl", &atom(b"stsd", &entry));
+            let info = atom(b"minf", &[atom(header, &[0; 8]), table].concat());
+            atom(b"trak", &atom(b"mdia", &info))
+        };
+        let tracks = [track(b"smhd", b"mp4a"), track(b"vmhd", b"hvc1")].concat();
+        let movie = [atom(b"ftyp", b"qt  "), atom(b"moov", &tracks)].concat();
+        let codec = |movie: &[u8]| live::codec(&mut Cursor::new(movie));
+        assert_eq!(codec(&movie).as_deref(), Some("hvc1"));
+        assert_eq!(codec(&movie[..movie.len() - 60]), None);
+        assert_eq!(codec(&atom(b"moov", &track(b"smhd", b"mp4a"))), None);
     }
 }

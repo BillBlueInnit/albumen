@@ -7,15 +7,16 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, Ordering};
 
-use albumen_decode::{EMBEDDED_HEAD_BYTES, decode_embedded_thumbnail};
-use albumen_model::{FileId, ImageFormat};
+use albumen_decode::{DecodedImage, EMBEDDED_HEAD_BYTES, decode_embedded_thumbnail};
+use albumen_jobs::PoisonJournal;
+use albumen_model::{FileId, ImageFormat, Orientation};
 use albumen_scan::open_local;
 
 use super::snapshot::Snapshot;
 use super::{CoreHandle, LibraryThumbs, MAX_ORIGINAL_PIXELS};
 use crate::cloud::{CloudThumbOutcome, fetch_cached_cloud_thumbnail};
 use crate::metadata_api::probe_is_cloud_placeholder;
-use crate::viewer::{fast_open_image, is_video};
+use crate::viewer::{fast_open_image, is_video, load_poisoned_keys, poison_key};
 
 type Pixels = (u32, u32, Vec<u8>);
 
@@ -88,8 +89,14 @@ impl FolderFiles {
                 return Some(pixels);
             }
         }
-        if is_video(path) || !matches!(probe_is_cloud_placeholder(path), Ok(false)) {
+        if !matches!(probe_is_cloud_placeholder(path), Ok(false)) {
             return None;
+        }
+        if is_video(path) {
+            // Windows has pictures of videos in its own cache, which was asked above.
+            return cfg!(target_os = "linux")
+                .then(|| self.poster(path, edge))
+                .flatten();
         }
         if let Some(embedded) = embedded(path, edge).filter(is_enough) {
             return Some(embedded);
@@ -98,6 +105,35 @@ impl FolderFiles {
         fast_open_image(path, MAX_ORIGINAL_PIXELS, Some(edge), journal)
             .ok()
             .map(|frame| (frame.width, frame.height, frame.rgba8))
+    }
+}
+
+impl FolderFiles {
+    /// The first picture of a video.
+    fn poster(&self, path: &Path, edge: u32) -> Option<Pixels> {
+        let key = poison_key("poster", path)?;
+        let journal = self.journal.as_deref();
+        if load_poisoned_keys(journal).contains(&key) {
+            return None;
+        }
+        let journal = journal.map(PoisonJournal::open).transpose().ok()?;
+        let guard = journal.as_ref().map(|journal| journal.guard(key));
+        let guard = guard.transpose().ok()?;
+        let video = albumen_media::probe_video(path);
+        if let Some(guard) = guard {
+            guard.finish().ok()?;
+        }
+        let video = video?;
+        let poster = DecodedImage {
+            width: video.width,
+            height: video.height,
+            source_size: (video.width, video.height),
+            rgba: video.poster?,
+            orientation: Orientation::IDENTITY,
+            icc_profile: None,
+            color_hint: albumen_model::ColorSpaceHint::Srgb,
+        };
+        albumen_thumb::upright_cover(poster, edge).ok()
     }
 }
 

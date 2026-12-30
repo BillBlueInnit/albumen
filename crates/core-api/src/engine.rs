@@ -213,6 +213,9 @@ impl HeadlessEngine {
         let reader = index_db.open_reader()?;
         let poison_journal = Arc::new(PoisonJournal::open(config.paths.poison_journal_path())?);
         let writer = DbWriterHandle::spawn(index_db)?;
+        if cfg!(target_os = "linux") && albumen_media::playback_supported() {
+            writer.send(DbWriteCmd::RetryVideos)?;
+        }
 
         let thumbs_dir = config.paths.thumbs_dir();
         if index_was_rebuilt {

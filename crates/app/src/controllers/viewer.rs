@@ -837,11 +837,22 @@ impl ViewerController {
         self.viewport = ViewerViewport::new(0, 0, viewport_w, viewport_h);
     }
 
+    /// Whether `path` is open and its folder has not been listed yet.
+    pub(crate) fn is_only(&self, path: &Path) -> bool {
+        self.is_open && self.siblings == [path] && self.current_path() == Some(path)
+    }
+
+    /// The open photo, if it has been decoded.
+    pub(crate) fn current_image(&self) -> Option<Image> {
+        let frame = self.frame_cache.get(self.current_path.as_ref()?)?;
+        Some(frame.image.clone())
+    }
+
     /// Makes the other files of the folder reachable. The open one is among them even if it
     /// is not listed, for example because it was deleted meanwhile. Returns `false` if
     /// another photo is open by now.
     pub(crate) fn set_folder(&mut self, opened: &Path, mut files: Vec<PathBuf>) -> bool {
-        if !self.is_open || self.siblings != [opened] || self.current_path() != Some(opened) {
+        if !self.is_only(opened) {
             return false;
         }
         let index = files.iter().position(|file| file == opened);

@@ -2,7 +2,7 @@
 #![forbid(unsafe_code)]
 
 use std::cell::{Cell, RefCell};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use albumen_core_api::playback::{Movie, Playback, VideoCommand, VideoSnapshot};
 use slint::{ComponentHandle, Image, Rgba8Pixel, SharedPixelBuffer};
@@ -62,7 +62,8 @@ impl VideoController {
         self.live.get()
     }
 
-    pub(crate) fn open(&self, ui: &AppWindow, path: &Path) {
+    /// Shows `movie` in place of a photo, with controls.
+    pub(crate) fn open(&self, ui: &AppWindow, movie: Movie) {
         self.duration.set(0);
         ui.global::<ViewerState>().set_is_video(true);
         ui.global::<ViewerState>().set_failed(false);
@@ -71,10 +72,6 @@ impl VideoController {
         ui.global::<ViewerState>().set_progress(0.);
         ui.global::<ViewerState>().set_time("0:00 / --:--".into());
         self.drop_live(ui);
-        let movie = Movie {
-            path: path.to_path_buf(),
-            part: None,
-        };
         let looping = ui.global::<ViewerState>().get_looping();
         if !self.start(ui, movie, looping) {
             ui.global::<ViewerState>().set_failed(true);
@@ -104,6 +101,7 @@ impl VideoController {
                 player.close();
             }
             ui.global::<ViewerState>().set_is_video(false);
+            ui.global::<ViewerState>().set_clip_alone(false);
             ui.global::<ViewerState>().set_playing(false);
         }
     }

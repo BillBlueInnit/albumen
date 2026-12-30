@@ -5,8 +5,13 @@ use std::path::Path;
 
 use albumen_model::ByteRange;
 
-/// Whether this system can play movies at all.
-pub const PLAYBACK_SUPPORTED: bool = cfg!(windows);
+/// Whether this system can play movies at all. Single formats may still be missing.
+pub fn playback_supported() -> bool {
+    #[cfg(target_os = "linux")]
+    return albumen_platform_linux::playback::is_available();
+    #[cfg(not(target_os = "linux"))]
+    cfg!(windows)
+}
 
 /// Deliberately opaque. Native errors can include the user's path.
 #[derive(Debug, Clone, Copy)]
@@ -40,11 +45,13 @@ pub trait VideoBackend {
     fn poll(&mut self) -> Result<VideoSnapshot, PlaybackError>;
 }
 
+#[cfg(target_os = "linux")]
+use albumen_platform_linux::playback::Player;
 #[cfg(windows)]
 use albumen_platform_win::playback::Player;
 
 /// Opens a movie, or the one stored in `part` of a photo.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub fn open_video(
     path: &Path,
     part: Option<ByteRange>,
@@ -54,12 +61,12 @@ pub fn open_video(
     Ok(Box::new(player))
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn open_video(_: &Path, _: Option<ByteRange>) -> Result<Box<dyn VideoBackend>, PlaybackError> {
     Err(PlaybackError)
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 impl VideoBackend for Player {
     fn play(&mut self) -> Result<(), PlaybackError> {
         Player::play(self).map_err(|_| PlaybackError)

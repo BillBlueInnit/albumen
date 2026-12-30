@@ -1053,6 +1053,16 @@ fn pending_items_conn(
     rows.collect::<Result<Vec<_>, _>>().map_err(map_sqlite)
 }
 
+/// A video with an empty codec was looked at without success.
+pub(crate) fn retry_videos_conn(conn: &Connection) -> Result<(), DbError> {
+    conn.execute(
+        "UPDATE files SET video_codec = NULL WHERE video_codec = '';",
+        [],
+    )
+    .map_err(map_sqlite)?;
+    Ok(())
+}
+
 fn pending_count_conn(conn: &Connection, volume_id: VolumeId) -> Result<usize, DbError> {
     let count: i64 = conn
         .query_row(

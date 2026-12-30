@@ -42,10 +42,23 @@ contents:
 overrides:
   deb:
     depends: [libc6 (>= 2.35), libfontconfig1]
-    recommends: [libheif1, libgl1, libegl1, xdg-desktop-portal]
+    recommends:
+      - libheif1
+      - libgl1
+      - libegl1
+      - xdg-desktop-portal
+      - gstreamer1.0-plugins-base
+      - gstreamer1.0-plugins-good
+      - gstreamer1.0-libav
   rpm:
     depends: [glibc >= 2.35, fontconfig]
-    recommends: [libheif, mesa-libGL, mesa-libEGL, xdg-desktop-portal]
+    recommends:
+      - libheif
+      - mesa-libGL
+      - mesa-libEGL
+      - xdg-desktop-portal
+      - gstreamer1-plugins-base
+      - gstreamer1-plugins-good
   archlinux:
     depends: [glibc, fontconfig, libglvnd]
 

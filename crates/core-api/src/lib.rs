@@ -24,6 +24,7 @@ pub mod diagnostics;
 pub mod engine;
 pub mod grid;
 pub mod ipc;
+pub mod live;
 pub mod metadata_api;
 pub mod paths;
 pub mod playback;

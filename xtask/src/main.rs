@@ -39,7 +39,14 @@ const CRATE_LAYERS: &[(&str, &[&str])] = &[
             "albumen-platform-win",
         ],
     ),
-    ("media", &["albumen-model", "albumen-platform-win"]),
+    (
+        "media",
+        &[
+            "albumen-model",
+            "albumen-platform-linux",
+            "albumen-platform-win",
+        ],
+    ),
     (
         "scan",
         &[

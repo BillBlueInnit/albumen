@@ -87,15 +87,16 @@ jobs:
 
       - name: System libraries
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends dbus libfontconfig1-dev libssl-dev libwayland-client0 libheif1
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends dbus gstreamer1.0-plugins-base gstreamer1.0-plugins-good libfontconfig1-dev libgstreamer-plugins-base1.0-0 libssl-dev libwayland-client0 libheif1
 
       - name: Tests
         run: cargo test --workspace --locked
 
-      # A private session bus with a mock portal, and an in-process compositor.
+      # A private session bus with a mock portal, an in-process compositor, and movies that
+      # the test makes itself.
       - name: Desktop integration tests
         if: runner.os == 'Linux'
-        run: dbus-run-session -- cargo test -p albumen-platform-linux --locked -- --ignored portal compositor
+        run: dbus-run-session -- cargo test -p albumen-platform-linux --locked -- --ignored portal compositor gstreamer
 
   deny:
     name: Licenses and advisories

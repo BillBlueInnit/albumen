@@ -9,7 +9,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use albumen_jobs::PoisonJournal;
-pub use albumen_media::{PLAYBACK_SUPPORTED, PlaybackError, VideoSnapshot};
+pub use albumen_media::{PlaybackError, VideoSnapshot, playback_supported};
 use albumen_media::{VideoBackend, open_video};
 use albumen_model::ByteRange;
 
@@ -218,7 +218,9 @@ fn run_session(
         .map(PoisonJournal::open)
         .transpose()
         .map_err(|_| PlaybackError)?;
-    let _guard = journal
+    // Codecs crash when they open a file. Once there is a picture, the movie counts as safe:
+    // whoever turns the computer off while it plays should be able to watch it again.
+    let mut guard = journal
         .as_ref()
         .map(|j| j.guard(key))
         .transpose()
@@ -241,6 +243,11 @@ fn run_session(
         }
         commands.apply(player.as_mut())?;
         let state = player.poll()?;
+        if state.frame.is_some()
+            && let Some(guard) = guard.take()
+        {
+            guard.finish().map_err(|_| PlaybackError)?;
+        }
         let ended = state.ended;
         let active = state.playing && !ended;
         let stamp = (state.position_ms / 100, state.duration_ms, active, ended);

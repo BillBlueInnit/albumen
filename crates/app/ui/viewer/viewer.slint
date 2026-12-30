@@ -3,7 +3,7 @@
 import { Motion } from "../motion.slint";
 import { Theme, Metrics, FocusRing } from "../theme.slint";
 import { Glyph } from "../widgets/glyph.slint";
-import { IconButton, Button, ButtonKind } from "../widgets/controls.slint";
+import { IconButton, Button, ButtonKind, MenuPanel, MenuEntry } from "../widgets/controls.slint";
 import { MetaState, MetadataEditor } from "metadata-editor.slint";
 import { Filmstrip, StripItem } from "filmstrip.slint";
 
@@ -56,8 +56,11 @@ export global ViewerState {
     in property <bool> live-playing;
     in property <bool> has-live-frame;
     in property <image> live-frame;
+    // Its movie is shown by itself, with the controls of a video.
+    in property <bool> clip-alone;
     callback toggle-live();
     callback live-faded();
+    callback show-clip(bool);
 
     callback close();
     callback go(int /* -1 or 1 */);
@@ -631,6 +634,40 @@ export component PhotoViewer inherits FocusScope {
                         keys: "Space";
                         label: ViewerState.live-playing ? @tr("Stop Live Photo") : @tr("Play Live Photo");
                         clicked => { ViewerState.toggle-live(); }
+                    }
+                    if ViewerState.is-live : Rectangle {
+                        width: 18px;
+                        IconButton {
+                            x: -2px;
+                            width: 20px;
+                            glass: true;
+                            is-enabled: ViewerState.open;
+                            icon-size: 10px;
+                            icon: "down";
+                            label: @tr("Photo or Video");
+                            clicked => { halves.show(); }
+                        }
+                        // The two halves of a Live Photo.
+                        halves := PopupWindow {
+                            close-policy: PopupClosePolicy.close-on-click-outside;
+                            x: parent.width - self.width;
+                            y: right-bar.height + 2px;
+                            width: 176px;
+                            height: 80px;
+                            MenuPanel {
+                                width: halves.width;
+                                height: halves.height;
+                                for name[index] in [@tr("Photo"), @tr("Video")] : MenuEntry {
+                                    x: 4px;
+                                    y: 4px + index * 36px;
+                                    width: parent.width - 8px;
+                                    label: name;
+                                    icon: (index == 1) == ViewerState.clip-alone ? "check" : "";
+                                    indented: true;
+                                    clicked => { ViewerState.show-clip(index == 1); halves.close(); }
+                                }
+                            }
+                        }
                     }
                     if ViewerState.in-library : IconButton {
                         glass: true;

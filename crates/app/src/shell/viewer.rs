@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use albumen_core_api::model::FileId;
+use albumen_core_api::playback::Movie;
 use albumen_core_api::shell_integration::open_with_another_app;
 use albumen_core_api::viewer::{ViewerError, is_video};
 use albumen_core_api::{LibraryEdit, ScanScope};
@@ -353,10 +354,47 @@ impl AppShell {
         self.load_previews_around();
         if is_video(path) {
             self.update_metadata(|m| m.clear_target(""));
-            self.video.open(ui, path);
+            let movie = Movie {
+                path: path.to_path_buf(),
+                part: None,
+            };
+            self.video.open(ui, movie);
         } else {
             self.video.close(ui);
             self.request_metadata(path);
+            self.look_for_clip(path);
+        }
+    }
+
+    /// The movie of a Live Photo was opened. Shows the photo with its folder instead and
+    /// plays the movie on top of it.
+    pub(super) fn open_whole(&self, photo: &Path, around: Vec<PathBuf>) {
+        let Some(ui) = self.ui.upgrade() else {
+            return;
+        };
+        let size = ui.window().size().to_logical(ui.window().scale_factor());
+        let (snapshot, ready) = {
+            let Ok(mut viewer) = self.viewer.try_borrow_mut() else {
+                return;
+            };
+            let tile = viewer.source_rect();
+            let ready = viewer.begin_open_async(
+                photo.to_path_buf(),
+                around,
+                tile,
+                None,
+                f64::from(size.width).max(1.0),
+                f64::from(size.height).max(1.0),
+            );
+            (ViewerSnapshot::new(&viewer), ready)
+        };
+        clear_image(&ui);
+        snapshot.push(&ui);
+        self.activate_path(&ui, photo);
+        self.plays_when_shown.set(true);
+        if let Some(image) = ready {
+            snapshot.push_result(&ui, Ok(image), self.locale);
+            self.play_if_expected();
         }
     }
 
@@ -384,9 +422,14 @@ impl AppShell {
         });
         if let Some((snapshot, image)) = applied {
             self.with_ui(|shell, ui| {
+                // The movie of a Live Photo is shown by itself. The photo follows after it.
+                if ui.global::<ViewerState>().get_clip_alone() {
+                    return snapshot.push(ui);
+                }
                 ui.global::<ViewerState>().set_animate_zoom(false);
                 snapshot.push_result(ui, image, shell.locale);
             });
+            self.play_if_expected();
         }
     }
 
@@ -409,6 +452,7 @@ impl AppShell {
         let now = Instant::now();
         let before = self.skim.last_step.replace(Some(now));
         let skims = before.is_some_and(|before| now.duration_since(before) < SKIM_GAP);
+        self.plays_when_shown.set(false);
         let (action, snapshot, path, preview) = {
             let Ok(mut viewer) = self.viewer.try_borrow_mut() else {
                 return;
@@ -555,6 +599,7 @@ impl AppShell {
         });
         self.viewer_items.borrow_mut().clear();
         self.leave_folder();
+        self.plays_when_shown.set(false);
         self.skim.stop();
         self.strip.forget_previews();
         let target = {
@@ -639,7 +684,7 @@ impl AppShell {
         let state = ui.global::<ViewerState>();
         let item = self.viewer_item();
         state.set_in_library(item.is_some());
-        state.set_is_live(self.live_movie().is_some());
+        self.sync_live(ui);
         let Ok(grid) = self.grid.try_borrow() else {
             return;
         };
