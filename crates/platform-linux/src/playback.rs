@@ -645,7 +645,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs GStreamer with its base and good plugins"]
+    #[ignore = "needs GStreamer, H.264 and H.265 plugins, and ALBUMEN_SYNTHETIC"]
     fn gstreamer_decodes_h264_and_h265() {
         let dir = std::path::PathBuf::from(
             std::env::var_os("ALBUMEN_SYNTHETIC").expect("video fixtures"),
@@ -659,7 +659,14 @@ mod tests {
                 .frame
                 .unwrap();
             assert_eq!((frame.width, frame.height), (320, 180));
-            assert!(frame.rgba.chunks_exact(4).any(|p| p[0] > 160 && p[1] < 90));
+            assert!(
+                frame
+                    .rgba
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .any(|p| p[0] > 160 && p[1] < 90)
+            );
             wait(&mut player, |state| state.position_ms > 200);
         }
     }

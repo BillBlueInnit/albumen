@@ -84,7 +84,7 @@ impl AlbumsService {
 
 fn rename_exclusive(old: &Path, new: &Path) -> Result<(), crate::EditError> {
     #[cfg(windows)]
-    let moved = albumen_platform_win::file_ops::move_file_new_atomic(new, old);
+    let moved = albumen_platform_win::file_ops::rename_directory_new(old, new);
     #[cfg(target_os = "linux")]
     let moved = albumen_platform_linux::rename_exclusive(old, new);
     #[cfg(target_os = "macos")]
@@ -151,10 +151,11 @@ pub fn rename_folder(
     if old == &new {
         return Ok(new);
     }
-    if settings
-        .library_roots
-        .iter()
-        .any(|p| p == &new || p.starts_with(&new))
+    if new.try_exists().map_err(|_| Storage)?
+        || settings
+            .library_roots
+            .iter()
+            .any(|p| p == &new || p.starts_with(&new))
     {
         return Err(crate::EditError::NameTaken);
     }
@@ -188,7 +189,7 @@ fn folder_album_rename_is_exclusive_and_updates_roots() {
     let new = base.join("journey");
     let config = base.join("config.toml");
     fs::create_dir_all(old.join("day")).unwrap();
-    fs::File::create(old.join("day/picture.jpg")).unwrap();
+    fs::File::create(old.join("day").join("picture.jpg")).unwrap();
     let mut settings = AppSettings::default();
     settings.library_roots.push(old.clone());
     save_settings(&config, &settings).unwrap();
@@ -219,15 +220,23 @@ fn folder_album_rename_is_exclusive_and_updates_roots() {
             Err(crate::EditError::InvalidName)
         );
     }
+    assert!(
+        safe_ancestors(&old.join("child")),
+        "plain directory ancestry"
+    );
+    assert_eq!(
+        load_settings(&config).unwrap().settings.library_roots,
+        [old.clone()]
+    );
     fs::create_dir(&new).unwrap();
     assert_eq!(
         rename_folder(&album, "journey", &config),
         Err(crate::EditError::NameTaken)
     );
-    assert!(old.join("day/picture.jpg").is_file());
+    assert!(old.join("day").join("picture.jpg").is_file());
     fs::remove_dir(&new).unwrap();
     rename_folder(&album, "journey", &config).unwrap();
-    assert!(new.join("day/picture.jpg").is_file());
+    assert!(new.join("day").join("picture.jpg").is_file());
     assert_eq!(
         load_settings(&config).unwrap().settings.library_roots,
         [new]
@@ -242,13 +251,14 @@ pub(crate) fn safe_ancestors(path: &Path) -> bool {
     {
         return false;
     }
-    let mut dir = std::path::PathBuf::new();
-    for part in path.parent().into_iter().flat_map(Path::components) {
-        dir.push(part);
-        if !dir.is_absolute() {
-            continue;
-        }
-        let Ok(meta) = fs::symlink_metadata(&dir) else {
+    // Use each original path verbatim. Reassembling the components of
+    // an extended Windows path can lose its drive or UNC prefix.
+    for dir in path
+        .ancestors()
+        .skip(1)
+        .take_while(|dir| dir.file_name().is_some())
+    {
+        let Ok(meta) = fs::symlink_metadata(dir) else {
             return false;
         };
         if !meta.is_dir() || meta.is_symlink() {

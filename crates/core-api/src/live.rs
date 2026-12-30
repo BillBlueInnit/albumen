@@ -137,24 +137,28 @@ pub fn list_with_decisions(
     }
     let mut photos: Vec<_> = files.iter().filter(|file| may_be_live(file)).collect();
     let names: HashSet<_> = movies.iter().map(|m| &m.3).collect();
-    photos.sort_by_key(|p| (*p != path, !names.contains(&stem(p))));
+    if movies.is_empty() {
+        return FolderListing { files, clips };
+    }
+    photos.sort_by_cached_key(|p| (*p != path, !names.contains(&stem(p))));
     let mut known = Vec::new();
-    if !movies.is_empty() {
-        for photo in photos {
-            if start.elapsed() > PATIENCE {
-                break;
-            }
-            let name = stem(photo);
-            let id = photo_id(photo);
-            if id.is_some() || names.contains(&name) {
-                known.push((photo, id, name));
-            }
+    for photo in photos {
+        if start.elapsed() > PATIENCE {
+            break;
+        }
+        let name = stem(photo);
+        let id = photo_id(photo);
+        if id.is_some() || names.contains(&name) {
+            known.push((photo, id, name));
         }
     }
     // Prefer equal stems among edited copies of one identifier. Requiring
     // one available match avoids arbitrarily hiding another movie.
     for same in [true, false] {
         for (photo, id, name) in &known {
+            if start.elapsed() > PATIENCE {
+                break;
+            }
             if clips.contains_key(*photo) {
                 continue;
             }

@@ -183,7 +183,10 @@ impl Pixels {
                 let [x, y, rw, rh] = bounds(self.size, *a, *b);
                 for row in y..y + rh {
                     let offset = ((row * w + x) * 4) as usize;
-                    for pixel in self.bytes[offset..offset + rw as usize * 4].chunks_exact_mut(4) {
+                    for pixel in self.bytes[offset..offset + rw as usize * 4]
+                        .as_chunks_mut::<4>()
+                        .0
+                    {
                         pixel.copy_from_slice(&[0, 0, 0, 255]);
                     }
                 }
@@ -323,7 +326,7 @@ impl Editor {
         }
         if self.private() {
             // Composite before any resize so hidden RGB cannot bleed into the mask.
-            for p in pixels.bytes.chunks_exact_mut(4) {
+            for p in pixels.bytes.as_chunks_mut::<4>().0 {
                 let alpha = u16::from(p[3]);
                 for c in &mut p[..3] {
                     *c = ((u16::from(*c) * alpha + 255 * (255 - alpha) + 127) / 255) as u8;
@@ -493,7 +496,13 @@ fn with_tags(path: &Path, source: ImageFormat, target: ImageFormat, bytes: Vec<u
 pub fn histogram(bytes: &[u8]) -> Vec<u8> {
     let mut bins = [[0u32; 4]; 256];
     let step = (bytes.len() / 4).div_ceil(250_000).max(1);
-    for p in bytes.chunks_exact(4).step_by(step).filter(|p| p[3] > 0) {
+    for p in bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .step_by(step)
+        .filter(|p| p[3] > 0)
+    {
         let [r, g, b] = [p[0] as usize, p[1] as usize, p[2] as usize];
         for (i, v) in [r, g, b, (54 * r + 183 * g + 19 * b + 128) / 256]
             .into_iter()
@@ -562,7 +571,7 @@ mod tests {
             pos += 12 + len;
         }
         let (_, pixels, _) = decode(&copy, ImageFormat::Png, false, false).unwrap();
-        assert!(pixels.bytes.chunks_exact(4).all(|p| p[3] == 255));
+        assert!(pixels.bytes.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
         for y in 8..24 {
             for x in 12..36 {
                 let i = (y * 48 + x) * 4;

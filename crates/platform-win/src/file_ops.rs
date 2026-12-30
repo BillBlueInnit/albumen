@@ -116,7 +116,27 @@ pub fn replace_file_atomic(
 /// the Windows `std::fs::rename` overwrite TOCTOU window.
 #[cfg(windows)]
 pub fn move_file_new_atomic(target: &Path, staged: &Path) -> Result<(), FileOpError> {
-    win::move_file_new_atomic(target, staged)
+    win::move_new_atomic(target, staged, false)
+}
+
+/// Move an existing ordinary directory to a new sibling. No replacement,
+/// no copy fallback, and no junctions or volume roots.
+#[cfg(windows)]
+pub fn rename_directory_new(old: &Path, new: &Path) -> Result<(), FileOpError> {
+    use std::os::windows::fs::MetadataExt;
+    let meta = std::fs::symlink_metadata(old)?;
+    if !old.is_absolute()
+        || old.parent() != new.parent()
+        || old.file_name().is_none()
+        || new.file_name().is_none()
+        || !meta.is_dir()
+        || meta.file_attributes() & 0x0400 != 0
+    {
+        return Err(FileOpError::InvalidPath {
+            reason: "expected ordinary sibling directories",
+        });
+    }
+    win::move_new_atomic(new, old, true)
 }
 
 /// Non-Windows stub returning [`FileOpError::Unsupported`].
@@ -755,12 +775,18 @@ mod win {
         .map_err(map_replace_error)
     }
 
-    pub(super) fn move_file_new_atomic(target: &Path, staged: &Path) -> Result<(), FileOpError> {
+    pub(super) fn move_new_atomic(
+        target: &Path,
+        staged: &Path,
+        directory: bool,
+    ) -> Result<(), FileOpError> {
         let target_w = path_to_extended_wide_z(target)?;
         let staged_w = path_to_extended_wide_z(staged)?;
 
-        ensure_not_directory(target)?;
-        ensure_not_directory(staged)?;
+        if !directory {
+            ensure_not_directory(target)?;
+            ensure_not_directory(staged)?;
+        }
 
         // SAFETY: `staged_w` and `target_w` are null-terminated UTF-16 buffers
         // alive for the duration of `MoveFileExW`. Strictly omits

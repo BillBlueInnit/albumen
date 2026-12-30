@@ -290,7 +290,7 @@ fn library_downgrade_refuses_engine_open_without_touching_cache_or_db() {
         err,
         EngineError::SchemaTooNew {
             db_version: 999,
-            binary_version: 1,
+            binary_version: albumen_db::LIBRARY_SCHEMA_VERSION,
         }
     ));
     assert!(!cache_dir.exists());

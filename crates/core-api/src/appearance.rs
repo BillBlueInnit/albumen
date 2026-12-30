@@ -277,6 +277,18 @@ fn map_os_appearance(os: albumen_platform_win::window::OsAppearance) -> Platform
     }
 }
 
+/// Read the active output on a worker thread. A compositor-managed surface
+/// or an unusable ICC profile takes standard sRGB.
+pub fn update_monitor(_hwnd: isize, _x: i32, _y: i32) -> bool {
+    #[cfg(windows)]
+    let profile = albumen_platform_win::window::monitor_profile(_hwnd);
+    #[cfg(target_os = "linux")]
+    let profile = albumen_platform_linux::monitor_profile(_x, _y);
+    #[cfg(target_os = "macos")]
+    let profile = None;
+    albumen_thumb::color::set_display(profile)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -344,16 +356,4 @@ mod tests {
         assert!(!status.dark_mode_applied);
         assert!(!status.mica_active);
     }
-}
-
-/// Read the active output on a worker thread. A compositor-managed surface
-/// or an unusable ICC profile takes standard sRGB.
-pub fn update_monitor(_hwnd: isize, _x: i32, _y: i32) -> bool {
-    #[cfg(windows)]
-    let profile = albumen_platform_win::window::monitor_profile(_hwnd);
-    #[cfg(target_os = "linux")]
-    let profile = albumen_platform_linux::monitor_profile(_x, _y);
-    #[cfg(target_os = "macos")]
-    let profile = None;
-    albumen_thumb::color::set_display(profile)
 }

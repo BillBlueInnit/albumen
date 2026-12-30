@@ -702,11 +702,18 @@ mod tests {
                     .extract(&source)
                     .unwrap();
                 assert!(tile.width.max(tile.height) <= texture_edge());
-                assert!(tile.rgba8.chunks_exact(4).step_by(257).all(|p| p[0] > 230
-                    && p[1] > 135
-                    && p[1] < 200
-                    && p[2] < 25
-                    && p[3] == 255));
+                assert!(
+                    tile.rgba8
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .step_by(257)
+                        .all(|p| p[0] > 230
+                            && p[1] > 135
+                            && p[1] < 200
+                            && p[2] < 25
+                            && p[3] == 255)
+                );
             }
         }
     }
@@ -727,7 +734,12 @@ mod tests {
         };
         let tile = d.extract(&source).unwrap();
         assert_eq!(
-            tile.rgba8.chunks_exact(4).map(|p| p[0]).collect::<Vec<_>>(),
+            tile.rgba8
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|p| p[0])
+                .collect::<Vec<_>>(),
             [5, 6, 9, 10]
         );
     }

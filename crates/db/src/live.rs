@@ -109,7 +109,7 @@ pub(crate) fn pair_live_photos(
                 if pairs.contains_key(&photo.id) {
                     continue;
                 }
-                let movie = movies.iter().find(|movie| {
+                let mut candidates = movies.iter().filter(|movie| {
                     !taken.contains(&movie.id)
                         && pairing(
                             photo.live_id.map(LiveId),
@@ -120,7 +120,9 @@ pub(crate) fn pair_live_photos(
                         ) == Pairing::Automatic
                         && (!same_name || movie.stem().eq_ignore_ascii_case(photo.stem()))
                 });
-                if let Some(movie) = movie {
+                if let Some(movie) = candidates.next()
+                    && candidates.next().is_none()
+                {
                     pairs.insert(photo.id, movie.id);
                     taken.insert(movie.id);
                 }
@@ -460,8 +462,8 @@ mod tests {
             ("a/IMG_4.HEIC", Image, None),
             ("a/IMG_4.MOV", Video, None),
             ("b/IMG_1.MOV", Video, None),
-            ("c/IMG_6.MOV", Video, None),
             ("c/IMG_6.jpg", Image, None),
+            ("c/IMG_6.MOV", Video, None),
             ("c/IMG_7.jpg", Image, None),
             ("c/IMG_7.MOV", Video, None),
             ("c/motion.jpg", LivePhoto, Some(inside)),
@@ -519,6 +521,48 @@ mod tests {
                 .timeline()
                 .iter()
                 .all(|row| row.1 == MediaKind::LivePhoto)
+        );
+    }
+
+    #[test]
+    fn manual_confirmation_and_unpairing_survive_reindex() {
+        let index = Fixture::new(&[
+            ("one.jpg", None, None),
+            ("one.MOV", Some(3), Some(2000)),
+            ("two.HEIC", Some(4), None),
+            ("two.MOV", Some(4), Some(2100)),
+        ]);
+        index.pair();
+        assert_eq!(index.timeline().len(), 3);
+        let hash = |name: &str| ContentHash([index.ids[name].0 as u8; 32]);
+        let choices = LiveDecisions::from([
+            ((hash("one.jpg"), hash("one.MOV")), true),
+            ((hash("two.HEIC"), hash("two.MOV")), false),
+        ]);
+        for _ in 0..2 {
+            index
+                .writer
+                .send(DbWriteCmd::PairLivePhotos(
+                    index.volume,
+                    Some(choices.clone()),
+                ))
+                .unwrap();
+            index.writer.flush().unwrap();
+            let rows = index.timeline();
+            assert_eq!(rows.len(), 3);
+            assert_eq!(rows[0].1, MediaKind::LivePhoto);
+            assert_eq!(rows[1].1, MediaKind::Image);
+            assert_eq!(rows[2].1, MediaKind::Video);
+        }
+        index
+            .writer
+            .send(DbWriteCmd::PairLivePhotos(index.volume, None))
+            .unwrap();
+        index.writer.flush().unwrap();
+        assert_eq!(
+            index.timeline().len(),
+            4,
+            "a missing backend must never hide a separate video"
         );
     }
 
