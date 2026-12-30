@@ -314,6 +314,12 @@ impl AppChrome {
         self.hwnd.set(Some(hwnd));
         self.mica_active.set(status.mica_active);
         chrome.set_fullscreen(self.fullscreen.get());
+        // The window is still busy with the message that tells about it.
+        chrome.set_on_monitor_change(|| {
+            let _ = slint::invoke_from_event_loop(|| {
+                crate::shell::with_shell(crate::shell::AppShell::screen_changed);
+            });
+        });
         *self.live_chrome.borrow_mut() = Some(chrome);
         status
     }

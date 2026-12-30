@@ -65,6 +65,7 @@ export component AppWindow inherits Window {
     out property <length> client-right-x: EditState.open ? editor.right-area-x : ViewerState.full-view ? viewer.right-area-x : root.wide-search ? search-field.x : search-btn.x;
     out property <length> client-right-w: EditState.open ? editor.right-area-w : ViewerState.full-view ? viewer.right-area-w : root.wide-search ? search-field.width : search-btn.width;
     callback client-areas-changed();
+    callback pointer-came();
     changed client-left-x => { root.client-areas-changed(); }
     changed client-left-w => { root.client-areas-changed(); }
     changed client-right-x => { root.client-areas-changed(); }
@@ -265,7 +266,10 @@ export component AppWindow inherits Window {
     watch := TouchArea {
         changed mouse-x => { root.pointer-moved(); }
         changed mouse-y => { root.pointer-moved(); }
-        changed has-hover => { Pointer.inside = self.has-hover; }
+        changed has-hover => {
+            Pointer.inside = self.has-hover;
+            if self.has-hover { root.pointer-came(); }
+        }
 
     // Has the keyboard during a look. Another window can take it, and then nobody tells that
     // Space was let go.

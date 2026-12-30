@@ -1,6 +1,8 @@
 //! Window frame, title bar hit areas and top-level view switching.
 #![forbid(unsafe_code)]
 
+use std::cell::Cell;
+
 use slint::ComponentHandle;
 
 use super::{AppShell, with_shell};
@@ -9,7 +11,53 @@ use crate::controllers::viewer::ViewerController;
 use crate::launch::ipc_client::LaunchRequest;
 use crate::{AppWindow, ViewerState};
 
+/// The screen whose colors are used.
+#[derive(Default)]
+pub(super) struct Screen {
+    /// Middle of the window when it was looked for.
+    center: Cell<Option<(i32, i32)>>,
+    is_looking: Cell<bool>,
+}
+
 impl AppShell {
+    /// The window is on another screen, or that has other settings.
+    pub(crate) fn screen_changed(&self) {
+        self.screen.center.set(None);
+        self.check_screen();
+    }
+
+    /// Decodes for the colors of another screen if the window was moved there. Windows tells when
+    /// that happens. Elsewhere, whoever moves a window comes back to it with the pointer.
+    fn check_screen(&self) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let window = ui.window();
+        if window.is_minimized() || self.screen.is_looking.get() {
+            return;
+        }
+        let (place, size) = (window.position(), window.size());
+        let center = (
+            place.x.saturating_add((size.width / 2) as i32),
+            place.y.saturating_add((size.height / 2) as i32),
+        );
+        if self.screen.center.replace(Some(center)) == Some(center) {
+            return;
+        }
+        let hwnd = crate::chrome::extract_win32_hwnd(window).unwrap_or_default();
+        self.screen.is_looking.set(true);
+        self.look_up(
+            "albumen-color",
+            move || albumen_core_api::appearance::update_monitor(hwnd, center.0, center.1),
+            |shell, changed| {
+                shell.screen.is_looking.set(false);
+                if changed {
+                    shell.monitor_changed();
+                }
+                // It may have moved on in the meantime.
+                shell.check_screen();
+            },
+        );
+    }
+
     /// Refreshes native `WM_NCHITTEST` client areas directly from the exact
     /// spans reported by `AppWindow` (`UX-01` / `arch C-01`).
     pub(super) fn sync_client_areas(&self, ui: &AppWindow) {
@@ -34,6 +82,7 @@ impl AppShell {
         });
         self.update_viewport(false, ViewerController::window_ready);
         self.listen_to_touchpad();
+        self.check_screen();
     }
 
     /// Handles a file or focus request forwarded by a second launch.
@@ -118,6 +167,7 @@ fn set_client_areas(chrome: &AppChrome, spans: [(f32, f32); 2]) {
 }
 
 pub(super) fn wire(ui: &AppWindow) {
+    ui.on_pointer_came(|| with_shell(AppShell::check_screen));
     ui.on_client_areas_changed(|| {
         with_shell(|shell| shell.with_ui(AppShell::sync_client_areas));
     });

@@ -140,7 +140,7 @@ pub(crate) struct AppShell {
     peek: peek::Peek,
     viewer_clear_timer: Timer,
     viewer_reduce_timer: Timer,
-    monitor_timer: Timer,
+    screen: window::Screen,
     skim: viewer::Skim,
     gestures: RefCell<viewer::Gestures>,
     swipe_timer: Timer,
@@ -227,7 +227,7 @@ impl AppShell {
             peek: peek::Peek::default(),
             viewer_clear_timer: Timer::default(),
             viewer_reduce_timer: Timer::default(),
-            monitor_timer: Timer::default(),
+            screen: window::Screen::default(),
             skim: viewer::Skim::default(),
             gestures: RefCell::default(),
             swipe_timer: Timer::default(),
@@ -251,52 +251,6 @@ impl AppShell {
             shell.sync_all(ui);
         });
         wire(ui);
-        with_shell(|shell| {
-            let last = std::cell::Cell::new(None);
-            let busy = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-            shell.monitor_timer.start(
-                slint::TimerMode::Repeated,
-                std::time::Duration::from_millis(600),
-                move || {
-                    with_shell(|shell| {
-                        shell.with_ui(|shell, ui| {
-                            use slint::ComponentHandle;
-                            use std::sync::atomic::Ordering;
-                            if ui.window().is_minimized() || busy.load(Ordering::Acquire) {
-                                return;
-                            }
-                            let pos = ui.window().position();
-                            let size = ui.window().size();
-                            let center = (
-                                pos.x.saturating_add((size.width / 2) as i32),
-                                pos.y.saturating_add((size.height / 2) as i32),
-                            );
-                            if last.replace(Some(center)) == Some(center) {
-                                return;
-                            }
-                            let hwnd =
-                                crate::chrome::extract_win32_hwnd(ui.window()).unwrap_or_default();
-                            busy.store(true, Ordering::Release);
-                            let finished = busy.clone();
-                            shell.look_up(
-                                "albumen-color",
-                                move || {
-                                    albumen_core_api::appearance::update_monitor(
-                                        hwnd, center.0, center.1,
-                                    )
-                                },
-                                move |shell, changed| {
-                                    finished.store(false, Ordering::Release);
-                                    if changed {
-                                        shell.monitor_changed();
-                                    }
-                                },
-                            );
-                        })
-                    });
-                },
-            );
-        });
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         Self::follow_desktop_appearance();
     }
@@ -348,7 +302,6 @@ impl AppShell {
         shell.swipe_timer.stop();
         shell.viewer_clear_timer.stop();
         shell.viewer_reduce_timer.stop();
-        shell.monitor_timer.stop();
         shell.skim.stop();
         shell.peek.stop();
         shell.browse.stop();

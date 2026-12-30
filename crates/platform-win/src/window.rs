@@ -366,6 +366,26 @@ impl WindowThemeGuard {
         )
     }
 
+    /// Registers a callback fired when the window moves to another monitor
+    /// (`WM_MOVE` with a changed `HMONITOR`) or when display configuration or
+    /// DPI changes (`WM_DISPLAYCHANGE`, `WM_DPICHANGED`).
+    ///
+    /// Replaces any previously registered monitor-change callback. Invoked on
+    /// the UI thread after `DefSubclassProc` so `MonitorFromWindow` sees the
+    /// updated window position.
+    #[cfg(windows)]
+    pub fn set_on_monitor_change(&self, on_monitor_change: impl Fn() + 'static) {
+        self.state
+            .on_monitor_change
+            .replace(Some(std::rc::Rc::new(on_monitor_change)));
+    }
+
+    /// Clears any previously registered monitor-change callback.
+    #[cfg(windows)]
+    pub fn clear_on_monitor_change(&self) {
+        self.state.on_monitor_change.replace(None);
+    }
+
     /// Non-Windows stub returning `None`.
     #[cfg(not(windows))]
     pub fn attach(_hwnd: isize, _on_change: impl Fn(OsAppearance) + 'static) -> Option<Self> {
@@ -381,6 +401,14 @@ impl WindowThemeGuard {
     ) -> Option<Self> {
         None
     }
+
+    /// Non-Windows no-op stub.
+    #[cfg(not(windows))]
+    pub fn set_on_monitor_change(&self, _on_monitor_change: impl Fn() + 'static) {}
+
+    /// Non-Windows no-op stub.
+    #[cfg(not(windows))]
+    pub fn clear_on_monitor_change(&self) {}
 
     /// Returns `true` if the subclass listener is currently installed.
     #[cfg(windows)]
@@ -451,12 +479,13 @@ mod win_subclass {
     use std::rc::Rc;
 
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow};
     use windows::Win32::System::Threading::GetCurrentThreadId;
     use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
     use windows::Win32::UI::WindowsAndMessaging::{
         GetWindowThreadProcessId, HTCLIENT, IsWindow, IsZoomed, SIZE_MAXIMIZED, SIZE_RESTORED,
-        SPI_SETCLIENTAREAANIMATION, WM_NCDESTROY, WM_NCHITTEST, WM_SETTINGCHANGE, WM_SIZE,
-        WM_SYSCOLORCHANGE,
+        SPI_SETCLIENTAREAANIMATION, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_MOVE, WM_NCDESTROY,
+        WM_NCHITTEST, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOLORCHANGE,
     };
 
     use super::{OsAppearance, THEME_SUBCLASS_ID, is_theme_setting_param, query_os_appearance};
@@ -474,6 +503,13 @@ mod win_subclass {
         raw_self: Cell<*const SubclassState>,
         on_change: Box<dyn Fn(OsAppearance)>,
         on_maximized: Option<Box<dyn Fn(bool)>>,
+        pub(super) on_monitor_change: RefCell<Option<Rc<dyn Fn()>>>,
+        last_monitor: Cell<isize>,
+    }
+
+    fn current_monitor(hwnd: HWND) -> isize {
+        // SAFETY: `hwnd` is the live window receiving the subclass message.
+        unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) }.0 as isize
     }
 
     pub(super) fn install(
@@ -509,6 +545,8 @@ mod win_subclass {
             raw_self: Cell::new(std::ptr::null()),
             on_change,
             on_maximized,
+            on_monitor_change: RefCell::new(None),
+            last_monitor: Cell::new(current_monitor(handle)),
         });
         let raw_ref = Rc::into_raw(Rc::clone(&state));
         state.raw_self.set(raw_ref);
@@ -625,6 +663,20 @@ mod win_subclass {
 
         // SAFETY: Always delegate message processing down the subclass chain.
         let result = unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
+
+        if matches!(msg, WM_MOVE | WM_DISPLAYCHANGE | WM_DPICHANGED) {
+            let monitor = current_monitor(hwnd);
+            let moved_screen = state.last_monitor.replace(monitor) != monitor;
+            let notify = moved_screen || matches!(msg, WM_DISPLAYCHANGE | WM_DPICHANGED);
+            let cb = notify
+                .then(|| state.on_monitor_change.borrow().clone())
+                .flatten();
+            if let Some(cb) = cb {
+                let _ = catch_unwind(AssertUnwindSafe(|| {
+                    cb();
+                }));
+            }
+        }
 
         if msg == WM_NCDESTROY {
             uninstall(&state);
@@ -980,6 +1032,58 @@ mod tests {
         assert_eq!((hit(0), hit(1)), (HTLEFT, HTCLOSE));
         // SAFETY: The window is still live and belongs to the calling thread.
         unsafe { DestroyWindow(hwnd) }.expect("destroy window");
+        assert!(!guard.is_active());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn monitor_change_messages_fire_callback_without_polling() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+        use windows::Win32::Foundation::{LPARAM, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, HWND_MESSAGE, SendMessageW, WM_DISPLAYCHANGE,
+            WM_DPICHANGED, WM_MOVE,
+        };
+        use windows::core::w;
+
+        // SAFETY: STATIC is a predefined class; message-only window is owned by this test.
+        let hwnd = unsafe {
+            CreateWindowExW(
+                Default::default(),
+                w!("STATIC"),
+                w!(""),
+                Default::default(),
+                0,
+                0,
+                0,
+                0,
+                Some(HWND_MESSAGE),
+                None,
+                None,
+                None,
+            )
+        }
+        .expect("test window");
+        let guard = WindowThemeGuard::attach(hwnd.0 as isize, |_| {}).expect("theme subclass");
+        let count = Rc::new(Cell::new(0u32));
+        let seen = Rc::clone(&count);
+        guard.set_on_monitor_change(move || seen.set(seen.get() + 1));
+        // SAFETY: Messages carry values only to our live test window.
+        unsafe {
+            SendMessageW(hwnd, WM_DISPLAYCHANGE, Some(WPARAM(32)), Some(LPARAM(0)));
+            SendMessageW(hwnd, WM_DPICHANGED, Some(WPARAM(0)), Some(LPARAM(0)));
+            // Same-monitor WM_MOVE must stay quiet.
+            SendMessageW(hwnd, WM_MOVE, Some(WPARAM(0)), Some(LPARAM(0)));
+        }
+        assert_eq!(count.get(), 2);
+        guard.clear_on_monitor_change();
+        // SAFETY: Window is live and owned by this thread.
+        unsafe {
+            SendMessageW(hwnd, WM_DISPLAYCHANGE, Some(WPARAM(32)), Some(LPARAM(0)));
+            DestroyWindow(hwnd).expect("destroy window");
+        }
+        assert_eq!(count.get(), 2);
         assert!(!guard.is_active());
     }
 
