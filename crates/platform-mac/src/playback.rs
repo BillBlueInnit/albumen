@@ -313,7 +313,7 @@ impl Movie {
 impl Drop for Movie {
     fn drop(&mut self) {
         // SAFETY: exactly one paired removal on the same queue, before
-        // releasing the retained objects and any temporary embedded clip.
+        // releasing the retained objects and the embedded clip reader.
         unsafe {
             self.player.pause();
             self.item.removeOutput(&self.output);

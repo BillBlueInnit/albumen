@@ -6,12 +6,12 @@ Read this alongside [ADR 0001](adr/0001-product-scope-and-platform-priority.md),
 
 Albumen should feel like something Apple could have made: simple, fluid and clear without a manual. On every platform it still uses the colors, corners and fonts of that desktop.
 
-1. **Take away before adding.** One obvious way to do a thing. A control that is only sometimes useful appears only then: the Live button on Live Photos, the pencil once several photos are selected. A row of folders above the photos is left out when the sidebar already shows them.
-2. **The thing itself is the way in.** The title of a folder opens the list of folders. The arrow next to the Live button shows the photo or the video by itself. Nobody has to look for a menu.
+1. **Take away before adding.** One obvious way to do a thing. A control that is only sometimes useful appears only then: the Live button on Live Photos, the pencil on an editable photo.
+2. **The thing itself is the way in.** An album opens the photos directly in its folder. The arrow next to the Live button shows the photo or the video by itself. Nobody has to look for a menu.
 3. **The app does the work.** Opening either half of a Live Photo shows the whole. Switching to portable mode moves the data and cleans up. A drive that is plugged in again is scanned by itself.
 4. **Say what happened in plain words.** Name the file and the reason if something was left out, and offer to take it back. Never a code, never a promise that is not kept.
 5. **The photo comes first.** What lies above it is clear glass, floats free of the edges and leaves when the pointer rests. Panels are pieces of the same glass. Nothing cuts the photo with a straight line.
-6. **Everything answers at once.** Work happens in the background and never blocks a click. How things move is in [MOTION.md](MOTION.md).
+6. **Everything answers at once.** Work happens in the background and never blocks a click. How things move is in [Motion](#motion).
 
 ## One layout across Windows, macOS and Linux
 
@@ -19,12 +19,12 @@ The same task should be in the same place on each desktop. Use one Slint compone
 
 | Region | Shared behavior | Design references |
 | --- | --- | --- |
-| Leading pane | Keep Timeline, Albums, Folders and Duplicates in that order. Keep Settings at the bottom. Show folders and albums one level deep, and leave out a root folder that is the only one. Deeper folders are in the menu of the title: a tree that can be searched, with the way to the current folder unfolded. Collapse to icons and then an on-demand pane. Preserve the selected item and scroll position. | [Windows NavigationView](https://learn.microsoft.com/en-us/windows/apps/develop/ui/controls/navigationview), [Apple sidebars](https://developer.apple.com/design/human-interface-guidelines/sidebars), [GNOME navigation](https://developer.gnome.org/hig/guidelines/navigation.html), [KDE layout](https://develop.kde.org/hig/layout_and_nav/) |
+| Leading pane | Timeline, Favorites and Albums. Duplicates is a tool immediately above Settings. Preserve selection and scroll position when collapsing the pane. | [Windows NavigationView](https://learn.microsoft.com/en-us/windows/apps/develop/ui/controls/navigationview), [Apple sidebars](https://developer.apple.com/design/human-interface-guidelines/sidebars), [GNOME navigation](https://developer.gnome.org/hig/guidelines/navigation.html), [KDE layout](https://develop.kde.org/hig/layout_and_nav/) |
 | Top search | Keep a single query across widths. A search button reveals the field on small windows. Start with the entire library, update results as the query changes, and reveal filters on demand. Distinguish zero matches from an indexing failure. | [Apple search fields](https://developer.apple.com/design/human-interface-guidelines/search-fields), [GNOME search](https://developer.gnome.org/hig/patterns/nav/search.html), [KDE input](https://develop.kde.org/hig/getting_input/) |
 | Timeline levels | Years, months and all photos, switched at the right end of the header. A year leads to its months and a month to its photos. Changing the level keeps the date that is in view. | [Apple Photos](https://support.apple.com/guide/photos/browse-your-photo-library-pht53854a251/mac) |
 | Main area | Keep photos in a regular grid, grouped by date. Use a list for textual folder paths and settings. Anchor the visible item when changing density. Keep action labels and cache diagnostics off thumbnails. | [Windows ItemsView](https://learn.microsoft.com/en-us/windows/apps/develop/ui/controls/itemsview), [Apple collections](https://developer.apple.com/design/human-interface-guidelines/collections), [GNOME grid views](https://developer.gnome.org/hig/patterns/containers/grid-views.html), [KDE content](https://develop.kde.org/hig/displaying_content/) |
 | Selection and viewer | A click selects. Double-click or Enter opens. In the viewer, hold a button or an arrow key, or pull the filmstrip, to go through many photos. Distinguish selection from keyboard focus with a checkmark and a separate focus ring. Keep photo details on the trailing side and playback controls below the picture. With several photos selected, the pencil edits the information of all of them. Escape dismisses the innermost active layer first. | [Windows grid interaction](https://learn.microsoft.com/en-us/windows/apps/develop/ui/controls/listview-and-gridview), [GNOME selection](https://developer.gnome.org/hig/patterns/containers/selection-mode.html), [Apple split views](https://developer.apple.com/design/human-interface-guidelines/split-views) |
-| Empty library | Give one direct Add Folder action. Replace it with progress during indexing. Keep an unavailable drive distinct from an empty local folder. No welcome tour, example library or permanent footer. | [GNOME placeholder pages](https://developer.gnome.org/hig/patterns/feedback/placeholders.html), [KDE simplicity](https://develop.kde.org/hig/simple_by_default/) |
+| Empty library | On a normal first launch explain the scope of the local scan and suggest Pictures. Scan only after explicit confirmation. Allow choosing another disk or directory, deferring the decision and pausing the scan. Skip this prompt for file opens and existing libraries. After deferral use a two-line explanation and one Add Folder action. Replace it with progress during indexing. Keep an unavailable drive distinct from an empty local folder. No welcome tour, example library or permanent footer. | [GNOME placeholder pages](https://developer.gnome.org/hig/patterns/feedback/placeholders.html), [KDE simplicity](https://develop.kde.org/hig/simple_by_default/) |
 
 These are Albumen decisions. Use [WCAG focus visibility](https://www.w3.org/WAI/WCAG22/Understanding/focus-not-obscured-minimum.html), [non-text contrast](https://www.w3.org/WAI/WCAG22/Understanding/non-text-contrast.html) and [target sizing](https://www.w3.org/WAI/WCAG22/Understanding/target-size-minimum.html) as cross-platform review aids. Verify native desktop accessibility separately. Check the full hit area, including padding, and make every action usable without hover.
 
@@ -99,3 +99,76 @@ Use the [KDE HIG](https://develop.kde.org/hig/), [Kirigami components](https://d
 4. Check caption hit targets, drag space, Snap Layouts and moving between monitors on Windows. Offscreen tests cover layout and callbacks only.
 5. Check Ctrl+F, Tab, arrow keys, Enter, Escape, and accessible names. Check that opening a photo and returning preserves the tile origin and scroll position.
 6. Keep benchmark counters in the benchmark output. Compare frame time, idle redraw and memory against [the release checklist](RELEASE.md).
+
+## Motion
+
+How things move in Albumen, and why. Every duration and curve is defined once in
+[`crates/app/ui/motion.slint`](../crates/app/ui/motion.slint). Other files use its tokens and
+never write a number of their own.
+
+### What motion is for
+
+Motion answers a question: where did this come from, where did that go, did my click work.
+If an animation answers none, it is left out. The guidelines that this follows:
+
+- Material 3, [motion](https://m3.material.io/styles/motion/overview): springs instead of fixed
+  curves, and separate springs for movement and for color and opacity.
+- Apple, [Human Interface Guidelines: Motion](https://developer.apple.com/design/human-interface-guidelines/motion):
+  motion is brief, can be interrupted, and is never the only way to learn something.
+
+### Tokens
+
+| Token | Duration | Use |
+|---|---|---|
+| `effects-fast` | 120 ms | Hover, pressed, selection marks |
+| `effects` | 200 ms | Pages, dialogs and menus that fade in |
+| `spatial-fast` | 200 ms | Small things that move: switches, a selected tile, zoom steps |
+| `spatial` | 300 ms | Panels, the sidebar, tiles that change their place |
+| `spatial-slow` | 420 ms | A photo that opens to the whole window |
+
+The curves are springs, so an animation that is interrupted goes on from where it is at the
+speed it has. `spatial-curve` may overshoot slightly. `effects-curve` never does, because
+opacity and color beyond their target would flicker. `rise` (16 px) is how far a page or a
+menu travels while it fades in.
+
+### Patterns
+
+- **Opening a photo.** The photo grows out of its tile and returns to the tile of the photo
+  that is shown last. Decoding starts when the mouse button goes down.
+- **Buttons of the window.** Where the app draws them (Windows), there is one set. When a photo
+  opens, it moves from the title bar into the glass bar above the photo, which unfolds from
+  behind it, and closing plays the same way back. The colors change over while the backdrop is
+  halfway, so the symbols stay readable on both. The buttons never leave the areas in which
+  the system takes the clicks.
+- **The sidebar.** Its edge uncovers what is written there, so nothing is laid out again on the
+  way. Folders and albums unfold below their page and push the rest along.
+- **Years and months.** Going closer, the periods grow a little while they fade in. Going back,
+  they shrink. The switch itself never moves.
+- **A new layout.** Tiles slide to their new place when their size changes, a panel opens or
+  photos are deleted. While the edge of the window is dragged, they follow without delay.
+- **Other photos.** Switching to another page, folder or album fades the new photos in while
+  they settle.
+- **Scrolling.** A turn of the wheel glides to its target (a critically damped spring of 0.3 s).
+  Slow notches are small and all alike, fast ones cover up to six times the distance. Touchpads
+  report the movement of the finger and are followed directly.
+- **Many photos at once.** Holding a button or an arrow key rolls the strip below the photo,
+  faster after a moment, and pulling the strip does the same by hand. What is in the middle is
+  the open photo, so the frame around it never leaves the middle by more than half a picture.
+  Let go while it moves, and it rolls out. Photos that pass by are shown from their thumbnails.
+  Decoding, metadata and playback wait until one of them stays for 120 ms.
+- **Live Photos.** The movie fades in over the photo when its first picture is there and fades
+  out when it ends, so the photo never jumps. Someone who opens the movie from the file manager
+  sees it move at once.
+- **Controls above a photo** fade after 2.5 s of inactivity. Moving the pointer or navigating by button,
+  key or filmstrip resets the timer. Closing the viewer gives pointer input back to the grid
+  immediately, even while the previous photo is still returning to its tile.
+
+### Rules
+
+1. Nothing waits for an animation. Input works at any time and redirects what is moving.
+2. Hovering never moves or enlarges a photo.
+3. Nothing animates while nobody does anything. Idle means no frames.
+4. With reduced motion, movement is gone and short fades remain. The setting follows the
+   system and can be changed in the app.
+5. Animate `x`, `y`, `opacity` or a color. Animating the size of the photo grid would lay it
+   out again for each frame.

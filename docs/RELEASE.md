@@ -61,6 +61,15 @@ A version with a suffix such as `0.2.0-beta.1` becomes a pre-release. To publish
 - [ ] Read the sizes in the summary of the CI run. For every miss, identify the code or dependency with evidence and document the next step.
 - [ ] Keep hardware acceleration, software fallback, image decoding, accessibility and OS compatibility. No executable packers.
 
+### Beta 3 hardware and data gates
+
+- Check the first launch prompt with no roots, decline, restart and confirm a different folder. Verify pause and resume and that direct file opens skip setup.
+- Test real folder renames, collisions, disconnection and favorites. Reopen the last metadata batch in a new process, replace a file and check conflict handling. Run the independent ABI tests.
+- Verify 6944 × 9280 and landscape JPEG through the packaged executable. Zoom, pan, switch files, cross DPI boundaries and resize on Windows with both renderers. Inspect low-memory behavior, ghosting and missing tiles.
+- Open PNG, JPEG and HEIC through Finder. Inspect light and dark captures, movie frames and real Live Photos. Test pause, seek, mute, volume, replay and navigation with Media Foundation, GStreamer and AVFoundation. Check unsupported codecs.
+- Check ICC, PQ, HLG and gain map samples against reference output on SDR and HDR hardware. Verify Windows Advanced Color, macOS EDR and Wayland per-surface negotiation independently. X11 and unsupported compositors must show SDR. A screenshot alone cannot establish HDR luminance.
+- Record package and executable sizes, cold start, idle CPU and peak RSS. Treat missing hardware evidence as an open release gate.
+
 ## Local reproduction
 
 Windows, on a matching host. For the other variants use `arm64` with `aarch64-pc-windows-msvc` or `x86` with `i686-pc-windows-msvc`.

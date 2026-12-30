@@ -4,7 +4,7 @@
 
 M1 to M4 have landed: library, viewer, metadata, albums, search, duplicates, video, Live Photos and Motion Photos. Windows is the main platform. Linux has the same features. macOS on Apple silicon is experimental. The synthetic timeline remains available through `--items`, `--smoke-test` and `--bench-grid`. See the [build instructions](../README.md) and [how a release is made](RELEASE.md).
 
-Use a disposable portable directory with a `data/config.toml` that lists test folders, and `albumen.exe --smoke-library`, for local integration tests. Keep test assets and personal paths outside Git. The milestone lists below describe planned scope. Check the source and tests before treating an unchecked item as missing.
+Use a disposable portable directory with a `data/config.toml` that lists test folders, and `albumen.exe --smoke-library`, for local integration tests. Keep test assets and personal paths outside Git. See the release checklist for hardware and packaging gates.
 
 ## 需求清单 · What the owner has asked for
 
@@ -36,7 +36,7 @@ Use a disposable portable directory with a `data/config.toml` that lists test fo
 | 要求 | 状态 | 说明 |
 | --- | --- | --- |
 | 设置页的胶片条预览一打开就有内容 | 完成 | 图库就绪后会自动补上 |
-| Live Photo、Motion Photo 识别成一张，能播放 | 完成，HEIC 实况未用真实样本验证 | [ADR 0013](adr/0013-video-and-live-photo-os-media-backend.md) |
+| Live Photo、Motion Photo 识别成一张，能播放 | 待验证 HEIC 实况原片和 macOS 内嵌播放 | [ADR 0013](adr/0013-video-and-live-photo-os-media-backend.md) |
 | 在资源管理器里点开动图的任意一半，都能识别并合并 | 完成 | 点开视频那一半会直接动起来 |
 | 动图可以拆开查看 | 完成 | 实况按钮旁的箭头：照片 / 视频 |
 | 从资源管理器打开图片，也有整个目录的预览条，翻页和应用内一样快 | 完成 | 与图库共用同一套缩略图和预读 |
@@ -47,7 +47,7 @@ Use a disposable portable directory with a `data/config.toml` that lists test fo
 | 批量写元数据 | 完成 | 描述、作者、版权、关键字；可停止、可撤销、逐项说明失败原因 |
 | 扫描边界情况：拔盘、权限不足、监听溢出后完整扫描 | 完成 | 插回后自动重新扫描；读不到的文件夹保留原记录 |
 | 看 4K 图片不能占 600–700 MB | 完成 | 见下表 |
-| Linux 视频播放 | 完成，未用 H.264/H.265 真实样本验证 | 使用系统的 GStreamer |
+| Linux 视频播放 | 合成 H.264/H.265 样本通过，待验证手机原片 | 使用系统的 GStreamer |
 | 无用代码清理 | 完成 | |
 
 ### 设置
@@ -90,112 +90,8 @@ Use a disposable portable directory with a `data/config.toml` that lists test fo
 
 ---
 
-## Milestone Overview
+## 历史与后续验证
 
-```mermaid
-flowchart LR
-    M0["M0: Skeleton & 100k Grid Spike<br/>(3–4 wks) — GO / NO-GO GATE"]
-    M1["M1 / v0.1: Fast Viewer & Timeline<br/>(6–8 wks)"]
-    M2["M2 / v0.2: EXIF Write, Time & Albums<br/>(6–8 wks)"]
-    M3["M3 / v0.3: Search & Dedupe<br/>(4–6 wks)"]
-    M4["M4 / v0.4: Video & Live/Motion Photo<br/>(6–8 wks)"]
-    V1["v1.0: Hardening & Polish<br/>(3–4 wks)"]
-    V1X["v1.x+: NTFS MFT Service, macOS, Linux"]
+M0 验证十万项虚拟网格与无界面索引，M1 到 M4 依次引入看图、元数据、查重、视频及动态照片。早期虚拟相册与独立文件夹导航方案已撤销。以当前代码、[架构](../ARCHITECTURE.md)及 [ADR](adr/README.md) 为准。
 
-    M0 --> M1 --> M2 --> M3 --> M4 --> V1 --> V1X
-```
-
----
-
-## M0 — Workspace Skeleton, Headless Core Spike & 100k Slint Grid Gate (3–4 weeks)
-
-**Goal:** Prove the two highest-risk bets (*Slint + FemtoVG virtualized 2D photo grid at 100k scale* and *pure-Rust + WIC scan/thumb pipeline*) before investing in full UI polish.
-
-### Deliverables
-- [x] Workspace layout, `rust-toolchain.toml`, `.cargo/config.toml` (`rust-lld`), `clippy.toml`, `deny.toml`, `xtask lint`, CI workflow (`windows-latest` x64 + `windows-11-arm` arm64).
-- [ ] **Gate 1 — Slint 100k Virtualized Grid Prototype (`crates/app`):** *(Prototype & `--bench-grid` harness implemented; review hardening, live CI & final sign-off pending.)*
-  - `slint` `1.19.1` (`renderer-femtovg` + `renderer-software` fallback, opt-in `live-preview` feature).
-  - Custom virtualized 2D thumbnail grid component (variable column count on resize + sticky Year/Month/Day section headers + scrubbable scrollbar + keyboard navigation + AccessKit `accessible-role` / `accessible-label`).
-  - 100,000 synthetic items with async placeholder -> `slint::Image` uploads and cancellation on scroll.
-  - **Pass criteria:** Steady **60 fps** during rapid scroll and scrollbar scrubbing; working set **< 200 MB**; **0 % CPU** 2 seconds after input stops; incremental code edit + link **< 5 s**.
-  - **Kill switch:** If Slint + FemtoVG cannot meet the 60 fps / memory gate after proper virtualization, stop and re-evaluate UI layer (`crates/app` only; `core-api` and below remain untouched — candidates: GPUI, where BoxPilot patterns already exist, or WinUI 3 native shell).
-- [ ] **Gate 2 — Headless Core CLI / Example (`crates/core-api`):** *(Prototype, `gate2_cli`, and `crates/metadata` 102-tag foundation implemented; review hardening, live CI & final sign-off pending.)*
-  - `albumen-db`: `library.db` + `index.db` WAL bootstrap, `PRAGMA user_version` migrations, backup-before-migrate, schema downgrade guard.
-  - `albumen-scan`: Windows `FindFirstFileExW` parallel walk, directory-mtime pruning, volume GUID/serial tracking, OneDrive/cloud placeholder detection (`RECALL_ON_DATA_ACCESS` / `RECALL_ON_OPEN` / `OFFLINE`).
-  - `albumen-decode` + `albumen-thumb`: `zune-jpeg`, `png`, `image-webp`, `gif`, plus `platform-win` WIC decoder for HEIF/AVIF; `moxcms` ICC -> sRGB; `mozjpeg-rs` encoding; 256 MB pack writer/reader; `jobs` 3-lane scheduler + `poison.journal`.
-  - `albumen-metadata` foundation: 102-tag catalog, validators, and `MetadataHooks` contract (Option A **`albumen-metadata-ffi`** C ABI + header-only C++ RAII wrapper planned).
-- [x] Release workflow (`.github/workflows/release.yml`) modeled on BoxPilot (`v*` tag -> packages of the CI run for that commit -> GitHub Release, see [RELEASE.md](RELEASE.md)) and `git-cliff` config (`.github/cliff.toml`). *(Files added; live tag run verification pending.)*
-
----
-
-## M1 (`v0.1.0`) — Browsing, Fast Viewer, Dark Mode & Shell Integration (6–8 weeks)
-
-**Goal:** Daily-usable photo viewer and read-only local photo library on Windows.
-
-### Deliverables
-- [ ] **Timeline view:** Grouped by local capture date (Year / Month / Day) using the dual-time model (`jiff`, ADR 0011), smooth virtualized scrolling, zoomable grid density.
-- [ ] **Folders view:** Browse configured library roots by directory tree; live updates via `ReadDirectoryChangesW`; unplugged drives shown with an *Offline* badge (cached thumbnails still browseable).
-- [ ] **Cloud placeholder handling:** Never trigger downloads while scanning; pull cached thumbnails from `IShellItemImageFactory`; hydrate only on explicit open with progress indicator.
-- [ ] **Full-screen / Quick Viewer:**
-  - Pan, cursor-anchored smooth zoom, 1:1 pixel toggle, fit-to-window, Left/Right switching with neighbor prefetch, filmstrip/info sidebar.
-  - **Cold-start fast path (`albumen.exe <file>`):** Render target image in **< 300 ms** before opening SQLite; single-instance named pipe forwards subsequent opens to the running window.
-- [ ] **Theme & Dark Mode:** `System` / `Light` / `Dark` live switch, `DWMWA_USE_IMMERSIVE_DARK_MODE`, Win11 Mica (Win10 fallback), system accent color, High Contrast mode, separate viewer background option.
-- [ ] **Windows Integration & Lifecycle:** Settings (`config.toml` + `portable.txt` detection), reversible `HKCU` *Open With* / *Default Apps* registration, manual-confirm GitHub Releases updater (Stable + Beta channel), local rolling `tracing` logs + native minidump crash handler + redacted diagnostic zip export, zh-CN & en-US `.po` translations.
-
----
-
-## M2 (`v0.2.0`) — Metadata Editing, Time Correction & Library Organization (6–8 weeks)
-
-**Goal:** Turn Albumen from a fast browser into a safe organizer and EXIF editor.
-
-### Deliverables
-- [ ] **EXIF / XMP Inspector & Editor (`albumen-metadata`):**
-  - Read comprehensive camera metadata (shutter, aperture, ISO, lens, focal length, color space, GPS, MakerNote summary).
-  - Verified atomic write-back (`temp -> fsync -> pixel-segment byte check -> ReplaceFileW` + self-write watcher suppression) for **JPEG, PNG, WebP**: capture time/offset, GPS coordinates, Orientation, title/description, rating (0–5), keywords.
-  - Read-only file protection for **HEIF/AVIF**: store edits in `library.db` (and optional `.xmp` sidecar) with clear UI badge.
-  - **Batch edit & Time/Timezone Shifter:** Shift selected photos by `±Δt` or reassign timezone offset with a before/after diff preview; undoable when backed by `library.db`.
-  - Round-trip regression suite verified against `exiftool` in CI using the external sample corpus repository.
-- [ ] **Lossless orientation rotate** (writes EXIF `Orientation` tag without re-encoding pixels) and **Delete to Recycle Bin** (`IFileOperation`).
-- [ ] **Favorites & Manual Albums:** Stored in `library.db`, bound via `ContentHash` (BLAKE3) so moving/renaming files across watched folders preserves album membership.
-
----
-
-## M3 (`v0.3.0`) — Instant Search & Duplicate / Similar Photo Detection (4–6 weeks)
-
-**Goal:** Help users find anything instantly and clean up sprawling libraries.
-
-### Deliverables
-- [ ] **Instant Search (substring search and structured filters):** Filter by date/range, camera/lens model, filename, folder, tags/keywords, rating, media kind, time-source confidence, or offline status.
-- [ ] **Exact Duplicate Finder:** Group items sharing identical file size + full `ContentHash` (BLAKE3), with safe "keep best path / move others to Recycle Bin" comparison UI (preserving album links).
-- [ ] **Visually Similar Photo Finder:** Compute compact perceptual hashes (dHash / pHash on the sRGB grid thumbnail during background indexing) and cluster burst/near-duplicate shots with adjustable threshold.
-
----
-
-## M4 (`v0.4.0`) — Video Playback & Live / Motion Photos (6–8 weeks)
-
-**Goal:** Phone-gallery parity for mixed photo + short-video timelines.
-
-### Deliverables
-- [ ] **Video indexing & thumbnails:** Extract container duration, UTC creation time, dimensions, codec, and poster frame via Media Foundation (`IMFSourceReader` / `IShellItemImageFactory` fallback for placeholders), protected by `poison.journal`.
-- [x] **In-app Video Playback (`albumen-media`):** `VideoBackend` on Windows `IMFMediaEngine` (D3D11 texture -> CPU RGBA upload to Slint, play/pause, scrub, volume/mute, loop).
-- [x] **Live Photo & Motion Photo support:**
-  - Auto-pair Apple `.heic` + `.mov` (`ContentIdentifier`) into a single timeline card with a Live badge.
-  - Detect Google/Samsung Motion Photos (XMP `Container` / `MicroVideoOffset`) and play the embedded MP4 slice via a custom byte-range `IMFByteStream` without temp files.
-  - Hover/press-and-hold or toggle to play motion clip with audio.
-
----
-
-## `v1.0.0` — Stabilization, Fuzzing & Performance Sign-off (3–4 weeks)
-
-- [ ] 72-hour `cargo-fuzz` campaign clean across metadata parsers/writers and pure-Rust decoders.
-- [ ] Full 100k-item synthetic benchmark & real-world mixed corpus sign-off (< 300 ms cold start, < 200 MB working set, ~0 % idle CPU, EcoQoS verified).
-- [ ] Migration & downgrade-protection drills on `library.db`; accessibility pass (keyboard-only + Windows Narrator); user guide & troubleshooting docs (HEVC extension install, SmartScreen notice, portable mode).
-
----
-
-## Post-1.0 (`v1.x` / `v2.0`) Extensions (Explicitly Out of v1 Scope)
-
-- **`v1.1` — Optional NTFS Acceleration Service (`crates/accel-service`):** Opt-in minimal Windows service enumerating MFT and reading USN Journal for watched roots over a DACL-restricted named pipe (ADR 0006 Tier 1).
-- **`v1.2` — GPU Zero-Copy Video & Wide-Gamut Display:** `WGL_NV_DX_interop2` (or Slint `wgpu` texture import once mature) + monitor ICC profile output; direct HEIF EXIF write-back (`iloc` box rewriter).
-- **`v1.3+` — Cross-Platform:** Linux has everything that Windows has (ADR 0024). `crates/platform-mac` exists since ADR 0025 and still needs AVFoundation, notarization and somebody with a Mac.
-- **`v2.0` — Optional Add-ons:** Offline map view (privacy-preserving tiles + GCJ-02 handling), non-destructive crop/adjustments, optional downloadable local AI plugin (ONNX Runtime + DirectML/NPU for face clustering & semantic search), HDR / Ultra HDR gain-map rendering.
+发布前仍须通过 [发布检查](RELEASE.md)，包括跨屏颜色、HDR 实际输出、低显存大图缩放、macOS 媒体与长时间运行。继续跟踪崩溃恢复、降级保护、损坏输入模糊测试、离线磁盘及十万张图库的内存和响应时间。保留离线地图及可选本地模型作为后续提案。

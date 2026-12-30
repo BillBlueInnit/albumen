@@ -1,5 +1,7 @@
 # ADR 0018: Versioning, Branching, Pinned Toolchain & DB Downgrade Protection
 
+> **Beta 3 update.** Folder albums supersede manual collections. Never delete media in a migration. Preserve content-based favorites and reject writes to newer schemas. The original decision follows for context.
+
 - **Status:** Accepted
 - **Date:** 2026-12-27
 
