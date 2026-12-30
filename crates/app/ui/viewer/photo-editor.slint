@@ -71,7 +71,7 @@ export component PhotoEditor inherits FocusScope {
     // `entered` moves the photo between the viewer and its place here, `shown` fades the rest.
     private property <float> entered: root.open ? 1 : 0;
     animate entered { duration: Motion.spatial; easing: Motion.spatial-curve; }
-    private property <float> shown: root.open ? 1 : 0;
+    out property <float> shown: root.open ? 1 : 0;
     animate shown { duration: Motion.effects; easing: Motion.effects-curve; }
     // The photo of the viewer hides behind this one.
     out property <bool> present: root.open || root.shown > 0.01 || abs(root.entered) > 0.002;

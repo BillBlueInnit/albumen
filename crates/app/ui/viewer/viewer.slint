@@ -274,8 +274,8 @@ export component PhotoViewer inherits FocusScope {
     out property <float> buttons-opacity: 1 - root.shown * (1 - max(root.controls, root.editing));
     // The editor puts its own controls in the place of these, and shows the photo itself.
     in property <bool> lends-photo;
-    private property <float> editing: EditState.open ? 1 : 0;
-    animate editing { duration: Motion.effects; easing: Motion.effects-curve; }
+    // How far those are shown. One value for both, so that one set replaces the other evenly.
+    in property <float> editing;
     // The native side keeps the pointer's movements over them to itself.
     changed hovered-button => { if self.hovered-button != 0 { self.wake(); } }
 

@@ -372,6 +372,7 @@ export component AppWindow inherits Window {
     viewer := PhotoViewer {
         enabled: ViewerState.full-view && !root.asking && !EditState.open;
         lends-photo: editor.present;
+        editing: editor.shown;
         hovered-button: root.caption-hover;
         // Rust takes this back before the library can be seen again.
         changed covers-library => { if self.covers-library { Theme.above-photo = true; } }

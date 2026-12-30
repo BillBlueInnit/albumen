@@ -59,15 +59,19 @@ export component EditStage inherits Rectangle {
         y: root.mid-y - self.height / 2;
         source: EditState.ready ? EditState.photo : ViewerState.has-image ? ViewerState.image : ViewerState.preview;
         image-fit: fill;
-        transform-rotation: EditState.pre-turned ? 0deg : root.turn * 1deg;
+        transform-rotation: root.turned;
     }
 
     // The rest of the photo stays visible while the frame can be moved, and is gone otherwise.
+    // Only the photo is covered, because the controls of the viewer are still leaving behind it.
+    private property <angle> turned: EditState.pre-turned ? 0deg : root.turn * 1deg;
+    private property <length> reach-x: (abs(cos(root.turned)) * EditState.photo-w + abs(sin(root.turned)) * EditState.photo-h) * root.scale / 2 + 1px;
+    private property <length> reach-y: (abs(sin(root.turned)) * EditState.photo-w + abs(cos(root.turned)) * EditState.photo-h) * root.scale / 2 + 1px;
     for side in [0, 1, 2, 3] : Rectangle {
-        x: side == 1 ? root.kept-x + root.kept-w : side == 0 ? 0px : root.kept-x;
-        y: side == 3 ? root.kept-y + root.kept-h : 0px;
-        width: side == 0 ? max(0px, root.kept-x) : side == 1 ? max(0px, root.width - self.x) : root.kept-w;
-        height: side == 2 ? max(0px, root.kept-y) : side == 3 ? max(0px, root.height - self.y) : root.height;
+        x: side == 0 ? root.mid-x - root.reach-x : side == 1 ? root.kept-x + root.kept-w : root.kept-x;
+        y: side == 3 ? root.kept-y + root.kept-h : root.mid-y - root.reach-y;
+        width: max(0px, side == 0 ? root.kept-x - self.x : side == 1 ? root.mid-x + root.reach-x - self.x : root.kept-w);
+        height: max(0px, side == 2 ? root.kept-y - self.y : side == 3 ? root.mid-y + root.reach-y - self.y : 2 * root.reach-y);
         background: Theme.viewer;
         opacity: 1 - 0.32 * root.framed;
     }
