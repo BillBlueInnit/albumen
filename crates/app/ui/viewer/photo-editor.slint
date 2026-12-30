@@ -1,244 +1,378 @@
-import { Theme, Metrics } from "../theme.slint";
-import { Motion, Entrance } from "../motion.slint";
-import { Button, IconButton, TextField, Caption, Label, Dialog } from "../widgets/controls.slint";
-import { CropFrame, StraightenRuler } from "crop.slint";
+// Edits a copy of the open photo. It is the viewer with other controls: the same backdrop, the
+// same glass in the same places. The photo steps back a little and gets a frame.
+import { Theme, Metrics, FocusRing } from "../theme.slint";
+import { Motion } from "../motion.slint";
+import { Button, ButtonKind, Caption, Dialog, IconButton, MenuEntry, MenuPanel, Pressable, TextField } from "../widgets/controls.slint";
+import { Glass, GlassText, CornerBar } from "glass.slint";
+import { EditStage, StraightenRuler } from "edit-stage.slint";
+import { EditState, EditTool } from "edit-state.slint";
+import { ViewerState } from "viewer.slint";
 
-export global EditState {
+component Swatch inherits Pressable {
+    in property <color> ink;
     in property <bool> active;
-    in-out property <bool> choosing-save;
-    in property <bool> busy;
-    in property <bool> ready;
-    in property <bool> can-undo;
-    in property <bool> can-redo;
-    in property <bool> can-replace;
-    in property <bool> redacted;
-    in property <image> preview;
-    in property <string> error;
-    in-out property <string> pixel-width;
-    in-out property <string> pixel-height;
-    callback begin();
-    callback close();
-    callback change(int);
-    callback straighten(float);
-    callback turn(bool);
-    callback stroke(int, float, float, bool);
-    callback save(bool);
+    accessible-role: radio-button;
+    accessible-checkable: true;
+    accessible-checked: root.active;
+    width: 30px;
+    height: 32px;
+    ring-radius: 15px;
+    Rectangle {
+        width: 26px;
+        height: 26px;
+        border-radius: 13px;
+        border-width: 2px;
+        border-color: root.active ? Theme.text-primary : transparent;
+        animate border-color { duration: Motion.effects-fast; easing: Motion.effects-curve; }
+    }
+    Rectangle {
+        private property <length> size: root.pressed ? 15px : root.hovered || root.active ? 18px : 16px;
+        animate size { duration: Motion.spatial-fast; easing: Motion.spatial-curve; }
+        width: self.size;
+        height: self.size;
+        border-radius: self.size / 2;
+        background: root.ink;
+        border-width: 1px;
+        border-color: Theme.control-border;
+    }
+}
+
+component Nib inherits Pressable {
+    in property <length> size;
+    in property <bool> active;
+    accessible-role: radio-button;
+    accessible-checkable: true;
+    accessible-checked: root.active;
+    width: 32px;
+    height: 32px;
+    Rectangle {
+        border-radius: Metrics.radius-control;
+        background: root.active ? Theme.nav-selected : root.hovered ? Theme.surface-hover : transparent;
+        animate background { duration: Motion.effects-fast; easing: Motion.effects-curve; }
+    }
+    Rectangle {
+        width: root.size;
+        height: root.size;
+        border-radius: root.size / 2;
+        background: root.hovered && Theme.high-contrast ? Theme.text-on-hover : Theme.text-primary;
+    }
 }
 
 export component PhotoEditor inherits FocusScope {
-    in property <bool> live;
-    in property <string> filename;
-    in property <bool> fullscreen;
-    private property <bool> narrow: self.width < 640px;
-    private property <bool> small: self.height < 400px;
-    private property <bool> changed-photo: (EditState.can-undo || frame.changed-area) && !EditState.busy;
-    private property <length> inset: root.narrow ? 8px : 16px;
-    private property <length> left: root.narrow || root.fullscreen ? root.inset : max(root.inset, Metrics.buttons-left + 8px);
-    private property <length> right: root.narrow || root.fullscreen ? root.inset : max(root.inset, Metrics.buttons-right + 12px);
-    private property <int> tool: 2;
-    private property <bool> saving <=> EditState.choosing-save;
-    private property <bool> busy: EditState.busy;
-    private property <float> tilt;
-    changed busy => { if !self.busy { root.tilt = 0; } }
-    function save-choice() {
-        if frame.changed-area { frame.apply(); }
-        root.saving = true;
+    // Parts of the title bar that react to clicks instead of moving the window.
+    out property <length> left-area-x: root.room-left > 0px ? root.room-left : 12px;
+    out property <length> left-area-w: min(left-row.preferred-width, max(44px, root.right-area-x - root.left-area-x - 12px));
+    out property <length> right-area-x: root.width - (root.room-right > 0px ? root.room-right : 12px) - root.right-area-w;
+    out property <length> right-area-w: right-row.preferred-width;
+    private property <length> room-left: ViewerState.fullscreen ? 0px : Metrics.buttons-left;
+    private property <length> room-right: ViewerState.fullscreen ? 0px : Metrics.buttons-right;
+
+    private property <bool> open: EditState.open;
+    // `entered` moves the photo between the viewer and its place here, `shown` fades the rest.
+    private property <float> entered: root.open ? 1 : 0;
+    animate entered { duration: Motion.spatial; easing: Motion.spatial-curve; }
+    private property <float> shown: root.open ? 1 : 0;
+    animate shown { duration: Motion.effects; easing: Motion.effects-curve; }
+    // The photo of the viewer hides behind this one.
+    out property <bool> present: root.open || root.shown > 0.01 || abs(root.entered) > 0.002;
+
+    private property <bool> narrow: root.width < 640px;
+    // Too low for two rows of controls.
+    private property <bool> low: root.height < 420px && root.width >= 760px;
+    private property <bool> usable: root.open && EditState.ready && !EditState.busy;
+    private property <int> pen: 0;
+    private property <int> nib: 1;
+    private property <bool> leaving;
+    private property <bool> replacing;
+    private property <bool> asking: root.leaving || root.replacing;
+    changed asking => { if !self.asking && root.open { root.focus(); } }
+
+    function leave() {
+        if EditState.busy { return; }
+        if EditState.changed { root.leaving = true; } else { EditState.close(); }
     }
-    function undo() {
-        if frame.changed-area { frame.reset(); }
-        else { EditState.change(0); }
-    }
-    private property <bool> confirm: false;
-    private property <bool> resizing: false;
+    function ask-to-save() { if root.usable && EditState.changed { save-menu.show(); } }
+
+    visible: root.present;
     accessible-role: region;
     accessible-label: @tr("Edit photo");
-    init => { self.saving = false; self.focus(); }
+    changed open => {
+        if self.open { self.leaving = false; self.replacing = false; self.focus(); }
+    }
     key-pressed(event) => {
-        if !EditState.busy && !root.confirm && !root.resizing && !root.saving {
-            if event.text == Key.Escape { if frame.changed-area { frame.reset(); } else { EditState.close(); } }
-            if event.text == Key.Return && frame.changed-area { frame.apply(); }
-            if event.modifiers.control && event.text == "z" { if event.modifiers.shift { EditState.change(1); } else { root.undo(); } }
-            if event.modifiers.control && event.text == "s" && root.changed-photo { root.save-choice(); }
+        if !root.open || root.asking { return EventResult.reject; }
+        if event.text == Key.Escape {
+            root.leave();
+        } else if root.usable && event.modifiers.control && (event.text == "z" || event.text == "Z") {
+            if event.modifiers.shift { EditState.redo(); } else { EditState.undo(); }
+        } else if root.usable && event.modifiers.control && (event.text == "y" || event.text == "Y") {
+            EditState.redo();
+        } else if event.modifiers.control && (event.text == "s" || event.text == "S") {
+            root.ask-to-save();
         }
-        return EventResult.accept;
+        // Nothing gets through to the viewer below.
+        EventResult.accept
     }
-    entrance := Entrance {}
-    Rectangle { background: Theme.window-background; TouchArea {} }
-    VerticalLayout {
-        padding-top: root.narrow && !root.fullscreen ? Metrics.toolbar-height : 0px;
-        Rectangle {
-            height: root.small ? 40px : 48px;
-            IconButton {
-                x: root.left;
-                icon: "back"; label: @tr("Cancel"); keys: "Esc";
-                is-enabled: !EditState.busy;
-                clicked => { EditState.close(); }
-            }
-            if !root.narrow : VerticalLayout {
-                x: root.left + 42px;
-                width: max(0px, actions.x - self.x - 12px);
-                alignment: center;
-                spacing: 1px;
-                Label { text: root.filename == "" ? @tr("Edit photo") : root.filename; font-weight: 600; }
-                if EditState.ready && !root.small : Caption {
-                    text: EditState.pixel-width + " × " + EditState.pixel-height;
-                }
-            }
-            actions := HorizontalLayout {
-                width: self.preferred-width;
-                height: Metrics.control-height;
-                y: (parent.height - self.height) / 2;
-                x: parent.width - root.right - self.width;
-                spacing: 4px;
-                IconButton { icon: "undo"; label: @tr("Undo"); is-enabled: root.changed-photo; clicked => { root.undo(); } }
-                IconButton { icon: "redo"; label: @tr("Redo"); is-enabled: EditState.can-redo && !EditState.busy && !frame.changed-area; clicked => { EditState.change(1); } }
-                Rectangle {
-                    width: 18px;
-                    Rectangle { width: 1px; height: 18px; background: Theme.subtle-border; }
-                }
-                Button {
-                    label: @tr("Save"); kind: accent; is-enabled: root.changed-photo;
-                    clicked => { root.save-choice(); }
-                }
-            }
-        }
-        canvas := Rectangle {
-            vertical-stretch: 1; min-height: 0px; clip: true;
-            background: Theme.viewer;
-            private property <float> aspect: EditState.preview.width / max(1, EditState.preview.height);
-            Rectangle {
-                visible: EditState.ready;
-                width: max(1px, min(parent.width - 2 * root.inset, (parent.height - 2 * root.inset) * canvas.aspect));
-                height: max(1px, min(parent.height - 2 * root.inset, (parent.width - 2 * root.inset) / max(0.00001, canvas.aspect)));
-                x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
-                clip: true;
-                Image {
-                    source: EditState.preview; width: parent.width; height: parent.height; image-fit: fill;
-                    transform-rotation: root.tilt * 1deg;
-                    transform-scale: cos(root.tilt * 1deg) + abs(sin(root.tilt * 1deg)) * max(canvas.aspect, 1 / max(0.001, canvas.aspect));
-                }
-                frame := CropFrame {
-                    visible: root.tool == 2;
-                    interactive: root.tool == 2 && !EditState.busy;
-                    straightening: root.tilt != 0;
-                    crop(x0,y0,x1,y1) => {
-                        EditState.stroke(2, x0, y0, false);
-                        EditState.stroke(2, x1, y1, true);
-                    }
-                }
-                if drag.pressed && root.tool == 1 : Rectangle {
-                    x: min(drag.pressed-x, drag.mouse-x); y: min(drag.pressed-y, drag.mouse-y);
-                    width: abs(drag.pressed-x - drag.mouse-x); height: abs(drag.pressed-y - drag.mouse-y);
-                    border-width: 2px; border-color: Theme.accent;
-                    background: root.tool == 1 ? Theme.mask-ink : transparent;
-                }
-                drag := TouchArea {
-                    enabled: root.tool != 2 && !EditState.busy;
-                    mouse-cursor: crosshair;
-                    pointer-event(e) => {
-                        if e.button == PointerEventButton.left && (e.kind == PointerEventKind.down || e.kind == PointerEventKind.up) {
-                            EditState.stroke(root.tool, self.mouse-x / self.width, self.mouse-y / self.height, e.kind == PointerEventKind.up);
-                        }
-                    }
-                    moved => {
-                        if self.pressed && root.tool == 0 { EditState.stroke(-1, self.mouse-x / self.width, self.mouse-y / self.height, false); }
-                    }
-                }
-            }
-        }
-        Rectangle {
-            height: (root.small ? 48px : 66px) + (root.tool == 2 ? 42px : root.small ? 0px : 28px);
-            if root.tool == 2 : StraightenRuler {
-                y: 4px;
-                width: min(420px, parent.width - 28px);
-                angle <=> root.tilt;
-                interactive: EditState.ready && !EditState.busy;
-                commit(degrees) => { EditState.straighten(degrees); }
-                turn(clockwise) => { frame.reset(); EditState.turn(clockwise); }
-            }
-            if root.tool != 2 && !root.small : Caption {
-                y: 0px; height: 28px;
-                width: parent.width - 24px;
-                horizontal-alignment: center;
-                text: root.tool == 1 ? @tr("Drag a rectangle to cover sensitive details.") : @tr("Drag on the photo to draw.");
-            }
-            dock := Rectangle {
-                height: 42px;
-                width: tools.preferred-width;
-                y: parent.height - self.height - (root.small ? 3px : 12px) + Motion.rise * (1 - entrance.progress);
-                opacity: entrance.progress;
-                background: Theme.surface;
-                border-radius: Metrics.radius-overlay;
-                border-width: 1px; border-color: Theme.subtle-border;
-                drop-shadow-color: Theme.shadow; drop-shadow-blur: 12px; drop-shadow-offset-y: 3px;
-                tools := HorizontalLayout {
-                    padding: 5px; spacing: 4px;
-                    for name[i] in [@tr("Crop"), @tr("Draw"), @tr("Redact"), @tr("Resize")] : IconButton {
-                        private property <int> mode: i == 0 ? 2 : i - 1;
-                        width: 46px;
-                        icon: i == 0 ? "crop" : i == 1 ? "edit" : i == 2 ? "redact" : "resize";
-                        icon-size: 19px;
-                        label: name;
-                        tip-above: true;
-                        checkable: i != 3;
-                        active: i != 3 && root.tool == self.mode;
-                        tint: self.active ? Theme.accent-text : Theme.text-primary;
-                        is-enabled: EditState.ready && !EditState.busy;
-                        clicked => {
-                            if frame.changed-area { frame.apply(); }
-                            if i == 3 { root.resizing = true; } else { root.tool = self.mode; }
-                        }
-                    }
-                    if frame.changed-area : IconButton {
-                        icon: "check"; label: @tr("Apply"); tip-above: true;
-                        is-enabled: !EditState.busy;
-                        clicked => { frame.apply(); }
-                    }
-                }
-            }
-        }
+
+    TouchArea { enabled: root.open; scroll-event(event) => { EventResult.accept } }
+    stage := EditStage {
+        interactive: root.usable && !root.asking;
+        entered: root.entered;
+        area-x: root.narrow ? 16px : 32px;
+        area-y: 64px;
+        area-w: max(40px, parent.width - 2 * self.area-x);
+        area-h: max(40px, dock.y - (root.low ? 16px : 60px) - self.area-y);
+        straightening: ruler.held;
+        pen: Theme.pens[root.pen];
+        pen-width: root.nib == 0 ? 0.006 : root.nib == 1 ? 0.013 : 0.028;
     }
-    if EditState.error != "" : Label {
-        y: canvas.y + 8px; width: parent.width - 24px;
-        horizontal-alignment: center; wrap: word-wrap;
-        color: Theme.status-error; text: EditState.error;
+
+    // Moves the window between the two bars, as in the viewer.
+    WindowMoveArea {
+        enabled: root.open && !ViewerState.fullscreen && !Metrics.windows-chrome;
+        x: root.left-area-x + root.left-area-w + 8px;
+        y: 0px;
+        width: max(0px, root.right-area-x - 8px - self.x);
+        height: Metrics.toolbar-height;
     }
-    if root.saving : Dialog {
-        title: @tr("Save photo");
-        message: EditState.error != "" ? EditState.error : EditState.redacted
-            ? @tr("Redaction saves a flat PNG without metadata. The original stays unchanged.")
-            : @tr("Save a new copy and keep the original unchanged.");
-        confirm: @tr("Save a copy");
-        alternative: EditState.can-replace && !root.live && !EditState.redacted ? @tr("Replace original") : "";
-        alternative-chosen => { root.saving = false; root.confirm = true; }
-        can-confirm: !EditState.busy && EditState.can-undo && EditState.error == "";
-        confirmed => { root.saving = false; EditState.save(false); }
-        dismissed => { root.saving = false; root.focus(); }
-    }
-    if root.resizing : Dialog {
-        title: @tr("Resize");
-        has-input: true;
-        confirm: @tr("Apply");
-        confirmed => { root.resizing = false; EditState.change(2); }
-        dismissed => { root.resizing = false; }
-        HorizontalLayout {
+
+    left-bar := CornerBar {
+        interactive: root.open;
+        opacity: root.shown;
+        room: root.room-left;
+        controls-width: root.left-area-w;
+        x: self.margin;
+        left-row := HorizontalLayout {
+            width: root.left-area-w;
+            padding: 4px;
+            padding-right: root.narrow ? 4px : 16px;
             spacing: 8px;
-            VerticalLayout {
-                Caption { text: @tr("Width in pixels"); }
-                TextField { name: @tr("Width in pixels"); text <=> EditState.pixel-width; }
+            Rectangle {
+                width: 32px;
+                IconButton { glass: true; icon: "back"; label: @tr("Back to the photo"); keys: "Esc"; is-enabled: root.open && !EditState.busy; clicked => { root.leave(); } }
             }
-            VerticalLayout {
-                Caption { text: @tr("Height in pixels"); }
-                TextField { name: @tr("Height in pixels"); text <=> EditState.pixel-height; }
+            if !root.narrow : GlassText { text: ViewerState.filename; font-weight: 600; min-width: 0px; }
+            if !root.narrow && EditState.ready : GlassText {
+                text: EditState.width + " × " + EditState.height;
+                color: Theme.glass-ink-muted;
             }
         }
     }
-    if root.confirm : Dialog {
+
+    right-bar := CornerBar {
+        interactive: root.open;
+        opacity: root.shown;
+        trailing: true;
+        room: root.room-right;
+        controls-width: right-row.preferred-width;
+        x: parent.width - self.width - self.margin;
+        right-row := HorizontalLayout {
+            width: self.preferred-width;
+            padding: 4px;
+            spacing: 2px;
+            IconButton {
+                glass: true;
+                icon: "undo";
+                label: @tr("Undo");
+                keys: "Ctrl+Z";
+                is-enabled: root.usable && EditState.can-undo;
+                opacity: self.is-enabled ? 1 : 0.4;
+                clicked => { EditState.undo(); }
+            }
+            IconButton {
+                glass: true;
+                icon: "redo";
+                label: @tr("Redo");
+                keys: "Ctrl+Y";
+                is-enabled: root.usable && EditState.can-redo;
+                opacity: self.is-enabled ? 1 : 0.4;
+                clicked => { EditState.redo(); }
+            }
+            Rectangle { width: 4px; }
+            save-button := Button {
+                kind: ButtonKind.accent;
+                label: EditState.busy ? @tr("Saving…") : @tr("Save");
+                is-enabled: root.usable && EditState.changed;
+                clicked => { save-menu.show(); }
+            }
+            Rectangle {
+                width: 0px;
+                // First a copy, which can never do harm.
+                save-menu := PopupWindow {
+                    close-policy: PopupClosePolicy.close-on-click-outside;
+                    x: parent.width - self.width;
+                    y: right-bar.height + 2px;
+                    width: 252px;
+                    height: choices.preferred-height;
+                    MenuPanel {
+                        width: save-menu.width;
+                        height: save-menu.height;
+                        choices := VerticalLayout {
+                            padding: 4px;
+                            MenuEntry {
+                                icon: "plus";
+                                label: @tr("Save a Copy");
+                                clicked => { save-menu.close(); EditState.save(false); }
+                            }
+                            MenuEntry {
+                                icon: "edit";
+                                label: @tr("Replace Original…");
+                                is-enabled: EditState.can-replace && !ViewerState.is-live;
+                                clicked => { save-menu.close(); root.replacing = true; }
+                            }
+                            if !EditState.can-replace || ViewerState.is-live : Caption {
+                                x: 12px;
+                                width: 228px;
+                                height: self.preferred-height + 12px;
+                                wrap: word-wrap;
+                                overflow: clip;
+                                text: EditState.covered ? @tr("What you covered is removed for good, so it can only be saved as a new photo. The original stays unchanged.")
+                                    : ViewerState.is-live ? @tr("A Live Photo keeps its original. The copy is a still photo.")
+                                    : @tr("This format can only be saved as a copy.");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // What the chosen tool can do, directly on the backdrop.
+    options := Rectangle {
+        height: 44px;
+        width: root.low ? parent.width - dock.width - 60px : parent.width - 24px;
+        x: root.low ? dock.width + 36px : 12px;
+        y: root.low ? dock.y - 2px : dock.y - self.height - 8px;
+        opacity: root.shown;
+        if EditState.tool == EditTool.crop : HorizontalLayout {
+            width: min(480px, parent.width);
+            spacing: 12px;
+            Rectangle {
+                width: 36px;
+                IconButton { size: 36px; icon-size: 20px; icon: "rotate-left"; label: @tr("Rotate left 90°"); tip-above: true; is-enabled: root.usable; clicked => { EditState.turn-by(false); } }
+            }
+            Rectangle {
+                horizontal-stretch: 1;
+                StraightenRuler {
+                    interactive: root.usable;
+                    changed held => { ruler.held = self.held; }
+                }
+            }
+            Rectangle {
+                width: 36px;
+                IconButton { size: 36px; icon-size: 20px; icon: "rotate-right"; label: @tr("Rotate right 90°"); tip-above: true; is-enabled: root.usable; clicked => { EditState.turn-by(true); } }
+            }
+        }
+        if EditState.tool == EditTool.draw : HorizontalLayout {
+            alignment: center;
+            spacing: 2px;
+            for name[i] in [@tr("Red"), @tr("Yellow"), @tr("Green"), @tr("Blue"), @tr("White"), @tr("Black")] : Rectangle {
+                width: 30px;
+                Swatch { y: (parent.height - self.height) / 2; name: name; ink: Theme.pens[i]; active: root.pen == i; clicked => { root.pen = i; } }
+            }
+            Rectangle { width: 21px; Rectangle { width: 1px; height: 18px; background: Theme.subtle-border; } }
+            for name[i] in [@tr("Thin"), @tr("Medium"), @tr("Thick")] : Rectangle {
+                width: 32px;
+                Nib { y: (parent.height - self.height) / 2; name: name; size: i == 0 ? 4px : i == 1 ? 8px : 14px; active: root.nib == i; clicked => { root.nib = i; } }
+            }
+        }
+        if EditState.tool == EditTool.cover : Caption {
+            width: parent.width;
+            horizontal-alignment: center;
+            font-size: 13px;
+            text: @tr("Drag over what nobody should see. It is removed from the saved photo for good.");
+        }
+        if EditState.tool == EditTool.resize : HorizontalLayout {
+            alignment: center;
+            spacing: 8px;
+            Rectangle {
+                width: 88px;
+                width-field := TextField {
+                    private property <string> given: EditState.width;
+                    changed given => { self.text = self.given; }
+                    init => { self.text = self.given; }
+                    changed editing => { if !self.editing { EditState.set-width(self.text); self.text = EditState.width; } }
+                    y: (parent.height - self.height) / 2;
+                    name: @tr("Width in pixels");
+                    is-enabled: root.usable;
+                    accepted(text) => { EditState.set-width(text); self.text = EditState.width; }
+                }
+            }
+            Caption { text: "×"; }
+            Rectangle {
+                width: 88px;
+                height-field := TextField {
+                    private property <string> given: EditState.height;
+                    changed given => { self.text = self.given; }
+                    init => { self.text = self.given; }
+                    changed editing => { if !self.editing { EditState.set-height(self.text); self.text = EditState.height; } }
+                    y: (parent.height - self.height) / 2;
+                    name: @tr("Height in pixels");
+                    is-enabled: root.usable;
+                    accepted(text) => { EditState.set-height(text); self.text = EditState.height; }
+                }
+            }
+            Caption { text: @tr("pixels"); }
+        }
+    }
+    ruler := Rectangle {
+        in-out property <bool> held;
+        width: 0px;
+        height: 0px;
+    }
+
+    dock := Glass {
+        interactive: root.open;
+        opacity: root.shown;
+        width: tools.preferred-width;
+        x: root.low ? 16px : (parent.width - self.width) / 2;
+        y: parent.height - self.height - 12px + (1 - root.shown) * Motion.rise;
+        accessible-role: tab-list;
+        accessible-label: @tr("Tools");
+        tools := HorizontalLayout {
+            padding: 4px;
+            spacing: 2px;
+            for item in [
+                { tool: EditTool.crop, icon: "crop", label: @tr("Crop") },
+                { tool: EditTool.draw, icon: "draw", label: @tr("Draw") },
+                { tool: EditTool.cover, icon: "redact", label: @tr("Redact") },
+                { tool: EditTool.resize, icon: "resize", label: @tr("Resize") },
+            ] : IconButton {
+                width: 48px;
+                glass: true;
+                icon-size: 18px;
+                icon: item.icon;
+                label: item.label;
+                tip-above: true;
+                checkable: true;
+                active: EditState.tool == item.tool;
+                is-enabled: root.open && !EditState.busy;
+                clicked => { root.focus(); EditState.tool = item.tool; }
+            }
+        }
+    }
+
+    if EditState.error != "" && root.open : Glass {
+        y: 64px;
+        width: min(problem.preferred-width + 32px, parent.width - 32px);
+        problem := GlassText { x: 16px; width: parent.width - 32px; text: EditState.error; accessible-live-region: assertive; }
+    }
+
+    if root.leaving : Dialog {
+        title: @tr("Discard your changes?");
+        message: @tr("The photo stays as it was.");
+        confirm: @tr("Discard");
+        cancel: @tr("Keep Editing");
         danger: true;
-        title: @tr("Replace original?");
-        message: @tr("This permanently replaces the photo. Some metadata may be lost.");
-        confirm: @tr("Replace original");
-        confirmed => { root.confirm = false; EditState.save(true); }
-        dismissed => { root.confirm = false; }
+        confirmed => { root.leaving = false; EditState.close(); }
+        dismissed => { root.leaving = false; }
+    }
+    if root.replacing : Dialog {
+        title: @tr("Replace the original?");
+        message: @tr("The photo in its folder is overwritten and cannot be restored. Some of its information may be lost.");
+        confirm: @tr("Replace");
+        danger: true;
+        confirmed => { root.replacing = false; EditState.save(true); }
+        dismissed => { root.replacing = false; }
     }
 }

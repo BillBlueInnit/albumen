@@ -1,12 +1,13 @@
 // One photo or video as large as the window. It grows out of its tile and goes back there
 // (docs/NATIVE-UI.md#motion). The controls float above it and leave when the pointer rests.
-import { EditState } from "photo-editor.slint";
+import { EditState } from "edit-state.slint";
 import { Motion } from "../motion.slint";
 import { Theme, Metrics, FocusRing } from "../theme.slint";
 import { Glyph } from "../widgets/glyph.slint";
-import { IconButton, Button, ButtonKind, MenuPanel, MenuEntry } from "../widgets/controls.slint";
+import { IconButton, Button, ButtonKind, MenuPanel, MenuEntry, Pressable } from "../widgets/controls.slint";
 import { MetaState, MetadataEditor } from "metadata-editor.slint";
 import { Filmstrip, StripItem } from "filmstrip.slint";
+import { Glass, GlassText, CornerBar } from "glass.slint";
 
 export global ViewerState {
     in property <bool> open;
@@ -113,27 +114,6 @@ export global ViewerState {
     callback toggle-loop();
 }
 
-// A group of controls on top of the photo.
-component Glass inherits Rectangle {
-    height: 40px;
-    border-radius: Metrics.radius-overlay;
-    background: Theme.glass;
-    border-width: 1px;
-    border-color: Theme.glass-border;
-    drop-shadow-blur: 12px;
-    drop-shadow-offset-y: 3px;
-    drop-shadow-color: Theme.shadow;
-    TouchArea { enabled: ViewerState.open; scroll-event(event) => { EventResult.accept } }
-}
-
-component GlassText inherits Text {
-    color: Theme.glass-ink;
-    font-family: Metrics.font-family;
-    font-size: 13px;
-    vertical-alignment: center;
-    overflow: elide;
-}
-
 // The thumb stays under the pointer while the video goes on. Volume follows at once,
 // dragging the playhead seeks only when it is let go.
 component Slider inherits FocusScope {
@@ -235,47 +215,34 @@ component ZoomButton inherits FocusScope {
     touch := TouchArea { enabled: root.enabled; clicked => { ViewerState.toggle-actual-size(); } }
 }
 
-// One play target. The disclosure to its right always selects a half of the pair.
-component LiveButton inherits FocusScope {
+// Plays the moving part of a photo. It is a button of the bar like all others, with the word
+// that people know it by. The rings light up while it plays.
+component LiveButton inherits Pressable {
     in property <bool> compact;
-    callback play();
-    width: root.compact ? 32px : 38px + caption.preferred-width;
+    name: ViewerState.live-playing ? @tr("Stop Live Photo") : @tr("Play Live Photo");
+    accessible-checkable: true;
+    accessible-checked: ViewerState.live-playing;
+    is-enabled: ViewerState.open;
+    width: root.compact ? 32px : caption.x + caption.preferred-width + 6px;
     height: 32px;
-    enabled: ViewerState.open;
-    accessible-role: button;
-    accessible-label: ViewerState.live-playing ? @tr("Stop Live Photo") : @tr("Play Live Photo");
-    accessible-action-default => { root.play(); }
-    key-pressed(event) => {
-        if event.text == Key.Return {
-            if !event.repeat { root.play(); }
-            return EventResult.accept;
-        }
-        EventResult.reject
-    }
-    private property <color> ink: ViewerState.live-playing ? Theme.live-ink
-        : touch.has-hover && Theme.high-contrast ? Theme.text-on-hover : Theme.glass-ink;
-    animate ink { duration: Motion.effects-fast; easing: Motion.effects-curve; }
+    private property <float> lit: ViewerState.live-playing ? 1 : 0;
+    animate lit { duration: Motion.effects; easing: Motion.effects-curve; }
+    private property <color> ink: Theme.high-contrast && root.hovered ? Theme.text-on-hover
+        : Theme.live-ink.mix(Theme.glass-ink, root.lit);
     Rectangle {
-        border-radius: 16px;
-        background: ViewerState.live-playing || touch.pressed ? Theme.glass-active
-            : touch.has-hover ? Theme.glass-hover : transparent;
+        border-radius: Metrics.radius-control;
+        background: root.pressed ? Theme.glass-active : root.hovered ? Theme.glass-hover : transparent;
         animate background { duration: Motion.effects-fast; easing: Motion.effects-curve; }
     }
-    Rectangle {
-        width: touch.pressed ? 16px : 18px;
-        animate width { duration: Motion.spatial-fast; easing: Motion.effects-curve; }
-        height: self.width;
+    Glyph {
+        private property <length> size: root.pressed ? 16px : 18px;
+        animate size { duration: Motion.effects-fast; easing: Motion.effects-curve; }
         x: 16px - self.width / 2;
         y: (parent.height - self.height) / 2;
-        border-radius: self.width / 2;
-        border-width: 1.4px;
-        border-color: root.ink;
-        Path {
-            width: parent.width; height: parent.height;
-            viewbox-width: 18; viewbox-height: 18;
-            fill: root.ink;
-            commands: ViewerState.live-playing ? "M6 6H12V12H6Z" : "M7 5.4L13 9L7 12.6Z";
-        }
+        width: self.size;
+        height: self.size;
+        name: "live";
+        ink: root.ink;
     }
     caption := GlassText {
         visible: !root.compact;
@@ -286,8 +253,6 @@ component LiveButton inherits FocusScope {
         font-weight: 600;
         color: root.ink;
     }
-    touch := TouchArea { clicked => { root.play(); } }
-    if root.has-focus : FocusRing { ring-radius: 16px; }
 }
 
 export component PhotoViewer inherits FocusScope {
@@ -306,7 +271,11 @@ export component PhotoViewer inherits FocusScope {
     animate buttons-moved { duration: Motion.spatial; easing: Motion.effects-curve; }
     out property <float> buttons-glass: root.shown;
     // They fade with the controls of the viewer and are always there without it.
-    out property <float> buttons-opacity: 1 - root.shown * (1 - root.controls);
+    out property <float> buttons-opacity: 1 - root.shown * (1 - max(root.controls, root.editing));
+    // The editor puts its own controls in the place of these, and shows the photo itself.
+    in property <bool> lends-photo;
+    private property <float> editing: EditState.open ? 1 : 0;
+    animate editing { duration: Motion.effects; easing: Motion.effects-curve; }
     // The native side keeps the pointer's movements over them to itself.
     changed hovered-button => { if self.hovered-button != 0 { self.wake(); } }
 
@@ -355,8 +324,8 @@ export component PhotoViewer inherits FocusScope {
         || (ViewerState.is-video && !ViewerState.playing) || Theme.high-contrast;
     private property <float> controls: root.controls-wanted ? 1 : 0;
     animate controls { duration: Motion.effects; easing: Motion.effects-curve; }
-    private property <float> controls-opacity: root.controls * root.shown;
-    private property <bool> over-controls: left-hover.has-hover || right-hover.has-hover || bottom-hover.has-hover || strip.has-hover || strip.busy
+    private property <float> controls-opacity: root.controls * root.shown * (1 - root.editing);
+    private property <bool> over-controls: left-bar.has-hover || right-bar.has-hover || bottom-hover.has-hover || strip.has-hover || strip.busy
         || root.hovered-button != 0;
     private property <bool> first-look;
     function wake() { root.first-look = false; root.resting = false; rest.restart(); }
@@ -405,7 +374,7 @@ export component PhotoViewer inherits FocusScope {
     }
     rest := Timer {
         interval: root.first-look ? 1200ms : 3000ms;
-        running: root.is-open && !root.resting;
+        running: root.is-open && !root.resting && !EditState.open;
         triggered => { if !root.over-controls { root.resting = true; } }
     }
 
@@ -418,6 +387,8 @@ export component PhotoViewer inherits FocusScope {
     private property <bool> tiny: root.width < 460px;
     private property <bool> has-strip: ViewerState.has-strip && ViewerState.strip-size > 0 && !root.tiny && root.height >= 380px;
     private property <length> strip-height: root.has-strip ? strip.height + 4px : 0px;
+    // What the controls at the bottom take, so that messages stay above them.
+    out property <length> strip-room: root.strip-height + (ViewerState.is-video ? 68px : 8px);
     private property <float> info-grown: MetaState.expanded ? 1 : 0;
     animate info-grown { duration: Motion.spatial; easing: Motion.effects-curve; }
     // The panel is one more piece of glass, in line with the bar above it.
@@ -566,6 +537,7 @@ export component PhotoViewer inherits FocusScope {
         // Cover crops the photo to the square tile at the start and is exact at the end,
         // where this rectangle has the photo's own proportions.
         if !ViewerState.is-video : Rectangle {
+            visible: !root.lends-photo;
             x: ViewerState.source-x + (root.fit-x - ViewerState.source-x) * root.morph + root.slide;
             y: ViewerState.source-y + (root.fit-y - ViewerState.source-y) * root.morph;
             width: max(0px, ViewerState.source-w + (root.fit-w - ViewerState.source-w) * root.morph);
@@ -620,6 +592,7 @@ export component PhotoViewer inherits FocusScope {
             clicked => { ViewerState.open-elsewhere(); }
         }
         if ViewerState.status != "" || (ViewerState.is-video && ViewerState.failed) : Glass {
+            interactive: ViewerState.open;
             y: (parent.height - self.height) / 2;
             width: min(status.preferred-width + 40px, parent.width - 32px);
             height: 44px;
@@ -636,6 +609,7 @@ export component PhotoViewer inherits FocusScope {
 
         // Previous and next.
         for by in [-1, 1] : Glass {
+            interactive: ViewerState.open;
             private property <bool> possible: by < 0 ? ViewerState.has-prev : ViewerState.has-next;
             visible: self.possible && !root.tiny && self.opacity > 0.01;
             opacity: root.controls-opacity;
@@ -697,191 +671,162 @@ export component PhotoViewer inherits FocusScope {
             height: Metrics.toolbar-height;
         }
 
-        left-bar := Glass {
-            private property <length> buttons: max(0px, root.room-left - 8px);
-            visible: self.opacity > 0.01;
+        left-bar := CornerBar {
+            interactive: ViewerState.open;
             opacity: root.controls-opacity;
-            x: self.buttons == 0px ? 12px : 8px;
-            y: 8px;
-            width: self.buttons == 0px ? left-row.width : self.buttons - 8px + (left-row.width + 8px) * root.buttons-moved;
-            left-hover := TouchArea { enabled: ViewerState.open; }
-            Rectangle {
-                clip: left-bar.buttons > 0px && root.buttons-moved < 1;
-                if left-bar.buttons > 0px : Rectangle {
-                    x: left-bar.buttons - 5px;
-                    width: 1px;
-                    height: 18px;
-                    background: Theme.glass-border;
+            room: root.room-left;
+            controls-width: root.left-area-w;
+            unfolded: root.buttons-moved;
+            x: self.margin;
+            left-row := HorizontalLayout {
+                width: root.left-area-w;
+                padding: 4px;
+                padding-right: root.tiny ? 4px : 16px;
+                spacing: 8px;
+                Rectangle {
+                    width: 32px;
+                    IconButton { glass: true; icon: "back"; label: @tr("Close viewer"); keys: "Esc"; is-enabled: ViewerState.open; clicked => { ViewerState.close(); } }
                 }
-                left-row := HorizontalLayout {
-                    x: left-bar.buttons;
-                    width: root.left-area-w;
-                    padding: 4px;
-                    padding-right: root.tiny ? 4px : 16px;
-                    spacing: 8px;
-                    Rectangle {
-                        width: 32px;
-                        IconButton { glass: true; icon: "back"; label: @tr("Close viewer"); keys: "Esc"; is-enabled: ViewerState.open; clicked => { ViewerState.close(); } }
-                    }
-                    if !root.tiny : GlassText { text: ViewerState.filename; font-weight: 600; min-width: 0px; }
-                    if !root.narrow && ViewerState.position != "" : GlassText { text: ViewerState.position; color: Theme.glass-ink-muted; }
-                }
+                if !root.tiny : GlassText { text: ViewerState.filename; font-weight: 600; min-width: 0px; }
+                if !root.narrow && ViewerState.position != "" : GlassText { text: ViewerState.position; color: Theme.glass-ink-muted; }
             }
         }
 
-        right-bar := Glass {
-            private property <length> buttons: max(0px, root.room-right - 8px);
-            visible: self.opacity > 0.01;
+        right-bar := CornerBar {
+            interactive: ViewerState.open;
             opacity: root.controls-opacity;
-            width: self.buttons == 0px ? right-row.width : self.buttons - 8px + (right-row.width + 8px) * root.buttons-moved;
-            x: parent.width - self.width - (self.buttons == 0px ? 12px : 8px);
-            y: 8px;
-            right-hover := TouchArea { enabled: ViewerState.open; }
-            Rectangle {
-                clip: right-bar.buttons > 0px && root.buttons-moved < 1;
-                if right-bar.buttons > 0px : Rectangle {
-                    x: parent.width - right-bar.buttons + 4px;
-                    width: 1px;
-                    height: 18px;
-                    background: Theme.glass-border;
+            trailing: true;
+            room: root.room-right;
+            controls-width: right-row.preferred-width;
+            unfolded: root.buttons-moved;
+            x: parent.width - self.width - self.margin;
+            right-row := HorizontalLayout {
+                width: self.preferred-width;
+                padding: 4px;
+                spacing: 2px;
+                if !ViewerState.is-video && !root.narrow : IconButton {
+                    glass: true;
+                    is-enabled: ViewerState.open;
+                    icon: "minus";
+                    label: @tr("Zoom out");
+                    clicked => { ViewerState.zoom-step(false); }
                 }
-                right-row := HorizontalLayout {
-                    x: parent.width - right-bar.buttons - self.width;
-                    width: self.preferred-width;
-                    padding: 4px;
-                    spacing: 2px;
-                    if !ViewerState.is-video && !root.narrow : IconButton {
-                        glass: true;
-                        is-enabled: ViewerState.open;
-                        icon: "minus";
-                        label: @tr("Zoom out");
-                        clicked => { ViewerState.zoom-step(false); }
-                    }
-                    // The whole photo is 100 %. From there, a click shows its actual pixels.
-                    if !ViewerState.is-video && !root.narrow : ZoomButton { enabled: ViewerState.open; }
-                    if !ViewerState.is-video && !root.narrow : IconButton {
-                        glass: true;
-                        is-enabled: ViewerState.open;
-                        icon: "plus";
-                        label: @tr("Zoom in");
-                        clicked => { ViewerState.zoom-step(true); }
-                    }
-                    if ViewerState.candidate != "" && !ViewerState.is-live && !ViewerState.is-video : Rectangle {
-                        width: 36px;
-                        IconButton {
+                // The whole photo is 100 %. From there, a click shows its actual pixels.
+                if !ViewerState.is-video && !root.narrow : ZoomButton { enabled: ViewerState.open; }
+                if !ViewerState.is-video && !root.narrow : IconButton {
+                    glass: true;
+                    is-enabled: ViewerState.open;
+                    icon: "plus";
+                    label: @tr("Zoom in");
+                    clicked => { ViewerState.zoom-step(true); }
+                }
+                if ViewerState.candidate != "" && !ViewerState.is-live && !ViewerState.is-video : Rectangle {
+                    width: 36px;
+                    IconButton {
                         glass: true;
                         icon: "live";
+                        icon-size: 18px;
                         label: @tr("Pair as Live Photo");
                         clicked => { candidate.show(); }
+                    }
+                    candidate := PopupWindow {
+                        close-policy: PopupClosePolicy.close-on-click-outside;
+                        x: parent.width - self.width;
+                        y: right-bar.height + 2px;
+                        width: 240px;
+                        height: 80px;
+                        MenuPanel {
+                            width: candidate.width;
+                            height: candidate.height;
+                            MenuEntry { x: 4px; y: 4px; width: parent.width - 8px; label: ViewerState.candidate; is-enabled: false; }
+                            MenuEntry { x: 4px; y: 40px; width: parent.width - 8px; label: @tr("Pair as Live Photo"); clicked => { candidate.close(); ViewerState.pair(true); } }
                         }
-                        candidate := PopupWindow {
-                            close-policy: PopupClosePolicy.close-on-click-outside;
-                            x: parent.width - self.width;
-                            y: right-bar.height + 2px;
-                            width: 240px;
-                            height: 80px;
-                            MenuPanel {
-                                width: candidate.width;
-                                height: candidate.height;
-                                MenuEntry { x: 4px; y: 4px; width: parent.width - 8px; label: ViewerState.candidate; is-enabled: false; }
-                                MenuEntry { x: 4px; y: 40px; width: parent.width - 8px; label: @tr("Pair as Live Photo"); clicked => { candidate.close(); ViewerState.pair(true); } }
+                    }
+                }
+                if ViewerState.is-live : Rectangle {
+                    width: play.width + 20px;
+                    play := LiveButton {
+                        x: 0px;
+                        compact: root.narrow;
+                        clicked => {
+                            root.space-held = false;
+                            root.wake();
+                            ViewerState.toggle-live();
+                        }
+                    }
+                    IconButton {
+                        x: play.width;
+                        width: 20px;
+                        glass: true;
+                        is-enabled: ViewerState.open;
+                        icon-size: 10px;
+                        icon: "down";
+                        label: @tr("Photo or Video");
+                        clicked => { halves.show(); }
+                    }
+                    // The two halves of a Live Photo.
+                    halves := PopupWindow {
+                        close-policy: PopupClosePolicy.close-on-click-outside;
+                        x: parent.width - self.width;
+                        y: right-bar.height + 2px;
+                        width: 176px;
+                        height: ViewerState.can-split ? 116px : 80px;
+                        MenuPanel {
+                            if ViewerState.can-split : MenuEntry { x: 4px; y: 76px; width: parent.width - 8px; label: @tr("Unpair"); clicked => { halves.close(); ViewerState.pair(false); } }
+                            width: halves.width;
+                            height: halves.height;
+                            for name[index] in [@tr("Photo"), @tr("Video")] : MenuEntry {
+                                x: 4px;
+                                y: 4px + index * 36px;
+                                width: parent.width - 8px;
+                                label: name;
+                                icon: (index == 1) == ViewerState.clip-alone ? "check" : "";
+                                indented: true;
+                                clicked => { ViewerState.show-clip(index == 1); halves.close(); }
                             }
                         }
                     }
-                    if ViewerState.is-live : Rectangle {
-                        width: play.width + 24px;
-                        height: 32px;
-                        border-radius: 16px;
-                        background: Theme.glass-border;
-                        play := LiveButton {
-                            x: 0px;
-                            compact: root.narrow;
-                            play => {
-                                root.space-held = false;
-                                root.wake();
-                                ViewerState.toggle-live();
-                            }
-                        }
-                        Rectangle {
-                            x: play.width; width: 1px; height: 14px;
-                            background: Theme.glass-border;
-                        }
-                        IconButton {
-                            x: play.width;
-                            width: 24px;
-                            round: true;
-                            glass: true;
-                            is-enabled: ViewerState.open;
-                            icon-size: 10px;
-                            icon: "down";
-                            label: @tr("Photo or Video");
-                            clicked => { halves.show(); }
-                        }
-                        // The two halves of a Live Photo.
-                        halves := PopupWindow {
-                            close-policy: PopupClosePolicy.close-on-click-outside;
-                            x: parent.width - self.width;
-                            y: right-bar.height + 2px;
-                            width: 176px;
-                            height: ViewerState.can-split ? 116px : 80px;
-                            MenuPanel {
-                                if ViewerState.can-split : MenuEntry { x: 4px; y: 76px; width: parent.width - 8px; label: @tr("Unpair"); clicked => { halves.close(); ViewerState.pair(false); } }
-                                width: halves.width;
-                                height: halves.height;
-                                for name[index] in [@tr("Photo"), @tr("Video")] : MenuEntry {
-                                    x: 4px;
-                                    y: 4px + index * 36px;
-                                    width: parent.width - 8px;
-                                    label: name;
-                                    icon: (index == 1) == ViewerState.clip-alone ? "check" : "";
-                                    indented: true;
-                                    clicked => { ViewerState.show-clip(index == 1); halves.close(); }
-                                }
-                            }
-                        }
-                    }
-                    if !ViewerState.is-video : IconButton {
-                        glass: true;
-                        is-enabled: ViewerState.open && ViewerState.has-image;
-                        icon: "edit-photo";
-                        icon-size: 19px;
-                        label: @tr("Edit photo");
-                        clicked => { EditState.begin(); }
-                    }
-                    if ViewerState.in-library : IconButton {
-                        glass: true;
-                        is-enabled: ViewerState.open;
-                        icon: ViewerState.is-favorite ? "heart-filled" : "heart";
-                        label: ViewerState.is-favorite ? @tr("Remove from Favorites") : @tr("Add to Favorites");
-                        keys: "F";
-                        clicked => { ViewerState.toggle-favorite(); }
-                    }
-                    if !ViewerState.is-video : IconButton {
-                        glass: true;
-                        is-enabled: ViewerState.open;
-                        checkable: true;
-                        active: ViewerState.info-open;
-                        icon: "info";
-                        keys: "F2";
-                        label: @tr("Info");
-                        clicked => { ViewerState.toggle-info(); }
-                    }
-                    if ViewerState.in-library && !root.tiny : IconButton {
-                        glass: true;
-                        is-enabled: ViewerState.open;
-                        icon: "trash";
-                        keys: "Del";
-                        label: @tr("Move to Recycle Bin");
-                        clicked => { ViewerState.recycle(); }
-                    }
-                    if !root.narrow : IconButton {
-                        glass: true;
-                        is-enabled: ViewerState.open;
-                        icon: "fullscreen";
-                        keys: "F11";
-                        label: ViewerState.fullscreen ? @tr("Leave full screen") : @tr("Full screen");
-                        clicked => { ViewerState.toggle-fullscreen(); }
-                    }
+                }
+                if !ViewerState.is-video : IconButton {
+                    glass: true;
+                    is-enabled: ViewerState.open && ViewerState.has-image;
+                    icon: "edit-photo";
+                    label: @tr("Edit photo");
+                    clicked => { EditState.begin(); }
+                }
+                if ViewerState.in-library : IconButton {
+                    glass: true;
+                    is-enabled: ViewerState.open;
+                    icon: ViewerState.is-favorite ? "heart-filled" : "heart";
+                    label: ViewerState.is-favorite ? @tr("Remove from Favorites") : @tr("Add to Favorites");
+                    keys: "F";
+                    clicked => { ViewerState.toggle-favorite(); }
+                }
+                if !ViewerState.is-video : IconButton {
+                    glass: true;
+                    is-enabled: ViewerState.open;
+                    checkable: true;
+                    active: ViewerState.info-open;
+                    icon: "info";
+                    keys: "F2";
+                    label: @tr("Info");
+                    clicked => { ViewerState.toggle-info(); }
+                }
+                if ViewerState.in-library && !root.tiny : IconButton {
+                    glass: true;
+                    is-enabled: ViewerState.open;
+                    icon: "trash";
+                    keys: "Del";
+                    label: @tr("Move to Recycle Bin");
+                    clicked => { ViewerState.recycle(); }
+                }
+                if !root.narrow : IconButton {
+                    glass: true;
+                    is-enabled: ViewerState.open;
+                    icon: "fullscreen";
+                    keys: "F11";
+                    label: ViewerState.fullscreen ? @tr("Leave full screen") : @tr("Full screen");
+                    clicked => { ViewerState.toggle-fullscreen(); }
                 }
             }
         }
@@ -919,6 +864,7 @@ export component PhotoViewer inherits FocusScope {
             height: ViewerState.is-video ? 88px : 0px;
         }
         if ViewerState.is-video && !ViewerState.failed : Glass {
+            interactive: ViewerState.open;
             visible: ViewerState.open;
             opacity: root.controls-opacity;
             width: min(720px, parent.width - 24px);

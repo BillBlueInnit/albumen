@@ -3,7 +3,7 @@
 import { Motion } from "../motion.slint";
 import { Theme, Metrics, FocusRing, DesktopStyle } from "../theme.slint";
 import { Glyph } from "../widgets/glyph.slint";
-import { Caption, IconButton, ProgressLine } from "../widgets/controls.slint";
+import { Caption, IconButton, Pressable, Tip } from "../widgets/controls.slint";
 import { Library, AppView, NavItem } from "../pages/library.slint";
 
 // Widths of the narrow and of the open pane, and what is left between the margins.
@@ -155,49 +155,84 @@ component NavGroup inherits Rectangle {
     }
 }
 
-// Progress of a scan, or when the last one ended.
-component ScanStatus inherits Rectangle {
+// Looks for new photos, or tells how far that is. It has the shape of the entries around it,
+// so its symbol stays in line with theirs and nothing travels when the pane moves.
+component ScanRow inherits Pressable {
     in property <float> openness;
-    in property <bool> interactive;
-    private property <bool> compact: root.openness < 0.5;
-    private property <float> busy: Library.scan-active ? 1 : 0;
-    animate busy { duration: Motion.spatial; easing: Motion.effects-curve; }
-    height: 36px + 22px * min(root.busy, root.openness);
-    clip: root.busy > 0 && root.busy < 1;
+    private property <bool> scanning: Library.scan-active;
+    private property <float> ratio: clamp(Library.scan-ratio, 0.03, 0.999);
+    animate ratio { duration: Motion.effects; easing: Motion.effects-curve; }
+    private property <string> action: root.scanning ? @tr("Pause indexing")
+        : Library.scan-paused ? @tr("Resume indexing") : @tr("Scan now");
+    private property <string> status: Library.scan-paused ? @tr("Indexing paused") : Library.scan-status;
 
-    // The button is at the edge of the open pane, and on its own in the narrow one.
-    IconButton {
-        x: (PaneSize.content - 36px) * root.openness;
-        y: 2px * root.openness;
-        width: PaneSize.rail + (32px - PaneSize.rail) * root.openness;
-        size: 36px - 4px * root.openness;
-        icon-size: 18px;
-        enabled: root.interactive;
-        icon: Library.scan-active ? "pause" : Library.scan-paused ? "play" : "refresh";
-        label: Library.scan-active ? @tr("Pause indexing") : Library.scan-paused ? @tr("Resume indexing") : @tr("Scan now");
-        tip-above: true;
-        clicked => {
-            if Library.scan-active || Library.scan-paused { Library.pause-scan(); }
-            else { Library.scan-now(); }
+    height: 36px;
+    horizontal-stretch: 1;
+    min-width: 0px;
+    name: root.action;
+    accessible-description: root.status;
+    clicked => {
+        Tip.text = "";
+        if root.scanning || Library.scan-paused { Library.pause-scan(); } else { Library.scan-now(); }
+    }
+    Rectangle {
+        border-radius: Metrics.radius-control;
+        background: root.pressed ? Theme.nav-selected : root.hovered ? Theme.nav-hover : transparent;
+        animate background { duration: Motion.effects-fast; easing: Motion.effects-curve; }
+    }
+    slot := Rectangle {
+        private property <color> ink: root.hovered ? Theme.text-on-hover : Theme.nav-text;
+        x: (PaneSize.rail - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: 18px;
+        height: 18px;
+        if !root.scanning : Glyph { name: Library.scan-paused ? "play" : "refresh"; ink: slot.ink; }
+        if root.scanning : Rectangle {
+            border-radius: self.width / 2;
+            border-width: 2px;
+            border-color: Theme.track;
         }
+        if root.scanning : Path {
+            viewbox-width: 18;
+            viewbox-height: 18;
+            stroke: Theme.high-contrast ? slot.ink : Theme.accent-text;
+            stroke-width: 2px;
+            stroke-line-cap: round;
+            MoveTo { x: 9; y: 1; }
+            ArcTo {
+                radius-x: 8;
+                radius-y: 8;
+                x: 9 + 8 * sin(root.ratio * 360deg);
+                y: 9 - 8 * cos(root.ratio * 360deg);
+                large-arc: root.ratio > 0.5;
+                sweep: true;
+            }
+        }
+        if root.scanning && root.hovered : Glyph { width: 10px; height: 10px; name: "pause"; ink: slot.ink; }
     }
     Caption {
         visible: root.openness > 0.01;
         opacity: root.openness;
-        x: 12px;
-        y: 8px * root.busy;
-        height: 36px - 16px * root.busy;
-        width: PaneSize.content - 52px;
-        text: Library.scan-paused ? @tr("Indexing paused") : Library.scan-status;
+        x: 44px;
+        width: PaneSize.content - self.x - 12px;
+        height: parent.height;
+        text: root.status;
+        color: root.hovered && Theme.high-contrast ? Theme.text-on-hover : Theme.text-secondary;
         accessible-role: text;
         accessible-live-region: polite;
     }
-    if Library.scan-active : ProgressLine {
-        x: 8px + 4px * root.openness;
-        y: parent.height - (4px + 16px * root.openness);
-        width: 24px + (PaneSize.content - 48px) * root.openness;
-        ratio: Library.scan-ratio;
+    // What a click does, and in the narrow pane also how far it is.
+    Timer {
+        interval: 500ms;
+        running: root.hovered && !root.pressed && Tip.text == "";
+        triggered => {
+            Tip.x = root.absolute-position.x + root.width / 2;
+            Tip.y = root.absolute-position.y - 38px;
+            Tip.keys = root.openness < 0.5 ? root.status : "";
+            Tip.text = root.action;
+        }
     }
+    changed hovered => { if !self.hovered && Tip.text == self.action { Tip.text = ""; } }
 }
 
 export component Pane inherits Rectangle {
@@ -285,9 +320,9 @@ export component Pane inherits Rectangle {
         width: max(0px, root.width - 8px);
         height: self.preferred-height;
         spacing: 3px;
-        if Library.has-folders && root.height >= 320px : ScanStatus {
+        if Library.has-folders && root.height >= 320px : ScanRow {
             openness: root.openness;
-            interactive: root.interactive;
+            enabled: root.interactive;
         }
         duplicates := NavButton {
             openness: root.openness;

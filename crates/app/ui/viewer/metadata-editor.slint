@@ -40,8 +40,23 @@ export struct MetadataFieldItem {
     y: length,
 }
 
+// Outlines on a field of 1000 by 340, each closed along its lower edge.
+export struct Plot {
+    has-data: bool,
+    red: string,
+    green: string,
+    blue: string,
+    // What two of them have in common, and all three.
+    yellow: string,
+    cyan: string,
+    magenta: string,
+    all: string,
+    // Only the line.
+    luminance: string,
+}
+
 export global MetaState {
-    in property <image> graph;
+    in property <Plot> plot;
     in-out property <string> search-query;
     in property <MetadataFilterMode> filter-mode;
     in property <string> title;
@@ -220,6 +235,36 @@ component SectionHeader inherits FocusScope {
     touch := TouchArea { clicked => { MetaState.toggle-section(root.section.key); } }
 }
 
+component PlotArea inherits Path {
+    viewbox-width: 1000;
+    viewbox-height: 340;
+}
+
+// How bright the photo is, channel by channel, like in every darkroom: where the curves lie
+// above each other, their colors add up. It has no box of its own, only a line to stand on.
+component Histogram inherits Rectangle {
+    in property <length> inset;
+    height: field.height + 16px;
+    field := Rectangle {
+        // The curves keep their shape in a panel of any width.
+        x: root.inset;
+        y: 16px;
+        width: min(root.width - 2 * root.inset, 420px);
+        height: self.width * 0.34;
+        accessible-role: image;
+        accessible-label: @tr("Histogram");
+        PlotArea { commands: MetaState.plot.red; fill: Theme.plot-red; }
+        PlotArea { commands: MetaState.plot.green; fill: Theme.plot-green; }
+        PlotArea { commands: MetaState.plot.blue; fill: Theme.plot-blue; }
+        PlotArea { commands: MetaState.plot.yellow; fill: Theme.plot-yellow; }
+        PlotArea { commands: MetaState.plot.cyan; fill: Theme.plot-cyan; }
+        PlotArea { commands: MetaState.plot.magenta; fill: Theme.plot-magenta; }
+        PlotArea { commands: MetaState.plot.all; fill: Theme.plot-all; }
+        PlotArea { commands: MetaState.plot.luminance; stroke: Theme.plot-light; stroke-width: 1.3px; stroke-line-join: round; }
+        Rectangle { y: parent.height; height: 1px; background: Theme.subtle-border; }
+    }
+}
+
 export component MetadataEditor inherits FocusScope {
     // Above a photo, the panel has rounded corners and its glass is drawn behind it.
     in property <bool> show-graph;
@@ -331,28 +376,7 @@ export component MetadataEditor inherits FocusScope {
                     padding-bottom: 12px;
                     alignment: start;
                     for line in MetaState.lines : InfoRow { line: line; }
-                    if root.show-graph && MetaState.graph.width > 0 : VerticalLayout {
-                        padding-left: root.pad;
-                        padding-right: root.pad;
-                        padding-top: 18px;
-                        spacing: 12px;
-                        Caption { text: @tr("RGB and luminance"); }
-                        Rectangle {
-                            height: clamp(root.height * 0.23, 96px, 162px);
-                            clip: true;
-                            accessible-role: image;
-                            accessible-label: @tr("RGB and luminance");
-                            for i in [1,2,3] : Rectangle {
-                                x: parent.width * i / 4;
-                                width: 1px; background: Theme.subtle-border;
-                            }
-                            for i in [1,2,3,4] : Rectangle {
-                                y: (parent.height - 1px) * i / 4;
-                                height: 1px; background: Theme.subtle-border;
-                            }
-                            Image { source: MetaState.graph; width: parent.width; height: parent.height; image-fit: fill; }
-                        }
-                    }
+                    if root.show-graph && MetaState.plot.has-data : Histogram { inset: root.pad; }
                     if MetaState.is-many : HorizontalLayout {
                         padding: root.pad;
                         alignment: start;

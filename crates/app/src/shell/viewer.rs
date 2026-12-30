@@ -9,6 +9,7 @@ use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use albumen_core_api::editor::histogram;
 use albumen_core_api::model::FileId;
 use albumen_core_api::playback::Movie;
 use albumen_core_api::shell_integration::open_with_another_app;
@@ -130,7 +131,7 @@ impl ViewerSnapshot {
                     && let Some(bytes) = image.to_rgba8()
                 {
                     ui.global::<crate::MetaState>()
-                        .set_graph(super::editor::graph(bytes.as_bytes()));
+                        .set_plot(super::editor::plot(histogram(bytes.as_bytes()).as_ref()));
                 }
                 state.set_image(image);
                 state.set_has_image(true);
@@ -594,7 +595,8 @@ impl AppShell {
                 let is_known = preview.is_some();
                 // Never pair the new title and selection with pixels from another file.
                 clear_image(&ui);
-                ui.global::<crate::MetaState>().set_graph(Image::default());
+                ui.global::<crate::MetaState>()
+                    .set_plot(crate::Plot::default());
                 set_preview(&ui, preview);
                 snapshot.push(&ui);
                 ui.global::<ViewerState>().set_status(if is_known || skims {
@@ -902,7 +904,7 @@ pub(super) fn wire(ui: &AppWindow) {
                         && let Some(bytes) = state.get_image().to_rgba8()
                     {
                         ui.global::<crate::MetaState>()
-                            .set_graph(super::editor::graph(bytes.as_bytes()));
+                            .set_plot(super::editor::plot(histogram(bytes.as_bytes()).as_ref()));
                     }
                 });
             }

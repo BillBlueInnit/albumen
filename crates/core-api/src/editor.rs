@@ -1,4 +1,8 @@
-//! A bounded proxy and a replayable edit history. Screen profiles never enter exported files.
+//! Edits a copy of a photo without touching the original until it is saved.
+//!
+//! The screen shows a smaller copy (`Canvas`) behind a frame that only exists as numbers
+//! (`Frame`). Saving decodes the original again and applies all of it once. Screen profiles
+//! never enter exported files.
 #![forbid(unsafe_code)]
 use crate::{
     SelfWriteSuppressor,
@@ -19,31 +23,65 @@ use std::{
 };
 
 type Size = (u32, u32);
+/// A place on a picture, from 0 to 1 in both directions.
 pub type Point = [f32; 2];
-#[derive(Clone, Debug)]
-pub enum Change {
-    QuarterTurn { clockwise: bool },
-    Straighten(f32),
-    Draw(Vec<Point>),
-    Redact(Point, Point),
-    Crop(Point, Point),
-    Resize(u32, u32),
-}
+
+/// Longer side of the copy that is shown while editing.
+const PROXY: u32 = 2048;
+const MOST_STEPS: usize = 256;
 
 #[derive(Debug, Clone)]
 pub struct Pixels {
     pub size: Size,
     pub bytes: Vec<u8>,
 }
-#[derive(Debug)]
+
+/// Everything that was changed. It is applied to the original in one go, so changing the frame
+/// ten times costs no more quality than once.
+#[derive(Clone, Debug, PartialEq)]
+struct State {
+    frame: Frame,
+    /// Size of the result relative to the kept part.
+    scale: f64,
+    marks: Vec<Mark>,
+}
+
+#[derive(Debug, Clone)]
 pub struct Editor {
     path: PathBuf,
     format: ImageFormat,
     hash: [u8; 32],
     original: Size,
-    proxy: Pixels,
-    changes: Vec<Change>,
-    redo: Vec<Change>,
+    /// In the colors of the screen.
+    proxy: Arc<Pixels>,
+    state: State,
+    past: Vec<State>,
+    future: Vec<State>,
+    /// The state before the pointer went down.
+    held: Option<State>,
+}
+
+/// The photo with everything that is drawn on it, to be rendered on a worker.
+#[derive(Debug, Clone)]
+pub struct Canvas {
+    proxy: Arc<Pixels>,
+    marks: Vec<Mark>,
+    scale: f32,
+}
+
+impl Canvas {
+    pub fn render(self) -> Pixels {
+        let mut pixels = Arc::unwrap_or_clone(self.proxy);
+        for mut mark in self.marks {
+            if let Mark::Line { color, .. } = &mut mark {
+                let mut ink = [color[0], color[1], color[2], 255];
+                albumen_thumb::color::to_display(&mut ink, None, ColorSpaceHint::Srgb);
+                color.copy_from_slice(&ink[..3]);
+            }
+            mark.draw(&mut pixels, self.scale);
+        }
+        pixels
+    }
 }
 
 fn invalid() -> io::Error {
@@ -56,47 +94,11 @@ fn valid((w, h): Size) -> bool {
     w != 0 && h != 0 && w.max(h) <= 65535 && u64::from(w) * u64::from(h) <= 80_000_000
 }
 fn small((w, h): Size) -> Size {
-    let n = f64::from(w.max(h).max(1024)) / 1024.;
+    let n = f64::from(w.max(h).max(PROXY)) / f64::from(PROXY);
     (
         (f64::from(w) / n).round().max(1.) as u32,
         (f64::from(h) / n).round().max(1.) as u32,
     )
-}
-fn bounds((w, h): Size, a: Point, b: Point) -> [u32; 4] {
-    let axis = |i: usize, len: u32| {
-        let x = (a[i].min(b[i]) * len as f32).floor() as u32;
-        let end = (a[i].max(b[i]) * len as f32).ceil() as u32;
-        let start = x.min(len - 1);
-        (start, end.clamp(start + 1, len) - start)
-    };
-    let (x, rw) = axis(0, w);
-    let (y, rh) = axis(1, h);
-    [x, y, rw, rh]
-}
-impl Change {
-    fn size(&self, s: Size) -> Size {
-        match self {
-            Self::QuarterTurn { .. } => (s.1, s.0),
-            Self::Crop(a, b) => {
-                let [_, _, w, h] = bounds(s, *a, *b);
-                (w, h)
-            }
-            Self::Resize(w, h) => (*w, *h),
-            _ => s,
-        }
-    }
-    fn valid(&self) -> bool {
-        let ok = |a: &Point| a.iter().all(|x| (0.0..=1.0).contains(x));
-        match self {
-            Self::Straighten(degrees) => (-45.0..=45.0).contains(degrees),
-            Self::QuarterTurn { .. } => true,
-            Self::Draw(points) => {
-                !points.is_empty() && points.len() <= 8192 && points.iter().all(ok)
-            }
-            Self::Redact(a, b) | Self::Crop(a, b) => ok(a) && ok(b) && a[0] != b[0] && a[1] != b[1],
-            Self::Resize(w, h) => valid((*w, *h)),
-        }
-    }
 }
 
 impl Pixels {
@@ -138,77 +140,6 @@ impl Pixels {
         self.size = size;
         Ok(())
     }
-    fn draw(&mut self, points: &[Point]) {
-        let (w, h) = self.size;
-        let point = |p: Point| {
-            (
-                (p[0] * (w - 1) as f32).round() as i32,
-                (p[1] * (h - 1) as f32).round() as i32,
-            )
-        };
-        let r = (w.min(h) as i32 / 180).max(1);
-        let (mut x, mut y) = point(points[0]);
-        for p in points {
-            let (a, b) = point(*p);
-            let dx = (a - x).abs();
-            let dy = -(b - y).abs();
-            let sx = (a - x).signum();
-            let sy = (b - y).signum();
-            let mut err = dx + dy;
-            loop {
-                for j in (y - r).max(0)..=(y + r).min(h as i32 - 1) {
-                    let d = f64::from(r * r - (j - y) * (j - y)).sqrt() as i32;
-                    for i in (x - d).max(0)..=(x + d).min(w as i32 - 1) {
-                        let start = (j as usize * w as usize + i as usize) * 4;
-                        self.bytes[start..start + 4].copy_from_slice(&[233, 51, 38, 255]);
-                    }
-                }
-                if x == a && y == b {
-                    break;
-                }
-                let e = 2 * err;
-                if e >= dy {
-                    err += dy;
-                    x += sx
-                }
-                if e <= dx {
-                    err += dx;
-                    y += sy
-                }
-            }
-        }
-    }
-    fn apply(&mut self, c: &Change, size: Size) -> io::Result<()> {
-        let (w, h) = self.size;
-        match c {
-            Change::QuarterTurn { clockwise } => {
-                let rotation =
-                    albumen_model::Orientation::from_exif(if *clockwise { 6 } else { 8 });
-                let (w, h, bytes) =
-                    apply_orientation_rgba_owned(w, h, std::mem::take(&mut self.bytes), rotation)
-                        .map_err(|_| invalid())?;
-                self.size = (w, h);
-                self.bytes = bytes;
-            }
-            Change::Straighten(degrees) => self.straighten(*degrees),
-            Change::Crop(a, b) => self.resize(bounds(self.size, *a, *b), size)?,
-            Change::Resize(..) => self.resize([0, 0, w, h], size)?,
-            Change::Draw(points) => self.draw(points),
-            Change::Redact(a, b) => {
-                let [x, y, rw, rh] = bounds(self.size, *a, *b);
-                for row in y..y + rh {
-                    let offset = ((row * w + x) * 4) as usize;
-                    for pixel in self.bytes[offset..offset + rw as usize * 4]
-                        .as_chunks_mut::<4>()
-                        .0
-                    {
-                        pixel.copy_from_slice(&[0, 0, 0, 255]);
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
 }
 fn fingerprint(path: &Path) -> io::Result<[u8; 32]> {
     if !fs::symlink_metadata(path)?.is_file() {
@@ -224,7 +155,7 @@ fn decode(
 ) -> io::Result<(Size, Pixels, Option<Vec<u8>>)> {
     let mut req = DecodeRequest::from_path(path.to_owned(), format, 80_000_000);
     if proxy && format == ImageFormat::Jpeg {
-        req.short_edge = Some(1024);
+        req.short_edge = Some(PROXY * 3 / 4);
         req.bytes = albumen_scan::read_local_file(path, 128 << 20)
             .ok()
             .flatten();
@@ -267,62 +198,165 @@ impl Editor {
                 .and_then(|x| x.to_str())
                 .unwrap_or_default(),
         );
-        let (original, proxy, _) = decode(&path, format, true, false)?;
+        let (original, mut proxy, _) = decode(&path, format, true, false)?;
+        albumen_thumb::color::to_display(&mut proxy.bytes, None, ColorSpaceHint::Srgb);
         Ok(Self {
             path,
             hash,
             format,
             original,
-            proxy,
-            changes: vec![],
-            redo: vec![],
+            proxy: Arc::new(proxy),
+            state: State {
+                frame: Frame::whole(original),
+                scale: 1.,
+                marks: vec![],
+            },
+            past: vec![],
+            future: vec![],
+            held: None,
         })
     }
+
+    pub const fn original(&self) -> Size {
+        self.original
+    }
+    pub const fn frame(&self) -> &Frame {
+        &self.state.frame
+    }
+    /// Size of the photo that would be saved.
     pub fn size(&self) -> Size {
-        self.changes.iter().fold(self.original, |s, c| c.size(s))
+        self.scaled(self.state.scale)
+    }
+    fn scaled(&self, scale: f64) -> Size {
+        let (w, h) = self.state.frame.size();
+        let side = |v: u32| (f64::from(v) * scale).round().clamp(0., 1e9) as u32;
+        (side(w).max(1), side(h).max(1))
     }
     pub fn can_undo(&self) -> bool {
-        !self.changes.is_empty()
+        !self.past.is_empty()
     }
     pub fn can_redo(&self) -> bool {
-        !self.redo.is_empty()
+        !self.future.is_empty()
     }
+    /// Whether saving would give another photo. Four quarter turns do not.
+    pub fn changed(&self) -> bool {
+        !self.state.marks.is_empty()
+            || self.state.scale != 1.
+            || self.state.frame != Frame::whole(self.original)
+    }
+    /// Something is covered, so nothing of the original may get into the new file.
     pub fn private(&self) -> bool {
-        self.changes.iter().any(|c| matches!(c, Change::Redact(..)))
+        self.state.marks.iter().any(|m| matches!(m, Mark::Cover(_)))
     }
     pub fn can_replace(&self) -> bool {
         !self.private() && matches!(self.format, ImageFormat::Jpeg | ImageFormat::Png)
     }
-    pub fn push(&mut self, c: Change) -> io::Result<()> {
-        if !c.valid() || self.changes.len() >= 128 {
+
+    fn change(&mut self, to: State) {
+        if to != self.state {
+            let before = std::mem::replace(&mut self.state, to);
+            self.remember(before);
+        }
+    }
+    fn remember(&mut self, before: State) {
+        if self.past.len() == MOST_STEPS {
+            self.past.remove(0);
+        }
+        self.past.push(before);
+        self.future.clear();
+    }
+
+    /// Changes the frame while the pointer is down. All of it is one step to undo.
+    pub fn adjust(&mut self, change: impl FnOnce(&mut Frame)) {
+        if self.held.is_none() {
+            self.held = Some(self.state.clone());
+        }
+        change(&mut self.state.frame);
+    }
+    /// The pointer was let go.
+    pub fn settle(&mut self) {
+        if let Some(before) = self.held.take()
+            && before != self.state
+        {
+            self.remember(before);
+        }
+    }
+    pub fn turn(&mut self, clockwise: bool) {
+        self.settle();
+        let mut next = self.state.clone();
+        next.frame.turn(clockwise);
+        self.change(next);
+    }
+    pub fn mark(&mut self, mark: Mark) -> io::Result<()> {
+        if !mark.valid() || self.state.marks.len() >= 1024 {
             return Err(invalid());
         }
-        self.changes.push(c);
-        self.redo.clear();
+        self.settle();
+        let mut next = self.state.clone();
+        next.marks.push(mark);
+        self.change(next);
         Ok(())
     }
-    pub fn undo(&mut self) {
-        if let Some(c) = self.changes.pop() {
-            self.redo.push(c)
+    /// Makes the result `width` or `height` pixels large. The other side follows.
+    pub fn resize(&mut self, width: Option<u32>, height: Option<u32>) -> io::Result<()> {
+        let (w, h) = self.state.frame.size();
+        let scale = match (width, height) {
+            (Some(width), _) => f64::from(width) / f64::from(w),
+            (_, Some(height)) => f64::from(height) / f64::from(h),
+            _ => 1.,
+        };
+        if scale <= 0. || !valid(self.scaled(scale)) {
+            return Err(invalid());
+        }
+        self.settle();
+        let mut next = self.state.clone();
+        next.scale = scale;
+        self.change(next);
+        Ok(())
+    }
+    /// Returns whether something drawn came or went, so that the canvas has to be rendered.
+    pub fn undo(&mut self) -> bool {
+        self.settle();
+        let Some(state) = self.past.pop() else {
+            return false;
+        };
+        let now = std::mem::replace(&mut self.state, state);
+        let redraw = now.marks != self.state.marks;
+        self.future.push(now);
+        redraw
+    }
+    /// Like [`Self::undo`], in the other direction.
+    pub fn redo(&mut self) -> bool {
+        self.settle();
+        let Some(state) = self.future.pop() else {
+            return false;
+        };
+        let now = std::mem::replace(&mut self.state, state);
+        let redraw = now.marks != self.state.marks;
+        self.past.push(now);
+        redraw
+    }
+
+    pub fn canvas(&self) -> Canvas {
+        Canvas {
+            proxy: Arc::clone(&self.proxy),
+            marks: self.state.marks.clone(),
+            scale: self.proxy.size.0 as f32 / self.original.0 as f32,
         }
     }
-    pub fn redo(&mut self) {
-        if let Some(c) = self.redo.pop() {
-            self.changes.push(c)
-        }
+    /// `picture`, a render of the canvas, as it lies behind the frame, and its size in pixels
+    /// of the original. For renderers that cannot turn a picture.
+    pub fn turned(&self, picture: &Pixels, most: u32) -> (Pixels, [f32; 2]) {
+        let (pixels, size) = picture.turned(&self.state.frame, most);
+        let by = f64::from(self.original.0) / f64::from(picture.size.0);
+        (pixels, size.map(|v| (v * by) as f32))
     }
-    fn render(&self, mut p: Pixels, proxy: bool) -> io::Result<Pixels> {
-        let mut size = self.original;
-        for c in &self.changes {
-            size = c.size(size);
-            p.apply(c, if proxy { small(size) } else { size })?;
+
+    fn render(&self, mut pixels: Pixels) -> io::Result<Pixels> {
+        for mark in &self.state.marks {
+            mark.draw(&mut pixels, 1.);
         }
-        Ok(p)
-    }
-    pub fn preview(&self) -> io::Result<Pixels> {
-        let mut p = self.render(self.proxy.clone(), true)?;
-        albumen_thumb::color::to_display(&mut p.bytes, None, ColorSpaceHint::Srgb);
-        Ok(p)
+        pixels.keep(&self.state.frame, self.size())
     }
     fn check(&self) -> io::Result<()> {
         if fingerprint(&self.path)? != self.hash {
@@ -331,7 +365,7 @@ impl Editor {
         Ok(())
     }
     pub fn save(&self, replace: bool) -> io::Result<PathBuf> {
-        if !self.can_undo() || replace && !self.can_replace() {
+        if !self.changed() || replace && !self.can_replace() || !valid(self.size()) {
             return Err(invalid());
         }
         self.check()?;
@@ -340,7 +374,7 @@ impl Editor {
             return Err(invalid());
         }
         if self.private() {
-            // Composite before any resize so hidden RGB cannot bleed into the mask.
+            // Composite before anything is sampled, so no hidden color can get into the cover.
             for p in pixels.bytes.as_chunks_mut::<4>().0 {
                 let alpha = u16::from(p[3]);
                 for c in &mut p[..3] {
@@ -349,7 +383,7 @@ impl Editor {
                 p[3] = 255;
             }
         }
-        let pixels = self.render(pixels, false)?;
+        let pixels = self.render(pixels)?;
         let format = if replace {
             self.format
         } else {
@@ -507,9 +541,14 @@ fn with_tags(path: &Path, source: ImageFormat, target: ImageFormat, bytes: Vec<u
     apply_metadata_edits_to_bytes(&bytes, target, &request).unwrap_or(bytes)
 }
 
+mod frame;
 mod histogram;
-pub use histogram::histogram;
-mod rotate;
+mod marks;
+mod sample;
+pub use frame::{Frame, Grip, Rect};
+pub use histogram::{Histogram, histogram};
+pub use marks::{Mark, smooth};
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -526,14 +565,16 @@ mod tests {
         f.write_all(b"private-embedded-thumbnail").unwrap();
         path
     }
+    fn cover(from: Point, to: Point) -> Mark {
+        Mark::Cover([from, [to[0], from[1]], to, [from[0], to[1]]])
+    }
     #[test]
     fn redaction_is_flat_opaque_and_fresh() {
         let dir = tempfile::tempdir().unwrap();
         let path = fixture(dir.path());
         let original = fs::read(&path).unwrap();
         let mut edit = Editor::open(path.clone()).unwrap();
-        edit.push(Change::Redact([0.25, 0.25], [0.75, 0.75]))
-            .unwrap();
+        edit.mark(cover([0.25, 0.25], [0.75, 0.75])).unwrap();
         assert!(edit.save(true).is_err());
         let copy = edit.save(false).unwrap();
         let bytes = fs::read(&copy).unwrap();
@@ -559,23 +600,81 @@ mod tests {
         assert_eq!(original, fs::read(path).unwrap());
     }
     #[test]
-    fn replay_and_guard_changed_original() {
+    fn a_cover_stays_on_its_place_through_every_frame() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = fixture(dir.path());
+        let mut edit = Editor::open(path).unwrap();
+        // Drawn on a turned and cut photo, over everything that can be seen of it.
+        edit.turn(true);
+        edit.adjust(|f| f.straighten(20.));
+        edit.settle();
+        let corner = |x, y| edit.frame().place([x, y]);
+        let mark = Mark::Cover([
+            corner(0., 0.),
+            corner(1., 0.),
+            corner(1., 1.),
+            corner(0., 1.),
+        ]);
+        edit.mark(mark).unwrap();
+        edit.resize(Some(90), None).unwrap();
+        let copy = edit.save(false).unwrap();
+        let (size, pixels, _) = decode(&copy, ImageFormat::Png, false, false).unwrap();
+        assert_eq!((size, size.0), (edit.size(), 90));
+        assert!(
+            pixels
+                .bytes
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|p| *p == [0, 0, 0, 255]),
+            "nothing of the photo is left at the edges"
+        );
+    }
+    #[test]
+    fn steps_can_be_taken_back_and_a_changed_original_is_kept() {
         let dir = tempfile::tempdir().unwrap();
         let path = fixture(dir.path());
         let mut e = Editor::open(path.clone()).unwrap();
-        assert!(e.push(Change::Resize(u32::MAX, 500)).is_err());
-        e.push(Change::Draw(vec![[0., 0.], [1., 1.]])).unwrap();
-        e.push(Change::Crop([0., 0.], [0.5, 1.])).unwrap();
-        e.push(Change::Resize(72, 16)).unwrap();
+        assert!(!e.changed() && e.save(false).is_err());
+        assert!(e.resize(Some(u32::MAX), None).is_err());
+        assert!(e.resize(Some(0), None).is_err());
+        let line = |x| Mark::Line {
+            points: [[0., 0.], [x, 1.]].into(),
+            width: 2.,
+            color: [233, 51, 38],
+        };
+        assert!(e.mark(line(f32::NAN)).is_err() && !e.can_undo());
+        e.mark(line(1.)).unwrap();
+        // A drag is one step, however often the pointer moved.
+        let start = e.frame().rect();
+        for x in 1..=24 {
+            e.adjust(|f| f.pull(start, Grip { x: 1, y: 0 }, [-f64::from(x), 0.]));
+        }
+        e.settle();
+        assert_eq!(e.size(), (24, 32));
+        e.resize(Some(72), None).unwrap();
+        assert_eq!(e.size(), (72, 96));
         e.undo();
         assert_eq!(e.size(), (24, 32));
+        e.undo();
+        assert_eq!(e.size(), (48, 32));
+        e.redo();
         e.redo();
         assert_eq!(
             decode(&e.save(false).unwrap(), ImageFormat::Png, false, false)
                 .unwrap()
                 .0,
-            (72, 16)
+            (72, 96)
         );
+        for _ in 0..3 {
+            e.undo();
+        }
+        assert!(!e.can_undo() && !e.changed());
+        for _ in 0..4 {
+            e.turn(true);
+        }
+        assert!(e.can_undo() && !e.changed(), "four turns change nothing");
+        e.turn(true);
         fs::File::create(&path)
             .unwrap()
             .write_all(b"newer photo")

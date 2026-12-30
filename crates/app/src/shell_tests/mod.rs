@@ -1,7 +1,7 @@
 //! Exercise the real Slint tree without a native window, user data, or a file picker.
 #![forbid(unsafe_code)]
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
@@ -179,59 +179,137 @@ fn large_photo_switches_between_overview_and_detail() {
         }
     }
     let image = slint::Image::from_rgb8(sample);
-    let graph = albumen_core_api::editor::histogram(image.to_rgba8().unwrap().as_bytes());
-    let plot =
-        slint::Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(&graph, 512, 200));
-    edit.set_preview(image.clone());
-    edit.set_active(true);
-    edit.set_pixel_width("640".into());
-    edit.set_pixel_height("400".into());
-    let received = Rc::new(Cell::new(false));
-    let seen = received.clone();
-    edit.on_stroke(move |tool, x, y, end| {
-        if end && tool == 1 && (0.0..=1.0).contains(&x) && (0.0..=1.0).contains(&y) {
-            seen.set(true);
-        }
-    });
+    edit.set_photo(image.clone());
+    edit.set_photo_w(640.);
+    edit.set_photo_h(400.);
+    let keep = |x: f32, w: f32| {
+        edit.set_crop_x(x);
+        edit.set_view_x(x);
+        edit.set_crop_w(w);
+        edit.set_view_w(w);
+        edit.set_crop_h(400.);
+        edit.set_view_h(400.);
+    };
+    keep(0., 640.);
+    edit.set_width("640".into());
+    edit.set_height("400".into());
+    edit.set_open(true);
     render(&window, "editor");
+    // The controls lie where those of the viewer were, and take clicks there.
+    let end = ui.get_client_right_x() + ui.get_client_right_w();
+    let left = ui.global::<Metrics>().get_buttons_right().max(12.);
+    assert_eq!(end, 800. - left);
+
+    // An edge reports how far it was pulled in pixels of the photo, the middle moves it.
+    let pulled = Rc::new(RefCell::new(Vec::new()));
+    let calls = pulled.clone();
+    edit.on_grab(move |x, y| calls.borrow_mut().push((x as f32, y as f32)));
+    let calls = pulled.clone();
+    edit.on_pull(move |x, y| calls.borrow_mut().push((x, y)));
+    let settled = Rc::new(Cell::new(0));
+    let calls = settled.clone();
+    edit.on_settle(move || calls.set(calls.get() + 1));
+    // 540 - 52 for the tools - 60 for the scale - 64 for the bars.
+    let scale = (364.0_f32 / 400.).min((800. - 64.) / 640.);
+    let (mid, high) = (400., 64. + 364. / 2.);
+    let button = PointerEventButton::Left;
+    let drag = |from: (f32, f32), to: (f32, f32)| {
+        let at = |(x, y)| LogicalPosition::new(x, y);
+        window.dispatch_event(WindowEvent::PointerMoved { position: at(from) });
+        window.dispatch_event(WindowEvent::PointerPressed {
+            position: at(from),
+            button,
+        });
+        window.dispatch_event(WindowEvent::PointerMoved { position: at(to) });
+        window.dispatch_event(WindowEvent::PointerReleased {
+            position: at(to),
+            button,
+        });
+        platform::update_timers_and_animations();
+    };
+    drag((mid + 320. * scale, high), (mid + 280. * scale, high));
+    drag((mid, high), (mid + 10. * scale, high));
+    let seen = pulled.take();
+    assert_eq!((seen[0], seen[2]), ((1., 0.), (0., 0.)));
+    assert!((seen[1].0 + 40.).abs() < 0.5 && (seen[3].0 - 10.).abs() < 0.5);
+    assert_eq!(settled.get(), 2);
+
+    // Saving is offered once there is something to save, and starts nothing by itself.
+    let wrote = Rc::new(Cell::new(0));
+    let copy = wrote.clone();
+    edit.on_save(move |replace| copy.set(if replace { 2 } else { 1 }));
+    click(&window, end - 30., 28.);
+    render(&window, "save-unchanged");
+    edit.set_changed(true);
     edit.set_can_undo(true);
     edit.set_can_replace(true);
-    let wrote = Rc::new(Cell::new(false));
-    let copy = wrote.clone();
-    edit.on_save(move |_| copy.set(true));
-    click(
-        &window,
-        800. - ui.global::<Metrics>().get_buttons_right() - 44.,
-        24.,
-    );
+    click(&window, end - 30., 28.);
     render(&window, "save-choice");
-    assert!(edit.get_choosing_save());
-    assert!(!wrote.get());
+    assert_eq!(wrote.get(), 0);
+    // The first choice is the one that can do no harm.
+    click(&window, end - 60., 74.);
+    assert_eq!(wrote.get(), 1);
+    advance(300);
+    click(&window, end - 30., 28.);
+    render(&window, "save-choice-again");
+    click(&window, end - 60., 110.);
+    render(&window, "replace");
+    assert_eq!(wrote.get(), 1, "replacing asks again");
     press(&window, slint::platform::Key::Escape);
     advance(300);
-    assert!(!edit.get_choosing_save() && !wrote.get());
-    edit.set_can_undo(false);
-    // Crop is the initial tool. Choose the third tool, Redact.
-    click(&window, 425., 507.);
+    render(&window, "replace-dismissed");
+    assert!(edit.get_open());
+
+    // Leaving with changes asks, without them it does not.
+    let closed = Rc::new(Cell::new(0));
+    let calls = closed.clone();
+    edit.on_close(move || calls.set(calls.get() + 1));
+    press(&window, slint::platform::Key::Escape);
+    render(&window, "leave");
+    assert_eq!(closed.get(), 0);
+    press(&window, slint::platform::Key::Escape);
+    advance(300);
+    edit.set_changed(false);
+    render(&window, "stay");
+    press(&window, slint::platform::Key::Escape);
+    assert_eq!(closed.get(), 1);
+
+    // What is covered is given as places on what is kept.
+    let received = Rc::new(Cell::new(None));
+    let seen = received.clone();
+    edit.on_cover(move |x0, y0, x1, y1| seen.set(Some([x0, y0, x1, y1])));
+    edit.set_tool(crate::EditTool::Cover);
     advance(300);
     draw(&window);
-    let button = PointerEventButton::Left;
-    window.dispatch_event(WindowEvent::PointerPressed {
-        position: LogicalPosition::new(315., 240.),
-        button,
-    });
-    window.dispatch_event(WindowEvent::PointerMoved {
-        position: LogicalPosition::new(500., 320.),
-    });
-    render(&window, "redact");
-    window.dispatch_event(WindowEvent::PointerReleased {
-        position: LogicalPosition::new(500., 320.),
-        button,
-    });
-    assert!(received.get());
-    window.set_size(LogicalSize::new(360., 240.));
-    render(&window, "editor-small");
-    edit.set_active(false);
+    drag(
+        (mid - 160. * scale, high - 100. * scale),
+        (mid + 160. * scale, high + 100. * scale),
+    );
+    render(&window, "covered");
+    let places = received.take().unwrap();
+    for (place, expected) in places.into_iter().zip([0.25, 0.25, 0.75, 0.75]) {
+        assert!((place - expected).abs() < 0.01, "{places:?}");
+    }
+    for (tool, tag) in [
+        (crate::EditTool::Crop, "crop"),
+        (crate::EditTool::Draw, "draw"),
+        (crate::EditTool::Resize, "resize"),
+    ] {
+        edit.set_tool(tool);
+        for (width, height) in [(800., 400.), (500., 600.), (360., 240.)] {
+            window.set_size(LogicalSize::new(width, height));
+            render(&window, &format!("editor-{tag}"));
+        }
+    }
+    window.set_size(LogicalSize::new(800., 540.));
+    let plot = crate::shell::plot(
+        albumen_core_api::editor::histogram(image.to_rgba8().unwrap().as_bytes()).as_ref(),
+    );
+    assert!(plot.has_data && plot.red.starts_with("M0 340L0") && plot.luminance.starts_with('M'));
+    edit.set_open(false);
+    advance(500);
+    draw(&window);
+    advance(500);
     window.set_size(LogicalSize::new(1160., 760.));
     state.set_image_x(50.);
     state.set_image_y(70.);
@@ -240,7 +318,7 @@ fn large_photo_switches_between_overview_and_detail() {
     state.set_detail_w(0.);
     state.set_image(image);
     state.set_info_open(true);
-    ui.global::<crate::MetaState>().set_graph(plot);
+    ui.global::<crate::MetaState>().set_plot(plot);
     ui.global::<crate::MetaState>().set_has_target(true);
     render(&window, "info-graph");
     state.set_open(false);

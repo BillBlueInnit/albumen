@@ -17,8 +17,9 @@ import { SettingsState, SettingsView, RootItem } from "pages/settings-view.slint
 import { StorageState, StoragePhase, StorageDialogs } from "pages/storage.slint";
 import { BatchInfoState, BatchInfoPhase, BatchInfoDialogs } from "pages/batch-info.slint";
 import { DedupeState, DedupeView, DedupeMode, DedupeMemberItem, DedupeGroupItem } from "pages/dedupe-view.slint";
-import { MetaState, MetadataEditor, InfoLine, MetadataFilterMode, MetadataSectionItem, MetadataFieldItem } from "viewer/metadata-editor.slint";
-import { EditState, PhotoEditor } from "viewer/photo-editor.slint";
+import { MetaState, MetadataEditor, InfoLine, Plot, MetadataFilterMode, MetadataSectionItem, MetadataFieldItem } from "viewer/metadata-editor.slint";
+import { EditState, EditTool } from "viewer/edit-state.slint";
+import { PhotoEditor } from "viewer/photo-editor.slint";
 import { ViewerState, PhotoViewer } from "viewer/viewer.slint";
 import { QuickView } from "viewer/quick-view.slint";
 import { Periods, PeriodLevel, PeriodCard, PeriodHeading, PeriodOverview } from "pages/periods.slint";
@@ -31,8 +32,8 @@ import {
 export {
     Theme, Metrics, ViewerBackground, DesktopStyle, Library, LibraryDialog, AppView, CardItem, NavItem, FolderPicker, FolderRow, GridState,
     TileData, HeaderData, MediaBadgeKind, SearchState, SettingsState, RootItem, StorageState, StoragePhase, BatchInfoState, BatchInfoPhase, DedupeState, DedupeMode,
-    DedupeMemberItem, DedupeGroupItem, MetaState, InfoLine, MetadataFilterMode, MetadataSectionItem, MetadataFieldItem,
-    Periods, PeriodLevel, PeriodCard, PeriodHeading, EditState, ViewerState, StripItem, CloudState, HydrationOverlayPhase, TimeShiftState, TimeShiftDiffItem, DiagnosticsState,
+    DedupeMemberItem, DedupeGroupItem, MetaState, InfoLine, Plot, MetadataFilterMode, MetadataSectionItem, MetadataFieldItem,
+    Periods, PeriodLevel, PeriodCard, PeriodHeading, EditState, EditTool, ViewerState, StripItem, CloudState, HydrationOverlayPhase, TimeShiftState, TimeShiftDiffItem, DiagnosticsState,
 }
 
 export component AppWindow inherits Window {
@@ -55,12 +56,10 @@ export component AppWindow inherits Window {
     in property <int> caption-hover;
     in property <bool> is-maximized;
     // Areas of the title bar that take clicks instead of moving the window.
-    private property <bool> edit-bar: EditState.active && root.width >= 640px;
-    private property <length> edit-end: root.width - max(16px, Metrics.buttons-right + 12px);
-    out property <length> client-left-x: root.edit-bar ? 16px : ViewerState.full-view ? viewer.left-area-x : menu-btn.x;
-    out property <length> client-left-w: root.edit-bar ? 32px : ViewerState.full-view ? viewer.left-area-w : menu-btn.width;
-    out property <length> client-right-x: root.edit-bar ? root.edit-end - 254px : ViewerState.full-view ? viewer.right-area-x : root.wide-search ? search-field.x : search-btn.x;
-    out property <length> client-right-w: root.edit-bar ? 254px : ViewerState.full-view ? viewer.right-area-w : root.wide-search ? search-field.width : search-btn.width;
+    out property <length> client-left-x: EditState.open ? editor.left-area-x : ViewerState.full-view ? viewer.left-area-x : menu-btn.x;
+    out property <length> client-left-w: EditState.open ? editor.left-area-w : ViewerState.full-view ? viewer.left-area-w : menu-btn.width;
+    out property <length> client-right-x: EditState.open ? editor.right-area-x : ViewerState.full-view ? viewer.right-area-x : root.wide-search ? search-field.x : search-btn.x;
+    out property <length> client-right-w: EditState.open ? editor.right-area-w : ViewerState.full-view ? viewer.right-area-w : root.wide-search ? search-field.width : search-btn.width;
     callback client-areas-changed();
     changed client-left-x => { root.client-areas-changed(); }
     changed client-left-w => { root.client-areas-changed(); }
@@ -100,7 +99,11 @@ export component AppWindow inherits Window {
     changed roomy => { root.edge-moves = false; root.pane-open = root.roomy; }
     changed minimal => { root.pane-open = root.roomy; }
     out property <length> sidebar-width: root.roomy && root.pane-open ? root.pane-width : root.minimal ? 0px : 48px;
-    // The content slides along with the edge of the pane. It gets its final width at once.
+    // The content slides along with the edge of the pane. It is laid out for its final width at
+    // once, while the sheet below it always reaches to the panel or the edge of the window.
+    private property <length> content-width: root.width - root.sidebar-width - (root.info-open && root.info-docked ? root.info-width : 0px);
+    private property <length> info-edge: root.info-open && root.info-docked ? root.info-width : 0px;
+    animate info-edge { duration: Motion.spatial; easing: Motion.effects-curve; }
     private property <length> pane-edge: root.sidebar-width;
     private property <bool> edge-moves;
     animate pane-edge { duration: root.edge-moves ? Motion.spatial : 0ms; easing: Motion.effects-curve; }
@@ -121,7 +124,8 @@ export component AppWindow inherits Window {
 
     function focus-page() {
         if root.covered {
-            if ViewerState.full-view && !root.asking { viewer.focus-info(); }
+            if EditState.open && !root.asking { editor.focus(); }
+            else if ViewerState.full-view && !root.asking { viewer.focus-info(); }
             else if ViewerState.open && !root.asking { quick.focus(); }
             return;
         }
@@ -223,7 +227,7 @@ export component AppWindow inherits Window {
         sheet := Rectangle {
             x: root.pane-edge;
             y: Metrics.toolbar-height;
-            width: parent.width - root.sidebar-width - (root.info-open && root.info-docked ? root.info-width : 0px);
+            width: parent.width - root.pane-edge - root.info-edge;
             height: parent.height - self.y;
             background: Theme.canvas;
             border-top-left-radius: root.sidebar-width > 0px ? Metrics.radius-overlay : 0px;
@@ -242,7 +246,9 @@ export component AppWindow inherits Window {
 
             body := FocusScope {
                 enabled: !root.floating;
+                x: 0px;
                 y: root.header-height;
+                width: root.content-width;
                 height: parent.height - self.y;
                 private property <bool> searching: Library.view == AppView.search;
                 // The navigation already shows the first level when it is open.
@@ -265,6 +271,7 @@ export component AppWindow inherits Window {
                         enabled: Library.shows-grid && !root.covered;
                         y: body.grid-y;
                         height: max(0px, parent.height - body.grid-y);
+                        right-edge: sheet.width;
                         menu-requested(x, y) => { photo-menu.place-x = x; photo-menu.place-y = y; menu.show(); }
                     }
                 }
@@ -363,17 +370,14 @@ export component AppWindow inherits Window {
     }
 
     viewer := PhotoViewer {
-        enabled: ViewerState.full-view && !root.asking && !EditState.active;
+        enabled: ViewerState.full-view && !root.asking && !EditState.open;
+        lends-photo: editor.present;
         hovered-button: root.caption-hover;
         // Rust takes this back before the library can be seen again.
         changed covers-library => { if self.covers-library { Theme.above-photo = true; } }
     }
     quick := QuickView { enabled: ViewerState.open && ViewerState.quick && !root.asking; }
-    if EditState.active : PhotoEditor {
-        live: ViewerState.is-live;
-        filename: ViewerState.filename;
-        fullscreen: ViewerState.fullscreen;
-    }
+    editor := PhotoEditor { enabled: EditState.open && !root.asking; }
     if Metrics.windows-chrome && !ViewerState.fullscreen : WindowButtons {
         x: parent.width - self.width;
         y: 0px;
@@ -476,7 +480,7 @@ export component AppWindow inherits Window {
         visible: self.shown > 0.01;
         opacity: self.shown;
         x: (parent.width - self.width) / 2;
-        y: parent.height - self.height - 20px + (1 - self.shown) * Motion.rise;
+        y: parent.height - self.height - (EditState.open ? 116px : ViewerState.full-view ? viewer.strip-room + 16px : 20px) + (1 - self.shown) * Motion.rise;
         width: min(message.preferred-width + 36px, parent.width - 32px);
         height: 40px;
         border-radius: Metrics.radius-overlay;

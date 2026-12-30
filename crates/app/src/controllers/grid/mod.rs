@@ -885,7 +885,7 @@ impl GridController {
 
         self.ensure_page_cache(slice.item_range);
         self.reconcile_tile_slots(&slice, must_update_coords);
-        self.tiles_move = false;
+        let rearranged = std::mem::take(&mut self.tiles_move);
         self.reconcile_headers(&slice, must_update_coords);
 
         if let Some(ui) = self.ui.upgrade() {
@@ -893,6 +893,9 @@ impl GridController {
             let shift = self.snap(self.origin_y - self.scroll_y) as f32;
             state.set_shift_y(shift);
             state.set_tile_size(self.layout.tile_size() as f32);
+            if rearranged {
+                state.set_arrangement(state.get_arrangement().wrapping_add(1));
+            }
             state.set_scrollbar_needed(needed);
             state.set_scroll_ratio(if needed {
                 (self.scroll_y / max_s).clamp(0.0, 1.0) as f32
@@ -1029,6 +1032,7 @@ impl GridController {
                     d.x = x_f;
                     d.y = doc_y_rel;
                     d.moves = false;
+                    d.arrives = false;
                     self.tile_pool.set_row_data(slot, d);
                 }
                 continue;
@@ -1062,7 +1066,15 @@ impl GridController {
                 focused,
                 total_items,
             );
-            data.moves = known_slot.is_some();
+            if self.tiles_move {
+                // Photos of one row keep their order and distance. What leaves the row would
+                // cross the others on its way.
+                let same_row = known_slot
+                    .and_then(|slot| self.tile_pool.row_data(slot))
+                    .is_some_and(|old| (old.y - doc_y_rel).abs() < placement.size as f32 * 0.6);
+                data.moves = same_row;
+                data.arrives = !same_row;
+            }
             self.item_for_slot[slot] = Some(item.id);
             self.item_index_for_slot[slot] = Some(placement.item_index);
             self.slot_for_item.insert(item.id, slot);
@@ -1201,6 +1213,7 @@ impl GridController {
             x,
             y,
             moves: false,
+            arrives: false,
             has_image,
             image,
             selected,

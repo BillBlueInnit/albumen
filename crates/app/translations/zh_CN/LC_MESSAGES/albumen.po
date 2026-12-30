@@ -11,11 +11,17 @@ msgstr ""
 msgid "4 or more stars"
 msgstr "四星及以上"
 
+msgid "A Live Photo keeps its original. The copy is a still photo."
+msgstr "实况照片会保留原件，另存的是静态照片。"
+
 msgid "About"
 msgstr "关于"
 
 msgid "Add Folder"
 msgstr "添加文件夹"
+
+msgid "Add folders to restrict indexing to those locations."
+msgstr "添加文件夹后，将只扫描指定的文件夹。"
 
 msgid "Add Keywords"
 msgstr "添加关键字"
@@ -23,14 +29,8 @@ msgstr "添加关键字"
 msgid "Add more photos"
 msgstr "添加更多照片"
 
-msgid "Add to Album"
-msgstr "加入相册"
-
 msgid "Add to Favorites"
 msgstr "加入收藏"
-
-msgid "Add “{}”"
-msgstr "添加「{}」"
 
 msgid "Album name"
 msgstr "相册名称"
@@ -40,6 +40,9 @@ msgstr "Albumen"
 
 msgid "Albumen is offered in “Open with”."
 msgstr "「打开方式」中已有 Albumen。"
+
+msgid "Albumen will scan local drives for photos and videos and build an index. Your files won’t be moved, changed, or uploaded. You can adjust the scan scope in Settings at any time."
+msgstr "Albumen 将扫描本地磁盘中的照片和视频，并建立索引。原始文件不会被移动、修改或上传。你可以随时在设置中调整扫描范围。"
 
 msgid "Albumen {} is available"
 msgstr "Albumen {} 可以更新"
@@ -53,6 +56,9 @@ msgstr "相册和设置保存在你的用户文件夹。"
 msgid "Albums and settings are next to the program and move with it."
 msgstr "相册和设置放在程序旁边，可以一起带走。"
 
+msgid "Albums show photos and videos directly inside each folder."
+msgstr "相册只显示每个文件夹内直接存放的照片和视频。"
+
 msgid "All"
 msgstr "全部"
 
@@ -62,11 +68,11 @@ msgstr "全部字段"
 msgid "All folders"
 msgstr "全部文件夹"
 
+msgid "All local drives"
+msgstr "全部本地磁盘"
+
 msgid "Always"
 msgstr "始终"
-
-msgid "An album collects photos from different folders without moving them."
-msgstr "相册可以把不同文件夹里的照片归到一起，照片本身不会移动。"
 
 msgid "Animations"
 msgstr "动画"
@@ -95,14 +101,17 @@ msgstr "作者"
 msgid "Back"
 msgstr "返回"
 
+msgid "Back to the photo"
+msgstr "返回照片"
+
 msgid "Beta"
 msgstr "测试版"
 
 msgid "Black"
 msgstr "纯黑"
 
-msgid "Bring your photos together"
-msgstr "把你的照片放到一起"
+msgid "Blue"
+msgstr "蓝色"
 
 msgid "Cache"
 msgstr "缓存"
@@ -124,12 +133,6 @@ msgstr "检查更新"
 
 msgid "Check Now"
 msgstr "立即检查"
-
-msgid "Choose another folder"
-msgstr "选择其他文件夹"
-
-msgid "Choose the folders with your photos. They stay where they are and are never changed without asking."
-msgstr "选择存放照片的文件夹。照片留在原处，未经你同意不会改动。"
 
 msgid "Clear"
 msgstr "清除"
@@ -170,8 +173,8 @@ msgstr "无法下载文件"
 msgid "Crash minidumps may contain snippets of in-memory state; inspect the zip before sharing."
 msgstr "崩溃转储文件可能包含内存状态片段；分享压缩包前请先检查内容。"
 
-msgid "Create"
-msgstr "创建"
+msgid "Crop"
+msgstr "裁剪"
 
 msgid "Dark"
 msgstr "深色"
@@ -182,12 +185,6 @@ msgstr "降低相似度阈值"
 msgid "Default photo viewer"
 msgstr "默认看图应用"
 
-msgid "Delete Album"
-msgstr "删除相册"
-
-msgid "Delete Album?"
-msgstr "删除相册？"
-
 msgid "Description"
 msgstr "描述"
 
@@ -196,6 +193,9 @@ msgstr "诊断"
 
 msgid "Discard"
 msgstr "放弃更改"
+
+msgid "Discard your changes?"
+msgstr "放弃更改？"
 
 msgid "Download"
 msgstr "下载"
@@ -208,6 +208,12 @@ msgstr "从云端下载？"
 
 msgid "Downloading original..."
 msgstr "正在下载原图..."
+
+msgid "Drag over what nobody should see. It is removed from the saved photo for good."
+msgstr "拖动选出要遮住的内容，保存后会彻底去除，无法还原。"
+
+msgid "Draw"
+msgstr "涂鸦"
 
 msgid "Duplicates"
 msgstr "去重"
@@ -223,6 +229,9 @@ msgstr "展开编辑"
 
 msgid "Edit Info"
 msgstr "编辑信息"
+
+msgid "Edit photo"
+msgstr "编辑照片"
 
 msgid "Exact Duplicates"
 msgstr "完全相同"
@@ -245,6 +254,9 @@ msgstr "查找文件夹"
 msgid "Find a photo"
 msgstr "查找照片"
 
+msgid "Find photos and videos on your drives and browse them together in Albumen."
+msgstr "从磁盘中找到照片和视频，在 Albumen 中统一浏览。"
+
 msgid "Find photos you have more than once"
 msgstr "找出重复的照片"
 
@@ -252,9 +264,6 @@ msgid "Fix invalid fields before saving"
 msgstr "保存前请先修正无效字段"
 
 msgid "Folder"
-msgstr "文件夹"
-
-msgid "Folders"
 msgstr "文件夹"
 
 msgid "Follow System"
@@ -275,8 +284,14 @@ msgstr "来自相机"
 msgid "Full screen"
 msgstr "全屏"
 
+msgid "Green"
+msgstr "绿色"
+
 msgid "Grey"
 msgstr "中性灰"
+
+msgid "Height in pixels"
+msgstr "高度（像素）"
 
 msgid "Hidden"
 msgstr "隐藏"
@@ -284,11 +299,11 @@ msgstr "隐藏"
 msgid "Hide albums"
 msgstr "收起相册"
 
-msgid "Hide folders"
-msgstr "收起文件夹"
-
 msgid "High contrast"
 msgstr "高对比度"
+
+msgid "Histogram"
+msgstr "直方图"
 
 msgid "Hours"
 msgstr "小时"
@@ -301,6 +316,12 @@ msgstr "包含离线设备"
 
 msgid "Increase similarity threshold"
 msgstr "提高相似度阈值"
+
+msgid "Index photos"
+msgstr "建立照片索引"
+
+msgid "Indexing paused"
+msgstr "索引已暂停"
 
 msgid "Info"
 msgstr "信息"
@@ -395,9 +416,6 @@ msgstr "静音"
 msgid "Never"
 msgstr "从不"
 
-msgid "New Album"
-msgstr "新建相册"
-
 msgid "Next"
 msgstr "下一张"
 
@@ -409,9 +427,6 @@ msgstr "没有发现重复照片"
 
 msgid "No favorites yet"
 msgstr "还没有收藏的照片"
-
-msgid "No folders configured yet"
-msgstr "尚未配置文件夹"
 
 msgid "No items selected for time shift."
 msgstr "未选择要调整时间的项目。"
@@ -479,8 +494,14 @@ msgstr "打开 {}"
 msgid "Opens photos in Albumen when you double-click them."
 msgstr "双击照片时用 Albumen 打开。"
 
+msgid "Pair as Live Photo"
+msgstr "配对为实况照片"
+
 msgid "Pause"
 msgstr "暂停"
+
+msgid "Pause indexing"
+msgstr "暂停建立索引"
 
 msgid "Photo"
 msgstr "照片"
@@ -503,11 +524,11 @@ msgstr "附近的照片"
 msgid "Photos stay where they are. Nothing is copied or moved."
 msgstr "照片留在原处，不会复制或移动。"
 
+msgid "pixels"
+msgstr "像素"
+
 msgid "Play"
 msgstr "播放"
-
-msgid "Quick View"
-msgstr "速览"
 
 msgid "Play Live Photo"
 msgstr "播放实况照片"
@@ -536,6 +557,9 @@ msgstr "上一张"
 msgid "Project page"
 msgstr "GitHub 项目主页"
 
+msgid "Quick View"
+msgstr "速览"
+
 msgid "Rating"
 msgstr "评分"
 
@@ -548,14 +572,20 @@ msgstr "回收"
 msgid "Recycle {}"
 msgstr "回收 {} 项"
 
+msgid "Red"
+msgstr "红色"
+
+msgid "Redact"
+msgstr "打码"
+
+msgid "Redo"
+msgstr "重做"
+
 msgid "Reduced"
 msgstr "减少"
 
 msgid "Release channel"
 msgstr "更新通道"
-
-msgid "Remove from Album"
-msgstr "移出相册"
 
 msgid "Remove from Favorites"
 msgstr "取消收藏"
@@ -563,11 +593,23 @@ msgstr "取消收藏"
 msgid "Remove {}"
 msgstr "移除 {}"
 
+msgid "Removing the last folder expands the scan to all local drives, including connected removable drives."
+msgstr "移除最后一个文件夹后，扫描范围将扩大至全部本地磁盘，包括已连接的移动磁盘。"
+
 msgid "Rename"
 msgstr "重命名"
 
 msgid "Rename Album"
 msgstr "重命名相册"
+
+msgid "Replace"
+msgstr "覆盖"
+
+msgid "Replace Original…"
+msgstr "覆盖原图…"
+
+msgid "Replace the original?"
+msgstr "覆盖原图？"
 
 msgid "Reset"
 msgstr "重置"
@@ -575,8 +617,14 @@ msgstr "重置"
 msgid "Reset field"
 msgstr "重置字段"
 
+msgid "Resize"
+msgstr "调整尺寸"
+
 msgid "Restart to finish"
 msgstr "重启以完成更新"
+
+msgid "Resume indexing"
+msgstr "继续建立索引"
 
 msgid "Rotate left 90°"
 msgstr "向左旋转 90°"
@@ -587,8 +635,14 @@ msgstr "向右旋转 90°"
 msgid "Save"
 msgstr "保存"
 
+msgid "Save a Copy"
+msgstr "保存副本"
+
 msgid "Saving…"
 msgstr "正在保存…"
+
+msgid "Scan local drives?"
+msgstr "扫描本地磁盘？"
 
 msgid "Scan now"
 msgstr "立即扫描"
@@ -626,9 +680,6 @@ msgstr "选中所有多余的"
 msgid "Select photos and press the heart to find them here."
 msgstr "选中照片后点心形按钮，就会出现在这里。"
 
-msgid "Select photos in the timeline and add them to this album."
-msgstr "在时间轴中选中照片，然后加入这个相册。"
-
 msgid "Separated by commas"
 msgstr "用逗号分隔"
 
@@ -653,9 +704,6 @@ msgstr "显示"
 msgid "Show albums"
 msgstr "展开相册"
 
-msgid "Show folders"
-msgstr "展开文件夹"
-
 msgid "Show in Folder"
 msgstr "在文件夹中显示"
 
@@ -674,11 +722,20 @@ msgstr "缩小缩略图"
 msgid "Stable"
 msgstr "稳定版"
 
+msgid "Start indexing"
+msgstr "开始索引"
+
+msgid "Start scan"
+msgstr "开始扫描"
+
 msgid "Stop"
 msgstr "停止"
 
 msgid "Stop Live Photo"
 msgstr "停止播放实况照片"
+
+msgid "Straighten"
+msgstr "校正角度"
 
 msgid "Switch to portable mode?"
 msgstr "切换到便携模式？"
@@ -710,17 +767,32 @@ msgstr "程序所在的文件夹不能写入，数据只能放在你的用户文
 msgid "The old data is only deleted once the copy has been checked."
 msgstr "核对无误后才会删除旧数据。"
 
+msgid "The photo in its folder is overwritten and cannot be restored. Some of its information may be lost."
+msgstr "文件夹里的原图会被覆盖，无法恢复，部分照片信息可能丢失。"
+
+msgid "The photo stays as it was."
+msgstr "照片会保持原样。"
+
 msgid "Theme"
 msgstr "主题"
 
 msgid "There is a second library that is not used"
 msgstr "另一处还有一份没有使用的图库数据"
 
+msgid "Thick"
+msgstr "粗"
+
+msgid "Thin"
+msgstr "细"
+
 msgid "This album is empty"
 msgstr "相册暂无照片"
 
 msgid "This build does not update itself. Install a newer version to update."
 msgstr "此版本不会自动更新。请安装新版本来更新。"
+
+msgid "This format can only be saved as a copy."
+msgstr "这种格式只能保存为副本。"
 
 msgid "This format is never changed. Your edits are kept in the library."
 msgstr "这种格式的原文件不会改动，修改保存在图库中。"
@@ -730,6 +802,9 @@ msgstr "此项目仅保存在云端（{}）。是否下载以查看原图？"
 
 msgid "This item is stored online only. Download it to view the original?"
 msgstr "此项目仅保存在云端。是否下载以查看原图？"
+
+msgid "This renames the folder on disk, including the path of every file inside."
+msgstr "这会重命名磁盘上的文件夹，其中所有文件的路径也会改变。"
 
 msgid "Timeline"
 msgstr "时间轴"
@@ -746,6 +821,9 @@ msgstr "到"
 msgid "Tolerance"
 msgstr "宽松程度"
 
+msgid "Tools"
+msgstr "工具"
+
 msgid "Try fewer or other words, or reset the filters."
 msgstr "换个词或减少关键词，也可以重置筛选条件。"
 
@@ -758,11 +836,20 @@ msgstr "无法播放此视频。"
 msgid "Unchanged"
 msgstr "保持不变"
 
+msgid "Undo"
+msgstr "撤销"
+
 msgid "Undo Last"
 msgstr "撤销上次"
 
+msgid "Undo previous batch"
+msgstr "撤销上一批操作"
+
 msgid "Unmute"
 msgstr "取消静音"
+
+msgid "Unpair"
+msgstr "解除配对"
 
 msgid "Until Albumen is closed. The system setting is followed as well."
 msgstr "仅在本次运行期间有效，同时也会跟随系统设置。"
@@ -788,6 +875,9 @@ msgstr "版本 {}"
 msgid "Video"
 msgstr "视频"
 
+msgid "Video and Live Photo playback are unavailable on this system."
+msgstr "当前系统不支持播放视频和实况照片。"
+
 msgid "Videos"
 msgstr "视频"
 
@@ -806,6 +896,15 @@ msgstr "正在等待云盘服务..."
 msgid "What is new"
 msgstr "更新内容"
 
+msgid "What you covered is removed for good, so it can only be saved as a new photo. The original stays unchanged."
+msgstr "打码内容会彻底去除，因此只能保存为新照片，原图不变。"
+
+msgid "White"
+msgstr "白色"
+
+msgid "Width in pixels"
+msgstr "宽度（像素）"
+
 msgid "With time zone"
 msgstr "带时区信息"
 
@@ -814,6 +913,9 @@ msgstr "同时写入 .xmp 文件"
 
 msgid "Years"
 msgstr "年"
+
+msgid "Yellow"
+msgstr "黄色"
 
 msgid "You have unsaved changes."
 msgstr "您有未保存的更改。"
@@ -836,131 +938,5 @@ msgstr "{} 星及以上"
 msgid "{} unsaved change(s)"
 msgstr "{} 项未保存的更改"
 
-msgid "{} will be added to it."
-msgstr "会把 {} 加入这个相册。"
-
 msgid "{}% downloaded"
 msgstr "已下载 {}%"
-
-msgid "“{}” is removed. Its photos stay in your library."
-msgstr "将删除「{}」，其中的照片仍保留在图库里。"
-
-msgid "Undo previous batch"
-msgstr "撤销上一批操作"
-
-msgid "Albums show photos and videos directly inside each folder."
-msgstr "相册只显示每个文件夹内直接存放的照片和视频。"
-
-msgid "This renames the folder on disk, including the path of every file inside."
-msgstr "这会重命名磁盘上的文件夹，其中所有文件的路径也会改变。"
-
-msgid "Unpair"
-msgstr "解除配对"
-
-msgid "Pair as Live Photo"
-msgstr "配对为实况照片"
-
-msgid "Straighten"
-msgstr "校正角度"
-
-msgid "Save photo"
-msgstr "保存照片"
-
-msgid "Save a new copy and keep the original unchanged."
-msgstr "另存一份新照片，保留原图。"
-
-msgid "Drag a rectangle to cover sensitive details."
-msgstr "拖出矩形，遮住敏感内容。"
-
-msgid "Drag on the photo to draw."
-msgstr "在照片上拖动即可涂鸦。"
-
-msgid "Edit photo"
-msgstr "编辑照片"
-
-msgid "Undo"
-msgstr "撤销"
-
-msgid "Redo"
-msgstr "重做"
-
-msgid "Save a copy"
-msgstr "保存副本"
-
-msgid "Replace original"
-msgstr "覆盖原图"
-
-msgid "Working…"
-msgstr "正在处理…"
-
-msgid "Redaction saves a flat PNG without metadata. The original stays unchanged."
-msgstr "打码将导出无元数据的扁平 PNG，原文件保持不变。"
-
-msgid "Drag on the photo to draw, redact or crop."
-msgstr "在照片上拖动即可涂鸦、打码或裁剪。"
-
-msgid "Draw"
-msgstr "涂鸦"
-
-msgid "Redact"
-msgstr "打码"
-
-msgid "Crop"
-msgstr "裁剪"
-
-msgid "Resize"
-msgstr "调整尺寸"
-
-msgid "Width in pixels"
-msgstr "宽度（像素）"
-
-msgid "Height in pixels"
-msgstr "高度（像素）"
-
-msgid "Replace original?"
-msgstr "确定覆盖原图？"
-
-msgid "This permanently replaces the photo. Some metadata may be lost."
-msgstr "原图将被永久替换，部分元数据可能丢失。"
-
-msgid "RGB and luminance"
-msgstr "RGB 和亮度"
-
-msgid "Video and Live Photo playback are unavailable on this system."
-msgstr "当前系统不支持播放视频和实况照片。"
-
-msgid "Start indexing"
-msgstr "开始索引"
-
-msgid "Pause indexing"
-msgstr "暂停建立索引"
-
-msgid "Resume indexing"
-msgstr "继续建立索引"
-
-msgid "Indexing paused"
-msgstr "索引已暂停"
-
-msgid "Index photos"
-msgstr "建立照片索引"
-
-msgid "Find photos and videos on your drives and browse them together in Albumen."
-msgstr "从磁盘中找到照片和视频，在 Albumen 中统一浏览。"
-
-msgid "Scan local drives?"
-msgstr "扫描本地磁盘？"
-
-msgid "Albumen will scan local drives for photos and videos and build an index. Your files won’t be moved, changed, or uploaded. You can adjust the scan scope in Settings at any time."
-msgstr "Albumen 将扫描本地磁盘中的照片和视频，并建立索引。原始文件不会被移动、修改或上传。你可以随时在设置中调整扫描范围。"
-
-msgid "Start scan"
-msgstr "开始扫描"
-
-msgid "All local drives"
-msgstr "全部本地磁盘"
-
-msgid "Removing the last folder expands the scan to all local drives, including connected removable drives."
-msgstr "移除最后一个文件夹后，扫描范围将扩大至全部本地磁盘，包括已连接的移动磁盘。"
-
-msgid "Add folders to restrict indexing to those locations."
-msgstr "添加文件夹后，将只扫描指定的文件夹。"

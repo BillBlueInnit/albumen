@@ -28,7 +28,12 @@ use crate::{AppWindow, DesktopStyle, Metrics, Theme, format::UiLocale};
 /// delegates shaping and system font selection to the platform backend.
 pub(crate) fn apply_desktop_style(ui: &AppWindow, locale: UiLocale) {
     let metrics = ui.global::<Metrics>();
-    metrics.set_windows_chrome(cfg!(windows));
+    let style = desktop_style();
+    metrics.set_windows_chrome(style == DesktopStyle::Windows);
+    if !cfg!(windows) {
+        // Its symbol font comes with Windows. `Glyph` draws the symbols without one.
+        metrics.set_symbol_font("".into());
+    }
     metrics.set_font_family(
         match (cfg!(windows), locale) {
             (true, UiLocale::ZhCn) => "Microsoft YaHei UI",
@@ -37,17 +42,34 @@ pub(crate) fn apply_desktop_style(ui: &AppWindow, locale: UiLocale) {
         }
         .into(),
     );
-    if cfg!(target_os = "macos") {
+    if style == DesktopStyle::Mac {
         metrics.set_font_size_body(13.);
         // As high as a window's title bar with its toolbar, which centers the three buttons.
         metrics.set_toolbar_height(52.);
         metrics.set_buttons_left(76.);
     }
-    ui.global::<Theme>().set_style(desktop_style());
+    ui.global::<Theme>().set_style(style);
+}
+
+/// Shows the look of another desktop in a debug build, to review it without that system.
+fn simulated_style() -> Option<DesktopStyle> {
+    if !cfg!(debug_assertions) {
+        return None;
+    }
+    match std::env::var("ALBUMEN_STYLE").ok()?.as_str() {
+        "windows" => Some(DesktopStyle::Windows),
+        "mac" => Some(DesktopStyle::Mac),
+        "gnome" => Some(DesktopStyle::Gnome),
+        "plasma" => Some(DesktopStyle::Plasma),
+        _ => None,
+    }
 }
 
 /// The design language of the desktop that the app runs on.
 fn desktop_style() -> DesktopStyle {
+    if let Some(style) = simulated_style() {
+        return style;
+    }
     if cfg!(windows) {
         return DesktopStyle::Windows;
     }

@@ -1,94 +1,99 @@
-//! A display-only density plot. The transparent area lets the Info panel show through.
+//! How bright the pixels of a photo are, as curves for the Info panel. It is only looked at.
 #![forbid(unsafe_code)]
 
-const WIDTH: usize = 512;
-const HEIGHT: usize = 200;
+/// Points of each curve.
+const POINTS: usize = 128;
 
-/// Straight RGBA, two samples per intensity bin. All channels share a scale.
-pub fn histogram(bytes: &[u8]) -> Vec<u8> {
-    let mut bins = [[0u32; 4]; 256];
+/// Curves from 0 (black, left) to 1 (white, right), all on the same scale from 0 to 1.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Histogram {
+    pub red: Vec<f32>,
+    pub green: Vec<f32>,
+    pub blue: Vec<f32>,
+    pub luminance: Vec<f32>,
+}
+
+/// Counts straight RGBA pixels. Transparent ones are left out.
+pub fn histogram(bytes: &[u8]) -> Option<Histogram> {
+    let mut bins = [[0u32; 256]; 4];
     let pixels = bytes.as_chunks::<4>().0;
-    for &[r, g, b, a] in pixels.iter().step_by(pixels.len().div_ceil(250_000).max(1)) {
+    for &[r, g, b, a] in pixels.iter().step_by(pixels.len().div_ceil(400_000).max(1)) {
         if a == 0 {
             continue;
         }
         let [r, g, b] = [r, g, b].map(usize::from);
-        for (i, v) in [r, g, b, (54 * r + 183 * g + 19 * b + 128) / 256]
-            .into_iter()
-            .enumerate()
-        {
-            bins[v][i] += 1;
+        let light = (54 * r + 183 * g + 19 * b + 128) / 256;
+        for (channel, value) in bins.iter_mut().zip([r, g, b, light]) {
+            channel[value] += 1;
         }
     }
-    // A short symmetric filter joins adjacent bins. Square-root scaling keeps
-    // midtones visible without lifting every isolated pixel to the top.
-    let mut levels = [[0f32; 4]; 256];
-    let mut peak = 1f32;
-    for (x, row) in levels.iter_mut().enumerate() {
-        for (channel, value) in row.iter_mut().enumerate() {
-            for (i, weight) in [1., 4., 6., 4., 1.].into_iter().enumerate() {
-                *value += bins[(x + i).saturating_sub(2).min(255)][channel] as f32 * weight;
-            }
-            *value = value.sqrt();
-            peak = peak.max(*value);
-        }
+    let curves = bins.map(|channel| curve(&channel));
+    // Large areas of one tone, such as a black frame, must not press everything else flat.
+    // They run into the top instead.
+    let mut heights: Vec<f32> = curves.iter().flatten().copied().collect();
+    heights.sort_by(f32::total_cmp);
+    let top = heights[heights.len() * 99 / 100].max(heights[heights.len() - 1] * 0.25);
+    if top <= 0. {
+        return None;
     }
-    let mut out = vec![0; WIDTH * HEIGHT * 4];
-    for x in 0..WIDTH {
-        let u = (x as f32 * 0.5 - 0.25).max(0.);
-        let first = u as usize;
-        let next = (first + 1).min(255);
-        let heights: [f32; 4] = std::array::from_fn(|c| {
-            let left = levels[first][c];
-            let right = levels[next][c];
-            (left + (right - left) * u.fract()) * (HEIGHT - 5) as f32 / peak
-        });
-        for y in 0..HEIGHT {
-            let h = y as f32 + 0.5;
-            let mut rgb = [0f32; 3];
-            let mut alpha = 0f32;
-            for (c, top) in heights.into_iter().enumerate() {
-                if top == 0. || h > top + 1.5 {
-                    continue;
-                }
-                let edge = (1.7 - (h - top).abs()).clamp(0., 1.);
-                let fill = if c == 3 { 0.19 } else { 0.48 };
-                let strength = fill + edge * (1. - fill);
-                let ink = [
-                    [255., 74., 92.],
-                    [63., 224., 149.],
-                    [80., 149., 255.],
-                    [224., 227., 235.],
-                ][c];
-                for (v, ink) in rgb.iter_mut().zip(ink) {
-                    *v = (*v + strength * ink).min(255.);
-                }
-                alpha = alpha.max(strength);
-            }
-            if alpha > 0. {
-                let i = ((HEIGHT - 1 - y) * WIDTH + x) * 4;
-                for (v, ink) in out[i..i + 3].iter_mut().zip(rgb) {
-                    *v = (ink / alpha).round() as u8;
-                }
-                out[i + 3] = (alpha * 238.).round() as u8;
-            }
-        }
-    }
-    out
+    let [red, green, blue, luminance] =
+        curves.map(|curve| curve.into_iter().map(|v| (v / top).min(1.)).collect());
+    Some(Histogram {
+        red,
+        green,
+        blue,
+        luminance,
+    })
+}
+
+/// A photo has gaps and spikes between neighboring values that say nothing about it.
+fn curve(bins: &[u32; 256]) -> Vec<f32> {
+    let weight = |distance: f32| (-distance * distance / (2. * 2.6 * 2.6)).exp();
+    (0..POINTS)
+        .map(|point| {
+            let at = point as f32 * 255. / (POINTS - 1) as f32;
+            let low = (at - 8.).max(0.) as usize;
+            let high = ((at + 8.) as usize).min(255);
+            let (sum, total) = (low..=high).fold((0., 0.), |(sum, total), bin| {
+                let w = weight(bin as f32 - at);
+                (sum + bins[bin] as f32 * w, total + w)
+            });
+            // Between linear, which hides quiet tones, and logarithmic, which hides loud ones.
+            (sum / total).powf(0.7)
+        })
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
-    fn transparent_pixels_make_no_trace_and_primary_peaks_are_separate() {
-        assert!(histogram(&[255, 0, 0, 0]).iter().all(|b| *b == 0));
-        let chart = histogram(&[30, 100, 210, 255]);
-        assert_eq!(chart.len(), WIDTH * HEIGHT * 4);
-        for (channel, bin) in [30, 100, 210].into_iter().enumerate() {
-            let i = ((HEIGHT - 10) * WIDTH + bin * 2) * 4;
-            assert!(chart[i + channel] > 215 && chart[i + 3] > 0);
+    fn transparent_pixels_do_not_count_and_every_channel_peaks_at_its_value() {
+        assert_eq!(histogram(&[255, 0, 0, 0]), None);
+        assert_eq!(histogram(&[]), None);
+        let chart = histogram(&[30, 100, 210, 255].repeat(64)).unwrap();
+        for (curve, value) in [(&chart.red, 30.), (&chart.green, 100.), (&chart.blue, 210.)] {
+            assert_eq!(curve.len(), POINTS);
+            let peak = curve
+                .iter()
+                .enumerate()
+                .max_by(|a, b| a.1.total_cmp(b.1))
+                .unwrap()
+                .0;
+            assert!((peak as f32 * 255. / 127. - value).abs() <= 3., "{peak}");
+            assert!(curve.iter().all(|v| (0. ..=1.).contains(v)));
         }
-        assert_eq!(chart[3], 0);
+    }
+
+    #[test]
+    fn one_loud_tone_leaves_the_others_visible() {
+        let mut bytes = [0, 0, 0, 255].repeat(100_000);
+        for value in 60..200 {
+            bytes.extend([value, value, value, 255].repeat(100));
+        }
+        let chart = histogram(&bytes).unwrap();
+        assert_eq!(chart.luminance[0], 1.);
+        assert!(chart.luminance[64] > 0.02, "{}", chart.luminance[64]);
     }
 }

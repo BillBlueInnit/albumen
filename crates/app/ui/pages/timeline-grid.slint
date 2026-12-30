@@ -19,6 +19,9 @@ export struct TileData {
     y: length,
     // The photo was visible before and slides to its new place.
     moves: bool,
+    // It is in another row now, or was not there. It fades in at its place, because on the way
+    // there it would cross all the others.
+    arrives: bool,
     has-image: bool,
     image: image,
     selected: bool,
@@ -51,6 +54,8 @@ export global GridState {
     in property <length> tile-size: 160px;
     // Changes when other photos are shown than before.
     in property <int> place;
+    // Changes when the same photos are arranged in another way.
+    in property <int> arrangement;
     in property <int> item-count;
     in property <int> selected-count;
 
@@ -163,6 +168,7 @@ component TileMark inherits Rectangle {
 component GridTile inherits Rectangle {
     in property <TileData> tile;
     in property <bool> grid-has-focus: true;
+    in property <float> arrival: 1;
     callback pressed();
     callback menu-requested(length, length);
     private property <bool> pending-ctrl;
@@ -190,6 +196,7 @@ component GridTile inherits Rectangle {
     animate x, y { duration: root.travel; easing: Motion.effects-curve; }
     width: root.size;
     height: root.size;
+    opacity: tile.arrives ? root.arrival : 1;
     border-radius: Metrics.radius-tile;
     background: tile.selected ? Theme.selection : transparent;
 
@@ -303,6 +310,8 @@ component GridTile inherits Rectangle {
 }
 
 export component TimelineGrid inherits FocusScope {
+    // How far the photos can be seen. While a panel moves, that is not yet their final width.
+    in property <length> right-edge: self.width;
     private property <length> thumb-height: max(
         Metrics.scrollbar-thumb-min-height,
         min(root.height, root.height * clamp(GridState.thumb-ratio, 0.0, 1.0))
@@ -317,6 +326,18 @@ export component TimelineGrid inherits FocusScope {
     private property <int> place: GridState.place;
     changed place => { root.arrived = false; arrival.start(); }
     arrival := Timer { interval: 10ms; running: false; triggered => { self.stop(); root.arrived = true; } }
+    private property <bool> arranged: true;
+    private property <float> rearranged: root.arranged ? 1 : 0;
+    animate rearranged { duration: root.arranged ? Motion.spatial : 0ms; easing: Motion.effects-curve; }
+    private property <int> arrangement: GridState.arrangement;
+    private property <int> seen;
+    // Reading the property gives the animation its start. Until then, nothing has arrived.
+    changed arrangement => {
+        root.arranged = false;
+        if root.rearranged < 1 { root.seen = GridState.arrangement; }
+        rearrange.start();
+    }
+    rearrange := Timer { interval: 10ms; running: false; triggered => { self.stop(); root.arranged = true; } }
 
     private property <duration> frame: GridState.gliding ? animation-tick() : 0ms;
     changed frame => { if GridState.gliding { GridState.glide(); } }
@@ -414,7 +435,8 @@ export component TimelineGrid inherits FocusScope {
 
     // Viewport clip wrapper (`clip` applies to Rectangle/Path, not FocusScope).
     Rectangle {
-        width: parent.width;
+        x: 0px;
+        width: max(parent.width, root.right-edge);
         height: parent.height;
         clip: true;
         background: transparent;
@@ -473,6 +495,7 @@ export component TimelineGrid inherits FocusScope {
         for tile in GridState.tiles : GridTile {
             visible: tile.valid;
             grid-has-focus: root.keyboard && root.has-focus;
+            arrival: root.seen == GridState.arrangement ? root.rearranged : 0;
             tile: tile;
             pressed => { root.keyboard = false; root.focus(); }
             menu-requested(x, y) => { root.menu-requested(x, y); }
@@ -498,7 +521,7 @@ export component TimelineGrid inherits FocusScope {
         opacity: 0.0;
         x: max(
             Metrics.spacing-sm,
-            root.width - Metrics.scrollbar-hit-width - Metrics.spacing-sm - self.width
+            root.right-edge - Metrics.scrollbar-hit-width - Metrics.spacing-sm - self.width
         ) + self.slide-x;
         y: clamp(
             root.thumb-y + (root.thumb-height - self.height) / 2,
@@ -540,7 +563,7 @@ export component TimelineGrid inherits FocusScope {
     if GridState.scrollbar-needed : Rectangle {
         private property <bool> thumb-expanded: scrollbar-touch.has-hover || GridState.is-scrubbing;
 
-        x: root.width - Metrics.scrollbar-hit-width;
+        x: root.right-edge - Metrics.scrollbar-hit-width;
         y: 0px;
         width: Metrics.scrollbar-hit-width;
         height: root.height;

@@ -56,6 +56,8 @@ use crate::controllers::viewer::ViewerController;
 use crate::event_bridge::EventBridge;
 use crate::format::UiLocale;
 
+#[cfg(test)]
+pub(crate) use editor::plot;
 pub(crate) use settings::{backdrop_to_slint, theme_mode};
 pub(crate) use viewer::decode_done;
 
@@ -221,7 +223,10 @@ impl AppShell {
             dedupe_rows: RefCell::default(),
             tasks: RefCell::new(Vec::new()),
         })));
-        with_shell(|shell| shell.sync_all(ui));
+        with_shell(|shell| {
+            shell.set_software_rendering(renderer == "software");
+            shell.sync_all(ui);
+        });
         wire(ui);
         with_shell(|shell| {
             let last = std::cell::Cell::new(None);

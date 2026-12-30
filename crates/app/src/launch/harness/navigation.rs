@@ -192,21 +192,20 @@ pub(super) fn exercise(ui: &AppWindow, grid: Grid, out: PathBuf, passed: Rc<Cell
                 if !capture(&ui, &out, "editor") {
                     return quit();
                 }
-                edit.invoke_stroke(1, 0.06, 0.76, false);
-                edit.invoke_stroke(1, 0.19, 0.925, true);
+                edit.invoke_cover(0.06, 0.76, 0.19, 0.925);
             }
-            12 if ready && edit.get_can_undo() && !edit.get_busy() => {
-                if !edit.get_redacted() || edit.get_can_replace() || !capture(&ui, &out, "redacted")
+            12 if ready && edit.get_can_undo() && !edit.get_drawing() => {
+                if !edit.get_covered() || edit.get_can_replace() || !capture(&ui, &out, "redacted")
                 {
                     return quit();
                 }
-                edit.invoke_change(0);
+                edit.invoke_undo();
             }
-            13 if ready && edit.get_can_redo() && !edit.get_busy() => {
-                if edit.get_redacted() || edit.get_can_undo() {
+            13 if ready && edit.get_can_redo() && !edit.get_drawing() => {
+                if edit.get_covered() || edit.get_changed() {
                     return quit();
                 }
-                let y = ui.get_layout_height() - 84.;
+                let y = ui.get_layout_height() - 80.;
                 let x = ui.get_layout_width() / 2.;
                 ui.window().dispatch_event(WindowEvent::PointerPressed {
                     position: LogicalPosition::new(x, y),
@@ -220,13 +219,13 @@ pub(super) fn exercise(ui: &AppWindow, grid: Grid, out: PathBuf, passed: Rc<Cell
                     button: PointerEventButton::Left,
                 });
             }
-            14 if ready && edit.get_can_undo() && !edit.get_busy() => {
-                if !capture(&ui, &out, "straightened") {
+            14 if ready && edit.get_can_undo() => {
+                if edit.get_angle() >= 0. || !capture(&ui, &out, "straightened") {
                     return quit();
                 }
                 let position = LogicalPosition::new(
-                    ui.get_layout_width() - ui.global::<crate::Metrics>().get_buttons_right() - 44.,
-                    24.,
+                    ui.get_client_right_x() + ui.get_client_right_w() - 30.,
+                    28.,
                 );
                 let button = PointerEventButton::Left;
                 ui.window()
@@ -235,7 +234,7 @@ pub(super) fn exercise(ui: &AppWindow, grid: Grid, out: PathBuf, passed: Rc<Cell
                     .dispatch_event(WindowEvent::PointerReleased { position, button });
             }
             15 if ready => {
-                passed.set(edit.get_choosing_save() && capture(&ui, &out, "save-choice"));
+                passed.set(edit.get_changed() && capture(&ui, &out, "save-choice"));
                 return quit();
             }
             _ => return,
