@@ -38,7 +38,7 @@ fn bounded((w, h): (u32, u32), limit: u32) -> (u32, u32) {
     (side(w), side(h))
 }
 
-/// A rectangle in upright source coordinates. Include a small margin for panning.
+/// A rectangle in upright source coordinates, and how large it is drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Detail {
     pub rect: [u32; 4],
@@ -46,14 +46,32 @@ pub struct Detail {
 }
 
 impl Detail {
+    /// What the window shows of the photo, and as much around it as leaves the picture sharp:
+    /// up to a third of the window on every side. Going to the lower end of a large JPEG means
+    /// reading all of it, so a small move should not need another one.
     pub fn visible(view: ViewerViewport, scale: f64, limit: u32) -> Option<Self> {
+        let density = (view.zoom * scale).min(1.);
+        let room = |extent: f64| {
+            let most = f64::from(limit) / density * view.zoom;
+            ((most - extent) / 2. - 1.).clamp(0., extent / 3.)
+        };
+        Self::around(view, scale, limit, room)
+    }
+
+    fn around(
+        view: ViewerViewport,
+        scale: f64,
+        limit: u32,
+        room: impl Fn(f64) -> f64,
+    ) -> Option<Self> {
         let (x, y, _, _) = view.image_rect();
         if view.zoom <= 0.0 || view.viewport_width <= 0.0 || view.viewport_height <= 0.0 {
             return None;
         }
         let span = |origin: f64, extent: f64, length: f64| {
-            let lo = ((-origin - 48.) / view.zoom).floor().clamp(0., length);
-            let hi = ((extent - origin + 48.) / view.zoom)
+            let more = room(extent);
+            let lo = ((-origin - more) / view.zoom).floor().clamp(0., length);
+            let hi = ((extent - origin + more) / view.zoom)
                 .ceil()
                 .clamp(lo, length);
             (lo as u32, (hi - lo) as u32)
@@ -69,6 +87,19 @@ impl Detail {
             output: bounded((need(w), need(h)), limit),
         })
     }
+
+    /// Whether it still shows everything in the window, as sharp as the photo can be there.
+    pub fn suffices(self, view: ViewerViewport, scale: f64, limit: u32) -> bool {
+        let Some(seen) = Self::around(view, scale, limit, |_| 0.) else {
+            return true;
+        };
+        let [x, y, w, h] = self.rect;
+        let [sx, sy, sw, sh] = seen.rect;
+        let covers = x <= sx && y <= sy && x + w >= sx + sw && y + h >= sy + sh;
+        let density = |d: Self| f64::from(d.output.0) / f64::from(d.rect[2].max(1));
+        covers && density(self) >= density(seen) * 0.98
+    }
+
     pub fn extract(self, source: &ViewerFrame) -> Result<ViewerFrame, ViewerError> {
         let [x, y, w, h] = self.rect;
         let (sx, sy) = source.full_size;
@@ -910,6 +941,29 @@ mod tests {
                 .is_err()
             );
         }
+    }
+
+    #[test]
+    fn a_small_move_needs_no_other_detail() {
+        let mut view = ViewerViewport::new(9280, 6944, 1920., 1080.);
+        view.actual_pixels_1to1();
+        for limit in [2048, 4096, 8192] {
+            let detail = Detail::visible(view, 1., limit).unwrap();
+            assert!(detail.suffices(view, 1., limit), "{limit}");
+            assert_eq!(detail.output, (detail.rect[2], detail.rect[3]), "sharp");
+            assert!(detail.output.0 <= limit && detail.output.1 <= limit);
+        }
+        let detail = Detail::visible(view, 1., 4096).unwrap();
+        let mut moved = view;
+        moved.pan_by(300., -200.);
+        assert!(detail.suffices(moved, 1., 4096));
+        moved.pan_by(900., 0.);
+        assert!(!detail.suffices(moved, 1., 4096));
+        // Closer to a photo that is shown smaller than it is, more of it can be seen.
+        let mut fitted = view;
+        fitted.fit_to_window();
+        let overview = Detail::visible(fitted, 1., 4096).unwrap();
+        assert!(!overview.suffices(view, 1., 4096));
     }
 
     #[test]

@@ -545,6 +545,11 @@ impl ViewerController {
             self.submit_active(WorkerJobKind::ActivePreserveView, path, None);
             return;
         }
+        // While what is there reaches to every edge of the window, moving needs nothing new.
+        let suffices = |detail: Detail| detail.suffices(self.viewport, self.scale_factor, edge);
+        if self.requested.is_some_and(suffices) {
+            return;
+        }
         let Some(crop) = Detail::visible(self.viewport, self.scale_factor, edge) else {
             return;
         };
@@ -1157,7 +1162,11 @@ mod tests {
         let first = vc.requested.unwrap();
         assert!(first.output.0 <= texture_edge());
         let backing = vc.backing.clone().unwrap();
+        // It reaches beyond the window, so a small move needs nothing new.
         vc.pan_by(50., 26.);
+        vc.sharpen();
+        assert_eq!(Some(first), vc.requested);
+        vc.pan_by(500., 26.);
         vc.sharpen();
         assert_ne!(Some(first), vc.requested);
         assert!(Arc::ptr_eq(&backing, vc.backing.as_ref().unwrap()));
