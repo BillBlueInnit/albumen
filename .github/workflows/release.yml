@@ -39,6 +39,7 @@ jobs:
       version: ${{ steps.tag.outputs.version }}
       prerelease: ${{ steps.tag.outputs.prerelease }}
       run: ${{ steps.packages.outputs.run }}
+      macos: ${{ steps.packages.outputs.macos }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -69,9 +70,11 @@ jobs:
           run=$(gh run list --workflow ci.yml --branch main --event push --commit "$COMMIT" --status success --json databaseId --jq '.[0].databaseId // empty')
           if [ -n "$run" ]; then
             left=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts?per_page=100" --jq '[.artifacts[] | select((.name | startswith("package-")) and (.expired | not))] | length')
-            [ "$left" -ge 5 ] || run=
+            [ "$left" -ge 4 ] || run=
           fi
           echo "run=$run" >> "$GITHUB_OUTPUT"
+          macos=$(gh run list --workflow macos.yml --branch main --commit "$COMMIT" --status success --json databaseId --jq '.[0].databaseId // empty')
+          echo "macos=$macos" >> "$GITHUB_OUTPUT"
           if [ -n "$run" ]; then
             echo "The packages of CI run $run are published." >> "$GITHUB_STEP_SUMMARY"
           else
@@ -108,14 +111,24 @@ jobs:
           run-id: ${{ needs.prepare.outputs.run || github.run_id }}
           github-token: ${{ github.token }}
 
+      # Experimental, and often there is no Mac to build it.
+      - uses: actions/download-artifact@v8
+        if: needs.prepare.outputs.macos != ''
+        with:
+          name: package-macos-arm64
+          path: dist
+          run-id: ${{ needs.prepare.outputs.macos }}
+          github-token: ${{ github.token }}
+
       # A file that is missing or not on this list stops the release.
       - name: Check the files and add their checksums
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
+          MACOS: ${{ needs.prepare.outputs.macos }}
         run: |
           set -euo pipefail
           cd dist
-          for file in linux-x64.{deb,pkg.tar.zst,rpm,tar.gz} macos-arm64.zip windows-{arm64,x64,x86}.zip; do
+          for file in linux-x64.{deb,pkg.tar.zst,rpm,tar.gz} ${MACOS:+macos-arm64.zip} windows-{arm64,x64,x86}.zip; do
             echo "albumen-$VERSION-$file"
           done | sort > ../expected.txt
           ls | sort | diff ../expected.txt -
@@ -133,7 +146,13 @@ jobs:
           OUTPUT: NOTES.md
 
       - name: Say which file is for whom
-        run: cat .github/downloads.md >> NOTES.md
+        env:
+          MACOS: ${{ needs.prepare.outputs.macos }}
+        run: |
+          if [ -z "$MACOS" ]; then
+            sed -i /macOS/d .github/downloads.md
+          fi
+          cat .github/downloads.md >> NOTES.md
 
       - uses: softprops/action-gh-release@v3
         with:

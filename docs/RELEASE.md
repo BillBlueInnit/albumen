@@ -16,7 +16,7 @@ A release has few files, and each of them is for somebody. Everything that only 
 
 - Every package contains one program, `LICENSE` and `THIRD_PARTY_NOTICES.md`. The program does not depend on files next to it. There are no codec packs and no external DLLs.
 - The Linux packages add a menu entry, the icon and the file types for "Open with". They contain the same program as the archive.
-- `Albumen.app` is signed without a certificate, so macOS asks before it opens the app for the first time. Nobody who works on Albumen has a Mac: CI runs the tests of the system services there, opens a photo like the Finder does and keeps pictures of the window in `debug-macos-pictures`. Look at them before a release.
+- `Albumen.app` is signed without a certificate, so macOS asks before it opens the app for the first time. Nobody who works on Albumen has a Mac: `macos.yml` runs the tests of the system services there, opens a photo like the Finder does and keeps pictures of the window in `debug-macos-pictures`. Look at them before a release. GitHub often has no free Mac, so nothing waits for this workflow. A release contains the package if there is one for its commit. Otherwise start `macos.yml` again and then the Release workflow for the same tag.
 - The updater looks for the names of the Windows archives, so they must not change.
 - Linux builds run on Ubuntu 22.04, so they start on every system with glibc 2.35 or newer. HEIF needs `libheif`, which the packages recommend.
 
@@ -27,7 +27,13 @@ A release has few files, and each of them is for somebody. Everything that only 
 | `albumen.exe` | ≤ 20,000,000 bytes |
 | Windows ZIP | ≤ 10,000,000 bytes |
 
-MB is decimal. The last official x64 build had 21,336,064 bytes, so the target for the program is **not met** there. The ARM64 build (19,247,104 bytes) and both archives meet theirs. Keep tracking the miss until it is resolved, and judge official MSVC builds only: local builds for `windows-gnu` are smaller.
+MB is decimal. Judge official MSVC builds only: local builds for `windows-gnu` are smaller. All targets are met since the dictionaries were left out:
+
+| Bytes | x64 | ARM64 | x86 |
+| --- | ---: | ---: | ---: |
+| `albumen.exe` | 19,106,816 | 16,963,072 | 14,961,664 |
+| ZIP | 7,577,400 | 7,023,642 | 6,963,454 |
+| `albumen.exe` in 0.0.1-beta.1 | 21,336,064 | 19,247,104 | not built |
 
 ## How a release is made
 

@@ -1,0 +1,70 @@
+# The experimental version for macOS. It is not part of CI, because GitHub often has no free
+# Mac for a long time, and nothing else should wait for one. A release contains the package
+# if there is one for its commit. Otherwise it can be added later by starting the Release
+# workflow again for the same tag.
+name: macOS
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  macos:
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'all-platforms')
+    name: macOS arm64
+    timeout-minutes: 60
+    runs-on: macos-latest
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '13.0'
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          cache: false
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: release
+          shared-key: aarch64-apple-darwin
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      # What only a Mac can tell: its codecs, the trash and watching folders.
+      - name: Tests of the system services
+        run: cargo test --release --locked -p albumen-platform-mac -p albumen-scan
+
+      - name: Build
+        run: cargo build --release --locked -p albumen
+
+      - name: Package
+        run: python3 scripts/package_macos.py --out out
+
+      - name: The packaged app starts and opens a photo like from the Finder
+        run: ./scripts/test_macos.sh out/*.zip pictures
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: package-macos-arm64
+          path: out/*
+          if-no-files-found: error
+
+      # Nobody here has a Mac, so this is how the interface is looked at.
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: debug-macos-pictures
+          path: pictures/*
