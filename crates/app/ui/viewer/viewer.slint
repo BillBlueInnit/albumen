@@ -10,6 +10,8 @@ import { Filmstrip, StripItem } from "filmstrip.slint";
 
 export global ViewerState {
     in property <bool> open;
+    in property <bool> quick;
+    out property <bool> full-view: self.open && !self.quick;
     in property <bool> has-image;
     in property <image> image;
     in property <image> detail;
@@ -300,7 +302,7 @@ export component PhotoViewer inherits FocusScope {
     in property <int> hovered-button;
     private property <length> room-left: ViewerState.fullscreen ? 0px : Metrics.buttons-left;
     private property <length> room-right: ViewerState.fullscreen ? 0px : Metrics.buttons-right;
-    out property <float> buttons-moved: ViewerState.open ? 1 : 0;
+    out property <float> buttons-moved: root.is-open ? 1 : 0;
     animate buttons-moved { duration: Motion.spatial; easing: Motion.effects-curve; }
     out property <float> buttons-glass: root.shown;
     // They fade with the controls of the viewer and are always there without it.
@@ -312,7 +314,7 @@ export component PhotoViewer inherits FocusScope {
         if ViewerState.open && ViewerState.info-open { info.focus(); } else if ViewerState.open { root.focus(); }
     }
 
-    private property <bool> is-open: ViewerState.open;
+    private property <bool> is-open: ViewerState.full-view;
     private property <bool> dragging;
     private property <length> drag-x;
     private property <length> drag-y;
@@ -321,18 +323,18 @@ export component PhotoViewer inherits FocusScope {
     // `shown` fades everything around it. Without a tile, or with reduced motion, the
     // photo stays in place and fades as well.
     private property <bool> spatial: !Metrics.reduced-motion && ViewerState.source-w > 0px && ViewerState.source-h > 0px;
-    private property <float> opened: ViewerState.open ? 1 : 0;
+    private property <float> opened: root.is-open ? 1 : 0;
     animate opened {
         duration: ViewerState.open ? Motion.spatial-slow : Motion.spatial;
         easing: Motion.spatial-curve;
     }
-    private property <float> shown: ViewerState.open ? 1 : 0;
+    private property <float> shown: root.is-open ? 1 : 0;
     animate shown {
         duration: ViewerState.open ? Motion.effects : Motion.spatial;
         easing: Motion.effects-curve;
     }
     // Skip painting the library only while the backdrop completely covers it.
-    out property <bool> covers-library: ViewerState.open && root.shown >= 1 && Theme.viewer.alpha == 255;
+    out property <bool> covers-library: root.is-open && root.shown >= 1 && Theme.viewer.alpha == 255;
     // Stay on the tile until the photo's size is known.
     private property <float> morph: !root.spatial ? 1 : ViewerState.image-w > 0px ? root.opened : 0;
 
@@ -403,7 +405,7 @@ export component PhotoViewer inherits FocusScope {
     }
     rest := Timer {
         interval: root.first-look ? 1200ms : 3000ms;
-        running: ViewerState.open && !root.resting;
+        running: root.is-open && !root.resting;
         triggered => { if !root.over-controls { root.resting = true; } }
     }
 
@@ -427,7 +429,7 @@ export component PhotoViewer inherits FocusScope {
 
     // Both are read while closed. An animated property that was never read would start
     // at its target when the viewer opens for the first time.
-    visible: ViewerState.open || root.opened > 0.005 || root.shown > 0.01;
+    visible: !ViewerState.quick && (root.is-open || root.opened > 0.005 || root.shown > 0.01);
 
     accessible-role: region;
     accessible-label: ViewerState.filename != "" ? ViewerState.filename : @tr("Photo viewer");

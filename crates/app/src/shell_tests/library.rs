@@ -110,6 +110,49 @@ fn single_click_opens_and_modifier_starts_multi_selection() {
 }
 
 #[test]
+fn space_previews_the_hovered_tile_without_disturbing_selection() {
+    use slint::platform::Key;
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let (ui, grid) = setup(window.clone(), UiLocale::En);
+    window.dispatch_event(WindowEvent::WindowActiveChanged(true));
+    let (core, _events) = library(24);
+    let _ = grid.borrow_mut().replace_library(core);
+    with_shell(|shell| shell.apply_core_events(vec![CoreEvent::LibraryChanged]));
+    ui.global::<Library>().invoke_open_view(AppView::Timeline);
+    render(&window, "before-quick-view");
+    grid.borrow_mut().on_tile_clicked(0, true, false);
+    let (x, y, w, h) = grid.borrow().item_screen_rect(2).unwrap();
+    let position = LogicalPosition::new(
+        x + ui.get_sidebar_width() + w / 2.,
+        y + ui.get_content_top() + h / 2.,
+    );
+    window.dispatch_event(WindowEvent::PointerMoved { position });
+    advance(20);
+    let state = ui.global::<ViewerState>();
+    for dismiss in [Key::Space, Key::Escape] {
+        press(&window, Key::Space);
+        advance(100);
+        assert!(state.get_open() && state.get_quick());
+        assert_eq!(
+            state.get_filename(),
+            grid.borrow().item_filename(2).unwrap().as_str()
+        );
+        window.dispatch_event(WindowEvent::KeyPressRepeated {
+            text: Key::Space.into(),
+        });
+        assert!(state.get_open());
+        press(&window, dismiss);
+        advance(500);
+        assert!(!state.get_open());
+        assert_eq!(grid.borrow().only_selected(), Some(0));
+        assert_eq!(grid.borrow().item_screen_rect(2), Some((x, y, w, h)));
+        window.dispatch_event(WindowEvent::PointerMoved { position });
+        advance(20);
+    }
+    AppShell::close();
+}
+
+#[test]
 fn the_settings_show_a_strip_as_soon_as_there_are_photos() {
     let (ui, grid) = start();
     let state = ui.global::<ViewerState>();

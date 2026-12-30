@@ -29,6 +29,7 @@ pub(super) fn exercise(ui: &AppWindow, grid: Grid, out: PathBuf, passed: Rc<Cell
     let mut stage = 0;
     let mut since = start;
     let mut at = 0usize;
+    let mut position = LogicalPosition::new(0., 0.);
     let mut steps = [
         1, 2, 3, 4, 5, 6, 5, 4, 3, 4, 3, 4, 5, 6, 7, 8, 9, 10, 11, 10, 9, 8, 7, 8, 7,
     ]
@@ -75,22 +76,50 @@ pub(super) fn exercise(ui: &AppWindow, grid: Grid, out: PathBuf, passed: Rc<Cell
                 let Some((x, y, w, h)) = grid.borrow().item_screen_rect(0) else {
                     return quit();
                 };
-                let position = LogicalPosition::new(
+                position = LogicalPosition::new(
                     x + w / 2. + ui.get_sidebar_width(),
                     y + h / 2. + ui.get_content_top(),
                 );
+                ui.window()
+                    .dispatch_event(WindowEvent::PointerMoved { position });
+            }
+            4 if ready => {
+                ui.window().dispatch_event(WindowEvent::KeyPressed {
+                    text: Key::Space.into(),
+                });
+                ui.window().dispatch_event(WindowEvent::KeyReleased {
+                    text: Key::Space.into(),
+                });
+            }
+            5 if ready && viewer.get_quick() && viewer.get_has_image() => {
+                if viewer.get_filename() != numbered(0).as_str()
+                    || !capture(&ui, &out, "quick-view")
+                {
+                    return quit();
+                }
+                ui.window().dispatch_event(WindowEvent::KeyPressed {
+                    text: Key::Escape.into(),
+                });
+                ui.window().dispatch_event(WindowEvent::KeyReleased {
+                    text: Key::Escape.into(),
+                });
+            }
+            6 if ready && !viewer.get_open() => {
+                if grid.borrow().selected_count() != 0 {
+                    return quit();
+                }
                 let button = PointerEventButton::Left;
                 ui.window()
                     .dispatch_event(WindowEvent::PointerPressed { position, button });
                 ui.window()
                     .dispatch_event(WindowEvent::PointerReleased { position, button });
             }
-            4 if ready && viewer.get_has_image() && viewer.get_has_strip() => {
+            7 if ready && viewer.get_has_image() && viewer.get_has_strip() => {
                 if viewer.get_filename() != numbered(0).as_str() {
                     return quit();
                 }
             }
-            5 => {
+            8 => {
                 if let Some(next) = steps.next() {
                     let key = if next > at {
                         Key::RightArrow
@@ -126,13 +155,13 @@ pub(super) fn exercise(ui: &AppWindow, grid: Grid, out: PathBuf, passed: Rc<Cell
                     return;
                 }
             }
-            6 if ready && viewer.get_has_image() => {
+            9 if ready && viewer.get_has_image() => {
                 if viewer.get_filename() != numbered(at).as_str() || !capture(&ui, &out, "viewer") {
                     return quit();
                 }
                 edit.invoke_begin();
             }
-            7 if ready && edit.get_ready() => {
+            10 if ready && edit.get_ready() => {
                 passed.set(capture(&ui, &out, "editor"));
                 return quit();
             }

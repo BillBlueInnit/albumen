@@ -1,0 +1,104 @@
+// Temporary preview. The grid stays in place and the full viewer owns decoding and playback.
+import { Motion } from "../motion.slint";
+import { Theme, Metrics } from "../theme.slint";
+import { IconButton, Label } from "../widgets/controls.slint";
+import { ViewerState } from "viewer.slint";
+
+export component QuickView inherits FocusScope {
+    private property <bool> open: ViewerState.open && ViewerState.quick;
+    private property <float> progress: root.open ? 1 : 0;
+    private property <float> shade: root.open ? 1 : 0;
+    animate progress {
+        duration: root.open ? Motion.spatial : Motion.spatial-fast;
+        easing: Motion.spatial-curve;
+    }
+    animate shade { duration: Motion.effects; easing: Motion.effects-curve; }
+    private property <float> motion: Metrics.reduced-motion ? 1 : clamp(root.progress, 0, 1.02);
+    private property <image> photo: ViewerState.has-image ? ViewerState.image : ViewerState.preview;
+    private property <float> ratio: root.photo.width > 0 && root.photo.height > 0
+        ? root.photo.width / max(1, root.photo.height) : 1.5;
+    private property <length> max-w: min(1060px, root.width - clamp(root.width * 0.19, 28px, 220px));
+    private property <length> max-h: root.height - clamp(root.height * 0.2, 72px, 164px);
+    private property <length> target-w: min(root.max-w, root.max-h * root.ratio);
+    private property <length> target-h: min(root.max-h, root.max-w / max(0.001, root.ratio));
+    private property <float> playing: ViewerState.live-playing && ViewerState.has-live-frame ? 1 : 0;
+    animate playing { duration: Motion.effects-fast; easing: Motion.effects-curve; }
+
+    visible: ViewerState.quick && (root.open || root.shade > 0.005);
+    accessible-role: region;
+    accessible-label: @tr("Quick View") + " — " + ViewerState.filename;
+    changed open => { if self.open { self.focus(); } }
+    key-pressed(event) => {
+        if !event.repeat && (event.text == Key.Space || event.text == Key.Escape) { ViewerState.close(); }
+        EventResult.accept
+    }
+
+    Rectangle {
+        background: Theme.scrim;
+        opacity: root.shade;
+        TouchArea {
+            enabled: root.enabled;
+            clicked => { ViewerState.close(); }
+            scroll-event(event) => { EventResult.accept }
+        }
+    }
+
+    Rectangle {
+        x: ViewerState.source-x + ((root.width - root.target-w) / 2 - ViewerState.source-x) * root.motion;
+        y: ViewerState.source-y + ((root.height - root.target-h) / 2 - ViewerState.source-y) * root.motion;
+        width: max(1px, ViewerState.source-w + (root.target-w - ViewerState.source-w) * root.motion);
+        height: max(1px, ViewerState.source-h + (root.target-h - ViewerState.source-h) * root.motion);
+        opacity: root.shade;
+        border-radius: Metrics.radius-tile + root.motion * 8px;
+        background: Theme.viewer;
+        drop-shadow-blur: 28px;
+        drop-shadow-offset-y: 8px;
+        drop-shadow-color: Theme.shadow;
+        Rectangle {
+            border-radius: parent.border-radius;
+            clip: true;
+            Image { source: root.photo; width: parent.width; height: parent.height; image-fit: cover; }
+            if ViewerState.has-live-frame : Image {
+                opacity: root.playing;
+                source: ViewerState.live-frame;
+                width: parent.width;
+                height: parent.height;
+                image-fit: cover;
+            }
+            if (ViewerState.is-video && ViewerState.failed) || ViewerState.status != "" : Label {
+                width: max(0px, parent.width - 24px);
+                horizontal-alignment: center;
+                color: Theme.glass-ink;
+                text: ViewerState.is-video && ViewerState.failed ? @tr("Unable to play this video.") : ViewerState.status;
+            }
+            TouchArea { enabled: root.enabled; scroll-event(event) => { EventResult.accept } }
+            Rectangle {
+                x: 10px; y: 10px;
+                width: min(max(32px, parent.width - 20px), title.preferred-width + 48px);
+                height: 32px;
+                border-radius: 16px;
+                background: Theme.glass;
+                border-color: Theme.glass-border;
+                border-width: 1px;
+                IconButton {
+                    x: 0px;
+                    glass: true;
+                    round: true;
+                    icon: "close";
+                    label: @tr("Close viewer");
+                    keys: "Esc";
+                    is-enabled: root.open;
+                    clicked => { ViewerState.close(); }
+                }
+                title := Label {
+                    x: 34px;
+                    width: max(0px, parent.width - 46px);
+                    height: parent.height;
+                    font-weight: 600;
+                    color: Theme.glass-ink;
+                    text: ViewerState.filename;
+                }
+            }
+        }
+    }
+}

@@ -57,6 +57,11 @@ pub(super) fn wire(ui: &AppWindow) {
         }
     });
     grid.on_tile_pressed(|idx| with_shell(|shell| shell.expect_grid_item(idx)));
+    grid.on_quick_view(|idx| {
+        if let Ok(index) = usize::try_from(idx) {
+            with_shell(|shell| shell.quick_view(index));
+        }
+    });
     grid.on_prepare_menu(|idx| with_shell(|shell| shell.prepare_menu(idx)));
     grid.on_go_back(|| with_shell(AppShell::go_back));
     grid.on_move_focus(|dx, dy, _, shift| select(|g| g.on_move_focus(dx, dy, shift)));

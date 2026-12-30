@@ -506,6 +506,9 @@ msgstr "Photos stay where they are. Nothing is copied or moved."
 msgid "Play"
 msgstr "Play"
 
+msgid "Quick View"
+msgstr "Quick View"
+
 msgid "Play Live Photo"
 msgstr "Play Live Photo"
 

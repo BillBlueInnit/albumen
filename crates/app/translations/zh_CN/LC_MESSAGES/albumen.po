@@ -506,6 +506,9 @@ msgstr "照片留在原处，不会复制或移动。"
 msgid "Play"
 msgstr "播放"
 
+msgid "Quick View"
+msgstr "速览"
+
 msgid "Play Live Photo"
 msgstr "播放实况照片"
 

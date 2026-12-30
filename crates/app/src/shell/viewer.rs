@@ -191,6 +191,7 @@ fn set_preview(ui: &AppWindow, preview: Option<Image>) {
 /// What the timeline already knows about a photo when the user opens it.
 #[derive(Default)]
 struct OpenHint {
+    quick: bool,
     /// Photos to go through, with their IDs in the library. Without any, the viewer
     /// goes through the folder of the file.
     around: Vec<(FileId, PathBuf)>,
@@ -226,7 +227,21 @@ impl AppShell {
         })
     }
 
+    pub(super) fn quick_view(&self, index: usize) {
+        if self.viewer.borrow().is_open() {
+            return;
+        }
+        if let Ok(mut grid) = self.grid.try_borrow_mut() {
+            grid.on_scroll_by(0.);
+        }
+        self.open_tile(index, true);
+    }
+
     pub(super) fn open_grid_item(&self, index: usize) {
+        self.open_tile(index, false);
+    }
+
+    fn open_tile(&self, index: usize, quick: bool) {
         let Some(ui) = self.ui.upgrade() else {
             return;
         };
@@ -240,7 +255,8 @@ impl AppShell {
         let (indexed, path) = (grid.is_library(), grid.local_path(index));
         let preview = grid.thumbnail(index);
         let hint = OpenHint {
-            around: grid.local_paths_around(index, VIEWER_REACH),
+            quick,
+            around: grid.local_paths_around(index, if quick { 0 } else { VIEWER_REACH }),
             tile: rect,
             // Only the proportions matter here, and the thumbnail has the same ones.
             size: grid.item_size(index).or_else(|| {
@@ -269,6 +285,7 @@ impl AppShell {
         push_source_rect(&ui, rect);
         clear_image(&ui);
         let state = ui.global::<ViewerState>();
+        state.set_quick(quick);
         state.set_filename(filename.into());
         state.set_position(SharedString::default());
         state.set_in_library(false);
@@ -345,6 +362,7 @@ impl AppShell {
         self.skim.stop();
         self.plays_when_shown.set(false);
         self.video.close(&ui);
+        ui.global::<ViewerState>().set_quick(hint.quick);
         ui.global::<ViewerState>().set_strip_quick(false);
         let size = ui.window().size().to_logical(ui.window().scale_factor());
         let (snapshot, ready) = {
@@ -396,6 +414,23 @@ impl AppShell {
     /// Points playback and the metadata panel at the item on screen.
     fn activate_path(&self, ui: &AppWindow, path: &Path) {
         self.sync_viewer_item(ui);
+        if ui.global::<ViewerState>().get_quick() {
+            // Reuse the same bounded player. Keep the library inspection target
+            // and selection intact and never search the folder for a pairing.
+            if is_video(path) {
+                self.video.open(
+                    ui,
+                    Movie {
+                        path: path.to_owned(),
+                        part: None,
+                    },
+                );
+            } else {
+                self.plays_when_shown.set(true);
+                self.play_if_expected();
+            }
+            return;
+        }
         self.check_suggestion(ui, path);
         self.load_previews_around();
         if is_video(path) {
@@ -635,7 +670,11 @@ impl AppShell {
             return;
         };
         // Go back to the tile of the photo that is shown now.
+        let quick = ui.global::<ViewerState>().get_quick();
         let tile = self.viewer_item().and_then(|item| {
+            if quick {
+                return None;
+            }
             let mut grid = self.grid.try_borrow_mut().ok()?;
             let index = grid.index_of(item)?;
             grid.ensure_item_visible(index);
@@ -655,7 +694,7 @@ impl AppShell {
             viewer.close(tile)
         };
         push_source_rect(&ui, target);
-        if ui.window().is_fullscreen() {
+        if !quick && ui.window().is_fullscreen() {
             ui.window().set_fullscreen(false);
         }
         ui.global::<Theme>().set_above_photo(false);

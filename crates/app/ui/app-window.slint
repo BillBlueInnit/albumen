@@ -20,6 +20,7 @@ import { DedupeState, DedupeView, DedupeMode, DedupeMemberItem, DedupeGroupItem 
 import { MetaState, MetadataEditor, InfoLine, MetadataFilterMode, MetadataSectionItem, MetadataFieldItem } from "viewer/metadata-editor.slint";
 import { EditState, PhotoEditor } from "viewer/photo-editor.slint";
 import { ViewerState, PhotoViewer } from "viewer/viewer.slint";
+import { QuickView } from "viewer/quick-view.slint";
 import { Periods, PeriodLevel, PeriodCard, PeriodHeading, PeriodOverview } from "pages/periods.slint";
 import { StripItem } from "viewer/filmstrip.slint";
 import {
@@ -54,10 +55,10 @@ export component AppWindow inherits Window {
     in property <int> caption-hover;
     in property <bool> is-maximized;
     // Areas of the title bar that take clicks instead of moving the window.
-    out property <length> client-left-x: ViewerState.open ? viewer.left-area-x : menu-btn.x;
-    out property <length> client-left-w: ViewerState.open ? viewer.left-area-w : menu-btn.width;
-    out property <length> client-right-x: ViewerState.open ? viewer.right-area-x : root.wide-search ? search-field.x : search-btn.x;
-    out property <length> client-right-w: ViewerState.open ? viewer.right-area-w : root.wide-search ? search-field.width : search-btn.width;
+    out property <length> client-left-x: ViewerState.full-view ? viewer.left-area-x : menu-btn.x;
+    out property <length> client-left-w: ViewerState.full-view ? viewer.left-area-w : menu-btn.width;
+    out property <length> client-right-x: ViewerState.full-view ? viewer.right-area-x : root.wide-search ? search-field.x : search-btn.x;
+    out property <length> client-right-w: ViewerState.full-view ? viewer.right-area-w : root.wide-search ? search-field.width : search-btn.width;
     callback client-areas-changed();
     changed client-left-x => { root.client-areas-changed(); }
     changed client-left-w => { root.client-areas-changed(); }
@@ -117,7 +118,11 @@ export component AppWindow inherits Window {
     init => { root.focus-page(); }
 
     function focus-page() {
-        if root.covered { if ViewerState.open && !root.asking { viewer.focus-info(); } return; }
+        if root.covered {
+            if ViewerState.full-view && !root.asking { viewer.focus-info(); }
+            else if ViewerState.open && !root.asking { quick.focus(); }
+            return;
+        }
         if Library.view == AppView.search { if root.wide-search { search-field.focus(); } else { search-bar.focus-field(); } }
         else if Library.shows-grid { grid.focus(); }
         else { page.focus(); }
@@ -356,11 +361,12 @@ export component AppWindow inherits Window {
     }
 
     viewer := PhotoViewer {
-        enabled: ViewerState.open && !root.asking && !EditState.active;
+        enabled: ViewerState.full-view && !root.asking && !EditState.active;
         hovered-button: root.caption-hover;
         // Rust takes this back before the library can be seen again.
         changed covers-library => { if self.covers-library { Theme.above-photo = true; } }
     }
+    quick := QuickView { enabled: ViewerState.open && ViewerState.quick && !root.asking; }
     if EditState.active : PhotoEditor { live: ViewerState.is-live; }
     if Metrics.windows-chrome && !ViewerState.fullscreen : WindowButtons {
         x: parent.width - self.width;

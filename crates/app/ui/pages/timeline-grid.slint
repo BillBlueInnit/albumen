@@ -75,6 +75,8 @@ export global GridState {
     callback tile-clicked(int /* item */, bool /* ctrl */, bool /* shift */);
     // The button went down, so the photo will probably open.
     callback tile-pressed(int);
+    in-out property <int> hovered-index: -1;
+    callback quick-view(int);
     // Prepares the menu of a photo, or of the selection if the photo belongs to it.
     callback prepare-menu(int);
     callback go-back();
@@ -166,6 +168,15 @@ component GridTile inherits Rectangle {
     private property <bool> pending-ctrl;
     private property <bool> pending-shift;
     private property <bool> hovered: touch.has-hover || check-touch.has-hover;
+    // Slots are recycled while scrolling. Forget the old index even if the
+    // mouse hasn't moved since this slot was assigned a different tile.
+    private property <int> under-pointer: root.hovered && tile.valid ? tile.item-index : -1;
+    private property <int> reported: -1;
+    changed under-pointer => {
+        if GridState.hovered-index == root.reported { GridState.hovered-index = -1; }
+        root.reported = root.under-pointer;
+        if root.reported >= 0 { GridState.hovered-index = root.reported; }
+    }
     // A selected photo steps back inside its tile, so the selection reads at a glance.
     private property <float> picked: tile.selected ? 1 : 0;
     animate picked { duration: Motion.spatial-fast; easing: Motion.spatial-curve; }
@@ -336,6 +347,11 @@ export component TimelineGrid inherits FocusScope {
     }
 
     key-pressed(event) => {
+        if event.text == Key.Space && !event.modifiers.control && !event.modifiers.shift
+            && !event.modifiers.alt && GridState.hovered-index >= 0 {
+            if !event.repeat { GridState.quick-view(GridState.hovered-index); }
+            return EventResult.accept;
+        }
         root.keyboard = true;
         if event.modifiers.control && (event.text == "a" || event.text == "A") {
             GridState.select-all();
@@ -378,7 +394,7 @@ export component TimelineGrid inherits FocusScope {
             return EventResult.accept;
         }
         if event.text == Key.Space {
-            GridState.toggle-select-focused();
+            if !event.repeat { GridState.toggle-select-focused(); }
             return EventResult.accept;
         }
         if event.text == Key.Escape && GridState.selected-count > 0 {
