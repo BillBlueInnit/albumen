@@ -96,36 +96,17 @@ export component Header inherits Rectangle {
         HorizontalLayout {
             spacing: 2px;
             alignment: end;
-            if Library.view == AppView.albums && !Library.is-open : Rectangle {
-                // In line with the cards below.
-                width: new-album.width + 8px;
-                new-album := Button {
-                    x: 0px;
-                    y: (parent.height - self.height) / 2;
-                    enabled: root.interactive;
-                    icon: "plus";
-                    label: @tr("New Album");
-                    clicked => { Library.new-album(); }
-                }
-            }
             if Library.is-custom-album : Rectangle {
-                width: 68px;
+                width: 34px;
                 IconButton {
                     x: 0px;
                     enabled: root.interactive && !root.selecting;
                     icon: "edit";
                     label: @tr("Rename Album");
-                    clicked => { Library.dialog-text = Library.title; Library.dialog = LibraryDialog.rename-album; }
-                }
-                IconButton {
-                    x: 34px;
-                    enabled: root.interactive && !root.selecting;
-                    icon: "trash";
-                    label: @tr("Delete Album");
-                    clicked => { Library.dialog = LibraryDialog.delete-album; }
+                    clicked => { Library.rename-path = Library.album-path; Library.dialog-text = Library.title; Library.dialog = LibraryDialog.rename-album; }
                 }
             }
-            if Library.can-add-folder && Library.has-folders && (Library.view == AppView.timeline || Library.view == AppView.folders) && !Library.is-open : Rectangle {
+            if Library.can-add-folder && Library.has-folders && (Library.view == AppView.timeline || Library.view == AppView.albums) && !Library.is-open : Rectangle {
                 width: root.narrow ? 34px : add-folder.width + 4px;
                 add-folder := Button {
                     visible: !root.narrow;
@@ -238,15 +219,6 @@ export component Header inherits Rectangle {
                 width: 34px;
                 IconButton {
                     enabled: root.interactive;
-                    icon: "add-album";
-                    label: @tr("Add to Album");
-                    clicked => { Library.choose-album(false); }
-                }
-            }
-            Rectangle {
-                width: 34px;
-                IconButton {
-                    enabled: root.interactive;
                     icon: "info";
                     label: @tr("Info");
                     keys: "F2";
@@ -265,17 +237,6 @@ export component Header inherits Rectangle {
                 }
             }
             Separator {}
-            if Library.is-custom-album : Rectangle {
-                width: remove.width + 4px;
-                remove := Button {
-                    y: (parent.height - self.height) / 2;
-                    enabled: root.interactive;
-                    kind: ButtonKind.subtle;
-                    icon: "remove";
-                    label: @tr("Remove from Album");
-                    clicked => { Library.remove-from-album(false); }
-                }
-            }
             Rectangle {
                 width: 34px;
                 IconButton {

@@ -214,6 +214,12 @@ impl SettingsController {
         Ok(AddedRoot::New)
     }
 
+    pub(crate) fn reload_roots(&mut self) {
+        if let Ok(loaded) = load_settings(&self.paths.config_path()) {
+            self.settings.library_roots = loaded.settings.library_roots;
+        }
+    }
+
     pub(crate) fn remove_library_root(&mut self, root: &Path) -> Result<(), SettingsError> {
         self.ensure_writable()?;
         let prev = self.settings.library_roots.clone();

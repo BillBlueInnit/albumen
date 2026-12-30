@@ -12,6 +12,7 @@ mod batch_time;
 mod browse;
 mod dedupe;
 mod diagnostics;
+mod editor;
 mod folders;
 mod hydration;
 mod library;
@@ -120,6 +121,7 @@ pub(crate) struct AppShell {
     viewer_clear_timer: Timer,
     viewer_nav_timer: Timer,
     viewer_reduce_timer: Timer,
+    monitor_timer: Timer,
     skim: viewer::Skim,
 
     settings: RefCell<Option<SettingsController>>,
@@ -127,6 +129,7 @@ pub(crate) struct AppShell {
     hydration: RefCell<CloudHydrationController>,
     metadata: RefCell<MetadataController>,
     batch_time: RefCell<BatchTimeController>,
+    editor: editor::Session,
     batch_info: batch_info::BatchInfo,
     search: RefCell<SearchController>,
     dedupe: RefCell<DedupeController>,
@@ -202,12 +205,14 @@ impl AppShell {
             viewer_clear_timer: Timer::default(),
             viewer_nav_timer: Timer::default(),
             viewer_reduce_timer: Timer::default(),
+            monitor_timer: Timer::default(),
             skim: viewer::Skim::default(),
             settings: RefCell::new(settings),
             diag: RefCell::new(diag),
             hydration: RefCell::new(CloudHydrationController::new()),
             metadata: RefCell::new(metadata),
             batch_time: RefCell::new(BatchTimeController::new(locale)),
+            editor: editor::Session::default(),
             batch_info: batch_info::BatchInfo::default(),
             search: RefCell::new(search),
             dedupe: RefCell::new(dedupe),
@@ -216,6 +221,52 @@ impl AppShell {
         })));
         with_shell(|shell| shell.sync_all(ui));
         wire(ui);
+        with_shell(|shell| {
+            let last = std::cell::Cell::new(None);
+            let busy = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            shell.monitor_timer.start(
+                slint::TimerMode::Repeated,
+                std::time::Duration::from_millis(600),
+                move || {
+                    with_shell(|shell| {
+                        shell.with_ui(|shell, ui| {
+                            use slint::ComponentHandle;
+                            use std::sync::atomic::Ordering;
+                            if ui.window().is_minimized() || busy.load(Ordering::Acquire) {
+                                return;
+                            }
+                            let pos = ui.window().position();
+                            let size = ui.window().size();
+                            let center = (
+                                pos.x.saturating_add((size.width / 2) as i32),
+                                pos.y.saturating_add((size.height / 2) as i32),
+                            );
+                            if last.replace(Some(center)) == Some(center) {
+                                return;
+                            }
+                            let hwnd =
+                                crate::chrome::extract_win32_hwnd(ui.window()).unwrap_or_default();
+                            busy.store(true, Ordering::Release);
+                            let finished = busy.clone();
+                            shell.spawn_task(
+                                "albumen-color",
+                                move || {
+                                    albumen_core_api::appearance::update_monitor(
+                                        hwnd, center.0, center.1,
+                                    )
+                                },
+                                move |shell, changed| {
+                                    finished.store(false, Ordering::Release);
+                                    if changed {
+                                        shell.monitor_changed();
+                                    }
+                                },
+                            );
+                        })
+                    });
+                },
+            );
+        });
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         Self::follow_desktop_appearance();
     }
@@ -244,6 +295,7 @@ impl AppShell {
         shell.viewer_clear_timer.stop();
         shell.viewer_nav_timer.stop();
         shell.viewer_reduce_timer.stop();
+        shell.monitor_timer.stop();
         shell.skim.stop();
         shell.browse.stop();
         shell.dedupe.borrow_mut().shutdown();
@@ -316,6 +368,7 @@ fn wire(ui: &AppWindow) {
     settings::wire(ui);
     storage::wire(ui);
     batch_info::wire(ui);
+    editor::wire(ui);
     diagnostics::wire(ui);
     strip::wire(ui);
     viewer::wire(ui);

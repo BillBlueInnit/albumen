@@ -18,6 +18,7 @@ import { StorageState, StoragePhase, StorageDialogs } from "pages/storage.slint"
 import { BatchInfoState, BatchInfoPhase, BatchInfoDialogs } from "pages/batch-info.slint";
 import { DedupeState, DedupeView, DedupeMode, DedupeMemberItem, DedupeGroupItem } from "pages/dedupe-view.slint";
 import { MetaState, MetadataEditor, InfoLine, MetadataFilterMode, MetadataSectionItem, MetadataFieldItem } from "viewer/metadata-editor.slint";
+import { EditState, PhotoEditor } from "viewer/photo-editor.slint";
 import { ViewerState, PhotoViewer } from "viewer/viewer.slint";
 import { Periods, PeriodLevel, PeriodCard, PeriodHeading, PeriodOverview } from "pages/periods.slint";
 import { StripItem } from "viewer/filmstrip.slint";
@@ -30,7 +31,7 @@ export {
     Theme, Metrics, ViewerBackground, DesktopStyle, Library, LibraryDialog, AppView, CardItem, NavItem, FolderPicker, FolderRow, GridState,
     TileData, HeaderData, MediaBadgeKind, SearchState, SettingsState, RootItem, StorageState, StoragePhase, BatchInfoState, BatchInfoPhase, DedupeState, DedupeMode,
     DedupeMemberItem, DedupeGroupItem, MetaState, InfoLine, MetadataFilterMode, MetadataSectionItem, MetadataFieldItem,
-    Periods, PeriodLevel, PeriodCard, PeriodHeading, ViewerState, StripItem, CloudState, HydrationOverlayPhase, TimeShiftState, TimeShiftDiffItem, DiagnosticsState,
+    Periods, PeriodLevel, PeriodCard, PeriodHeading, EditState, ViewerState, StripItem, CloudState, HydrationOverlayPhase, TimeShiftState, TimeShiftDiffItem, DiagnosticsState,
 }
 
 export component AppWindow inherits Window {
@@ -274,7 +275,7 @@ export component AppWindow inherits Window {
                         : Library.has-folders ? @tr("No photos or videos were found in these folders.")
                         : @tr("Bring your photos together");
                     message: Library.view == AppView.favorites ? @tr("Select photos and press the heart to find them here.")
-                        : Library.view == AppView.albums ? @tr("Select photos in the timeline and add them to this album.")
+                        : Library.view == AppView.albums ? @tr("Albums show photos and videos directly inside each folder.")
                         : Library.view != AppView.timeline || Library.scan-active ? ""
                         : Library.has-folders ? "" : @tr("Choose the folders with your photos. They stay where they are and are never changed without asking.");
                     private property <bool> can-add: Library.view == AppView.timeline && Library.can-add-folder && !Library.scan-active;
@@ -303,10 +304,10 @@ export component AppWindow inherits Window {
                     if Library.view == AppView.albums : CollectionOverview {
                         empty-icon: "albums";
                         empty-title: @tr("No albums yet");
-                        empty-message: @tr("An album collects photos from different folders without moving them.");
-                        empty-action: @tr("New Album");
+                        empty-message: @tr("Albums show photos and videos directly inside each folder.");
+                        empty-action: @tr("Add Folder");
                         empty-action-icon: "plus";
-                        empty-clicked => { Library.new-album(); }
+                        empty-clicked => { Library.add-folder(); }
                     }
                     if Library.view == AppView.duplicates : DedupeView {}
                     if Library.view == AppView.settings : SettingsView {}
@@ -358,11 +359,12 @@ export component AppWindow inherits Window {
     }
 
     viewer := PhotoViewer {
-        enabled: ViewerState.open && !root.asking;
+        enabled: ViewerState.open && !root.asking && !EditState.active;
         hovered-button: root.caption-hover;
         // Rust takes this back before the library can be seen again.
         changed covers-library => { if self.covers-library { Theme.above-photo = true; } }
     }
+    if EditState.active : PhotoEditor { live: ViewerState.is-live; }
     if Metrics.windows-chrome && !ViewerState.fullscreen : WindowButtons {
         x: parent.width - self.width;
         y: 0px;
@@ -418,16 +420,6 @@ export component AppWindow inherits Window {
                         label: Library.menu-is-favorite ? @tr("Remove from Favorites") : @tr("Add to Favorites");
                         hint: "F";
                         clicked => { menu.close(); Library.toggle-favorite(true); }
-                    }
-                    MenuEntry {
-                        icon: "add-album";
-                        label: @tr("Add to Album");
-                        clicked => { menu.close(); Library.choose-album(true); }
-                    }
-                    if Library.is-custom-album : MenuEntry {
-                        icon: "remove";
-                        label: @tr("Remove from Album");
-                        clicked => { menu.close(); Library.remove-from-album(true); }
                     }
                     if !Library.menu-is-single : MenuEntry {
                         icon: "edit";

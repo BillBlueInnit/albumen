@@ -293,6 +293,15 @@ impl AppShell {
     }
 
     /// Shows the library after it changed.
+    pub(super) fn monitor_changed(&self) {
+        self.strip.forget_library();
+        self.browse.covers.borrow_mut().clear();
+        self.grid.borrow_mut().monitor_changed();
+        self.viewer.borrow_mut().monitor_changed();
+        self.show_place();
+        self.with_ui(|shell, ui| shell.sync_viewer_item(ui));
+    }
+
     pub(super) fn show_changed_library(&self) {
         self.browse.subfolders.take();
         self.browse.folder_count.take();
@@ -469,7 +478,7 @@ impl AppShell {
             .map(|album| NavItem {
                 label: album.name.as_str().into(),
                 count: format_count_number(album.count as u64).into(),
-                is_offline: false,
+                is_offline: album.offline,
                 selected: self.browse.album() == Some(album.id),
             })
             .collect();
@@ -505,6 +514,16 @@ impl AppShell {
                 .unwrap_or_default()
                 .into(),
         );
+        let selected = self.browse.album();
+        let selected_path = self
+            .browse
+            .albums
+            .borrow()
+            .iter()
+            .find(|a| Some(a.id) == selected)
+            .map(|a| a.path.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        library.set_album_path(selected_path.into());
         library.set_is_custom_album(self.browse.album().is_some());
         let is_page =
             |(root, dir): &(VolumeId, String)| dir.is_empty() && self.only_root() == Some(*root);
@@ -523,6 +542,7 @@ impl AppShell {
             label: album.name.as_str().into(),
             count: self.photo_count(album.count).into(),
             icon: "albums".into(),
+            is_offline: album.offline,
             ..CardItem::default()
         };
         (Target::Album(album.id), card, album.cover)
@@ -708,31 +728,6 @@ impl AppShell {
         }
     }
 
-    /// Asks which album to add photos to, or for the name of the first one.
-    fn choose_album(&self, items: Vec<FileId>) {
-        if items.is_empty() {
-            return;
-        }
-        let dialog = if self.browse.albums.borrow().is_empty() {
-            LibraryDialog::NewAlbum
-        } else {
-            LibraryDialog::ChooseAlbum
-        };
-        self.show_dialog(dialog, items, "");
-    }
-
-    /// Answers the album chooser. Without a position, it goes on with a new album.
-    fn add_to_album(&self, position: i32) {
-        let items = self.browse.dialog_items.take();
-        let album = usize::try_from(position)
-            .ok()
-            .and_then(|position| Some(self.browse.albums.borrow().get(position)?.id));
-        match album {
-            Some(album) => self.edit(LibraryEdit::AddToAlbum { album, items }),
-            None => self.show_dialog(LibraryDialog::NewAlbum, items, ""),
-        }
-    }
-
     pub(super) fn ask_to_recycle(&self, items: Vec<FileId>) {
         if !items.is_empty() {
             let text = self.describe(&items);
@@ -764,19 +759,79 @@ impl AppShell {
         let items = self.browse.dialog_items.take();
         library.set_dialog(LibraryDialog::None);
         let edit = match (dialog, self.browse.album()) {
-            (LibraryDialog::NewAlbum, _) => LibraryEdit::CreateAlbum {
-                name: text.into(),
-                items,
-            },
-            (LibraryDialog::RenameAlbum, Some(album)) => LibraryEdit::RenameAlbum {
-                album,
-                name: text.into(),
-            },
-            (LibraryDialog::DeleteAlbum, Some(album)) => LibraryEdit::DeleteAlbum { album },
+            (LibraryDialog::RenameAlbum, Some(id)) => {
+                let album = self
+                    .browse
+                    .albums
+                    .borrow()
+                    .iter()
+                    .find(|a| a.id == id)
+                    .cloned();
+                if let Some(album) = album
+                    && album.path.to_string_lossy() == library.get_rename_path().as_str()
+                {
+                    self.rename_folder_album(album, text.into());
+                }
+                return;
+            }
             (LibraryDialog::Recycle, _) => LibraryEdit::Recycle { items },
             _ => return,
         };
         self.edit(edit);
+    }
+
+    fn rename_folder_album(&self, album: AlbumSummary, name: String) {
+        let Some(paths) = self.paths.clone() else {
+            return;
+        };
+        if paths.data_dir.starts_with(&album.path) || paths.cache_dir.starts_with(&album.path) {
+            self.set_status(self.locale.pick(
+                "This folder contains the library database.",
+                "此文件夹包含图库数据库，无法重命名。",
+            ));
+            return;
+        }
+        self.spawn_task(
+            "albumen-rename-folder",
+            move || albumen_core_api::albums::rename_folder(&album, &name, &paths.config_path()),
+            |shell, result| {
+                if let Err(error) = result {
+                    shell.show_edit_error(error);
+                    return;
+                }
+                if let Some(settings) = shell.settings.borrow_mut().as_mut() {
+                    settings.reload_roots();
+                }
+                shell.with_ui(|shell, ui| shell.sync_settings(ui));
+                shell.open_view(AppView::Albums);
+                shell.configure_library();
+                shell.rescan(albumen_core_api::ScanScope {
+                    full: true,
+                    ..Default::default()
+                });
+            },
+        );
+    }
+
+    fn show_edit_error(&self, error: EditError) {
+        let locale = self.locale;
+        self.set_status(match error {
+            EditError::InvalidName => {
+                locale.pick("Choose a valid folder name.", "请使用有效的文件夹名称。")
+            }
+            EditError::NameTaken => locale.pick(
+                "A file or folder already has this name.",
+                "已有同名文件或文件夹。",
+            ),
+            EditError::Storage => locale.pick(
+                "Could not save. Check the drive and permissions.",
+                "无法保存，请检查驱动器和访问权限。",
+            ),
+            EditError::Recovery => locale.pick(
+                "Folder renamed, but settings could not be saved. Add the new folder in Settings.",
+                "文件夹已重命名，但设置保存失败。请在设置中添加新路径。",
+            ),
+        });
     }
 
     fn show_in_folder(&self) {
@@ -800,38 +855,11 @@ impl AppShell {
         }
     }
 
-    fn clear_selection(&self) {
-        if let Ok(mut grid) = self.grid.try_borrow_mut() {
-            grid.on_clear_selection();
-        }
-        self.selection_changed();
-    }
-
     pub(super) fn edit_finished(&self, report: EditReport) {
         let locale = self.locale;
         let outcome = match report.result {
             Ok(outcome) => outcome,
-            Err(EditError::InvalidName) => {
-                self.set_status(locale.pick(
-                    "Choose another name with at least one letter.",
-                    "请换一个名称，至少包含一个字符。",
-                ));
-                return;
-            }
-            Err(EditError::NameTaken) => {
-                self.set_status(locale.pick(
-                    "There already is an album with this name.",
-                    "已经有同名的相册了，请换一个名称。",
-                ));
-                return;
-            }
-            Err(EditError::Storage) => {
-                self.set_status(locale.pick(
-                    "The change could not be saved.",
-                    "更改未能保存，请稍后重试。",
-                ));
-                return;
-            }
+            Err(e) => return self.show_edit_error(e),
         };
         let count = self.photo_count(outcome.changed);
         let zh = locale == UiLocale::ZhCn;
@@ -842,32 +870,6 @@ impl AppShell {
                 (false, true) => format!("{count} added to favorites"),
                 (false, false) => format!("{count} removed from favorites"),
             },
-            LibraryEdit::CreateAlbum { name, .. } => {
-                self.clear_selection();
-                if let Some(album) = outcome.created_album
-                    && self.browse.view() == AppView::Albums
-                {
-                    self.open_album(album);
-                }
-                if zh {
-                    format!("已创建相册「{}」", name.trim())
-                } else {
-                    format!("Album “{}” created", name.trim())
-                }
-            }
-            LibraryEdit::AddToAlbum { album, .. } => {
-                self.clear_selection();
-                let albums = self.browse.albums.borrow();
-                let name = albums.iter().find(|a| a.id == album).map(|a| &a.name);
-                let name = name.map_or("", String::as_str);
-                if zh {
-                    format!("已将 {count}加入「{name}」")
-                } else {
-                    format!("{count} added to “{name}”")
-                }
-            }
-            LibraryEdit::RemoveFromAlbum { .. } if zh => format!("已从相册移出 {count}"),
-            LibraryEdit::RemoveFromAlbum { .. } => format!("{count} removed from the album"),
             LibraryEdit::Recycle { .. } => {
                 self.evict_recycled(&outcome.recycled);
                 match (zh, outcome.skipped) {
@@ -881,7 +883,6 @@ impl AppShell {
                     }
                 }
             }
-            LibraryEdit::RenameAlbum { .. } | LibraryEdit::DeleteAlbum { .. } => return,
         };
         self.set_status(message);
     }
@@ -948,21 +949,8 @@ pub(super) fn wire(ui: &AppWindow) {
     library.on_toggle_favorite(|menu| {
         with_shell(|shell| shell.toggle_favorite(shell.targets(menu)));
     });
-    library.on_choose_album(|menu| with_shell(|shell| shell.choose_album(shell.targets(menu))));
     library.on_edit_info(|menu| with_shell(|shell| shell.edit_info_of(shell.targets(menu))));
-    library.on_remove_from_album(|menu| {
-        with_shell(|shell| {
-            if let Some(album) = shell.browse.album() {
-                let items = shell.targets(menu);
-                shell.edit(LibraryEdit::RemoveFromAlbum { album, items });
-            }
-        });
-    });
     library.on_recycle(|menu| with_shell(|shell| shell.ask_to_recycle(shell.targets(menu))));
-    library.on_add_to_album(|position| with_shell(|shell| shell.add_to_album(position)));
-    library.on_new_album(|| {
-        with_shell(|shell| shell.show_dialog(LibraryDialog::NewAlbum, Vec::new(), ""));
-    });
     library.on_show_in_folder(|| with_shell(AppShell::show_in_folder));
     library.on_open_from_menu(|| {
         with_shell(|shell| {

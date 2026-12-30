@@ -838,3 +838,69 @@ msgstr "已下载 {}%"
 
 msgid "“{}” is removed. Its photos stay in your library."
 msgstr "将删除「{}」，其中的照片仍保留在图库里。"
+
+msgid "Undo previous batch"
+msgstr "撤销上一批操作"
+
+msgid "Albums show photos and videos directly inside each folder."
+msgstr "相册只显示每个文件夹内直接存放的照片和视频。"
+
+msgid "This renames the folder on disk, including the path of every file inside."
+msgstr "这会重命名磁盘上的文件夹，其中所有文件的路径也会改变。"
+
+msgid "Unpair"
+msgstr "解除配对"
+
+msgid "Pair as Live Photo"
+msgstr "配对为实况照片"
+
+msgid "Edit photo"
+msgstr "编辑照片"
+
+msgid "Undo"
+msgstr "撤销"
+
+msgid "Redo"
+msgstr "重做"
+
+msgid "Save a copy"
+msgstr "保存副本"
+
+msgid "Replace original"
+msgstr "覆盖原图"
+
+msgid "Working…"
+msgstr "正在处理…"
+
+msgid "Redaction saves a flat PNG without metadata. The original stays unchanged."
+msgstr "打码将导出无元数据的扁平 PNG，原文件保持不变。"
+
+msgid "Drag on the photo to draw, redact or crop."
+msgstr "在照片上拖动即可涂鸦、打码或裁剪。"
+
+msgid "Draw"
+msgstr "涂鸦"
+
+msgid "Redact"
+msgstr "打码"
+
+msgid "Crop"
+msgstr "裁剪"
+
+msgid "Resize"
+msgstr "调整尺寸"
+
+msgid "Width in pixels"
+msgstr "宽度（像素）"
+
+msgid "Height in pixels"
+msgstr "高度（像素）"
+
+msgid "Replace original?"
+msgstr "确定覆盖原图？"
+
+msgid "This permanently replaces the photo. Some metadata may be lost."
+msgstr "原图将被永久替换，部分元数据可能丢失。"
+
+msgid "RGB and luminance"
+msgstr "RGB 和亮度"

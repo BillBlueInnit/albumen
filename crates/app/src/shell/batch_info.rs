@@ -2,7 +2,6 @@
 #![forbid(unsafe_code)]
 
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -22,8 +21,6 @@ use crate::{AppWindow, BatchInfoPhase, BatchInfoState};
 
 /// The progress is not drawn more often than this.
 const PROGRESS_STEP: Duration = Duration::from_millis(50);
-/// Files that are named for each reason why they were left out.
-const NAMED: usize = 3;
 
 #[derive(Debug, Default)]
 pub(super) struct BatchInfo {
@@ -46,8 +43,19 @@ impl AppShell {
         };
         self.spawn_task(
             "albumen-info-items",
-            move || info_items(&paths.index_db_path(), &ids).unwrap_or_default(),
-            |shell, items| {
+            move || {
+                let items = info_items(&paths.index_db_path(), &ids).unwrap_or_default();
+                let undo = LibraryDb::open(&paths.library_db_path(), &paths.backups_dir())
+                    .ok()
+                    .and_then(|db| albumen_core_api::batch_info::previous_batch(&db).ok());
+                (items, undo)
+            },
+            |shell, (items, undo)| {
+                if let Some(undo) = undo
+                    && shell.batch_info.undo.borrow().is_empty()
+                {
+                    shell.batch_info.undo.replace(undo);
+                }
                 if items.is_empty() {
                     return;
                 }
@@ -197,7 +205,11 @@ impl AppShell {
             )
         };
         if is_undo || count > 0 {
-            let undo = if is_undo { Vec::new() } else { outcome.changed };
+            let undo = if is_undo {
+                outcome.retry
+            } else {
+                outcome.changed
+            };
             self.batch_info.undo.replace(undo);
         }
         self.reload_inspected();
@@ -209,11 +221,8 @@ impl AppShell {
         let problems = self.problem_lines(&outcome.failed);
         let left_out = self.count_text(
             outcome.failed.len(),
-            (
-                "{} file was left as it is:",
-                "{} files were left as they are:",
-            ),
-            "{} 个文件保持原样：",
+            ("{} file needs attention", "{} files need attention"),
+            "{} 个文件需要查看",
         );
         self.with_ui(|shell, ui| {
             let state = ui.global::<BatchInfoState>();
@@ -225,42 +234,45 @@ impl AppShell {
         });
     }
 
-    /// One line for each reason, with a few names.
     fn problem_lines(&self, failed: &[(PathBuf, InfoProblem)]) -> Vec<SharedString> {
-        let mut groups: BTreeMap<&str, Vec<String>> = BTreeMap::new();
-        for (path, problem) in failed {
-            let reason = match problem {
-                InfoProblem::InCloud => self
-                    .locale
-                    .pick("Has to be downloaded first", "需要先下载到本机"),
-                InfoProblem::Video => self
-                    .locale
-                    .pick("Videos cannot be changed", "视频不支持修改"),
-                InfoProblem::Missing => self.locale.pick("Not found", "找不到文件"),
-                InfoProblem::Locked => self.locale.pick(
-                    "Write-protected or in use by another app",
-                    "文件只读，或正被其他应用使用",
-                ),
-                InfoProblem::Unsupported => self.locale.pick(
-                    "Damaged or cannot be changed safely",
-                    "文件已损坏，或无法安全修改",
-                ),
-                InfoProblem::Library => self
-                    .locale
-                    .pick("The library could not be saved", "图库无法保存"),
-            };
-            let name = path.file_name().unwrap_or_default().to_string_lossy();
-            groups.entry(reason).or_default().push(name.into_owned());
-        }
-        let line = |(reason, names): (&str, Vec<String>)| {
-            let more = names.len().saturating_sub(NAMED);
-            let mut shown = names[..names.len().min(NAMED)].join(", ");
-            if more > 0 {
-                shown.push_str(&format!(" +{more}"));
-            }
-            format!("{reason}: {shown}").into()
-        };
-        groups.into_iter().map(line).collect()
+        failed
+            .iter()
+            .map(|(path, problem)| {
+                let reason = match problem {
+                    InfoProblem::Stopped => self
+                        .locale
+                        .pick("Stopped before this file", "已停止，尚未处理"),
+                    InfoProblem::Conflict => self.locale.pick(
+                        "Changed since the previous operation. Skipped",
+                        "文件或资料已更改，已跳过",
+                    ),
+                    InfoProblem::Partial => self.locale.pick(
+                        "Photo written. Could not finish all updates",
+                        "照片已写入，部分更新未完成",
+                    ),
+                    InfoProblem::InCloud => self
+                        .locale
+                        .pick("Has to be downloaded first", "需要先下载到本机"),
+                    InfoProblem::Video => self
+                        .locale
+                        .pick("Videos cannot be changed", "视频不支持修改"),
+                    InfoProblem::Missing => self.locale.pick("Not found", "找不到文件"),
+                    InfoProblem::Locked => self.locale.pick(
+                        "Write-protected or in use by another app",
+                        "文件只读，或正被其他应用使用",
+                    ),
+                    InfoProblem::Unsupported => self.locale.pick(
+                        "Damaged or cannot be changed safely",
+                        "文件已损坏，或无法安全修改",
+                    ),
+                    InfoProblem::Library => self
+                        .locale
+                        .pick("The library could not be saved", "图库无法保存"),
+                };
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                format!("{name} — {reason}").into()
+            })
+            .collect()
     }
 
     /// Reads the photo in the info panel again, unless something is being typed there.
@@ -312,7 +324,7 @@ pub(super) fn wire(ui: &AppWindow) {
     });
     state.on_undo(|| {
         with_shell(|shell| {
-            let changes = shell.batch_info.undo.take();
+            let changes = shell.batch_info.undo.borrow().clone();
             shell.change_info(Work::Undo(changes));
         });
     });

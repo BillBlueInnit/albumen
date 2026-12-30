@@ -838,3 +838,69 @@ msgstr "{}% downloaded"
 
 msgid "“{}” is removed. Its photos stay in your library."
 msgstr "“{}” is removed. Its photos stay in your library."
+
+msgid "Undo previous batch"
+msgstr "Undo previous batch"
+
+msgid "Albums show photos and videos directly inside each folder."
+msgstr "Albums show photos and videos directly inside each folder."
+
+msgid "This renames the folder on disk, including the path of every file inside."
+msgstr "This renames the folder on disk, including the path of every file inside."
+
+msgid "Unpair"
+msgstr "Unpair"
+
+msgid "Pair as Live Photo"
+msgstr "Pair as Live Photo"
+
+msgid "Edit photo"
+msgstr "Edit photo"
+
+msgid "Undo"
+msgstr "Undo"
+
+msgid "Redo"
+msgstr "Redo"
+
+msgid "Save a copy"
+msgstr "Save a copy"
+
+msgid "Replace original"
+msgstr "Replace original"
+
+msgid "Working…"
+msgstr "Working…"
+
+msgid "Redaction saves a flat PNG without metadata. The original stays unchanged."
+msgstr "Redaction saves a flat PNG without metadata. The original stays unchanged."
+
+msgid "Drag on the photo to draw, redact or crop."
+msgstr "Drag on the photo to draw, redact or crop."
+
+msgid "Draw"
+msgstr "Draw"
+
+msgid "Redact"
+msgstr "Redact"
+
+msgid "Crop"
+msgstr "Crop"
+
+msgid "Resize"
+msgstr "Resize"
+
+msgid "Width in pixels"
+msgstr "Width in pixels"
+
+msgid "Height in pixels"
+msgstr "Height in pixels"
+
+msgid "Replace original?"
+msgstr "Replace original?"
+
+msgid "This permanently replaces the photo. Some metadata may be lost."
+msgstr "This permanently replaces the photo. Some metadata may be lost."
+
+msgid "RGB and luminance"
+msgstr "RGB and luminance"

@@ -200,7 +200,7 @@ export component Pane inherits Rectangle {
     // From the narrow pane (0) to the open one (1), following the edge of the pane.
     private property <float> openness: clamp((root.width - PaneSize.narrow) / (PaneSize.open - PaneSize.narrow), 0, 1);
     private property <bool> albums-unfolded: true;
-    out property <bool> folders-unfolded: true;
+    out property <bool> folders-unfolded: false;
     in property <bool> floating;
     in property <bool> interactive;
     // A destination was chosen, so a floating pane can close.
@@ -269,39 +269,8 @@ export component Pane inherits Rectangle {
                     // Stands for the open album while that is out of sight.
                     selected: Library.view == AppView.albums && (root.compact || !root.albums-unfolded || !Library.is-open);
                     clicked => { root.open(AppView.albums); }
-                    step(by) => { if by > 0 { folders.focus(); } else { favorites.focus(); } }
+                    step(by) => { if by > 0 { duplicates.focus(); } else { favorites.focus(); } }
                 }
-            }
-            NavGroup {
-                places: Library.nav-folders;
-                icon: "folder";
-                openness: root.openness;
-                interactive: root.interactive;
-                active: Library.view == AppView.folders;
-                unfolded: root.folders-unfolded;
-                unfold-label: root.folders-unfolded ? @tr("Hide folders") : @tr("Show folders");
-                fold => { root.folders-unfolded = !root.folders-unfolded; }
-                chosen(index) => { Library.open-folder(index); root.chosen(); }
-                folders := NavButton {
-                    y: 0px;
-                    openness: root.openness;
-                    trailing: Library.nav-folders.length > 0 ? 28px : 0px;
-                    enabled: root.interactive;
-                    icon: Library.folders-offline ? "offline" : "folder";
-                    label: @tr("Folders");
-                    selected: Library.view == AppView.folders && (root.compact || !root.folders-unfolded || !Library.in-nav-folder);
-                    clicked => { root.open(AppView.folders); }
-                    step(by) => { if by > 0 { duplicates.focus(); } else { albums.focus(); } }
-                }
-            }
-            duplicates := NavButton {
-                openness: root.openness;
-                enabled: root.interactive;
-                icon: "duplicates";
-                label: @tr("Duplicates");
-                selected: Library.view == AppView.duplicates;
-                clicked => { root.open(AppView.duplicates); }
-                step(by) => { if by > 0 { settings.focus(); } else { folders.focus(); } }
             }
         }
     }
@@ -314,6 +283,15 @@ export component Pane inherits Rectangle {
         if Library.has-folders && root.height >= 320px : ScanStatus {
             openness: root.openness;
             interactive: root.interactive;
+        }
+        duplicates := NavButton {
+            openness: root.openness;
+            enabled: root.interactive;
+            icon: "duplicates";
+            label: @tr("Duplicates");
+            selected: Library.view == AppView.duplicates;
+            clicked => { root.open(AppView.duplicates); }
+            step(by) => { if by > 0 { settings.focus(); } else { albums.focus(); } }
         }
         settings := NavButton {
             openness: root.openness;

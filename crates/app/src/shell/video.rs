@@ -48,7 +48,98 @@ impl AppShell {
 
     pub(super) fn sync_live(&self, ui: &AppWindow) {
         let is_live = self.live_movie().is_some();
-        ui.global::<ViewerState>().set_is_live(is_live);
+        let state = ui.global::<ViewerState>();
+        state.set_is_live(is_live);
+        state.set_can_split(self.live_movie().is_some_and(|m| m.part.is_none()));
+        if is_live {
+            state.set_candidate("".into());
+        }
+    }
+
+    pub(super) fn check_suggestion(&self, ui: &AppWindow, path: &Path) {
+        ui.global::<ViewerState>().set_candidate("".into());
+        if self.live_movie().is_some() || !playback_supported() {
+            return;
+        }
+        let path = path.to_path_buf();
+        self.spawn_task(
+            "albumen-live-suggestion",
+            move || {
+                let movie = albumen_core_api::live::suggestion(&path);
+                (path, movie)
+            },
+            |shell, (path, movie)| {
+                if let Some(movie) = movie
+                    && shell.viewer.borrow().current_path() == Some(path.as_path())
+                    && shell.live_movie().is_none()
+                {
+                    shell.with_ui(|_, ui| {
+                        ui.global::<ViewerState>().set_candidate(
+                            movie
+                                .file_name()
+                                .unwrap_or_default()
+                                .to_string_lossy()
+                                .as_ref()
+                                .into(),
+                        )
+                    });
+                }
+            },
+        );
+    }
+
+    fn change_pair(&self, join: bool) {
+        let Some(paths) = self.paths.clone() else {
+            return;
+        };
+        let Some(photo) = self.viewer.borrow().current_path().map(Path::to_path_buf) else {
+            return;
+        };
+        let movie = if join {
+            let Some(ui) = self.ui.upgrade() else {
+                return;
+            };
+            let name = ui.global::<ViewerState>().get_candidate();
+            if name.is_empty() {
+                return;
+            }
+            photo.with_file_name(name.as_str())
+        } else {
+            let Some(movie) = self.live_movie().filter(|m| m.part.is_none()) else {
+                return;
+            };
+            movie.path
+        };
+        self.spawn_task(
+            "albumen-pair",
+            move || {
+                let saved = albumen_core_api::LibraryDb::open(
+                    &paths.library_db_path(),
+                    &paths.backups_dir(),
+                )
+                .is_ok_and(|db| albumen_core_api::live::decide(&db, &photo, &movie, join));
+                (photo, saved)
+            },
+            |shell, (photo, saved)| {
+                if !saved {
+                    shell.set_status(
+                        shell
+                            .locale
+                            .pick("Could not change the pairing.", "无法修改配对。"),
+                    );
+                    return;
+                }
+                shell.rescan(albumen_core_api::ScanScope {
+                    full: true,
+                    ..Default::default()
+                });
+                if shell.viewer.borrow().is_open()
+                    && shell.viewer.borrow().current_path() == Some(photo.as_path())
+                {
+                    shell.open_path(photo);
+                }
+            },
+        );
     }
 
     /// Someone who opens the movie of a Live Photo wants to see it move.
@@ -113,6 +204,7 @@ fn with_video(f: impl FnOnce(&VideoController, &AppWindow)) {
 
 pub(super) fn wire(ui: &AppWindow) {
     let state = ui.global::<ViewerState>();
+    state.on_pair(|join| with_shell(|s| s.change_pair(join)));
     state.on_toggle_live(|| with_shell(AppShell::toggle_live));
     state.on_show_clip(|alone| with_shell(|shell| shell.show_clip(alone)));
     state.on_live_faded(|| {

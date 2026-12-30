@@ -806,6 +806,12 @@ impl GridController {
         (idx < self.layout.item_count()).then_some(idx)
     }
 
+    pub(crate) fn monitor_changed(&mut self) {
+        self.thumb_cache.clear();
+        self.invalidate_slots_for_relayout(true);
+        self.sync_viewport(true);
+    }
+
     fn clear_all_tile_images(&mut self) {
         for slot in 0..self.item_for_slot.len() {
             if let Some(mut d) = self.tile_pool.row_data(slot)

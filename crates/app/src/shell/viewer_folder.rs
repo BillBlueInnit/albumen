@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::AppShell;
-use albumen_core_api::live::{FolderListing, clip_inside, list_folder};
+use albumen_core_api::live::{FolderListing, clip_inside, list_with_decisions};
 use albumen_core_api::model::FileId;
 use albumen_core_api::paths::AppPaths;
 use albumen_core_api::playback::{Movie, playback_supported};
@@ -54,11 +54,24 @@ impl AppShell {
         });
         let known = known.unwrap_or_default();
         let journal = self.paths.as_ref().map(AppPaths::poison_journal_path);
+        let paths = self.paths.clone();
         let opened = opened.to_path_buf();
         self.spawn_task(
             "albumen-list-folder",
             move || {
-                let listing = list_folder(&opened);
+                let decisions = paths
+                    .as_ref()
+                    .and_then(|paths| {
+                        albumen_core_api::LibraryDb::open(
+                            &paths.library_db_path(),
+                            &paths.backups_dir(),
+                        )
+                        .ok()
+                    })
+                    .and_then(|db| db.live_decisions().ok());
+                let supported = playback_supported() && decisions.is_some();
+                let listing =
+                    list_with_decisions(&opened, &decisions.unwrap_or_default(), supported);
                 let files = listing.files.iter().map(|path| {
                     let name = path.file_name().and_then(|name| name.to_str());
                     let known = name.and_then(|name| known.get(name).copied());

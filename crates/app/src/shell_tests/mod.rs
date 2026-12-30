@@ -103,6 +103,74 @@ fn press(window: &MinimalSoftwareWindow, text: impl Into<slint::SharedString>) {
 }
 
 #[test]
+fn large_photo_switches_between_overview_and_detail() {
+    use crate::{EditState, ViewerState};
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    platform::set_platform(Box::new(TestPlatform(window.clone()))).expect("software backend");
+    let ui = AppWindow::new().unwrap();
+    ui.global::<Metrics>().set_reduced_motion(true);
+    ui.show().unwrap();
+    window.set_size(LogicalSize::new(800., 540.));
+    let state = ui.global::<ViewerState>();
+    let make = |pixel: [u8; 3]| {
+        slint::Image::from_rgb8(slint::SharedPixelBuffer::clone_from_slice(
+            &pixel.repeat(80 * 60),
+            80,
+            60,
+        ))
+    };
+    state.set_image(make([221, 66, 44]));
+    state.set_has_image(true);
+    state.set_open(true);
+    state.set_image_x(-3072.);
+    state.set_image_y(-4370.);
+    state.set_image_w(6944.);
+    state.set_image_h(9280.);
+    state.set_detail(make([32, 202, 70]));
+    state.set_detail_x(3000. / 6944.);
+    state.set_detail_y(4300. / 9280.);
+    state.set_detail_w(960. / 6944.);
+    state.set_detail_h(680. / 9280.);
+    render(&window, "detail");
+    let center = |frame: &slint::SharedPixelBuffer<Rgb8Pixel>| frame.as_slice()[270 * 800 + 400];
+    assert!(center(&draw(&window)).g > 175);
+    state.set_image_x(-3540.);
+    render(&window, "overview");
+    assert!(center(&draw(&window)).r > 190);
+    let edit = ui.global::<EditState>();
+    edit.set_ready(true);
+    edit.set_preview(make([225, 151, 65]));
+    edit.set_active(true);
+    edit.set_pixel_width("6944".into());
+    edit.set_pixel_height("9280".into());
+    let received = Rc::new(Cell::new(false));
+    let seen = received.clone();
+    edit.on_stroke(move |tool, x, y, end| {
+        if end && tool == 1 && (0.0..=1.0).contains(&x) && (0.0..=1.0).contains(&y) {
+            seen.set(true);
+        }
+    });
+    render(&window, "editor");
+    let button = PointerEventButton::Left;
+    window.dispatch_event(WindowEvent::PointerPressed {
+        position: LogicalPosition::new(315., 240.),
+        button,
+    });
+    window.dispatch_event(WindowEvent::PointerMoved {
+        position: LogicalPosition::new(500., 320.),
+    });
+    render(&window, "redact");
+    window.dispatch_event(WindowEvent::PointerReleased {
+        position: LogicalPosition::new(500., 320.),
+        button,
+    });
+    assert!(received.get());
+    window.set_size(LogicalSize::new(360., 240.));
+    render(&window, "editor-small");
+    ui.hide().unwrap();
+}
+
+#[test]
 fn library_shell_across_sizes() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     platform::set_platform(Box::new(TestPlatform(window.clone()))).expect("software backend");
@@ -234,16 +302,13 @@ fn dialogs_answer_the_keyboard(window: &MinimalSoftwareWindow, ui: &AppWindow) {
     show(LibraryDialog::Recycle);
     press(window, slint::platform::Key::Return);
     assert_eq!(confirmed.get(), 1, "the recycle bin gives files back");
-    show(LibraryDialog::DeleteAlbum);
-    press(window, slint::platform::Key::Return);
-    assert_eq!(confirmed.get(), 1, "a deleted album does not come back");
     show(LibraryDialog::Recycle);
     press(window, slint::platform::Key::Escape);
     assert_eq!(library.get_dialog(), LibraryDialog::None);
 
-    // A new album needs a name, which can be typed at once.
+    // A renamed album needs a name, which can be typed at once.
     library.set_dialog_text(Default::default());
-    show(LibraryDialog::NewAlbum);
+    show(LibraryDialog::RenameAlbum);
     press(window, slint::platform::Key::Return);
     assert_eq!(confirmed.get(), 1);
     press(window, "x");
@@ -262,18 +327,18 @@ fn sidebar_unfolds(window: &MinimalSoftwareWindow, ui: &AppWindow) {
     library.invoke_open_view(AppView::Timeline);
     let opened = Rc::new(Cell::new(-1));
     let calls = opened.clone();
-    library.on_open_folder(move |index| calls.set(index));
+    library.on_open_album(move |index| calls.set(index));
     let folders = ["2023", "2024", "Camera"].map(|name| crate::NavItem {
         label: name.into(),
         count: "1,204".into(),
         ..Default::default()
     });
-    library.set_nav_folders(slint::ModelRc::from(folders));
+    library.set_nav_albums(slint::ModelRc::from(folders));
     library.set_favorites_count("12".into());
     render(window, "sidebar");
 
     // The first folder is at this height, or Duplicates once the folders are folded away.
-    let first = 224.;
+    let first = 185.;
     let film = |tag: &str| {
         for step in 0..10 {
             save(
@@ -287,12 +352,13 @@ fn sidebar_unfolds(window: &MinimalSoftwareWindow, ui: &AppWindow) {
     };
     click(window, 100., first);
     assert_eq!(opened.take(), 0);
-    click(window, 224., 187.);
+    click(window, 224., 148.);
     film("fold");
     click(window, 100., first);
-    assert_eq!(opened.get(), 0, "the folders are gone");
+    assert_eq!(opened.get(), 0, "albums folded");
+    click(window, 100., 698.);
     assert_eq!(library.get_view(), AppView::Duplicates);
-    click(window, 224., 187.);
+    click(window, 224., 148.);
     film("unfold");
 
     // The narrow pane has no room for them. Clicks go to the page below instead.
@@ -300,7 +366,7 @@ fn sidebar_unfolds(window: &MinimalSoftwareWindow, ui: &AppWindow) {
     film("close");
     assert_eq!(ui.get_sidebar_width(), 48.);
     library.invoke_open_view(AppView::Timeline);
-    click(window, 24., first);
+    click(window, 24., 698.);
     assert_eq!(library.get_view(), AppView::Duplicates);
     click(window, 24., 24.);
     film("open");
@@ -308,7 +374,7 @@ fn sidebar_unfolds(window: &MinimalSoftwareWindow, ui: &AppWindow) {
     click(window, 100., first);
     assert_eq!(opened.get(), 0);
 
-    library.set_nav_folders(Default::default());
+    library.set_nav_albums(Default::default());
     library.set_favorites_count(Default::default());
     library.invoke_open_view(AppView::Timeline);
     ui.global::<Metrics>().set_reduced_motion(true);

@@ -7,7 +7,7 @@ import { Label, Caption, Badge, EmptyState } from "../widgets/controls.slint";
 
 export enum AppView { timeline, favorites, albums, folders, duplicates, search, settings }
 
-export enum LibraryDialog { none, choose-album, new-album, rename-album, delete-album, recycle }
+export enum LibraryDialog { none, rename-album, recycle }
 
 // An album or folder with one of its photos.
 export struct CardItem {
@@ -35,6 +35,8 @@ export global Library {
     // An album or folder is open, and `go-back` leaves it.
     in property <bool> is-open;
     in property <bool> is-custom-album;
+    in property <string> album-path;
+    in-out property <string> rename-path;
     in property <[string]> crumbs;
     in property <[CardItem]> cards;
     // Folders of the whole library that can be chosen from.
@@ -80,18 +82,12 @@ export global Library {
     // With `true` these act on the photos of the menu, otherwise on the selection. An
     // action never has to guess which photos are meant.
     callback toggle-favorite(bool);
-    callback choose-album(bool);
     callback edit-info(bool);
-    callback remove-from-album(bool);
     // Asks first, then `confirm-dialog` moves the files.
     callback recycle(bool);
     callback open-from-menu();
     callback select-from-menu();
     callback show-in-folder();
-    // Answers the album chooser: a position in `nav-albums`, or -1 for a new album.
-    callback add-to-album(int);
-    // Asks for the name of an empty album.
-    callback new-album();
     callback confirm-dialog();
 }
 

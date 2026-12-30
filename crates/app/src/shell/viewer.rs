@@ -49,6 +49,7 @@ struct ViewerSnapshot {
     info_open: bool,
     image_rect: (f32, f32, f32, f32),
     zoom_label: String,
+    detail: Option<(Image, [f32; 4])>,
 }
 
 impl ViewerSnapshot {
@@ -67,6 +68,14 @@ impl ViewerSnapshot {
         let viewport = viewer.viewport();
         let (x, y, w, h) = viewport.image_rect();
         Self {
+            detail: viewer.detail().map(|(d, image)| {
+                let [x, y, w, h] = d.rect;
+                let (iw, ih) = (viewport.image_width as f32, viewport.image_height as f32);
+                (
+                    image,
+                    [x as f32 / iw, y as f32 / ih, w as f32 / iw, h as f32 / ih],
+                )
+            }),
             source_rect: viewer.source_rect(),
             filename,
             position_label,
@@ -85,6 +94,16 @@ impl ViewerSnapshot {
     fn push(&self, ui: &AppWindow) {
         push_source_rect(ui, self.source_rect);
         let state = ui.global::<ViewerState>();
+        if let Some((image, [x, y, w, h])) = &self.detail {
+            state.set_detail(image.clone());
+            state.set_detail_x(*x);
+            state.set_detail_y(*y);
+            state.set_detail_w(*w);
+            state.set_detail_h(*h);
+        } else {
+            state.set_detail_w(0.);
+            state.set_detail(Image::default());
+        }
         state.set_filename(self.filename.as_str().into());
         state.set_position(self.position_label.as_str().into());
         state.set_has_prev(self.has_prev);
@@ -102,6 +121,10 @@ impl ViewerSnapshot {
         let state = ui.global::<ViewerState>();
         match result {
             Ok(image) => {
+                if let Some(bytes) = image.to_rgba8() {
+                    ui.global::<crate::MetaState>()
+                        .set_graph(super::editor::graph(bytes.as_bytes()));
+                }
                 state.set_image(image);
                 state.set_has_image(true);
                 state.set_status(SharedString::default());
@@ -125,6 +148,8 @@ fn push_source_rect(ui: &AppWindow, rect: SourceRect) {
 
 fn clear_image(ui: &AppWindow) {
     let state = ui.global::<ViewerState>();
+    state.set_detail_w(0.);
+    state.set_detail(Image::default());
     state.set_has_image(false);
     state.set_image(Image::default());
     set_preview(ui, None);
@@ -176,6 +201,9 @@ impl AppShell {
         self.with_ui(|shell, ui| {
             let snapshot = ViewerSnapshot::new(&shell.viewer.borrow());
             snapshot.push_result(ui, result, shell.locale);
+            if let Some(path) = shell.viewer.borrow().current_path() {
+                shell.check_suggestion(ui, path);
+            }
         });
     }
 
@@ -351,6 +379,7 @@ impl AppShell {
     /// Points playback and the metadata panel at the item on screen.
     fn activate_path(&self, ui: &AppWindow, path: &Path) {
         self.sync_viewer_item(ui);
+        self.check_suggestion(ui, path);
         self.load_previews_around();
         if is_video(path) {
             self.update_metadata(|m| m.clear_target(""));
@@ -415,12 +444,17 @@ impl AppShell {
             }
             return;
         }
+        let detail = matches!(result.kind, WorkerJobKind::Detail(_));
         let applied = self.viewer.try_borrow_mut().ok().and_then(|mut viewer| {
             let image = viewer.apply_worker_result(result)?;
             viewer.sharpen();
             Some((ViewerSnapshot::new(&viewer), image))
         });
         if let Some((snapshot, image)) = applied {
+            if detail {
+                self.with_ui(|_, ui| snapshot.push(ui));
+                return;
+            }
             self.with_ui(|shell, ui| {
                 // The movie of a Live Photo is shown by itself. The photo follows after it.
                 if ui.global::<ViewerState>().get_clip_alone() {
