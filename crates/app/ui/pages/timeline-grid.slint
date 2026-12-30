@@ -49,6 +49,8 @@ export global GridState {
     in property <[HeaderData]> headers;
     in property <HeaderData> sticky-header;
     in property <bool> show-sticky-header;
+    // The photos pass by too fast to follow a date that pushes the last one away.
+    in property <bool> rushing;
     // Offset of the whole content (`origin_y - scroll_y`), so scrolling moves one element.
     in property <length> shift-y;
     in property <length> tile-size: 160px;
@@ -362,6 +364,9 @@ export component TimelineGrid inherits FocusScope {
     private property <bool> keyboard;
     // The arrow keys were used after the pointer had moved.
     private property <bool> by-keys;
+    // How far a date can be pushed away by the next one, from not at all (0) to entirely (1).
+    private property <float> pushed: GridState.rushing ? 0 : 1;
+    animate pushed { duration: Motion.effects-fast; easing: Motion.effects-curve; }
 
     accessible-role: list;
     accessible-label: @tr("Timeline grid");
@@ -535,10 +540,11 @@ export component TimelineGrid inherits FocusScope {
         }
     }
 
-    // Solid pinned section header (pushes smoothly upward via `sticky-header.y <= 0px`).
+    // Solid pinned section header (pushes smoothly upward via `sticky-header.y <= 0px`). It
+    // stays in place while the photos rush by, and joins in again when they slow down.
     if GridState.show-sticky-header && GridState.sticky-header.valid : GridHeader {
         x: 0px;
-        y: GridState.sticky-header.y;
+        y: GridState.sticky-header.y * root.pushed;
         width: root.width;
         header: GridState.sticky-header;
         is-sticky: true;

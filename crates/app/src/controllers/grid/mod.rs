@@ -125,6 +125,38 @@ impl Push {
     }
 }
 
+/// Whether the photos rush by. One date pushing the other out of the way is a movement as long
+/// as it can be followed. Many times a second it only flickers.
+#[derive(Debug, Default)]
+struct Rush {
+    last: Option<(Instant, f64)>,
+    /// Pixels per second, smoothed.
+    speed: f64,
+    on: bool,
+}
+
+impl Rush {
+    /// A date is pushed away within 40 px. Two limits, so it does not go back and forth.
+    const BEGINS: f64 = 1_300.0;
+    const ENDS: f64 = 600.0;
+    /// Without a movement for this long, the photos have stopped.
+    const PAUSE: Duration = Duration::from_millis(110);
+
+    fn moved(&mut self, to: f64, now: Instant) {
+        let Some((at, from)) = self.last.replace((now, to)) else {
+            return;
+        };
+        let time = now.duration_since(at);
+        if time >= Self::PAUSE {
+            self.speed = 0.0;
+        } else {
+            let dt = time.as_secs_f64().max(0.004);
+            self.speed += ((to - from).abs() / dt - self.speed) * (1.0 - (-dt / 0.05).exp());
+        }
+        self.on = self.speed > if self.on { Self::ENDS } else { Self::BEGINS };
+    }
+}
+
 /// A critically damped spring that pulls the scroll position to `target`.
 #[derive(Debug)]
 struct Glide {
@@ -236,7 +268,9 @@ pub(crate) struct GridController {
     last_requested_px: u16,
 
     // Cached UI property keys to skip redundant SharedString allocations/setters.
-    last_sticky_key: Option<(u32, i32)>,
+    last_sticky_key: Option<(u32, i32, bool)>,
+    rush: Rush,
+    rush_timer: Timer,
 
     // Diagnostics for `--bench-grid`.
     thumbnails_uploaded: u64,
@@ -327,6 +361,8 @@ impl GridController {
             min_generation,
             last_requested_px: 0,
             last_sticky_key: None,
+            rush: Rush::default(),
+            rush_timer: Timer::default(),
             thumbnails_uploaded: 0,
             stale_ui_dropped: 0,
             max_upload_batch: 0,
@@ -1026,8 +1062,17 @@ impl GridController {
         let rearranged = std::mem::take(&mut self.tiles_move);
         self.reconcile_headers(&slice, must_update_coords);
 
+        self.rush.moved(self.scroll_y, Instant::now());
+        if self.rush.on {
+            // Movements that just end do not tell.
+            self.rush_timer
+                .start(TimerMode::SingleShot, Rush::PAUSE, || {
+                    crate::shell::with_shell(crate::shell::AppShell::calm_grid);
+                });
+        }
         if let Some(ui) = self.ui.upgrade() {
             let state = ui.global::<GridState>();
+            state.set_rushing(self.rush.on);
             let shift = self.snap(self.origin_y - self.scroll_y) as f32;
             state.set_shift_y(shift);
             state.set_tile_size(self.layout.tile_size() as f32);
@@ -1053,22 +1098,24 @@ impl GridController {
                     .and_then(|c| c.sections().get(sticky.section_index as usize))
             {
                 let y_q = (sticky.viewport_y * 10.0).round() as i32;
-                let key = Some((sticky.section_index, y_q));
+                let key = Some((sticky.section_index, y_q, self.rush.on));
                 if key != self.last_sticky_key {
                     self.last_sticky_key = key;
                     let h = HeaderData {
                         valid: true,
                         y: sticky.viewport_y as f32,
-                        title: format_day_heading(
-                            self.locale,
-                            (sec.year, sec.month, sec.day),
-                            local_today(),
-                        )
+                        title: if self.rush.on {
+                            format_scrub_date(self.locale, sec.year, sec.month)
+                        } else {
+                            let day = (sec.year, sec.month, sec.day);
+                            format_day_heading(self.locale, day, local_today())
+                        }
                         .into(),
-                        count_label: SharedString::from(format_item_count(
-                            self.locale,
-                            sec.item_count,
-                        )),
+                        count_label: if self.rush.on {
+                            SharedString::default()
+                        } else {
+                            format_item_count(self.locale, sec.item_count).into()
+                        },
                         accessible_label: SharedString::from(format_header_accessible_label(
                             self.locale,
                             sec.year,
@@ -1093,6 +1140,13 @@ impl GridController {
 
         if !self.is_scrubbing {
             self.flush_thumbnail_requests(&slice, false);
+        }
+    }
+
+    /// The photos have stopped rushing by.
+    pub(crate) fn calm(&mut self) {
+        if std::mem::take(&mut self.rush).on {
+            self.sync_viewport(false);
         }
     }
 
@@ -1681,5 +1735,28 @@ mod tests {
             }
         }
         assert!(300.0 - position < 0.5, "{position}");
+    }
+
+    #[test]
+    fn dates_only_hold_still_while_photos_rush_by() {
+        let start = Instant::now();
+        let scroll = |rush: &mut Rush, from: u64, for_ms: u64, speed: f64, y: &mut f64| {
+            for at in (from..from + for_ms).step_by(16) {
+                *y += speed * 0.016;
+                rush.moved(*y, start + Duration::from_millis(at));
+            }
+        };
+        let (mut rush, mut y) = (Rush::default(), 0.0);
+        scroll(&mut rush, 0, 500, 500.0, &mut y);
+        assert!(!rush.on, "a date can be followed at this speed");
+        scroll(&mut rush, 500, 300, -5_000.0, &mut y);
+        assert!(rush.on);
+        scroll(&mut rush, 800, 300, 900.0, &mut y);
+        assert!(rush.on, "in between it stays as it is");
+        scroll(&mut rush, 1_100, 400, 300.0, &mut y);
+        assert!(!rush.on);
+        // Going somewhere else at once is no movement.
+        rush.moved(y + 90_000.0, start + Duration::from_millis(3_000));
+        assert!(!rush.on);
     }
 }
