@@ -208,6 +208,62 @@ pub(super) fn grid_from_rows<'a>(
     Some((target.0, target.1, rgba))
 }
 
+/// Area-filter an opaque JPEG using only one vertical accumulator. A source
+/// row can straddle at most two destinations because this only downscales.
+pub fn jpeg_region(
+    source: &albumen_decode::JpegSource,
+    rect: [u32; 4],
+    (width, height): (u32, u32),
+) -> Result<Vec<u8>, ThumbError> {
+    let [left, top, w, h] = rect;
+    let (sw, sh) = source.size();
+    if width == 0
+        || height == 0
+        || width > w
+        || height > h
+        || left >= sw
+        || top >= sh
+        || w > sw - left
+        || h > sh - top
+    {
+        return Err(ThumbError::InvalidDimensions { width, height });
+    }
+    let len = checked_rgba_len(width, height)?;
+    if (width, height) == (w, h) {
+        let mut pixels = Vec::with_capacity(len);
+        source.read_rows(rect, |row| pixels.extend_from_slice(row))?;
+        return Ok(pixels);
+    }
+    let x = Axis::new(w, width);
+    let y = Axis::new(h, height);
+    let spans: Vec<_> = (0..width).map(|i| x.span(i)).collect();
+    let mut pixels = vec![0; len];
+    let mut row = vec![0.; w as usize * 4];
+    let mut sums = vec![0.; width as usize * 4];
+    let area = x.total as f32 * y.total as f32;
+    let mut filled = 0;
+    let mut dest = pixels.chunks_exact_mut(sums.len());
+    source.read_rows(rect, |src| {
+        let mut remaining = y.unit;
+        while remaining > 0 {
+            let weight = remaining.min(y.total - filled);
+            for (v, &s) in row.iter_mut().zip(src) {
+                *v += f32::from(s) * weight as f32;
+            }
+            remaining -= weight;
+            filled += weight;
+            if filled == y.total {
+                horizontal(&row, &spans, x.unit as f32, &mut sums);
+                let dst = dest.next().expect("exactly height rows");
+                pack_opaque(dst, &sums, area);
+                row.fill(0.);
+                filled = 0;
+            }
+        }
+    })?;
+    Ok(pixels)
+}
+
 /// Area-filter a region without allocating a full-resolution crop.
 pub fn region_rgba(
     (w, h): (u32, u32),

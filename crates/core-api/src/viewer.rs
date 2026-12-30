@@ -11,7 +11,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use albumen_decode::{DecodeRequest, DecoderRegistry};
+use albumen_decode::{DecodeRequest, DecoderRegistry, JpegSource};
 use albumen_jobs::{PoisonJournal, PoisonKey, read_unmatched_begins};
 use albumen_model::{DecodeErrorKind, ImageFormat, MediaKind};
 use albumen_scan::read_local_file;
@@ -76,11 +76,16 @@ impl Detail {
             || sy == 0
             || x >= sx
             || y >= sy
+            || w == 0
+            || h == 0
             || w > sx - x
             || h > sy - y
             || self.output != bounded(self.output, texture_edge())
         {
             return Err(ViewerError::CorruptData);
+        }
+        if let Some(jpeg) = &source.jpeg {
+            return jpeg.tile(&source.path, self);
         }
         let axis = |start: u32, len: u32, dim: u32, full: u32| {
             let v = |n| u64::from(dim) * u64::from(n);
@@ -105,6 +110,7 @@ impl Detail {
             full_size: source.full_size,
             rgba8,
             format: source.format,
+            jpeg: None,
         })
     }
 }
@@ -164,18 +170,100 @@ impl ViewerError {
     }
 }
 
-/// Upright, sRGB RGBA8 frame ready for upload to `slint::Image`.
+/// Upright frame in the current display space. Only `detail_source` may
+/// return a deferred JPEG for use by `Detail::extract` on a worker.
 #[derive(Debug, Clone)]
 pub struct ViewerFrame {
     pub path: PathBuf,
-    /// Size of the pixels in `rgba8`.
+    /// Decoded size, or logical source size for a deferred JPEG.
     pub width: u32,
     pub height: u32,
     /// Size of the photo, which may be larger.
     pub full_size: (u32, u32),
-    /// Colors are multiplied with their opacity.
+    /// Premultiplied. Empty for a deferred JPEG until extraction.
     pub rgba8: Vec<u8>,
     pub format: ImageFormat,
+    jpeg: Option<Arc<StreamingJpeg>>,
+}
+
+/// Inverse EXIF transform on half-open rectangles. Resize in stored order
+/// before orienting so a 90-degree turn only needs a tile-sized second buffer.
+fn stored_rect(
+    [mut x, mut y, mut w, mut h]: [u32; 4],
+    source: &JpegSource,
+) -> Result<[u32; 4], ViewerError> {
+    let (width, height) = source.size();
+    let o = source.orientation();
+    if o.swaps_axes() {
+        (x, y, w, h) = (y, x, h, w);
+    }
+    if x >= width || y >= height || w > width - x || h > height - y {
+        return Err(ViewerError::CorruptData);
+    }
+    if matches!(o.as_u8(), 2 | 3 | 7 | 8) {
+        x = width - x - w;
+    }
+    if matches!(o.as_u8(), 3 | 4 | 6 | 7) {
+        y = height - y - h;
+    }
+    Ok([x, y, w, h])
+}
+
+#[derive(Debug)]
+struct StreamingJpeg {
+    source: JpegSource,
+    journal: Option<PathBuf>,
+    key: Option<PoisonKey>,
+}
+
+impl StreamingJpeg {
+    fn tile(&self, path: &Path, detail: Detail) -> Result<ViewerFrame, ViewerError> {
+        let journal = self
+            .journal
+            .as_deref()
+            .and_then(|p| PoisonJournal::open(p).ok());
+        let _guard = journal
+            .as_ref()
+            .zip(self.key)
+            .and_then(|(j, key)| j.guard_without_sync(key).ok());
+        let [_, _, w, h] = detail.rect;
+        let output = (detail.output.0.min(w), detail.output.1.min(h));
+        let orientation = self.source.orientation();
+        let upright = |(x, y)| {
+            if orientation.swaps_axes() {
+                (y, x)
+            } else {
+                (x, y)
+            }
+        };
+        let target = upright(output);
+        let rect = stored_rect(detail.rect, &self.source)?;
+        let pixels = albumen_thumb::resize::jpeg_region(&self.source, rect, target).map_err(
+            |e| match e {
+                albumen_thumb::ThumbError::Decode(e) => {
+                    ViewerError::from_decode_kind(e.kind(), e.to_string())
+                }
+                _ => ViewerError::CorruptData,
+            },
+        )?;
+        let (width, height, mut rgba8) =
+            apply_orientation_rgba_owned(target.0, target.1, pixels, orientation)
+                .map_err(|_| ViewerError::CorruptData)?;
+        to_display(
+            &mut rgba8,
+            self.source.icc_profile(),
+            albumen_model::ColorSpaceHint::Unknown,
+        );
+        Ok(ViewerFrame {
+            path: path.to_owned(),
+            width,
+            height,
+            full_size: upright(self.source.size()),
+            rgba8,
+            format: ImageFormat::Jpeg,
+            jpeg: None,
+        })
+    }
 }
 
 /// Loads unmatched poison keys recorded in `poison_journal_path` without
@@ -271,6 +359,53 @@ fn open_pixels(
     let registry = DecoderRegistry::default_registry();
     let mut req = DecodeRequest::from_path(path.to_path_buf(), format, max_pixels);
     req.short_edge = short_edge;
+    if format == ImageFormat::Jpeg && (!upload || short_edge.is_none_or(|edge| edge >= 1000)) {
+        let source = JpegSource::open(&req)
+            .map_err(|e| ViewerError::from_decode_kind(e.kind(), e.to_string()))?;
+        let (width, height) = source.size();
+        let (width, height) = if source.orientation().swaps_axes() {
+            (height, width)
+        } else {
+            (width, height)
+        };
+        let full_size = (width, height);
+        if !upload {
+            return Ok(ViewerFrame {
+                path: path.to_owned(),
+                width,
+                height,
+                full_size,
+                rgba8: Vec::new(),
+                format,
+                jpeg: Some(Arc::new(StreamingJpeg {
+                    source,
+                    journal: poison_journal_path.map(Path::to_owned),
+                    key: meta_key,
+                })),
+            });
+        }
+        // A large half-size decode can hold multiple intermediate planes.
+        // At smaller IDCT scales the existing reduced path is fast and bounded.
+        let short = width.min(height);
+        if u64::from(width) * u64::from(height) > 8 * 1024 * 1024
+            && short_edge.is_none_or(|edge| edge > short / 4)
+        {
+            let edge = short_edge.map_or(short, |v| edge_to_keep(v, short));
+            let output = bounded(cover_size(width, height, edge), texture_edge());
+            let jpeg = StreamingJpeg {
+                source,
+                journal: None,
+                key: None,
+            };
+            return jpeg.tile(
+                path,
+                Detail {
+                    rect: [0, 0, width, height],
+                    output,
+                },
+            );
+        }
+    }
     if short_edge.is_some() && format == ImageFormat::Jpeg {
         // Only with the whole file in memory can the decoder leave out detail.
         req.bytes = read_local_file(path, MAX_IN_MEMORY).ok().flatten();
@@ -318,14 +453,15 @@ fn open_pixels(
         full_size,
         rgba8,
         format,
+        jpeg: None,
     })
 }
 
 /// How long the shorter side of a decoded photo stays if `needed` is enough and it `has`
 /// more. Small differences are not worth another pass over the pixels.
 fn edge_to_keep(needed: u32, has: u32) -> u32 {
-    let enough = needed.max((needed + needed / 4).min(ROOM_TO_GROW));
-    if has > enough + enough / 4 {
+    let enough = needed.max(needed.saturating_add(needed / 4).min(ROOM_TO_GROW));
+    if has > enough.saturating_add(enough / 4) {
         enough
     } else {
         has
@@ -719,6 +855,64 @@ mod tests {
     }
 
     #[test]
+    fn streamed_jpeg_matches_full_pixels_for_all_exif_transforms() {
+        use albumen_decode::{Decoder, JpegDecoder};
+        use std::io::Write;
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("turn.jpg");
+        let pixels: Vec<_> = (0..79 * 53)
+            .flat_map(|i| [i as u8, (i / 2) as u8, (i * 11) as u8, 255])
+            .collect();
+        let base = albumen_thumb::encode_srgb_jpeg(79, 53, &pixels, 93).unwrap();
+        for tag in 1..=8 {
+            let mut exif = b"Exif\0\0MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0".to_vec();
+            exif.extend([tag, 0, 0, 0, 0, 0, 0]);
+            let mut data = base[..2].to_vec();
+            data.extend([0xff, 0xe1]);
+            data.extend(((exif.len() + 2) as u16).to_be_bytes());
+            data.extend(exif);
+            data.extend(&base[2..]);
+            fs::File::create(&path).unwrap().write_all(&data).unwrap();
+            let req = DecodeRequest::from_path(path.clone(), ImageFormat::Jpeg, 79 * 53);
+            let decoded = JpegDecoder.decode(&req).unwrap();
+            assert_eq!(decoded.orientation.as_u8(), tag);
+            let (width, height, rgba) =
+                apply_orientation_rgba_owned(79, 53, decoded.rgba, decoded.orientation).unwrap();
+            let source = detail_source(&path, None, None).unwrap();
+            assert!(source.rgba8.is_empty());
+            assert_eq!(source.full_size, (width, height));
+            for (rect, output) in [
+                ([7, 3, 37, 23], (37, 23)),
+                ([width - 9, height - 2, 9, 2], (9, 2)),
+                ([0, 0, width, height], (19, 13)),
+                ([3, 9, 45, 39], (29, 16)),
+                ([0, 0, 1, 1], (1, 1)),
+            ] {
+                let tile = Detail { rect, output }.extract(&source).unwrap();
+                let expected =
+                    albumen_thumb::resize::region_rgba((width, height), &rgba, rect, output)
+                        .unwrap();
+                assert_eq!((tile.width, tile.height), output);
+                let delta = expected
+                    .iter()
+                    .zip(&tile.rgba8)
+                    .map(|(a, b)| a.abs_diff(*b))
+                    .max()
+                    .unwrap();
+                assert_eq!(delta, 0, "tag {tag}, rect {rect:?}");
+            }
+            assert!(
+                Detail {
+                    rect: [0, 0, 0, 1],
+                    output: (1, 1)
+                }
+                .extract(&source)
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
     fn detail_preserves_the_requested_pixels() {
         let source = ViewerFrame {
             path: "grid.png".into(),
@@ -727,6 +921,7 @@ mod tests {
             full_size: (4, 3),
             rgba8: (0..12).flat_map(|v| [v, v, v, 255]).collect(),
             format: ImageFormat::Png,
+            jpeg: None,
         };
         let d = Detail {
             rect: [1, 1, 2, 2],
