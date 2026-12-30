@@ -231,6 +231,20 @@ export component PhotoViewer inherits FocusScope {
         || root.hovered-button != 0;
     private property <bool> first-look;
     function wake() { root.first-look = false; root.resting = false; rest.restart(); }
+    // Where the pointer was when it last counted as moved. A finger that rests on a touchpad
+    // trembles, and a viewer that opens below the pointer learns its place without a movement.
+    private property <bool> pointer-known;
+    private property <length> pointer-x;
+    private property <length> pointer-y;
+    function pointed(x: length, y: length) {
+        let far = root.first-look || root.resting ? 12px : 4px;
+        if root.pointer-known && abs(x - root.pointer-x) < far && abs(y - root.pointer-y) < far { return; }
+        let moved = root.pointer-known;
+        root.pointer-known = true;
+        root.pointer-x = x;
+        root.pointer-y = y;
+        if moved { root.wake(); }
+    }
     // Clicking again at the same position does not move the pointer.
     function navigate(by: int) {
         strip.stop();
@@ -308,9 +322,16 @@ export component PhotoViewer inherits FocusScope {
         EventResult.reject
     }
     rest := Timer {
-        interval: root.first-look ? 1200ms : 3000ms;
+        interval: root.first-look ? 1000ms : 3000ms;
         running: root.is-open && !root.resting && !EditState.open;
-        triggered => { if !root.over-controls { root.resting = true; } }
+        triggered => {
+            // A photo that was just opened is what counts, even if a bar appeared below the
+            // pointer. The buttons of the window were there before.
+            if (root.first-look && root.hovered-button == 0) || !root.over-controls {
+                root.first-look = false;
+                root.resting = true;
+            }
+        }
     }
 
     // The photo starts to move without a cut and comes to rest in the same way.
@@ -346,6 +367,7 @@ export component PhotoViewer inherits FocusScope {
     changed is-open => {
         if self.is-open {
             root.first-look = true;
+            root.pointer-known = false;
             root.resting = false;
             rest.restart();
             self.focus();
@@ -420,9 +442,8 @@ export component PhotoViewer inherits FocusScope {
         surface := TouchArea {
             enabled: root.enabled;
             mouse-cursor: root.dragging ? MouseCursor.grabbing : root.controls-wanted ? MouseCursor.default : MouseCursor.none;
-            changed mouse-x => { root.wake(); }
-            changed mouse-y => { root.wake(); }
-            changed has-hover => { if self.has-hover && root.resting { root.wake(); } }
+            changed mouse-x => { root.pointed(self.mouse-x, self.mouse-y); }
+            changed mouse-y => { root.pointed(self.mouse-x, self.mouse-y); }
             scroll-event(event) => {
                 if pinch.active || root.dragging { return EventResult.accept; }
                 if ViewerState.is-video && event.delta-x == 0px { return EventResult.reject; }
@@ -778,8 +799,8 @@ export component PhotoViewer inherits FocusScope {
             private property <length> room: parent.width - root.info-room;
             // A pointer can enter while opacity is still fading out, before
             // the underlying surface would receive the move.
-            changed has-hover => { if self.has-hover { root.wake(); } }
-            changed mouse-x => { if self.has-hover { root.wake(); } }
+            changed mouse-x => { if self.has-hover { root.pointed(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); } }
+            changed mouse-y => { if self.has-hover { root.pointed(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); } }
             visible: root.has-strip && self.opacity > 0.01;
             enabled: ViewerState.open;
             opacity: root.controls-opacity;

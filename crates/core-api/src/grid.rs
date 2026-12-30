@@ -722,6 +722,12 @@ impl CoreHandle {
         library.snapshot.local_path(library.row(index)?)
     }
 
+    /// The file of an item that can be opened, whether it is part of what is shown or not.
+    pub fn local_path_of(&self, id: model::FileId) -> Option<PathBuf> {
+        let library = self.snapshot()?;
+        library.local_path(library.row_of(id)? as usize)
+    }
+
     /// An item of the library, whether it is part of what is shown or not.
     pub fn item(&self, id: model::FileId) -> Option<TimelineItem> {
         let library = self.snapshot()?;

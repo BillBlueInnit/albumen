@@ -101,6 +101,7 @@ impl AppShell {
             if entries.is_empty() {
                 b.open_with_error(
                     self.locale
+                        .get()
                         .pick(
                             "This photo is still being read. Try again in a moment.",
                             "照片还在读取中，请稍后再试。",
@@ -122,6 +123,7 @@ impl AppShell {
         let Some((library, backups)) = self.library_files() else {
             let message = self
                 .locale
+                .get()
                 .pick("Library database is unavailable.", "图库数据库不可用。");
             self.time_shift_finished(false, |b| b.finish_apply(Err(message.to_owned())));
             return;
@@ -131,7 +133,7 @@ impl AppShell {
         let Some(request) = request else {
             return;
         };
-        let locale = self.locale;
+        let locale = self.locale.get();
         self.spawn_task(
             "albumen-batch-time",
             move || run_apply_time_shift_job(locale, library, backups, request),
@@ -150,7 +152,7 @@ impl AppShell {
         let Some(hashes) = hashes else {
             return;
         };
-        let locale = self.locale;
+        let locale = self.locale.get();
         self.spawn_task(
             "albumen-batch-time-undo",
             move || run_undo_time_shift_job(locale, library, backups, hashes),

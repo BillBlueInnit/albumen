@@ -25,7 +25,7 @@ impl AppShell {
                 return;
             }
             if !shell.video.update(ui) {
-                shell.set_status(shell.locale.pick(
+                shell.set_status(shell.locale.get().pick(
                     "The moving part of this photo could not be played.",
                     "无法播放这张照片的动态部分。",
                 ));
@@ -130,6 +130,7 @@ impl AppShell {
                     shell.set_status(
                         shell
                             .locale
+                            .get()
                             .pick("Could not change the pairing.", "无法修改配对。"),
                     );
                     return;

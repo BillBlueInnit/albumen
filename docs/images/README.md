@@ -7,5 +7,5 @@ Planned files:
 - `home-light.png` — timeline home in light mode (16:10 or 1280×800+)
 - `home-dark.png` — timeline home in dark mode
 - `viewer-dark.png` — full viewer with floating controls
-- `quick-view.png` — Quick View opened from the grid with Space
+- `quick-view.png` — Quick Look opened from the grid with Space
 - `editor.png` — full-page editor with crop handles and straighten ruler

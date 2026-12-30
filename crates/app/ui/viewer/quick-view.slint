@@ -18,8 +18,8 @@ export component QuickView inherits FocusScope {
     private property <image> photo: ViewerState.has-image ? ViewerState.image : ViewerState.preview;
     private property <float> ratio: root.photo.width > 0 && root.photo.height > 0
         ? root.photo.width / max(1, root.photo.height) : 1.5;
-    private property <length> max-w: min(1060px, root.width - clamp(root.width * 0.19, 28px, 220px));
-    private property <length> max-h: root.height - clamp(root.height * 0.2, 72px, 164px);
+    private property <length> max-w: ViewerState.quick-room-w(root.width);
+    private property <length> max-h: ViewerState.quick-room-h(root.height);
     private property <length> target-w: min(root.max-w, root.max-h * root.ratio);
     private property <length> target-h: min(root.max-h, root.max-w / max(0.001, root.ratio));
     private property <float> playing: ViewerState.live-playing && ViewerState.has-live-frame ? 1 : 0;
@@ -29,7 +29,7 @@ export component QuickView inherits FocusScope {
     // target.
     visible: root.open || root.opened > 0.005 || root.shade > 0.01;
     accessible-role: region;
-    accessible-label: @tr("Quick View") + " — " + ViewerState.filename;
+    accessible-label: @tr("Quick Look") + " — " + ViewerState.filename;
     changed open => { if self.open { self.focus(); } }
     // Another window can take the keyboard, and then nobody tells that Space was let go.
     changed has-focus => { if !self.has-focus && root.open { ViewerState.close(); } }

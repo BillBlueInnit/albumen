@@ -162,7 +162,7 @@ impl AppShell {
             return;
         };
         let now = self.photo_total();
-        let message = match (self.locale, now.checked_sub(before)) {
+        let message = match (self.locale.get(), now.checked_sub(before)) {
             (UiLocale::ZhCn, None) => format!("已移除 {} 张不存在的照片", before - now),
             (UiLocale::En, None) => format!("{} missing photos removed", before - now),
             (UiLocale::ZhCn, Some(0)) => "没有发现新照片".to_owned(),
@@ -197,7 +197,7 @@ impl AppShell {
                     }
                     self.scan_finished(!incomplete);
                     if incomplete {
-                        self.set_status(self.locale.pick(
+                        self.set_status(self.locale.get().pick(
                             "Some library folders could not be read.",
                             "部分图库文件夹无法读取。",
                         ));
@@ -206,7 +206,7 @@ impl AppShell {
                 }
                 CoreEvent::LibraryFailed => {
                     self.scan_finished(false);
-                    self.set_status(self.locale.pick(
+                    self.set_status(self.locale.get().pick(
                         "The library could not be read. Check the cache folder.",
                         "图库读取失败，请检查缓存目录。",
                     ));
@@ -311,7 +311,7 @@ impl AppShell {
             return;
         };
         let active = scan.running && scan.visible;
-        let (ratio, status) = (scan.ratio(), scan.status(self.locale));
+        let (ratio, status) = (scan.ratio(), scan.status(self.locale.get()));
         drop(scan);
         self.with_ui(|_, ui| {
             let library = ui.global::<Library>();

@@ -201,7 +201,7 @@ impl AppShell {
     }
 
     fn edit_failed(&self, en: &'static str, zh: &'static str) {
-        let text = self.locale.pick(en, zh);
+        let text = self.locale.get().pick(en, zh);
         self.with_ui(|_, ui| {
             let state = ui.global::<EditState>();
             state.set_busy(false);

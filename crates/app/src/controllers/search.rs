@@ -159,6 +159,10 @@ pub(crate) struct SearchController {
 }
 
 impl SearchController {
+    pub(crate) fn set_locale(&mut self, locale: UiLocale) {
+        self.locale = locale;
+    }
+
     pub(crate) fn new(locale: UiLocale, index: Option<PathBuf>) -> Self {
         Self {
             locale,

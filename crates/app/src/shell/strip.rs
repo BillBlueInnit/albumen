@@ -128,6 +128,7 @@ impl AppShell {
             return;
         }
         if let Ok(grid) = self.grid.try_borrow() {
+            self.show_sample(ui, &grid);
             let newest = grid.newest_items(SLOTS);
             let middle = newest.len() / 2;
             self.strip.start_over();
@@ -274,6 +275,9 @@ impl AppShell {
     }
 
     pub(super) fn preview_loaded(&self, pixels: &ThumbnailPixels) {
+        if let Some(image) = image_from_pixels(pixels) {
+            self.sample_loaded(pixels, &image);
+        }
         let open = self.viewer.try_borrow().ok().and_then(|viewer| {
             let path = viewer.is_open().then(|| viewer.current_path())??;
             self.picture_id(path)

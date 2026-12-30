@@ -493,6 +493,10 @@ impl std::fmt::Debug for DedupeController {
 }
 
 impl DedupeController {
+    pub(crate) fn set_locale(&mut self, locale: UiLocale) {
+        self.locale = locale;
+    }
+
     pub(crate) fn new(locale: UiLocale, index_db_path: Option<PathBuf>) -> Self {
         Self {
             locale,

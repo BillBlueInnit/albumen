@@ -335,6 +335,9 @@ msgstr "继续编辑"
 msgid "Keep {} instead"
 msgstr "改为保留 {}"
 
+msgid "Language"
+msgstr "语言"
+
 msgid "Large"
 msgstr "大"
 
@@ -542,6 +545,9 @@ msgstr "播放控件"
 msgid "Playback position"
 msgstr "播放进度"
 
+msgid "Point at the photo and hold Space to try it."
+msgstr "把指针移到照片上，按住空格试试。"
+
 msgid "Populated"
 msgstr "已有值"
 
@@ -560,7 +566,7 @@ msgstr "上一张"
 msgid "Project page"
 msgstr "GitHub 项目主页"
 
-msgid "Quick View"
+msgid "Quick Look"
 msgstr "速览"
 
 msgid "Rating"
@@ -709,6 +715,9 @@ msgstr "展开相册"
 
 msgid "Show in Folder"
 msgstr "在文件夹中显示"
+
+msgid "Shows a photo of the library for as long as you point at it and hold Space"
+msgstr "在图库里把指针停在照片上，按住空格显示，松开收起"
 
 msgid "Similar Photos"
 msgstr "相似照片"

@@ -158,18 +158,25 @@ export component Filmstrip inherits TouchArea {
             root.sampled = root.held;
         }
     }
-    Timer {
-        interval: 16ms;
-        running: (root.speed != 0 || root.homing) && !root.dragging;
-        triggered => {
-            if root.speed == 0 {
-                root.held += (root.current - root.held) * 0.22;
-                if abs(root.held - root.current) < 0.01 && abs(root.resting - root.current) < 0.01 { root.homing = false; }
-                return;
-            }
-            root.pull-to(root.held + root.speed * 0.016);
-            root.speed = abs(root.speed) < 2 || root.held < root.first || root.held > root.last ? 0 : root.speed * 0.966;
+    // One step for every picture on the screen, however many of them it shows in a second.
+    private property <bool> rolling: (root.speed != 0 || root.homing) && !root.dragging;
+    private property <duration> frame: root.rolling ? animation-tick() : 0ms;
+    private property <duration> last-frame;
+    changed frame => {
+        if !root.rolling {
+            root.last-frame = 0ms;
+            return;
         }
+        let time = root.last-frame == 0ms ? 16ms : clamp(root.frame - root.last-frame, 0ms, 50ms);
+        root.last-frame = root.frame;
+        if root.speed == 0 {
+            root.held += (root.current - root.held) * (1 - pow(0.78, time / 16ms));
+            if abs(root.held - root.current) < 0.01 && abs(root.resting - root.current) < 0.01 { root.homing = false; }
+            return;
+        }
+        root.pull-to(root.held + root.speed * (time / 1s));
+        root.speed = abs(root.speed) < 2 || root.held < root.first || root.held > root.last
+            ? 0 : root.speed * pow(0.966, time / 16ms);
     }
 
     Rectangle {

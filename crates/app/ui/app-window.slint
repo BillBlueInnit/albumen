@@ -322,7 +322,7 @@ export component AppWindow inherits Window {
                         empty-clicked => { Library.index-photos(); }
                     }
                     if Library.view == AppView.duplicates : DedupeView {}
-                    if Library.view == AppView.settings : SettingsView {}
+                    if Library.view == AppView.settings : SettingsView { window-width: root.width; window-height: root.height; }
                 }
             }
         }

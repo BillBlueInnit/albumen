@@ -22,6 +22,11 @@ export struct TileData {
     // It is in another row now, or was not there. It fades in at its place, because on the way
     // there it would cross all the others.
     arrives: bool,
+    // All rows move on to other photos, and this one comes from there.
+    glides: bool,
+    from-x: length,
+    from-y: length,
+    from-size: length,
     has-image: bool,
     image: image,
     selected: bool,
@@ -38,6 +43,7 @@ export struct HeaderData {
     valid: bool,
     // Relative to `origin_y` for in-flow headers; push-up offset (<= 0px) for sticky header.
     y: length,
+    from-y: length,
     title: string,
     count-label: string,
     accessible-label: string,
@@ -46,6 +52,10 @@ export struct HeaderData {
 export global GridState {
     // Slot-reused pools populated by Rust.
     in property <[TileData]> tiles;
+    // Photos on their way out of a row, while they come into another one.
+    in property <[TileData]> leaving;
+    // How far the photos are on their way to another arrangement.
+    in-out property <float> travelled: 1;
     in property <[HeaderData]> headers;
     in property <HeaderData> sticky-header;
     in property <bool> show-sticky-header;
@@ -173,6 +183,59 @@ component TileMark inherits Rectangle {
     }
 }
 
+// The photo of a tile and the marks on it.
+component TileFace inherits Rectangle {
+    in property <TileData> tile;
+    in property <bool> shaded;
+    border-radius: Metrics.radius-tile;
+    clip: true;
+    background: Theme.placeholder;
+
+    // A thumbnail that arrives late fades in. A recycled tile must not fade out.
+    Image {
+        visible: tile.has-image;
+        source: tile.image;
+        width: parent.width;
+        height: parent.height;
+        image-fit: cover;
+        opacity: tile.has-image ? 1 : 0;
+        animate opacity { duration: tile.has-image ? Motion.effects : 0ms; easing: Motion.effects-curve; }
+    }
+    if !tile.has-image && (tile.is-offline || tile.is-cloud || tile.media-badge == MediaBadgeKind.video) : Glyph {
+        width: 28px;
+        height: 28px;
+        name: tile.is-offline ? "offline" : tile.is-cloud ? "cloud" : "play";
+        ink: Theme.text-disabled;
+    }
+    // Shade at the top, behind the selection mark.
+    Rectangle {
+        y: 0px;
+        height: 48px;
+        background: @linear-gradient(180deg, Theme.tile-shade 0%, Theme.tile-shade.with-alpha(0) 100%);
+        opacity: root.shaded && !tile.selected && tile.has-image ? 1 : 0;
+        animate opacity { duration: Motion.effects-fast; easing: Motion.effects-curve; }
+    }
+    if tile.is-offline || tile.is-cloud : TileMark {
+        x: parent.width - self.width - 6px;
+        y: parent.height - self.height - 6px;
+        icon: tile.is-offline ? "offline" : "cloud";
+    }
+    if tile.media-badge != MediaBadgeKind.none : TileMark {
+        x: parent.width - self.width - 6px;
+        y: 6px;
+        icon: tile.media-badge == MediaBadgeKind.video ? "play" : "live";
+        label: GridState.tile-size < 110px ? "" : tile.duration-label;
+    }
+    if tile.is-favorite : Glyph {
+        x: 8px;
+        y: parent.height - self.height - 8px;
+        width: 16px;
+        height: 16px;
+        name: "heart-filled";
+        ink: Theme.high-contrast ? Theme.favorite : Theme.badge-foreground;
+    }
+}
+
 component GridTile inherits Rectangle {
     in property <TileData> tile;
     in property <bool> grid-has-focus: true;
@@ -196,12 +259,12 @@ component GridTile inherits Rectangle {
     private property <float> picked: tile.selected ? 1 : 0;
     animate picked { duration: Motion.spatial-fast; easing: Motion.spatial-curve; }
     private property <length> inset: max(0px, root.picked * root.size * 0.07);
-    private property <length> size: GridState.tile-size;
+    private property <length> size: tile.glides ? tile.from-size + (GridState.tile-size - tile.from-size) * root.arrival : GridState.tile-size;
     private property <duration> travel: tile.moves ? Motion.spatial : 0ms;
     animate size { duration: root.travel; easing: Motion.effects-curve; }
 
-    x: tile.x;
-    y: tile.y;
+    x: tile.glides ? tile.from-x + (tile.x - tile.from-x) * root.arrival : tile.x;
+    y: tile.glides ? tile.from-y + (tile.y - tile.from-y) * root.arrival : tile.y;
     animate x, y { duration: root.travel; easing: Motion.effects-curve; }
     width: root.size;
     height: root.size;
@@ -235,58 +298,13 @@ component GridTile inherits Rectangle {
         clicked => { GridState.tile-clicked(tile.item-index, root.pending-ctrl, root.pending-shift); }
     }
 
-    Rectangle {
+    TileFace {
         x: root.inset;
         y: root.inset;
         width: parent.width - 2 * root.inset;
         height: parent.height - 2 * root.inset;
-        border-radius: Metrics.radius-tile;
-        clip: true;
-        background: Theme.placeholder;
-
-        // A thumbnail that arrives late fades in. A recycled tile must not fade out.
-        Image {
-            visible: tile.has-image;
-            source: tile.image;
-            width: parent.width;
-            height: parent.height;
-            image-fit: cover;
-            opacity: tile.has-image ? 1 : 0;
-            animate opacity { duration: tile.has-image ? Motion.effects : 0ms; easing: Motion.effects-curve; }
-        }
-        if !tile.has-image && (tile.is-offline || tile.is-cloud || tile.media-badge == MediaBadgeKind.video) : Glyph {
-            width: 28px;
-            height: 28px;
-            name: tile.is-offline ? "offline" : tile.is-cloud ? "cloud" : "play";
-            ink: Theme.text-disabled;
-        }
-        // Shade at the top, behind the selection mark.
-        Rectangle {
-            y: 0px;
-            height: 48px;
-            background: @linear-gradient(180deg, Theme.tile-shade 0%, Theme.tile-shade.with-alpha(0) 100%);
-            opacity: root.hovered && !tile.selected && tile.has-image ? 1 : 0;
-            animate opacity { duration: Motion.effects-fast; easing: Motion.effects-curve; }
-        }
-        if tile.is-offline || tile.is-cloud : TileMark {
-            x: parent.width - self.width - 6px;
-            y: parent.height - self.height - 6px;
-            icon: tile.is-offline ? "offline" : "cloud";
-        }
-        if tile.media-badge != MediaBadgeKind.none : TileMark {
-            x: parent.width - self.width - 6px;
-            y: 6px;
-            icon: tile.media-badge == MediaBadgeKind.video ? "play" : "live";
-            label: GridState.tile-size < 110px ? "" : tile.duration-label;
-        }
-        if tile.is-favorite : Glyph {
-            x: 8px;
-            y: parent.height - self.height - 8px;
-            width: 16px;
-            height: 16px;
-            name: "heart-filled";
-            ink: Theme.high-contrast ? Theme.favorite : Theme.badge-foreground;
-        }
+        tile: root.tile;
+        shaded: root.hovered;
     }
 
     // Appears under the pointer and stays while the photo is selected.
@@ -341,6 +359,8 @@ export component TimelineGrid inherits FocusScope {
     animate rearranged { duration: root.arranged ? Motion.spatial : 0ms; easing: Motion.effects-curve; }
     private property <int> arrangement: GridState.arrangement;
     private property <int> seen;
+    private property <float> travelled: root.seen == GridState.arrangement ? root.rearranged : 0;
+    changed travelled => { GridState.travelled = self.travelled; }
     // Reading the property gives the animation its start. Until then, nothing has arrived.
     changed arrangement => {
         root.arranged = false;
@@ -523,16 +543,26 @@ export component TimelineGrid inherits FocusScope {
         for header in GridState.headers : GridHeader {
             visible: header.valid;
             x: 0px;
-            y: header.y;
+            y: header.from-y + (header.y - header.from-y) * root.travelled;
             width: root.width;
             header: header;
             is-sticky: false;
         }
 
+        for tile in GridState.leaving : TileFace {
+            private property <length> size: tile.from-size + (GridState.tile-size - tile.from-size) * root.travelled;
+            visible: root.travelled < 1;
+            x: tile.from-x + (tile.x - tile.from-x) * root.travelled;
+            y: tile.from-y + (tile.y - tile.from-y) * root.travelled;
+            width: self.size;
+            height: self.size;
+            tile: tile;
+        }
+
         for tile in GridState.tiles : GridTile {
             visible: tile.valid;
             grid-has-focus: root.keyboard && root.has-focus;
-            arrival: root.seen == GridState.arrangement ? root.rearranged : 0;
+            arrival: root.travelled;
             tile: tile;
             pressed => { root.keyboard = false; root.by-keys = false; root.focus(); }
             pointed => { root.by-keys = false; }

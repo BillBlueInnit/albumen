@@ -260,13 +260,13 @@ impl AppShell {
             .enumerate()
             .map(|(index, (period, &(x, y)))| PeriodCard {
                 label: if by_month {
-                    format_month(self.locale, period.year, period.month)
+                    format_month(self.locale.get(), period.year, period.month)
                 } else {
-                    format_year(self.locale, period.year)
+                    format_year(self.locale.get(), period.year)
                 }
                 .into(),
                 count: format_item_count(
-                    self.locale,
+                    self.locale.get(),
                     u32::try_from(period.count).unwrap_or(u32::MAX),
                 )
                 .into(),
@@ -286,7 +286,7 @@ impl AppShell {
             .headings
             .iter()
             .map(|&(year, y)| PeriodHeading {
-                label: format_year(self.locale, year).into(),
+                label: format_year(self.locale.get(), year).into(),
                 y,
             })
             .collect();

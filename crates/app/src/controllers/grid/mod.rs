@@ -20,6 +20,7 @@ use slint::{
     TimerMode, VecModel,
 };
 
+use self::flow::{Flow, Shape};
 use self::layout::{GridLayout, LayoutMetrics, ScrollAnchor, SectionSpan, VisibleSlice};
 use self::selection::SelectionSet;
 use self::thumb_cache::{ByteLruCache, DEFAULT_THUMB_CACHE_BYTES};
@@ -29,6 +30,7 @@ use crate::format::{
 };
 use crate::{AppWindow, GridState, HeaderData, MediaBadgeKind, Metrics, TileData};
 
+mod flow;
 pub(crate) mod layout;
 mod library;
 pub(crate) mod selection;
@@ -209,6 +211,17 @@ pub(crate) struct ControllerMetrics {
     pub header_slot_count: usize,
 }
 
+/// How photos get to their places in another layout.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reflow {
+    /// At once, because something is being pulled.
+    Follow,
+    /// Row by row, with the same photos in the same order.
+    Glide,
+    /// There are other photos. Those that stay in their row slide, the others fade in.
+    Rearrange,
+}
+
 pub(crate) struct GridController {
     ui: slint::Weak<AppWindow>,
     core: Option<CoreHandle>,
@@ -224,8 +237,11 @@ pub(crate) struct GridController {
     timeline_scroll: f64,
     reflow_anchor: Option<ScrollAnchor>,
     origin_y: f64,
-    /// Photos that stay visible slide to their place in the next layout.
+    /// Photos move to their place in the next layout.
     tiles_move: bool,
+    /// The last movement of all rows. Another one takes over from where it is.
+    flow: Option<Flow>,
+    leaving: Rc<VecModel<TileData>>,
     /// Where the wheel is taking the grid.
     glide: Option<Glide>,
     wheel: Wheel,
@@ -311,9 +327,11 @@ impl GridController {
         let section_spans = library::section_spans(&core);
         let tile_pool = Rc::new(VecModel::default());
         let header_pool = Rc::new(VecModel::default());
+        let leaving = Rc::new(VecModel::default());
         let state = ui.global::<GridState>();
         state.set_tiles(ModelRc::from(tile_pool.clone()));
         state.set_headers(ModelRc::from(header_pool.clone()));
+        state.set_leaving(ModelRc::from(leaving.clone()));
         state.set_item_count(count_i32(core.item_count()));
 
         Rc::new(RefCell::new(Self {
@@ -331,6 +349,8 @@ impl GridController {
             reflow_anchor: None,
             origin_y: 0.0,
             tiles_move: false,
+            flow: None,
+            leaving,
             glide: None,
             wheel: Wheel::default(),
             push: Push::default(),
@@ -485,7 +505,11 @@ impl GridController {
         self.viewport_height = height;
 
         if width_changed || self.layout.columns() == 0 {
-            self.reflow(is_jump);
+            self.reflow(if is_jump {
+                Reflow::Glide
+            } else {
+                Reflow::Follow
+            });
         } else {
             self.scroll_y = self.layout.clamp_scroll(self.scroll_y, height);
         }
@@ -493,24 +517,35 @@ impl GridController {
         self.sync_viewport(true);
     }
 
-    /// Lays out the grid again. With `moving`, photos that stay visible slide to their new
-    /// place.
-    fn reflow(&mut self, moving: bool) {
+    /// Lays out the grid again.
+    fn reflow(&mut self, how: Reflow) {
         let shift = self.origin_y - self.scroll_y;
         // Capture once until the next intentional scroll. Recomputing the
         // first index on every resize step would drift toward earlier rows.
         if self.reflow_anchor.is_none() {
             self.reflow_anchor = self.layout.anchor_at(self.scroll_y);
         }
+        let how = if self.reduced_motion() {
+            Reflow::Follow
+        } else {
+            how
+        };
+        let is_glide = how == Reflow::Glide && self.layout.columns() > 0;
+        let before = self
+            .reflow_anchor
+            .filter(|_| is_glide)
+            .map(|anchor| (anchor.item, self.shape(anchor.item)));
         self.layout
             .rebuild(self.viewport_width, &self.section_spans, self.metrics);
         self.scroll_y = self
             .reflow_anchor
             .map_or(0., |a| self.layout.restore_anchor(a, self.viewport_height));
-        self.tiles_move = moving && !self.reduced_motion();
+        self.tiles_move = how != Reflow::Follow;
         // The layer with all photos stays where it is while they move inside of it.
         let shift = if self.tiles_move { shift } else { 0.0 };
         self.origin_y = self.snap(self.scroll_y + shift);
+        let last = self.flow.take().zip(self.travelled());
+        self.flow = before.map(|(item, before)| Flow::new(item, before, self.shape(item), last));
         let new_px = self.target_px();
         let px_changed = new_px != self.last_target_px;
         self.last_target_px = new_px;
@@ -522,6 +557,19 @@ impl GridController {
         } else {
             self.invalidate_slots_for_relayout(px_changed);
         }
+    }
+
+    /// What is on the screen now. The row of photo `anchor` stays where it is.
+    fn shape(&self, anchor: usize) -> Shape {
+        let at = (self.origin_y, self.scroll_y);
+        Shape::new(&self.layout, at, self.viewport_height, anchor)
+    }
+
+    /// How far the photos have come on their way, unless they have arrived.
+    fn travelled(&self) -> Option<f64> {
+        let ui = self.ui.upgrade()?;
+        let share = f64::from(ui.global::<GridState>().get_travelled());
+        (share < 1.0).then_some(share.max(0.0))
     }
 
     fn reduced_motion(&self) -> bool {
@@ -880,7 +928,7 @@ impl GridController {
         self.metrics.min_tile_px = DENSITY_STEPS_PX[next];
 
         if self.viewport_width > 0.0 {
-            self.reflow(true);
+            self.reflow(Reflow::Glide);
             self.sync_viewport(true);
         }
     }
@@ -1058,9 +1106,10 @@ impl GridController {
         );
 
         self.ensure_page_cache(slice.item_range);
+        self.show_leaving(&slice);
         self.reconcile_tile_slots(&slice, must_update_coords);
-        let rearranged = std::mem::take(&mut self.tiles_move);
         self.reconcile_headers(&slice, must_update_coords);
+        let rearranged = std::mem::take(&mut self.tiles_move);
 
         self.rush.moved(self.scroll_y, Instant::now());
         if self.rush.on {
@@ -1104,6 +1153,7 @@ impl GridController {
                     let h = HeaderData {
                         valid: true,
                         y: sticky.viewport_y as f32,
+                        from_y: sticky.viewport_y as f32,
                         title: if self.rush.on {
                             format_scrub_date(self.locale, sec.year, sec.month)
                         } else {
@@ -1143,6 +1193,14 @@ impl GridController {
         }
     }
 
+    /// Every date and label is written anew.
+    pub(crate) fn set_locale(&mut self, locale: UiLocale) {
+        self.locale = locale;
+        self.invalidate_headers();
+        self.refresh_all_active_slots();
+        self.sync_viewport(true);
+    }
+
     /// The photos have stopped rushing by.
     pub(crate) fn calm(&mut self) {
         if std::mem::take(&mut self.rush).on {
@@ -1177,6 +1235,42 @@ impl GridController {
             return Some(item.clone());
         }
         self.core.as_ref()?.item_by_index(index)
+    }
+
+    /// Photos that go to another row are there twice for a moment: they leave here and arrive
+    /// there.
+    fn show_leaving(&self, slice: &VisibleSlice) {
+        let flow = self.flow.as_ref().filter(|_| self.tiles_move);
+        let Some(flow) = flow else {
+            if self.leaving.row_count() > 0 && (self.tiles_move || self.travelled().is_none()) {
+                self.leaving.set_vec(Vec::new());
+            }
+            return;
+        };
+        let staying: HashSet<usize> = slice.tiles.iter().map(|tile| tile.item_index).collect();
+        let total = self.layout.item_count();
+        let leaving = flow.leaving(|item| staying.contains(&item));
+        let tiles = leaving.into_iter().filter_map(|leaving| {
+            let item = self.item_for_index(leaving.item)?;
+            let image = self.thumb_cache.peek(item.id).map(|c| c.image.clone());
+            let (has_image, selected) = (image.is_some(), self.selected.contains(leaving.item));
+            let ([x, y, _], image) = (leaving.to, image.unwrap_or_default());
+            let (x, y) = (x as f32, y as f32);
+            let mut data = self.build_tile_data(
+                leaving.item,
+                x,
+                y,
+                &item,
+                image,
+                has_image,
+                selected,
+                false,
+                total,
+            );
+            glide_from(&mut data, leaving.from);
+            Some(data)
+        });
+        self.leaving.set_vec(tiles.collect::<Vec<_>>());
     }
 
     fn reconcile_tile_slots(&mut self, slice: &VisibleSlice, must_update_coords: bool) {
@@ -1225,6 +1319,7 @@ impl GridController {
                     d.y = doc_y_rel;
                     d.moves = false;
                     d.arrives = false;
+                    d.glides = false;
                     self.tile_pool.set_row_data(slot, d);
                 }
                 continue;
@@ -1258,7 +1353,10 @@ impl GridController {
                 focused,
                 total_items,
             );
-            if self.tiles_move {
+            let start = self.flow.as_ref().filter(|_| self.tiles_move);
+            if let Some(start) = start.and_then(|flow| flow.start(placement.item_index)) {
+                glide_from(&mut data, start);
+            } else if self.tiles_move {
                 // Photos of one row keep their order and distance. What leaves the row would
                 // cross the others on its way.
                 let same_row = known_slot
@@ -1327,9 +1425,13 @@ impl GridController {
         self.active_headers.clear();
         for (slot, vh) in slice.headers.iter().enumerate() {
             if let Some(sec) = sections.get(vh.section_index as usize) {
+                let y = (vh.doc_y - self.origin_y) as f32;
+                let flow = self.flow.as_ref().filter(|_| self.tiles_move);
+                let start = flow.and_then(|flow| flow.header_y(vh.section_index));
                 let data = HeaderData {
                     valid: true,
-                    y: (vh.doc_y - self.origin_y) as f32,
+                    y,
+                    from_y: start.map_or(y, |start| start as f32),
                     title: format_day_heading(
                         self.locale,
                         (sec.year, sec.month, sec.day),
@@ -1406,6 +1508,10 @@ impl GridController {
             y,
             moves: false,
             arrives: false,
+            glides: false,
+            from_x: x,
+            from_y: y,
+            from_size: 0.0,
             has_image,
             image,
             selected,
@@ -1581,6 +1687,11 @@ impl GridController {
                 )));
         }
     }
+}
+
+fn glide_from(tile: &mut TileData, [x, y, size]: flow::Place) {
+    tile.glides = true;
+    (tile.from_x, tile.from_y, tile.from_size) = (x as f32, y as f32, size as f32);
 }
 
 /// Thumbnails are opaque, so they can be uploaded as they are.

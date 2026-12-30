@@ -18,6 +18,7 @@ mod hydration;
 mod library;
 mod metadata;
 mod periods;
+mod sample;
 mod search;
 mod settings;
 mod storage;
@@ -75,6 +76,13 @@ pub(crate) fn with_shell(f: impl FnOnce(&AppShell)) {
     }
 }
 
+fn tag_locale(locale: UiLocale) -> TagLocale {
+    match locale {
+        UiLocale::ZhCn => TagLocale::ZhCn,
+        UiLocale::En => TagLocale::En,
+    }
+}
+
 /// Builds the callback a worker uses to hand its result to the UI thread.
 fn on_ui<T: Send + 'static>(done: fn(&AppShell, T)) -> Arc<dyn Fn(T) + Send + Sync> {
     Arc::new(move |result| {
@@ -97,7 +105,7 @@ pub(crate) struct ShellInit {
 
 pub(crate) struct AppShell {
     ui: slint::Weak<AppWindow>,
-    locale: UiLocale,
+    locale: Cell<UiLocale>,
     paths: Option<AppPaths>,
     exe_path: Option<PathBuf>,
     chrome: Rc<AppChrome>,
@@ -122,6 +130,7 @@ pub(crate) struct AppShell {
     /// The open Live Photo starts to move as soon as it is there.
     plays_when_shown: Cell<bool>,
     strip: strip::Strip,
+    sample: sample::Sample,
     viewer_clear_timer: Timer,
     viewer_nav_timer: Timer,
     viewer_reduce_timer: Timer,
@@ -165,10 +174,7 @@ impl AppShell {
         let index_db = paths.as_ref().map(AppPaths::index_db_path);
         let journal = paths.as_ref().map(AppPaths::poison_journal_path);
 
-        let mut metadata = MetadataController::new(match locale {
-            UiLocale::ZhCn => TagLocale::ZhCn,
-            UiLocale::En => TagLocale::En,
-        });
+        let mut metadata = MetadataController::new(tag_locale(locale));
         metadata.configure_worker(
             library_db,
             backups,
@@ -190,7 +196,7 @@ impl AppShell {
 
         ACTIVE_SHELL.set(Some(Rc::new(Self {
             ui: slint::ComponentHandle::as_weak(ui),
-            locale,
+            locale: Cell::new(locale),
             paths,
             exe_path,
             chrome,
@@ -210,6 +216,7 @@ impl AppShell {
             viewer_folder: RefCell::default(),
             plays_when_shown: Cell::default(),
             strip: strip::Strip::default(),
+            sample: sample::Sample::default(),
             viewer_clear_timer: Timer::default(),
             viewer_nav_timer: Timer::default(),
             viewer_reduce_timer: Timer::default(),
@@ -283,6 +290,25 @@ impl AppShell {
         });
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         Self::follow_desktop_appearance();
+    }
+
+    /// Everything on screen changes to another language at once.
+    pub(super) fn change_language(&self, locale: UiLocale) {
+        if self.locale.replace(locale) == locale {
+            return;
+        }
+        self.with_ui(|shell, ui| {
+            crate::chrome::apply_language(ui, locale);
+            if let Ok(mut grid) = shell.grid.try_borrow_mut() {
+                grid.set_locale(locale);
+            }
+            shell.batch_time.borrow_mut().set_locale(locale);
+            shell.dedupe.borrow_mut().set_locale(locale);
+            shell.metadata.borrow_mut().set_locale(tag_locale(locale));
+            shell.search.borrow_mut().set_locale(locale);
+            shell.sync_all(ui);
+        });
+        self.show_place();
     }
 
     fn sync_all(&self, ui: &AppWindow) {
@@ -382,6 +408,7 @@ fn wire(ui: &AppWindow) {
     browse::wire(ui);
     folders::wire(ui);
     periods::wire(ui);
+    sample::wire(ui);
     settings::wire(ui);
     storage::wire(ui);
     batch_info::wire(ui);

@@ -783,3 +783,59 @@ fn a_swipe_over_the_controls_of_a_video_reaches_the_photo() {
     advance(16);
     assert_eq!(left_edge(&window), Some(60));
 }
+
+/// Whoever opens a photo wants to see it. The bars leave soon unless the pointer really moves,
+/// and after that they stay for longer.
+#[test]
+fn the_bars_leave_sooner_after_opening_and_trembling_does_not_count() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    platform::set_platform(Box::new(TestPlatform(window.clone()))).expect("software backend");
+    let ui = AppWindow::new().unwrap();
+    chrome::apply_desktop_style(&ui, UiLocale::En);
+    ui.show().unwrap();
+    window.set_size(LogicalSize::new(1000., 700.));
+    let state = ui.global::<ViewerState>();
+    let point = |x: f32, y: f32| {
+        let position = LogicalPosition::new(x, y);
+        window.dispatch_event(WindowEvent::PointerMoved { position });
+        advance(1);
+    };
+    let wait = |ms: u64| {
+        for _ in 0..ms / 50 {
+            advance(50);
+        }
+    };
+    // The empty viewer is dark, and the bars are lighter.
+    let bars = || {
+        let frame = draw(&window);
+        let row = &frame.as_slice()[24 * 1000..25 * 1000];
+        row.iter().any(|p| p.r > 60)
+    };
+    // In the middle, and where the bar will be.
+    for (x, y) in [(500., 350.), (900., 28.)] {
+        point(x, y);
+        state.set_open(true);
+        wait(400);
+        for i in 0..4 {
+            point(x + (i % 2) as f32 * 3., y + (i % 3) as f32 * 2.);
+        }
+        assert!(bars(), "they are there at first");
+        wait(1_200);
+        assert!(!bars(), "trembling does not hold them");
+        for i in 0..4 {
+            point(x - (i % 2) as f32 * 3., y);
+        }
+        wait(200);
+        assert!(!bars(), "nor does it bring them back");
+        point(500., 380.);
+        point(500., 420.);
+        wait(300);
+        assert!(bars(), "a movement does");
+        wait(2_000);
+        assert!(bars(), "and they stay for longer now");
+        wait(1_500);
+        assert!(!bars());
+        state.set_open(false);
+        wait(1_000);
+    }
+}

@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 
 use albumen_core_api::paths::AppPaths;
 use albumen_core_api::settings::{
-    AnimationSetting, AppSettings, AutoScanSetting, FilmstripSetting, SETTINGS_SCHEMA_VERSION,
-    SettingsError, ThemeModeSetting, UpdateChannel, ViewerBackdropSetting, load_settings,
-    save_settings,
+    AnimationSetting, AppSettings, AutoScanSetting, FilmstripSetting, QuickLookSetting,
+    SETTINGS_SCHEMA_VERSION, SettingsError, ThemeModeSetting, UpdateChannel, ViewerBackdropSetting,
+    load_settings, save_settings,
 };
 use albumen_core_api::shell_integration::{
     DEFAULT_IMAGE_EXTENSIONS, ShellIntegrationError, ShellIntegrationStatus,
@@ -151,7 +151,7 @@ impl SettingsController {
     }
 
     /// Change only the chosen field. Restore it when the atomic save fails.
-    fn set_option<T: Copy>(
+    fn set_option<T: Clone>(
         &mut self,
         field: fn(&mut AppSettings) -> &mut T,
         value: T,
@@ -172,6 +172,15 @@ impl SettingsController {
 
     pub(crate) fn set_filmstrip(&mut self, value: FilmstripSetting) -> Result<(), SettingsError> {
         self.set_option(|settings| &mut settings.filmstrip, value)
+    }
+
+    pub(crate) fn set_quick_look(&mut self, value: QuickLookSetting) -> Result<(), SettingsError> {
+        self.set_option(|settings| &mut settings.quick_look, value)
+    }
+
+    /// Without a language, the one of the system is used.
+    pub(crate) fn set_language(&mut self, value: Option<String>) -> Result<(), SettingsError> {
+        self.set_option(|settings| &mut settings.locale, value)
     }
 
     pub(crate) fn set_auto_scan(&mut self, value: AutoScanSetting) -> Result<(), SettingsError> {
@@ -472,6 +481,8 @@ mod tests {
         ctrl.set_viewer_backdrop(ViewerBackdropSetting::Grey)
             .unwrap();
         ctrl.set_filmstrip(FilmstripSetting::Large).unwrap();
+        ctrl.set_quick_look(QuickLookSetting::Small).unwrap();
+        ctrl.set_language(Some("en".into())).unwrap();
         ctrl.set_update_channel(UpdateChannel::Beta).unwrap();
         ctrl.set_check_updates_on_startup(false).unwrap();
         let restored = load();

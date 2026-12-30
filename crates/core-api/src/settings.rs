@@ -68,6 +68,17 @@ pub enum FilmstripSetting {
     Large,
 }
 
+/// Size of a quick look at a photo of the library.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum QuickLookSetting {
+    Small,
+    #[default]
+    Medium,
+    /// Nearly as large as the window.
+    Large,
+}
+
 /// Whether things move on screen.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -104,6 +115,8 @@ pub struct AppSettings {
     #[serde(default)]
     pub filmstrip: FilmstripSetting,
     #[serde(default)]
+    pub quick_look: QuickLookSetting,
+    #[serde(default)]
     pub update_channel: UpdateChannel,
     #[serde(default)]
     pub locale: Option<String>,
@@ -132,6 +145,7 @@ impl Default for AppSettings {
             viewer_background: ViewerBackdropSetting::Dark,
             animations: AnimationSetting::default(),
             filmstrip: FilmstripSetting::default(),
+            quick_look: QuickLookSetting::default(),
             update_channel: UpdateChannel::Stable,
             locale: None,
             library_roots: Vec::new(),

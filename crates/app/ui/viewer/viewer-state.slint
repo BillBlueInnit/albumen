@@ -1,5 +1,5 @@
 // What the viewer shows. Rust fills it in (`src/shell/viewer.rs`, `strip.rs` and `video.rs`), and
-// Quick View and the editor show the same photo.
+// Quick Look and the editor show the same photo.
 import { StripItem } from "filmstrip.slint";
 
 export global ViewerState {
@@ -100,6 +100,18 @@ export global ViewerState {
     in property <bool> has-strip;
     // Hidden, small, medium or large.
     in property <int> strip-size: 1;
+    // Size of a quick look: small, medium or large, and the space it gets in a window.
+    in property <int> quick-size: 1;
+    public pure function quick-room-w(window: length) -> length {
+        self.quick-size == 0 ? min(720px, window * 0.6)
+            : self.quick-size == 1 ? min(1060px, window - clamp(window * 0.19, 28px, 220px))
+            : window - clamp(window * 0.05, 24px, 64px)
+    }
+    public pure function quick-room-h(window: length) -> length {
+        self.quick-size == 0 ? window * 0.6
+            : self.quick-size == 1 ? window - clamp(window * 0.2, 72px, 164px)
+            : window - clamp(window * 0.06, 32px, 64px)
+    }
     in property <int> strip-place;
     in property <int> strip-first;
     in property <int> strip-last;

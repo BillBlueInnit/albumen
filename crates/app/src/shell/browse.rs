@@ -421,7 +421,7 @@ impl AppShell {
         roots: &[FolderSummary],
         folder: Option<&(VolumeId, String)>,
     ) -> String {
-        let pick = |en, zh| self.locale.pick(en, zh).to_owned();
+        let pick = |en, zh| self.locale.get().pick(en, zh).to_owned();
         match self.browse.view() {
             AppView::Timeline => pick("Timeline", "时间轴"),
             AppView::Favorites => pick("Favorites", "收藏"),
@@ -447,12 +447,12 @@ impl AppShell {
     fn crumbs(&self, roots: &[FolderSummary], folder: Option<&(VolumeId, String)>) -> Vec<String> {
         let Some((root, dir)) = folder else {
             let in_album = self.browse.album().is_some();
-            let albums = self.locale.pick("Albums", "相册").to_owned();
+            let albums = self.locale.get().pick("Albums", "相册").to_owned();
             return in_album.then_some(albums).into_iter().collect();
         };
         let mut crumbs = Vec::new();
         if roots.len() != 1 {
-            crumbs.push(self.locale.pick("Folders", "文件夹").to_owned());
+            crumbs.push(self.locale.get().pick("Folders", "文件夹").to_owned());
         }
         if !dir.is_empty() {
             crumbs.push(root_name(roots, *root));
@@ -509,7 +509,7 @@ impl AppShell {
                 .filter(|&photos| photos > 0)
                 .map(|photos| {
                     let photos = u32::try_from(photos).unwrap_or(u32::MAX);
-                    format_item_count(self.locale, photos)
+                    format_item_count(self.locale.get(), photos)
                 })
                 .unwrap_or_default()
                 .into(),
@@ -562,7 +562,7 @@ impl AppShell {
     }
 
     fn photo_count(&self, count: usize) -> String {
-        format_item_count(self.locale, u32::try_from(count).unwrap_or(u32::MAX))
+        format_item_count(self.locale.get(), u32::try_from(count).unwrap_or(u32::MAX))
     }
 
     fn show_cards(&self, cards: Vec<(Target, CardItem, Option<FileId>)>) {
@@ -652,7 +652,7 @@ impl AppShell {
         let library = ui.global::<Library>();
         let number = format_count_number(count as u64);
         library.set_selection_label(
-            match self.locale {
+            match self.locale.get() {
                 UiLocale::ZhCn => format!("已选择 {number} 项"),
                 UiLocale::En => format!("{number} selected"),
             }
@@ -785,7 +785,7 @@ impl AppShell {
             return;
         };
         if paths.data_dir.starts_with(&album.path) || paths.cache_dir.starts_with(&album.path) {
-            self.set_status(self.locale.pick(
+            self.set_status(self.locale.get().pick(
                 "This folder contains the library database.",
                 "此文件夹包含图库数据库，无法重命名。",
             ));
@@ -814,7 +814,7 @@ impl AppShell {
     }
 
     fn show_edit_error(&self, error: EditError) {
-        let locale = self.locale;
+        let locale = self.locale.get();
         self.set_status(match error {
             EditError::InvalidName => {
                 locale.pick("Choose a valid folder name.", "请使用有效的文件夹名称。")
@@ -845,7 +845,7 @@ impl AppShell {
                 move || show_in_folder(&path).is_ok(),
                 |shell, shown| {
                     if !shown {
-                        shell.set_status(shell.locale.pick(
+                        shell.set_status(shell.locale.get().pick(
                             "The file manager could not be opened.",
                             "无法打开文件管理器。",
                         ));
@@ -856,7 +856,7 @@ impl AppShell {
     }
 
     pub(super) fn edit_finished(&self, report: EditReport) {
-        let locale = self.locale;
+        let locale = self.locale.get();
         let outcome = match report.result {
             Ok(outcome) => outcome,
             Err(e) => return self.show_edit_error(e),

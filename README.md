@@ -36,11 +36,11 @@ Albums map directly to folders on disk. Renaming an album renames its real folde
 
 - Timeline, search, favorites, and folder-backed albums.
 - Single click opens a photo; Ctrl/Cmd or selection mode selects multiple items.
-- Hold **Space** over a thumbnail for **Quick View** (videos and Live Photos play automatically). Let go and it is gone, with your selection and scroll position unchanged.
+- Hold **Space** over a thumbnail for **Quick Look** (videos and Live Photos play automatically). Let go and it is gone, with your selection and scroll position unchanged.
 - Arrow keys or horizontal trackpad swipe browse; pinch zooms. In the full viewer, hold Space to play a Live Photo and release to return to the still, or click the Live button to play once.
 - Video playback, Live Photos and Motion Photos, exact and similar duplicate review.
 - EXIF/XMP metadata editing, batch updates with undo, and a read-only RGB/luminance histogram in Info.
-- Full-page editor with crop handles, straighten ruler, rotation, resize, drawing, and opaque redaction (always exported as a flattened PNG copy). Save offers a copy first; replacing an original requires separate confirmation where supported.
+- Full-page editor with crop handles, straighten ruler, rotation, resize, drawing, and a mosaic that cannot be undone (always exported as a flattened PNG copy). Save offers a copy first; replacing an original requires separate confirmation where supported.
 - Portable mode, offline drive preservation, and cloud placeholders that are not downloaded during indexing.
 
 ## Formats and limitations

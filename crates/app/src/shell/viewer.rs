@@ -212,7 +212,7 @@ impl AppShell {
     pub(crate) fn show_startup_photo(&self, result: Result<Image, ViewerError>) {
         self.with_ui(|shell, ui| {
             let snapshot = ViewerSnapshot::new(&shell.viewer.borrow());
-            snapshot.push_result(ui, result, shell.locale);
+            snapshot.push_result(ui, result, shell.locale.get());
             if let Some(path) = shell.viewer.borrow().current_path() {
                 shell.check_suggestion(ui, path);
             }
@@ -220,7 +220,7 @@ impl AppShell {
     }
 
     fn loading_text(&self) -> SharedString {
-        self.locale.pick("Loading…", "正在加载…").into()
+        self.locale.get().pick("Loading…", "正在加载…").into()
     }
 
     /// Where tile `index` currently is on screen, in window coordinates.
@@ -242,6 +242,22 @@ impl AppShell {
             grid.on_scroll_by(0.);
         }
         self.open_tile(index, true);
+    }
+
+    /// A quick look at a photo that is not a tile of the library.
+    pub(super) fn look_at(&self, id: FileId, path: PathBuf, tile: SourceRect, preview: Image) {
+        if self.viewer.borrow().is_open() {
+            return;
+        }
+        let size = preview.size();
+        let hint = OpenHint {
+            quick: true,
+            around: vec![(id, path.clone())],
+            tile,
+            size: Some((size.width, size.height)),
+            preview: Some(preview),
+        };
+        self.open_with_hint(path, hint);
     }
 
     /// Space was let go. Anything else that is open stays.
@@ -287,7 +303,7 @@ impl AppShell {
             if let Some(path) = path {
                 self.open_with_hint(path, hint);
             } else {
-                self.set_status(self.locale.pick(
+                self.set_status(self.locale.get().pick(
                     "This item is unavailable locally.",
                     "该项目当前无法在本地打开。",
                 ));
@@ -308,6 +324,7 @@ impl AppShell {
         state.set_in_library(false);
         state.set_status(
             self.locale
+                .get()
                 .pick(
                     "Synthetic preview item (no file on disk)",
                     "合成预览项目（无本地文件）",
@@ -417,7 +434,7 @@ impl AppShell {
             });
         set_preview(&ui, hint.preview);
         if let Some(image) = ready {
-            snapshot.push_result(&ui, Ok(image), self.locale);
+            snapshot.push_result(&ui, Ok(image), self.locale.get());
         }
         ui.global::<ViewerState>().set_open(true);
         self.sync_client_areas(&ui);
@@ -492,7 +509,7 @@ impl AppShell {
         self.activate_path(&ui, photo);
         self.plays_when_shown.set(true);
         if let Some(image) = ready {
-            snapshot.push_result(&ui, Ok(image), self.locale);
+            snapshot.push_result(&ui, Ok(image), self.locale.get());
             self.play_if_expected();
         }
     }
@@ -531,7 +548,7 @@ impl AppShell {
                     return snapshot.push(ui);
                 }
                 ui.global::<ViewerState>().set_animate_zoom(false);
-                snapshot.push_result(ui, image, shell.locale);
+                snapshot.push_result(ui, image, shell.locale.get());
             });
             self.play_if_expected();
         }
@@ -602,7 +619,7 @@ impl AppShell {
             NavigateAction::NoChange => return,
             NavigateAction::Ready(image) => {
                 self.slide(&ui, slide_by);
-                snapshot.push_result(&ui, Ok(image), self.locale);
+                snapshot.push_result(&ui, Ok(image), self.locale.get());
             }
             NavigateAction::Loading => {
                 self.slide(&ui, slide_by);
@@ -829,7 +846,7 @@ impl AppShell {
                 move || open_with_another_app(&path).is_ok(),
                 |shell, opened| {
                     if !opened {
-                        shell.set_status(shell.locale.pick(
+                        shell.set_status(shell.locale.get().pick(
                             "No other app could be opened.",
                             "没有找到可以打开它的应用。",
                         ));
@@ -891,7 +908,7 @@ impl AppShell {
         });
         if inspecting {
             self.update_metadata(|m| {
-                m.clear_target(self.locale.pick(
+                m.clear_target(self.locale.get().pick(
                     "This photo was moved to the Recycle Bin.",
                     "该照片已移至回收站。",
                 ));

@@ -85,7 +85,7 @@ impl AppShell {
     }
 
     fn count_text(&self, count: usize, en: (&str, &str), zh: &str) -> SharedString {
-        let pattern = match self.locale {
+        let pattern = match self.locale.get() {
             UiLocale::ZhCn => zh,
             UiLocale::En if count == 1 => en.0,
             UiLocale::En => en.1,
@@ -102,6 +102,7 @@ impl AppShell {
             SharedString::default()
         } else {
             self.locale
+                .get()
                 .pick(
                     "A photo cannot store a text like this.",
                     "照片无法保存这样的文字。",
@@ -126,6 +127,7 @@ impl AppShell {
             state.set_title(
                 shell
                     .locale
+                    .get()
                     .pick("Writing into the photos…", "正在写入照片…")
                     .into(),
             );
@@ -177,6 +179,7 @@ impl AppShell {
             self.close_info();
             self.set_status(
                 self.locale
+                    .get()
                     .pick("Library database is unavailable.", "图库数据库不可用。"),
             );
             return;
@@ -241,32 +244,36 @@ impl AppShell {
                 let reason = match problem {
                     InfoProblem::Stopped => self
                         .locale
+                        .get()
                         .pick("Stopped before this file", "已停止，尚未处理"),
-                    InfoProblem::Conflict => self.locale.pick(
+                    InfoProblem::Conflict => self.locale.get().pick(
                         "Changed since the previous operation. Skipped",
                         "文件或资料已更改，已跳过",
                     ),
-                    InfoProblem::Partial => self.locale.pick(
+                    InfoProblem::Partial => self.locale.get().pick(
                         "Photo written. Could not finish all updates",
                         "照片已写入，部分更新未完成",
                     ),
                     InfoProblem::InCloud => self
                         .locale
+                        .get()
                         .pick("Has to be downloaded first", "需要先下载到本机"),
                     InfoProblem::Video => self
                         .locale
+                        .get()
                         .pick("Videos cannot be changed", "视频不支持修改"),
-                    InfoProblem::Missing => self.locale.pick("Not found", "找不到文件"),
-                    InfoProblem::Locked => self.locale.pick(
+                    InfoProblem::Missing => self.locale.get().pick("Not found", "找不到文件"),
+                    InfoProblem::Locked => self.locale.get().pick(
                         "Write-protected or in use by another app",
                         "文件只读，或正被其他应用使用",
                     ),
-                    InfoProblem::Unsupported => self.locale.pick(
+                    InfoProblem::Unsupported => self.locale.get().pick(
                         "Damaged or cannot be changed safely",
                         "文件已损坏，或无法安全修改",
                     ),
                     InfoProblem::Library => self
                         .locale
+                        .get()
                         .pick("The library could not be saved", "图库无法保存"),
                 };
                 let name = path.file_name().unwrap_or_default().to_string_lossy();

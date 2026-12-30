@@ -6,8 +6,8 @@ use std::thread;
 
 use albumen_core_api::appearance::ThemeMode;
 use albumen_core_api::settings::{
-    AnimationSetting, AutoScanSetting, FilmstripSetting, ThemeModeSetting, UpdateChannel,
-    ViewerBackdropSetting,
+    AnimationSetting, AutoScanSetting, FilmstripSetting, QuickLookSetting, ThemeModeSetting,
+    UpdateChannel, ViewerBackdropSetting,
 };
 use albumen_core_api::shell_integration::{
     FOLDER_DIALOG_NEEDS_UI_THREAD, ShellIntegrationError, pick_library_folder,
@@ -43,6 +43,13 @@ const AUTO_SCANS: [AutoScanSetting; 3] = [
 ];
 const CHANNELS: [UpdateChannel; 2] = [UpdateChannel::Stable, UpdateChannel::Beta];
 
+const QUICK_LOOKS: [QuickLookSetting; 3] = [
+    QuickLookSetting::Small,
+    QuickLookSetting::Medium,
+    QuickLookSetting::Large,
+];
+/// The first one follows the system.
+const LANGUAGES: [Option<&str>; 3] = [None, Some("zh-CN"), Some("en")];
 const FILMSTRIPS: [FilmstripSetting; 4] = [
     FilmstripSetting::Hidden,
     FilmstripSetting::Small,
@@ -153,6 +160,19 @@ impl UpdateView {
 }
 
 impl AppShell {
+    fn set_language(&self, index: i32) {
+        let tag = option_at(&LANGUAGES, index);
+        self.update_settings(|settings| {
+            let _ = settings.set_language(tag.map(str::to_owned));
+        });
+        // What was saved, which is still the last choice if that failed.
+        let saved = self.settings.borrow().as_ref().and_then(|settings| {
+            let tag = settings.settings().locale.as_deref()?;
+            Some(UiLocale::from_tag(tag))
+        });
+        self.change_language(saved.unwrap_or_else(UiLocale::detect));
+    }
+
     fn update_settings(&self, change: impl FnOnce(&mut SettingsController)) {
         self.update(
             &self.settings,
@@ -180,13 +200,13 @@ impl AppShell {
         let settings = ctrl.settings().clone();
         let paths = ctrl.paths().clone();
         let shell_status = ctrl.shell_status().clone();
-        let update = UpdateView::new(ctrl.update_state(), self.locale);
+        let update = UpdateView::new(ctrl.update_state(), self.locale.get());
         let read_only = ctrl.is_read_only();
         let warning = SharedString::from(ctrl.status_message().unwrap_or_default());
         drop(guard);
 
         let stale_warning = if shell_status.stale_registered_exe.is_some() {
-            self.locale.pick(
+            self.locale.get().pick(
                 "Albumen was moved. Turn this off and on again to update the entry.",
                 "Albumen 换过位置。关闭后重新开启即可更新。",
             )
@@ -210,6 +230,17 @@ impl AppShell {
         state.set_animations(index_of(&ANIMATIONS, &settings.animations));
         ui.global::<ViewerState>()
             .set_strip_size(index_of(&FILMSTRIPS, &settings.filmstrip));
+        ui.global::<ViewerState>()
+            .set_quick_size(index_of(&QUICK_LOOKS, &settings.quick_look));
+        let language = settings.locale.as_deref().map(str::trim);
+        let language = language
+            .filter(|tag| !tag.is_empty())
+            .map(UiLocale::from_tag);
+        state.set_language(match language {
+            None => 0,
+            Some(UiLocale::ZhCn) => 1,
+            Some(UiLocale::En) => 2,
+        });
         state.set_auto_scan(index_of(&AUTO_SCANS, &settings.auto_scan));
         state.set_integration_supported(shell_status.supported);
         state.set_integration_from_package(shell_status.from_package);
@@ -308,6 +339,7 @@ impl AppShell {
         if !saved {
             library.set_setup_error(
                 self.locale
+                    .get()
                     .pick(
                         "Unable to save the scan scope. Please check Settings.",
                         "无法保存扫描范围，请检查设置。",
@@ -359,7 +391,7 @@ impl AppShell {
         match picked {
             Ok(None) => {}
             Ok(Some(root)) => self.add_root(root),
-            Err(_) => self.set_status(self.locale.pick(
+            Err(_) => self.set_status(self.locale.get().pick(
                 "The folder dialog could not be opened.",
                 "无法打开文件夹选择窗口。",
             )),
@@ -373,13 +405,14 @@ impl AppShell {
             Some(AddedRoot::New) => self.configure_library(),
             Some(AddedRoot::PartOf(outer)) => {
                 let outer = folder_name(&outer);
-                self.set_status(match self.locale {
+                self.set_status(match self.locale.get() {
                     UiLocale::ZhCn => format!("这个文件夹已经包含在「{outer}」中"),
                     UiLocale::En => format!("This folder is already part of “{outer}”"),
                 });
             }
             None => self.set_status(
                 self.locale
+                    .get()
                     .pick("Could not add the library folder.", "无法添加图库文件夹。"),
             ),
         }
@@ -406,7 +439,7 @@ impl AppShell {
         if let Some(root) = removed {
             self.configure_library();
             let name = folder_name(&root);
-            self.set_status(match self.locale {
+            self.set_status(match self.locale.get() {
                 UiLocale::ZhCn => format!("已从图库移除「{name}」，照片文件没有改动"),
                 UiLocale::En => format!("“{name}” left the library. Its files are unchanged."),
             });
@@ -511,6 +544,14 @@ pub(super) fn wire(ui: &AppWindow) {
             let _ = s.set_filmstrip(option_at(&FILMSTRIPS, index));
         });
         with_shell(|shell| shell.with_ui(AppShell::preview_strip));
+    });
+    state.on_set_quick_look(|index| {
+        with_settings(|s| {
+            let _ = s.set_quick_look(option_at(&QUICK_LOOKS, index));
+        });
+    });
+    state.on_set_language(|index| {
+        with_shell(|shell| shell.set_language(index));
     });
     state.on_set_auto_scan(|index| {
         with_shell(|shell| shell.set_auto_scan(option_at(&AUTO_SCANS, index)));

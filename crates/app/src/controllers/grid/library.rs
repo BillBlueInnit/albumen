@@ -34,6 +34,10 @@ impl GridController {
         self.core.as_ref()?.local_path(idx)
     }
 
+    pub(crate) fn local_path_of(&self, id: FileId) -> Option<PathBuf> {
+        self.core.as_ref()?.local_path_of(id)
+    }
+
     /// Files directly in a folder that belong to the library, by their name.
     pub(crate) fn files_in(&self, dir: &Path) -> HashMap<String, FileId> {
         let core = self.core.as_ref();
@@ -316,7 +320,7 @@ impl GridController {
             if anchor.is_none() {
                 self.scroll_y = 0.0;
             }
-            self.reflow(true);
+            self.reflow(Reflow::Rearrange);
             // Without an anchor of its own, the view starts at the top again.
             self.reflow_anchor = anchor;
             self.sync_viewport(true);

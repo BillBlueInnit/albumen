@@ -34,14 +34,7 @@ pub(crate) fn apply_desktop_style(ui: &AppWindow, locale: UiLocale) {
         // Its symbol font comes with Windows. `Glyph` draws the symbols without one.
         metrics.set_symbol_font("".into());
     }
-    metrics.set_font_family(
-        match (cfg!(windows), locale) {
-            (true, UiLocale::ZhCn) => "Microsoft YaHei UI",
-            (true, UiLocale::En) => "Segoe UI",
-            (false, _) => "",
-        }
-        .into(),
-    );
+    set_font(ui, locale);
     if style == DesktopStyle::Mac {
         metrics.set_font_size_body(13.);
         // As high as a window's title bar with its toolbar, which centers the three buttons.
@@ -49,6 +42,28 @@ pub(crate) fn apply_desktop_style(ui: &AppWindow, locale: UiLocale) {
         metrics.set_buttons_left(76.);
     }
     ui.global::<Theme>().set_style(style);
+}
+
+fn set_font(ui: &AppWindow, locale: UiLocale) {
+    ui.global::<Metrics>().set_font_family(
+        match (cfg!(windows), locale) {
+            (true, UiLocale::ZhCn) => "Microsoft YaHei UI",
+            (true, UiLocale::En) => "Segoe UI",
+            (false, _) => "",
+        }
+        .into(),
+    );
+}
+
+/// The words of the interface, and the font for them.
+pub(crate) fn apply_language(ui: &AppWindow, locale: UiLocale) {
+    set_font(ui, locale);
+    if let Err(err) = slint::select_bundled_translation(locale.translation_id()) {
+        eprintln!(
+            "albumen: warning: could not select translation `{}`: {err:?}",
+            locale.translation_id()
+        );
+    }
 }
 
 /// Shows the look of another desktop in a debug build, to review it without that system.

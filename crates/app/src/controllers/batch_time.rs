@@ -72,6 +72,10 @@ pub(crate) struct BatchTimeController {
 }
 
 impl BatchTimeController {
+    pub(crate) fn set_locale(&mut self, locale: UiLocale) {
+        self.locale = locale;
+    }
+
     pub(crate) fn new(locale: UiLocale) -> Self {
         Self {
             locale,

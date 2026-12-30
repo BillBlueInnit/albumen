@@ -335,6 +335,9 @@ msgstr "Keep Editing"
 msgid "Keep {} instead"
 msgstr "Keep {} instead"
 
+msgid "Language"
+msgstr "Language"
+
 msgid "Large"
 msgstr "Large"
 
@@ -542,6 +545,9 @@ msgstr "Playback controls"
 msgid "Playback position"
 msgstr "Playback position"
 
+msgid "Point at the photo and hold Space to try it."
+msgstr "Point at the photo and hold Space to try it."
+
 msgid "Populated"
 msgstr "Populated"
 
@@ -560,8 +566,8 @@ msgstr "Previous"
 msgid "Project page"
 msgstr "Project page"
 
-msgid "Quick View"
-msgstr "Quick View"
+msgid "Quick Look"
+msgstr "Quick Look"
 
 msgid "Rating"
 msgstr "Rating"
@@ -709,6 +715,9 @@ msgstr "Show albums"
 
 msgid "Show in Folder"
 msgstr "Show in Folder"
+
+msgid "Shows a photo of the library for as long as you point at it and hold Space"
+msgstr "Shows a photo of the library for as long as you point at it and hold Space"
 
 msgid "Similar Photos"
 msgstr "Similar Photos"
