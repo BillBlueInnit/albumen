@@ -1,74 +1,112 @@
 # Albumen
 
-**Albumen** is a fast, low-overhead, non-destructive desktop photo library and quick image viewer built with **Rust** and **Slint** (Windows 10 22H2+ & Windows 11, `x64` & `ARM64`, with cross-platform architecture designed for macOS and Linux).
+[![CI](https://github.com/BillBlueInnit/albumen/actions/workflows/ci.yml/badge.svg)](https://github.com/BillBlueInnit/albumen/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-**Albumen** 是一款追求低占用、高性能、非侵入式的桌面本地相册与快速看图工具（纯 Rust + Slint 构建，优先支持 Windows 10 22H2+ / Windows 11 `x64` 与 `ARM64`，核心架构跨平台）。
+**Albumen** is a fast, low-overhead, non-destructive desktop photo library and quick image viewer built with **Rust** and **Slint** — local-first, zero telemetry, and respectful of your folders.
 
-> **Status** — Early development (`v0.0.1`). The Windows build supports local library indexing, search, duplicate review, albums and metadata editing.
+**Albumen** 是一款追求低占用、高性能、非侵入式的桌面本地相册与快速看图工具，基于 **Rust** 与 **Slint** 构建，完全本地运行、零遥测，不挪动也不重排你的原始文件夹。
 
-## Try a local library
-
-Choose **Add Folder** on the empty timeline or in **Folders**. After the background scan, click a photo to open it. Use **Ctrl+F** to search. Removing a folder from Settings leaves the originals in place.
-
-在空白时间轴或「文件夹」中选择「添加文件夹」。后台扫描完成后，单击照片即可查看，按 **Ctrl+F** 搜索。从设置中移除文件夹会保留原始文件。
-
-Search metadata is populated when thumbnails are built. Embedded metadata reads are limited to 32 MiB per image. Large files use sampled hashes for duplicate candidates. Exact mode compares the complete files before recycling. Similar mode allows different images, so review each selection.
-
-### Watch a local video / 播放本地视频
-
-Click an MP4, MOV or M4V in the timeline, or pass the file to `albumen.exe`. Windows Media Foundation supplies the codecs. Click the video or press **Space** to pause or resume. Use the seek bar to jump, **M** to mute, **↑/↓** for volume, and **Loop** to repeat. **←/→** move between photos and videos when a slider is not focused. Minimizing pauses playback.
-
-单击时间线里的 MP4、MOV 或 M4V，或用 `albumen.exe` 打开本地视频。可播放的编码取决于 Windows 已安装的解码器。点击画面或按**空格**暂停和继续，拖动进度条跳转，按 **M** 静音，按 **↑/↓** 调节音量，点击**循环**重复播放。滑块未获得焦点时，按 **←/→** 可在照片和视频之间切换。窗口最小化时会暂停播放。
+> **Status / 当前状态** — Early development (`v0.0.1`). Windows (`x64` / `ARM64`) and Linux (`x64`) are actively developed; macOS is planned.
 
 ---
 
-## Core Goals
+## Highlights / 核心特性
 
-- **Phone-Gallery Experience, Desktop Respect:** Timeline (Year / Month / Day), folder browsing, manual albums, favorites, search, duplicate detection, Live/Motion Photos, and instant `< 300 ms` double-click viewing — **without ever moving or reorganizing your folders**.
-- **Format & Color Fidelity:** Pure-Rust SIMD decoding for JPEG, PNG, WebP, and GIF; hardware-accelerated OS codecs (WIC / Media Foundation) for HEIF/HEIC, AVIF, and video; automatic embedded ICC (e.g. Display P3, Adobe RGB) to sRGB color management.
-- **Safe EXIF Editing:** Verified atomic metadata write-back (temp file -> disk flush -> pixel-bitstream byte verification -> `ReplaceFileW`) plus dual-time travel timezone handling.
-- **Cloud & External Drive Safe:** Never triggers accidental OneDrive/cloud bulk downloads during scanning; remembers external SSDs across drive-letter changes and keeps offline libraries browseable.
-- **Tiny Footprint & Good Citizen:** `< 200 MB` working set on 100,000-photo libraries, `~0 %` idle CPU, native Light/Dark/High-Contrast themes, and background indexing throttled via Windows EcoQoS.
-- **Strict Privacy:** **Zero telemetry.** Fully local storage (`%LOCALAPPDATA%\Albumen` or opt-in `portable.txt` mode). The only optional network request is checking GitHub Releases for updates.
+- **Phone-Gallery Experience, Desktop Respect / 手机相册体验，桌面级克制**
+  Timeline (Year / Month / Day), folder browsing, manual albums, favorites, search, duplicate review (exact & similar), and fast image viewing — **without ever moving or reorganizing your folders**.
+- **Format & Color Fidelity / 格式与色彩保真**
+  Pure-Rust decoding for JPEG, PNG, WebP, and GIF; OS codecs for HEIF/HEIC, AVIF, and video (Windows WIC / Media Foundation; Linux system `libheif` loaded at run time); embedded ICC (Display P3, Adobe RGB, etc.) to sRGB color management.
+- **Verified Metadata Editing / 可验证的元数据写回**
+  Atomic 6-step EXIF/XMP write pipeline (same-directory temp file -> `sync_all` -> pixel-bitstream BLAKE3 verification -> watcher suppression -> atomic replace) plus dual-time travel timezone handling. HEIF/AVIF edits remain database-only for safety.
+- **Cloud & External Drive Safe / 云盘与外置盘友好**
+  Never triggers accidental OneDrive/cloud placeholder downloads during indexing; tracks removable drives by volume identity so unplugged drives stay browseable as offline instead of vanishing.
+- **Tiny Footprint & Quiet Idle / 低占用、安静常驻**
+  Designed for `< 200 MB` working set on 100,000-item libraries, `~0 %` idle CPU, native Light/Dark/High-Contrast themes, and throttled background indexing (Windows EcoQoS / Linux `nice`).
+- **Strict Privacy / 严格隐私**
+  **Zero telemetry.** Library data lives locally (`%LOCALAPPDATA%\Albumen` or opt-in `portable.txt` on Windows; XDG data/cache directories on Linux). The only optional network request is checking GitHub Releases for updates on Windows.
 
 ---
 
-## Building from Source
+## Platform Support / 平台支持
 
-Prerequisites: Windows 10 22H2+ or Windows 11 with [rustup](https://rustup.rs/) and MSVC build tools (`rust-toolchain.toml` selects the pinned compiler automatically).
+| Platform | Status | Formats & Video | Notes |
+| --- | --- | --- | --- |
+| **Windows 10 22H2+ / 11 (`x64`, `ARM64`)** | Supported | JPEG, PNG, WebP, GIF, WIC (HEIF/AVIF via OS codecs), MP4/MOV/M4V via Media Foundation | Portable `.zip` releases (static CRT, no VC++ redistributable required) |
+| **Linux (`x64`)** | Source build | JPEG, PNG, WebP, GIF, HEIF/AVIF via system `libheif.so.1` (optional, loaded at run time) | Video playback and distro packages not available yet |
+| **macOS** | Planned | — | Architecture designed with platform seams (`platform-*` crates) |
+
+---
+
+## Quick Start / 快速上手
+
+### Local Library / 本地相册
+Choose **Add Folder** on the empty timeline or in **Folders**. After the background scan finishes, click any item to view it, or press **Ctrl+F** to search. Removing a folder in Settings leaves all original files untouched.
+
+在空白时间轴或「文件夹」中选择「添加文件夹」。后台扫描完成后，单击即可查看，按 **Ctrl+F** 搜索。从设置中移除文件夹会保留原始文件。
+
+- Search metadata is populated when thumbnails are built; embedded metadata reads are capped at 32 MiB per image.
+- Large files use sampled hashes for duplicate candidates. **Exact** mode verifies complete files before recycling; **Similar** mode may include distinct images, so review selections before deleting.
+
+### Local Video Playback (Windows) / 本地视频播放（Windows）
+Click an MP4, MOV, or M4V in the timeline, or pass the file to `albumen.exe`. Playback uses codecs provided by Windows Media Foundation.
+
+- **Space** / click video: Play or pause
+- **M**: Mute
+- **↑ / ↓**: Volume
+- **Loop**: Repeat playback
+- **← / →**: Previous / next item (when a slider is not focused)
+- Minimizing pauses playback automatically.
+
+---
+
+## Building from Source / 从源码构建
+
+`rust-toolchain.toml` selects the pinned Rust toolchain automatically.
+
+### Windows (`x64` / `ARM64`)
+Prerequisites: [rustup](https://rustup.rs/) and MSVC Build Tools.
 
 ```powershell
-# Run repository & lint checks
+# Verification checks
 cargo xtask lint
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 
-# Run Albumen (or the M0 grid benchmark / headless core CLI)
+# Run Albumen, the 100k grid benchmark, or the headless core CLI
 cargo run -p albumen
 cargo run --profile release-fast -p albumen -- --bench-grid
 cargo run -p albumen-core-api --example gate2_cli -- --help
 ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for workspace architecture, safety rules, and development guidelines.
-
----
-
-### Linux
-
-The library, viewer, folder watching, albums, search and metadata editing work on Linux. Video playback and packages are not available yet.
-
+### Linux (`x64`)
 ```bash
-# Arch / CachyOS. HEIF and AVIF need libheif at run time only.
+# Arch / CachyOS (libheif is only needed at run time for HEIF/AVIF)
 sudo pacman -S --needed base-devel fontconfig openssl libheif
 cargo build --release -p albumen
 ./target/release/albumen ~/Pictures/photo.heic
 ```
 
-To open images with Albumen by default, choose **Settings → System Integration → Register Open With**, then **Default Apps**. **Remove System Integration** restores your previous default.
+To register Albumen as an image opener on Linux, open **Settings → System Integration → Register Open With**, then select it in **Default Apps**. **Remove System Integration** restores your previous default.
 
 ---
 
-## License & Attribution
+## Documentation / 文档导航
 
-- Albumen source code is licensed under the [MIT License](LICENSE).
-- UI built with [**Slint**](https://slint.dev/) under the Slint Royalty-Free Desktop License (*Made with Slint*).
+- [ARCHITECTURE.md](ARCHITECTURE.md) — Crate layering, threading, storage split (`library.db` / `index.db` / pack files), and data pipelines.
+- [CONTRIBUTING.md](CONTRIBUTING.md) — Development workflow, safety rules, and verification checklist.
+- [docs/ROADMAP.md](docs/ROADMAP.md) — Milestones and current progress.
+- [docs/RELEASE.md](docs/RELEASE.md) — Windows release packaging, checks, and binary size targets.
+- [docs/adr/](docs/adr/README.md) — Architecture Decision Records (`0001`–`0024`).
+
+---
+
+## License & Attribution / 许可证与归属
+
+- **Albumen original code, documentation, and original assets** are licensed under the [**MIT License**](LICENSE) (`Copyright (c) 2026 BillBlueInnit and Albumen contributors`).
+- **UI framework:** Built with [**Slint**](https://slint.dev/) under the **Slint Royalty-Free Desktop License 2.0** (*Made with Slint*) — not GPLv3.
+- **Third-party crates, embedded components (e.g. bundled SQLite, Mozilla CA roots), and runtime OS codecs** remain under their respective licenses and terms. See [**THIRD_PARTY_NOTICES.md**](THIRD_PARTY_NOTICES.md) for the full breakdown and patent-boundary notes.
+
+- **Albumen 自有代码、文档与原创资源**采用 [MIT 协议](LICENSE)。
+- **界面框架**：基于 [Slint](https://slint.dev/)（使用 Slint Royalty-Free Desktop License 2.0，*Made with Slint*）。
+- **其他第三方组件与运行时系统解码器**各自遵循其原始许可证，详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
