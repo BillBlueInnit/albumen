@@ -10,6 +10,8 @@ pub(super) fn exercise(window: &MinimalSoftwareWindow, ui: &AppWindow) {
     viewer_navigation_renews_controls(window, ui);
     window_buttons_join_the_viewer(window, ui);
     the_top_moves_the_window(window, ui);
+    a_held_button_goes_on(window, ui);
+    the_strip_can_be_pulled(window, ui);
 }
 
 const PHOTO: Rgb8Pixel = Rgb8Pixel {
@@ -405,4 +407,179 @@ fn the_top_moves_the_window(window: &MinimalSoftwareWindow, ui: &AppWindow) {
     draw(window);
     advance(500);
     chrome::apply_desktop_style(ui, UiLocale::En);
+}
+
+fn frames(window: &MinimalSoftwareWindow, count: usize) {
+    for frame in 0..count {
+        advance(16);
+        // Drawing all of them takes long in a debug build and shows nothing more.
+        if frame % 4 == 0 || frame + 1 == count {
+            draw(window);
+        }
+    }
+}
+
+fn open_at_800(window: &MinimalSoftwareWindow, ui: &AppWindow) {
+    window.set_size(LogicalSize::new(800., 600.));
+    ui.global::<Metrics>().set_reduced_motion(false);
+    ui.global::<ViewerState>().set_open(true);
+    frames(window, 40);
+}
+
+fn close(window: &MinimalSoftwareWindow, ui: &AppWindow) {
+    ui.global::<ViewerState>().set_open(false);
+    frames(window, 40);
+}
+
+/// How far the frame around the open photo is from the middle of the strip.
+fn off_center(window: &MinimalSoftwareWindow) -> f32 {
+    let frame = draw(window);
+    let width = frame.width() as usize;
+    // Above the pictures of the others, which are smaller.
+    let rows = &frame.as_slice()[555 * width..560 * width];
+    let white = |p: &Rgb8Pixel| p.r > 235 && p.g > 235 && p.b > 235;
+    let hits = rows.iter().enumerate().filter(|(_, p)| white(p));
+    let columns: Vec<usize> = hits.map(|(i, _)| i % width).collect();
+    let (Some(left), Some(right)) = (columns.iter().min(), columns.iter().max()) else {
+        return f32::INFINITY;
+    };
+    ((left + right) as f32 / 2. - 400.).abs()
+}
+
+/// Holding the button pages on and on, and letting go is not one more click.
+fn a_held_button_goes_on(window: &MinimalSoftwareWindow, ui: &AppWindow) {
+    let viewer = ui.global::<ViewerState>();
+    viewer.set_has_prev(true);
+    viewer.set_has_next(true);
+    let steps = Rc::new(Cell::new(0));
+    let calls = steps.clone();
+    viewer.on_go(move |delta| calls.set(calls.get() + delta));
+    open_at_800(window, ui);
+    let button = PointerEventButton::Left;
+    for (x, direction) in [(762., 1), (38., -1)] {
+        let position = LogicalPosition::new(x, 300.);
+        steps.set(0);
+        window.dispatch_event(WindowEvent::PointerMoved { position });
+        window.dispatch_event(WindowEvent::PointerPressed { position, button });
+        frames(window, 15);
+        assert_eq!(steps.get(), 0, "a click is not cut short");
+        frames(window, 125);
+        let held = steps.get() * direction;
+        assert!((12..40).contains(&held), "{held} photos in two seconds");
+        window.dispatch_event(WindowEvent::PointerReleased { position, button });
+        frames(window, 40);
+        assert_eq!(steps.get() * direction, held, "it stops at once");
+        click(window, x, 300.);
+        frames(window, 40);
+        assert_eq!(steps.get() * direction, held + 1, "one click, one photo");
+    }
+    close(window, ui);
+}
+
+/// The strip follows the pointer, and what passes the middle is the open photo.
+fn the_strip_can_be_pulled(window: &MinimalSoftwareWindow, ui: &AppWindow) {
+    let viewer = ui.global::<ViewerState>();
+    let items: Vec<_> = (-20..=20)
+        .map(|at| crate::StripItem {
+            valid: true,
+            at,
+            ..Default::default()
+        })
+        .collect();
+    viewer.set_strip(slint::ModelRc::from(Rc::new(slint::VecModel::from(items))));
+    viewer.set_has_strip(true);
+    viewer.set_strip_size(1);
+    viewer.set_strip_first(-20);
+    viewer.set_strip_last(20);
+    viewer.set_strip_place(0);
+    viewer.set_strip_glides(true);
+    let weak = ui.as_weak();
+    let seen = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let passed = seen.clone();
+    viewer.on_skim_to(move |at| {
+        passed.borrow_mut().push(at);
+        weak.unwrap().global::<ViewerState>().set_strip_place(at);
+    });
+    let chosen = Rc::new(Cell::new(0));
+    let calls = chosen.clone();
+    viewer.on_open_from_strip(move |at| calls.set(at));
+    open_at_800(window, ui);
+
+    let button = PointerEventButton::Left;
+    let at = |x| LogicalPosition::new(x, 560.);
+    let pull = |to: f32, hold: usize| {
+        window.dispatch_event(WindowEvent::PointerMoved { position: at(400.) });
+        // They come back first, if they have left.
+        frames(window, 20);
+        window.dispatch_event(WindowEvent::PointerPressed {
+            position: at(400.),
+            button,
+        });
+        for step in 1..=10 {
+            let x = 400. + (to - 400.) * step as f32 / 10.;
+            window.dispatch_event(WindowEvent::PointerMoved { position: at(x) });
+            frames(window, 1);
+            let off = off_center(window);
+            assert!(off < 24., "the open photo stays in the middle: {off}");
+        }
+        frames(window, hold);
+        window.dispatch_event(WindowEvent::PointerReleased {
+            position: at(to),
+            button,
+        });
+    };
+    // 34 px for each photo. The first few pixels only tell a pull from a click.
+    pull(400. - 34. * 5. - 17., 30);
+    frames(window, 60);
+    let place = viewer.get_strip_place();
+    assert_eq!(place, 5, "{:?}", seen.borrow());
+    assert_eq!(*seen.borrow(), [1, 2, 3, 4, 5], "none is left out");
+    assert_eq!(chosen.get(), 0, "letting go chooses nothing");
+
+    // Let go while it moves, and it rolls on for a while.
+    pull(400. + 34. * 5. + 17., 0);
+    frames(window, 200);
+    let rolled = viewer.get_strip_place();
+    assert!((-20..-3).contains(&rolled), "{rolled}");
+    frames(window, 60);
+    assert_eq!(viewer.get_strip_place(), rolled, "it comes to rest");
+
+    // A held button rolls it the same way.
+    viewer.set_strip_place(0);
+    viewer.set_has_next(true);
+    frames(window, 40);
+    seen.borrow_mut().clear();
+    let position = LogicalPosition::new(762., 300.);
+    window.dispatch_event(WindowEvent::PointerMoved { position });
+    window.dispatch_event(WindowEvent::PointerPressed { position, button });
+    frames(window, 26);
+    for _ in 0..20 {
+        frames(window, 4);
+        let off = off_center(window);
+        assert!(off < 24., "the open photo stays in the middle: {off}");
+    }
+    window.dispatch_event(WindowEvent::PointerReleased { position, button });
+    frames(window, 40);
+    let place = viewer.get_strip_place();
+    assert!((6..=20).contains(&place), "{place}");
+    assert_eq!(*seen.borrow(), (1..=place).collect::<Vec<_>>());
+    assert!(off_center(window) < 2.);
+
+    // It ends where the photos end.
+    for _ in 0..4 {
+        pull(790., 0);
+        frames(window, 200);
+    }
+    assert_eq!(viewer.get_strip_place(), -20);
+
+    // A click still opens the photo below the pointer.
+    viewer.set_strip_place(0);
+    // The controls have left in the meantime.
+    window.dispatch_event(WindowEvent::PointerMoved { position: at(440.) });
+    frames(window, 40);
+    click(window, 440., 560.);
+    assert_eq!(chosen.get(), 1);
+    close(window, ui);
+    viewer.set_has_strip(false);
+    viewer.set_strip(Default::default());
 }

@@ -49,6 +49,11 @@ menu travels while it fades in.
 - **Scrolling.** A turn of the wheel glides to its target (a critically damped spring of 0.3 s).
   Slow notches are small and all alike, fast ones cover up to six times the distance. Touchpads
   report the movement of the finger and are followed directly.
+- **Many photos at once.** Holding a button or an arrow key rolls the strip below the photo,
+  faster after a moment, and pulling the strip does the same by hand. What is in the middle is
+  the open photo, so the frame around it never leaves the middle by more than half a picture.
+  Let go while it moves, and it rolls out. Photos that pass by are shown from their thumbnails.
+  Decoding, metadata and playback wait until one of them stays for 120 ms.
 - **Controls above a photo** fade after 2.5 s of inactivity. Moving the pointer or navigating by button,
   key or filmstrip resets the timer. Closing the viewer gives pointer input back to the grid
   immediately, even while the previous photo is still returning to its tile.

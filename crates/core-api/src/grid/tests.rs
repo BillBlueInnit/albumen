@@ -274,3 +274,42 @@ fn query_item_ids_matches_query_items_and_visible_lane_is_lifo() {
     );
     handle.shutdown();
 }
+
+/// While photos pass by, only the latest request is worked on, and previews come first.
+#[test]
+fn replaced_pictures_do_not_pile_up() {
+    let (handle, events) = CoreHandle::start_synthetic(SyntheticConfig {
+        item_count: 2_000,
+        simulated_decode_ms: 4,
+        worker_threads: 1,
+        ..SyntheticConfig::default()
+    });
+    let ids = handle.query_item_ids(0, 2_000);
+    let replace = |from: usize, count: usize, generation: u64| {
+        handle.send(CoreCommand::ReplacePictures {
+            items: ids[from..from + count].to_vec(),
+            px: 32,
+            generation,
+        });
+    };
+    for step in 0..100 {
+        replace(step * 10, 40, STRIP_GENERATION);
+        replace(step * 10, 7, PREVIEW_GENERATION);
+    }
+    let mut arrived = Vec::new();
+    while let Ok(event) = events.recv_timeout(Duration::from_millis(500)) {
+        if let CoreEvent::ThumbnailReady(picture) = event {
+            arrived.push((picture.generation, picture.item_id));
+        }
+    }
+    // The last request is complete and in its order, the previews before the strip.
+    let last: Vec<_> = ids[990..997]
+        .iter()
+        .map(|&id| (PREVIEW_GENERATION, id))
+        .chain(ids[990..1030].iter().map(|&id| (STRIP_GENERATION, id)))
+        .collect();
+    assert!(arrived.ends_with(&last), "{} arrived", arrived.len());
+    // Of the 4,700 pictures, few more were loaded than the last request asked for.
+    assert!(arrived.len() < 150, "{} arrived", arrived.len());
+    handle.shutdown();
+}

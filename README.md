@@ -5,7 +5,7 @@
 
 **Albumen** is a fast, low-overhead, non-destructive desktop photo library and quick image viewer built with **Rust** and **Slint** — local-first, zero telemetry, and respectful of your folders.
 
-**Albumen** 是一款追求低占用、高性能、非侵入式的桌面本地相册与快速看图工具，基于 **Rust** 与 **Slint** 构建，完全本地运行、零遥测，不挪动也不重排你的原始文件夹。
+> **Status / 当前状态** — Early beta pre-release (`v0.0.1-beta.1`). Windows (`x64` / `ARM64`) and Linux (`x64`) are actively developed; macOS is planned.
 
 > **Status / 当前状态** — Early development (`v0.0.1`). Windows (`x64` / `ARM64`) and Linux (`x64`) are actively developed; macOS is planned.
 

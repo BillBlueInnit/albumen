@@ -50,7 +50,22 @@ pub(crate) enum WorkerJobKind {
     Active,
     ActivePreserveView,
     Prefetch,
+    /// A small version of a photo that passes by quickly.
+    Skim,
 }
+
+/// How long a photo is going to stay when the user goes on to it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Pace {
+    /// It was asked for, so it is decoded at once.
+    Step,
+    /// It passes by, and something small is enough. Decoding it would hold up the photo
+    /// that the user stops at.
+    Skim { has_preview: bool },
+}
+
+/// Shorter side of a photo that passes by without a thumbnail.
+const SKIM_EDGE: u32 = 200;
 
 /// Completed background decode delivered back to the UI thread.
 pub(crate) struct WorkerResult {
@@ -305,6 +320,12 @@ impl ViewerController {
             .checked_sub_unsigned(self.current_index)
     }
 
+    /// How many photos can be reached before and after the open one.
+    pub(crate) fn siblings_around(&self) -> (usize, usize) {
+        let after = self.siblings.len().saturating_sub(self.current_index + 1);
+        (self.current_index, after)
+    }
+
     pub(crate) fn sibling_count(&self) -> usize {
         self.siblings.len()
     }
@@ -554,6 +575,7 @@ impl ViewerController {
         &mut self,
         delta: isize,
         size: Option<(u32, u32)>,
+        pace: Pace,
     ) -> NavigateAction {
         if self.siblings.is_empty() || delta == 0 {
             return NavigateAction::NoChange;
@@ -569,7 +591,8 @@ impl ViewerController {
         let path = self.siblings[next].clone();
         self.current_path = Some(path.clone());
 
-        if is_video(&path) {
+        let is_video = is_video(&path);
+        if is_video && pace == Pace::Step {
             self.reset_viewport_empty(self.viewport.viewport_width, self.viewport.viewport_height);
             self.cancel_image_jobs();
             return NavigateAction::Loading;
@@ -582,7 +605,9 @@ impl ViewerController {
                 self.viewport.viewport_height,
             );
             self.active_gen = self.latest.bump();
-            self.kick_neighbor_prefetch();
+            if pace == Pace::Step {
+                self.kick_neighbor_prefetch();
+            }
             return NavigateAction::Ready(cached.image);
         }
 
@@ -591,11 +616,50 @@ impl ViewerController {
                 (self.viewport.viewport_width, self.viewport.viewport_height);
             self.viewport = ViewerViewport::new(width, height, viewport_w, viewport_h);
         }
-        if self.submit_active(WorkerJobKind::Active, path, self.screen_edge()) {
+        let submitted = match pace {
+            Pace::Step => self.submit_active(WorkerJobKind::Active, path, self.screen_edge()),
+            // The poster of a video is among the thumbnails or nowhere.
+            Pace::Skim { has_preview } if has_preview || is_video => {
+                self.cancel_image_jobs();
+                true
+            }
+            Pace::Skim { .. } => self.submit_active(WorkerJobKind::Skim, path, Some(SKIM_EDGE)),
+        };
+        if submitted {
             NavigateAction::Loading
         } else {
             NavigateAction::NoChange
         }
+    }
+
+    /// Decodes the photo that the user stopped at.
+    pub(crate) fn settle(&mut self) {
+        let Some(path) = self.current_path.clone().filter(|_| self.is_open) else {
+            return;
+        };
+        if is_video(&path) {
+            self.reset_viewport_empty(self.viewport.viewport_width, self.viewport.viewport_height);
+            self.cancel_image_jobs();
+        } else if self.frame_cache.contains_key(&path) {
+            self.kick_neighbor_prefetch();
+        } else {
+            self.submit_active(WorkerJobKind::Active, path, self.screen_edge());
+        }
+    }
+
+    /// Takes the small version of a photo, if that is still the one in view.
+    pub(crate) fn apply_skim(&mut self, res: WorkerResult) -> Option<Image> {
+        let is_current = self.is_open
+            && res.generation >= self.active_gen
+            && self.current_path.as_ref() == Some(&res.path);
+        let frame = CachedViewerFrame::from(res.result.ok().filter(|_| is_current)?);
+        self.viewport = ViewerViewport::new(
+            frame.width,
+            frame.height,
+            self.viewport.viewport_width,
+            self.viewport.viewport_height,
+        );
+        Some(frame.image)
     }
 
     /// Applies a completed background decode on the UI thread, returning
@@ -622,6 +686,7 @@ impl ViewerController {
         }
 
         match res.kind {
+            WorkerJobKind::Skim => None,
             WorkerJobKind::Prefetch => {
                 if let Ok(photo) = res.result {
                     self.keep_window_cache(res.path, photo.into());
@@ -853,9 +918,9 @@ mod tests {
         vc.begin_open_async(paths[0].clone(), paths, tile, size, 800.0, 600.0);
         let place = vc.viewport().image_rect();
         assert_eq!(vc.sibling(1), Some(Path::new("b.jpg")));
-        vc.navigate_async(1, None);
+        vc.navigate_async(1, None, Pace::Step);
         assert_eq!(vc.viewport().image_rect(), place);
-        vc.navigate_async(1, Some((200, 400)));
+        vc.navigate_async(1, Some((200, 400)), Pace::Step);
         assert_eq!(vc.viewport().image_rect(), (300.0, 100.0, 200.0, 400.0));
         assert_eq!(vc.sibling(1), None);
     }
@@ -877,13 +942,13 @@ mod tests {
             },
         );
         assert!(matches!(
-            vc.navigate_async(1, None),
+            vc.navigate_async(1, None, Pace::Step),
             NavigateAction::Loading
         ));
         assert_eq!(vc.current_path(), Some(movie.as_path()));
         assert!(!vc.reload_current_image_preserving_view());
         assert!(matches!(
-            vc.navigate_async(-1, None),
+            vc.navigate_async(-1, None, Pace::Step),
             NavigateAction::Ready(_)
         ));
         assert_eq!(vc.viewport().image_width, 640.);
@@ -948,7 +1013,7 @@ mod tests {
             },
         );
 
-        let action = vc.navigate_async(1, None);
+        let action = vc.navigate_async(1, None, Pace::Step);
         assert!(matches!(action, NavigateAction::Ready(_)));
         assert_eq!(vc.viewport().image_width, 1000.0);
         assert_eq!(vc.viewport().image_height, 3000.0);
@@ -986,5 +1051,42 @@ mod tests {
         assert!(vc.evict_paths(&[p1]));
         assert!(vc.siblings.is_empty());
         assert!(vc.current_path.is_none());
+    }
+
+    #[test]
+    fn photos_that_pass_by_are_not_decoded() {
+        let mut vc = ViewerController::new(None);
+        vc.attach_worker(Arc::new(|_| {}));
+        let paths: Vec<PathBuf> = (0..5).map(|n| format!("/none/{n}.jpg").into()).collect();
+        let tile = SourceRect::default();
+        vc.begin_open_async(paths[0].clone(), paths.clone(), tile, None, 800., 600.);
+        let known = Some((4000, 3000));
+        let has_preview = true;
+        for _ in 0..3 {
+            let before = vc.active_gen;
+            let action = vc.navigate_async(1, known, Pace::Skim { has_preview });
+            assert!(matches!(action, NavigateAction::Loading));
+            assert!(
+                vc.active_gen > before,
+                "what was decoded before is out of date"
+            );
+        }
+        // The stand-in is at the place of the photo.
+        assert_eq!(vc.viewport().image_rect(), (0., 0., 800., 600.));
+
+        // Only the last of the small versions counts, and it is not taken for the photo.
+        let small = |path: &Path, generation| WorkerResult {
+            generation,
+            kind: WorkerJobKind::Skim,
+            path: path.to_path_buf(),
+            result: Ok(photo(40, 20, (4000, 2000))),
+        };
+        assert!(vc.apply_skim(small(&paths[2], vc.active_gen)).is_none());
+        assert!(vc.apply_skim(small(&paths[3], vc.active_gen)).is_some());
+        assert_eq!(vc.viewport().image_width, 4000.);
+        assert!(vc.frame_cache.is_empty());
+        let before = vc.active_gen;
+        vc.settle();
+        assert!(vc.active_gen > before, "it is decoded once it stays");
     }
 }
