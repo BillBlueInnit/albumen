@@ -110,7 +110,7 @@ fn single_click_opens_and_modifier_starts_multi_selection() {
 }
 
 #[test]
-fn space_previews_the_hovered_tile_without_disturbing_selection() {
+fn space_shows_the_hovered_tile_while_it_is_held() {
     use slint::platform::Key;
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     let (ui, grid) = setup(window.clone(), UiLocale::En);
@@ -129,10 +129,39 @@ fn space_previews_the_hovered_tile_without_disturbing_selection() {
     window.dispatch_event(WindowEvent::PointerMoved { position });
     advance(20);
     let state = ui.global::<ViewerState>();
-    for dismiss in [Key::Space, Key::Escape] {
-        press(&window, Key::Space);
+    let hold = || {
+        window.dispatch_event(WindowEvent::KeyPressed {
+            text: Key::Space.into(),
+        });
+        platform::update_timers_and_animations();
+    };
+    let let_go = || {
+        window.dispatch_event(WindowEvent::KeyReleased {
+            text: Key::Space.into(),
+        });
+        platform::update_timers_and_animations();
+    };
+    let leave = || {
+        window.dispatch_event(WindowEvent::WindowActiveChanged(false));
+        advance(20);
+        window.dispatch_event(WindowEvent::WindowActiveChanged(true));
+        let_go();
+    };
+    let escape = || {
+        press(&window, Key::Escape);
+        // Space is still down and repeats, which does not bring it back.
+        window.dispatch_event(WindowEvent::KeyPressRepeated {
+            text: Key::Space.into(),
+        });
+        advance(20);
+        assert!(!state.get_open());
+        let_go();
+    };
+    let ways: [(&str, &dyn Fn()); 3] = [("release", &let_go), ("focus", &leave), ("esc", &escape)];
+    for (way, end) in ways {
+        hold();
         advance(100);
-        assert!(state.get_open() && state.get_quick());
+        assert!(state.get_open() && state.get_quick(), "{way}");
         assert_eq!(
             state.get_filename(),
             grid.borrow().item_filename(2).unwrap().as_str()
@@ -140,15 +169,50 @@ fn space_previews_the_hovered_tile_without_disturbing_selection() {
         window.dispatch_event(WindowEvent::KeyPressRepeated {
             text: Key::Space.into(),
         });
-        assert!(state.get_open());
-        press(&window, dismiss);
+        advance(1_000);
+        assert!(state.get_open(), "{way}: it stays while Space is held");
+        end();
         advance(500);
-        assert!(!state.get_open());
+        assert!(!state.get_open(), "{way}");
         assert_eq!(grid.borrow().only_selected(), Some(0));
         assert_eq!(grid.borrow().item_screen_rect(2), Some((x, y, w, h)));
         window.dispatch_event(WindowEvent::PointerMoved { position });
         advance(20);
     }
+    // Let go at once, before the preview could take the keyboard.
+    window.dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Space.into(),
+    });
+    window.dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Space.into(),
+    });
+    advance(500);
+    assert!(!state.get_open(), "a short press leaves nothing behind");
+    // The arrow keys go on from the photo that was used last, and Space shows that one. The
+    // pointer still rests on another. Nothing is selected by it.
+    press(&window, Key::RightArrow);
+    let at = grid.borrow().focused_index();
+    assert_ne!(at, 2);
+    hold();
+    advance(100);
+    let name = grid.borrow().item_filename(at).unwrap();
+    assert_eq!(state.get_filename(), name.as_str());
+    let_go();
+    advance(500);
+    assert!(!state.get_open());
+    assert_eq!(grid.borrow().only_selected(), Some(0));
+    let nudged = LogicalPosition::new(position.x + 3., position.y);
+    window.dispatch_event(WindowEvent::PointerMoved { position: nudged });
+    hold();
+    advance(100);
+    let name = grid.borrow().item_filename(2).unwrap();
+    assert_eq!(
+        state.get_filename(),
+        name.as_str(),
+        "the pointer moved last"
+    );
+    let_go();
+    advance(500);
     AppShell::close();
 }
 

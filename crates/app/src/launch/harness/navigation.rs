@@ -100,9 +100,6 @@ pub(super) fn exercise(ui: &AppWindow, grid: Grid, out: PathBuf, passed: Rc<Cell
                 ui.window().dispatch_event(WindowEvent::KeyPressed {
                     text: Key::Space.into(),
                 });
-                ui.window().dispatch_event(WindowEvent::KeyReleased {
-                    text: Key::Space.into(),
-                });
                 eprintln!(
                     "albumen: hover={}, quick={}, open={}",
                     ui.global::<crate::GridState>().get_hovered_index(),
@@ -117,11 +114,8 @@ pub(super) fn exercise(ui: &AppWindow, grid: Grid, out: PathBuf, passed: Rc<Cell
                     eprintln!("albumen: quick view did not capture the first tile");
                     return quit();
                 }
-                ui.window().dispatch_event(WindowEvent::KeyPressed {
-                    text: Key::Escape.into(),
-                });
                 ui.window().dispatch_event(WindowEvent::KeyReleased {
-                    text: Key::Escape.into(),
+                    text: Key::Space.into(),
                 });
             }
             6 if ready && !viewer.get_open() => {

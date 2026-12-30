@@ -81,7 +81,10 @@ export global GridState {
     // The button went down, so the photo will probably open.
     callback tile-pressed(int);
     in-out property <int> hovered-index: -1;
+    // Shown while Space is held, for a tile or with -1 for the one that the keyboard is at. The
+    // key can be let go before the preview has the keyboard.
     callback quick-view(int);
+    callback end-quick-view();
     // Prepares the menu of a photo, or of the selection if the photo belongs to it.
     callback prepare-menu(int);
     callback go-back();
@@ -90,7 +93,6 @@ export global GridState {
     callback home-focus(bool /* ctrl */, bool /* shift */);
     callback end-focus(bool /* ctrl */, bool /* shift */);
     callback activate-focused();
-    callback toggle-select-focused();
     callback select-all();
     callback clear-selection();
     callback zoom-density(int /* -1 smaller, +1 larger */);
@@ -174,6 +176,7 @@ component GridTile inherits Rectangle {
     in property <bool> grid-has-focus: true;
     in property <float> arrival: 1;
     callback pressed();
+    callback pointed();
     callback menu-requested(length, length);
     private property <bool> pending-ctrl;
     private property <bool> pending-shift;
@@ -213,6 +216,7 @@ component GridTile inherits Rectangle {
 
     touch := TouchArea {
         pointer-event(event) => {
+            if event.kind == PointerEventKind.move { root.pointed(); }
             if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
                 root.pending-ctrl = event.modifiers.control;
                 root.pending-shift = event.modifiers.shift;
@@ -356,6 +360,8 @@ export component TimelineGrid inherits FocusScope {
 
     // The focus ring appears once a key was used and goes away with the next click.
     private property <bool> keyboard;
+    // The arrow keys were used after the pointer had moved.
+    private property <bool> by-keys;
 
     accessible-role: list;
     accessible-label: @tr("Timeline grid");
@@ -371,10 +377,18 @@ export component TimelineGrid inherits FocusScope {
         GridState.viewport-resized(self.width, self.height);
     }
 
+    key-released(event) => {
+        if event.text == Key.Space { GridState.end-quick-view(); }
+        EventResult.reject
+    }
     key-pressed(event) => {
-        if event.text == Key.Space && !event.modifiers.control && !event.modifiers.shift
-            && !event.modifiers.alt && GridState.hovered-index >= 0 {
-            if !event.repeat { GridState.quick-view(GridState.hovered-index); }
+        if event.text == Key.Space {
+            // The photo that was pointed at last, with the mouse or the arrow keys. Space does
+            // nothing else here.
+            if !event.repeat && !event.modifiers.control && !event.modifiers.shift && !event.modifiers.alt {
+                if root.by-keys { GridState.quick-view(-1); }
+                else if GridState.hovered-index >= 0 { GridState.quick-view(GridState.hovered-index); }
+            }
             return EventResult.accept;
         }
         root.keyboard = true;
@@ -383,43 +397,47 @@ export component TimelineGrid inherits FocusScope {
             return EventResult.accept;
         }
         if event.text == Key.LeftArrow {
+            root.by-keys = true;
             GridState.move-focus(-1, 0, event.modifiers.control, event.modifiers.shift);
             return EventResult.accept;
         }
         if event.text == Key.RightArrow {
+            root.by-keys = true;
             GridState.move-focus(1, 0, event.modifiers.control, event.modifiers.shift);
             return EventResult.accept;
         }
         if event.text == Key.UpArrow {
+            root.by-keys = true;
             GridState.move-focus(0, -1, event.modifiers.control, event.modifiers.shift);
             return EventResult.accept;
         }
         if event.text == Key.DownArrow {
+            root.by-keys = true;
             GridState.move-focus(0, 1, event.modifiers.control, event.modifiers.shift);
             return EventResult.accept;
         }
         if event.text == Key.PageUp {
+            root.by-keys = true;
             GridState.page-focus(-1, event.modifiers.control, event.modifiers.shift);
             return EventResult.accept;
         }
         if event.text == Key.PageDown {
+            root.by-keys = true;
             GridState.page-focus(1, event.modifiers.control, event.modifiers.shift);
             return EventResult.accept;
         }
         if event.text == Key.Home {
+            root.by-keys = true;
             GridState.home-focus(event.modifiers.control, event.modifiers.shift);
             return EventResult.accept;
         }
         if event.text == Key.End {
+            root.by-keys = true;
             GridState.end-focus(event.modifiers.control, event.modifiers.shift);
             return EventResult.accept;
         }
         if event.text == Key.Return {
             GridState.activate-focused();
-            return EventResult.accept;
-        }
-        if event.text == Key.Space {
-            if !event.repeat { GridState.toggle-select-focused(); }
             return EventResult.accept;
         }
         if event.text == Key.Escape && GridState.selected-count > 0 {
@@ -511,7 +529,8 @@ export component TimelineGrid inherits FocusScope {
             grid-has-focus: root.keyboard && root.has-focus;
             arrival: root.seen == GridState.arrangement ? root.rearranged : 0;
             tile: tile;
-            pressed => { root.keyboard = false; root.focus(); }
+            pressed => { root.keyboard = false; root.by-keys = false; root.focus(); }
+            pointed => { root.by-keys = false; }
             menu-requested(x, y) => { root.menu-requested(x, y); }
         }
     }

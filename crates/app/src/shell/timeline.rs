@@ -61,10 +61,17 @@ pub(super) fn wire(ui: &AppWindow) {
     });
     grid.on_tile_pressed(|idx| with_shell(|shell| shell.expect_grid_item(idx)));
     grid.on_quick_view(|idx| {
-        if let Ok(index) = usize::try_from(idx) {
-            with_shell(|shell| shell.quick_view(index));
-        }
+        with_shell(|shell| {
+            let focused = || {
+                let grid = shell.grid.try_borrow().ok()?;
+                (grid.item_count() > 0).then(|| grid.focused_index())
+            };
+            if let Some(index) = usize::try_from(idx).ok().or_else(focused) {
+                shell.quick_view(index);
+            }
+        });
     });
+    grid.on_end_quick_view(|| with_shell(AppShell::end_quick_view));
     grid.on_prepare_menu(|idx| with_shell(|shell| shell.prepare_menu(idx)));
     grid.on_go_back(|| with_shell(AppShell::go_back));
     grid.on_move_focus(|dx, dy, _, shift| select(|g| g.on_move_focus(dx, dy, shift)));
@@ -84,7 +91,6 @@ pub(super) fn wire(ui: &AppWindow) {
             }
         });
     });
-    grid.on_toggle_select_focused(|| select(GridController::on_toggle_select_focused));
     grid.on_select_all(|| select(GridController::on_select_all));
     grid.on_clear_selection(|| select(GridController::on_clear_selection));
     grid.on_zoom_density(|delta| with_grid(|g| g.on_zoom_density(delta)));

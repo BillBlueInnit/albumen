@@ -1,5 +1,5 @@
-// A look at the photo under the pointer. It grows out of its tile and goes back there, and the
-// grid stays as it was. The full viewer owns decoding and playback.
+// A look at the photo under the pointer, for as long as Space is held. It grows out of its tile
+// and goes back there, and the grid stays as it was. The full viewer owns decoding and playback.
 import { Motion } from "../motion.slint";
 import { Theme, Metrics } from "../theme.slint";
 import { ViewerState } from "viewer-state.slint";
@@ -31,8 +31,14 @@ export component QuickView inherits FocusScope {
     accessible-role: region;
     accessible-label: @tr("Quick View") + " — " + ViewerState.filename;
     changed open => { if self.open { self.focus(); } }
+    // Another window can take the keyboard, and then nobody tells that Space was let go.
+    changed has-focus => { if !self.has-focus && root.open { ViewerState.close(); } }
     key-pressed(event) => {
-        if !event.repeat && (event.text == Key.Space || event.text == Key.Escape) { ViewerState.close(); }
+        if event.text == Key.Escape { ViewerState.close(); }
+        EventResult.accept
+    }
+    key-released(event) => {
+        if event.text == Key.Space { ViewerState.close(); }
         EventResult.accept
     }
 

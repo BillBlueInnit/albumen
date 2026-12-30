@@ -244,6 +244,16 @@ impl AppShell {
         self.open_tile(index, true);
     }
 
+    /// Space was let go. Anything else that is open stays.
+    pub(super) fn end_quick_view(&self) {
+        self.with_ui(|_, ui| {
+            let state = ui.global::<ViewerState>();
+            if state.get_open() && state.get_quick() {
+                state.invoke_close();
+            }
+        });
+    }
+
     pub(super) fn open_grid_item(&self, index: usize) {
         self.open_tile(index, false);
     }

@@ -811,16 +811,6 @@ impl GridController {
         self.apply_focus_move(count - 1, shift);
     }
 
-    pub(crate) fn on_toggle_select_focused(&mut self) {
-        if self.layout.item_count() == 0 {
-            return;
-        }
-        let idx = self.focused_index;
-        self.selected.toggle(idx);
-        self.selection_anchor = Some(idx);
-        self.refresh_all_active_slots();
-    }
-
     pub(crate) fn on_select_all(&mut self) {
         let count = self.layout.item_count();
         if count > 0 {
