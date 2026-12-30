@@ -74,6 +74,27 @@ fn pump(events: &Receiver<CoreEvent>, done: impl Fn() -> bool) {
 }
 
 #[test]
+fn single_click_opens_and_modifier_starts_multi_selection() {
+    let (ui, grid) = start();
+    let (core, _events) = library(12);
+    let _ = grid.borrow_mut().replace_library(core);
+    with_shell(|s| s.apply_core_events(vec![CoreEvent::LibraryChanged]));
+    {
+        let mut g = grid.borrow_mut();
+        assert_eq!(g.on_tile_clicked(0, false, false), Some(0));
+        assert_eq!(g.on_tile_clicked(0, true, false), None);
+        assert_eq!(g.on_tile_clicked(1, false, false), None);
+        assert_eq!(g.selected_count(), 2);
+        assert_eq!(g.on_tile_clicked(1, true, false), None);
+        assert_eq!(g.selected_count(), 1);
+        g.on_clear_selection();
+        assert_eq!(g.on_tile_clicked(2, false, false), Some(2));
+    }
+    ui.hide().unwrap();
+    AppShell::close();
+}
+
+#[test]
 fn the_settings_show_a_strip_as_soon_as_there_are_photos() {
     let (ui, grid) = start();
     let state = ui.global::<ViewerState>();

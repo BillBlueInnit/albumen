@@ -66,6 +66,8 @@ impl VideoController {
     pub(crate) fn open(&self, ui: &AppWindow, movie: Movie) {
         self.duration.set(0);
         ui.global::<ViewerState>().set_is_video(true);
+        ui.global::<ViewerState>()
+            .set_no_video_backend(!albumen_core_api::playback::playback_supported());
         ui.global::<ViewerState>().set_failed(false);
         ui.global::<ViewerState>().set_playing(true);
         ui.global::<ViewerState>().set_seekable(false);

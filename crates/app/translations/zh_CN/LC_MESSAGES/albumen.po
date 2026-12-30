@@ -904,3 +904,6 @@ msgstr "原图将被永久替换，部分元数据可能丢失。"
 
 msgid "RGB and luminance"
 msgstr "RGB 和亮度"
+
+msgid "Video and Live Photo playback are unavailable on this system."
+msgstr "当前系统不支持播放视频和实况照片。"

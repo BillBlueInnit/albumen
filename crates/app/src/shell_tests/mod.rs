@@ -139,10 +139,53 @@ fn large_photo_switches_between_overview_and_detail() {
     assert!(center(&draw(&window)).r > 190);
     let edit = ui.global::<EditState>();
     edit.set_ready(true);
-    edit.set_preview(make([225, 151, 65]));
+    let mut sample = slint::SharedPixelBuffer::<Rgb8Pixel>::new(640, 400);
+    for (i, pixel) in sample.make_mut_slice().iter_mut().enumerate() {
+        let (x, y) = (i % 640, i / 640);
+        *pixel = if y < 245 {
+            Rgb8Pixel {
+                r: (80 + y / 2) as u8,
+                g: (165 + y / 4) as u8,
+                b: 232,
+            }
+        } else {
+            Rgb8Pixel {
+                r: 38,
+                g: (145 - (y - 245) / 2) as u8,
+                b: 138,
+            }
+        };
+        if (x as i32 - 435).pow(2) + (y as i32 - 139).pow(2) < 68 * 68 {
+            *pixel = Rgb8Pixel {
+                r: 255,
+                g: 217,
+                b: 127,
+            };
+        }
+        if y < 270 && y > 106 + x.abs_diff(202) * 2 / 3 {
+            *pixel = Rgb8Pixel {
+                r: 49,
+                g: 100,
+                b: 108,
+            };
+        }
+        if y < 285 && y > 125 + x.abs_diff(555) * 3 / 4 {
+            *pixel = Rgb8Pixel {
+                r: 21,
+                g: 81,
+                b: 90,
+            };
+        }
+    }
+    let image = slint::Image::from_rgb8(sample);
+    let graph = albumen_core_api::editor::histogram(image.to_rgba8().unwrap().as_bytes());
+    let plot =
+        slint::Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(&graph, 256, 80));
+    edit.set_graph(plot.clone());
+    edit.set_preview(image.clone());
     edit.set_active(true);
-    edit.set_pixel_width("6944".into());
-    edit.set_pixel_height("9280".into());
+    edit.set_pixel_width("640".into());
+    edit.set_pixel_height("400".into());
     let received = Rc::new(Cell::new(false));
     let seen = received.clone();
     edit.on_stroke(move |tool, x, y, end| {
@@ -167,6 +210,25 @@ fn large_photo_switches_between_overview_and_detail() {
     assert!(received.get());
     window.set_size(LogicalSize::new(360., 240.));
     render(&window, "editor-small");
+    edit.set_active(false);
+    window.set_size(LogicalSize::new(1160., 760.));
+    state.set_image_x(50.);
+    state.set_image_y(70.);
+    state.set_image_w(800.);
+    state.set_image_h(500.);
+    state.set_detail_w(0.);
+    state.set_image(image);
+    state.set_info_open(true);
+    ui.global::<crate::MetaState>().set_graph(plot);
+    ui.global::<crate::MetaState>().set_has_target(true);
+    render(&window, "info-graph");
+    state.set_open(false);
+    let batch = ui.global::<crate::BatchInfoState>();
+    batch.set_title("Edit Info of 3 Photos".into());
+    batch.set_can_undo(true);
+    batch.set_phase(crate::BatchInfoPhase::Edit);
+    window.set_size(LogicalSize::new(360., 240.));
+    render(&window, "batch-small");
     ui.hide().unwrap();
 }
 

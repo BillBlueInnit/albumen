@@ -904,3 +904,6 @@ msgstr "This permanently replaces the photo. Some metadata may be lost."
 
 msgid "RGB and luminance"
 msgstr "RGB and luminance"
+
+msgid "Video and Live Photo playback are unavailable on this system."
+msgstr "Video and Live Photo playback are unavailable on this system."

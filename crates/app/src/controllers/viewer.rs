@@ -953,6 +953,12 @@ impl ViewerController {
                         self.kick_neighbor_prefetch();
                         Some(Ok(image))
                     }
+                    Err(_)
+                        if res.kind == WorkerJobKind::ActivePreserveView
+                            && self.frame_cache.contains_key(&res.path) =>
+                    {
+                        None
+                    }
                     Err(err) => {
                         self.reset_viewport_empty(
                             self.viewport.viewport_width,

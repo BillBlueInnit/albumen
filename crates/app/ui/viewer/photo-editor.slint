@@ -36,9 +36,10 @@ export component PhotoEditor inherits FocusScope {
     in property <bool> live;
     private property <int> tool: 1;
     private property <bool> confirm: false;
+    private property <bool> resizing: false;
     init => { self.focus(); }
     key-pressed(event) => {
-        if !EditState.busy && !root.confirm {
+        if !EditState.busy && !root.confirm && !root.resizing {
             if event.text == Key.Escape { EditState.close(); }
             if event.modifiers.control && event.text == "z" { EditState.change(event.modifiers.shift ? 1 : 0); }
         }
@@ -100,11 +101,26 @@ export component PhotoEditor inherits FocusScope {
             Button { label: @tr("Draw"); kind: root.tool == 0 ? ButtonKind.accent : ButtonKind.standard; clicked => { root.tool = 0; } }
             Button { label: @tr("Redact"); kind: root.tool == 1 ? ButtonKind.accent : ButtonKind.standard; clicked => { root.tool = 1; } }
             Button { label: @tr("Crop"); kind: root.tool == 2 ? ButtonKind.accent : ButtonKind.standard; clicked => { root.tool = 2; } }
-            TextField { name: @tr("Width in pixels"); width: 78px; text <=> EditState.pixel-width; }
-            Caption { text: "×"; }
-            TextField { name: @tr("Height in pixels"); width: 78px; text <=> EditState.pixel-height; }
-            Button { label: @tr("Resize"); is-enabled: EditState.ready && !EditState.busy; clicked => { EditState.change(2); } }
-            Image { source: EditState.graph; width: 112px; height: 35px; }
+            Button { label: @tr("Resize"); is-enabled: EditState.ready && !EditState.busy; clicked => { root.resizing = true; } }
+            if root.width > 490px : Image { source: EditState.graph; width: 112px; height: 35px; }
+        }
+    }
+    if root.resizing : Dialog {
+        title: @tr("Resize");
+        has-input: true;
+        confirm: @tr("Apply");
+        confirmed => { root.resizing = false; EditState.change(2); }
+        dismissed => { root.resizing = false; }
+        HorizontalLayout {
+            spacing: 8px;
+            VerticalLayout {
+                Caption { text: @tr("Width in pixels"); }
+                TextField { name: @tr("Width in pixels"); text <=> EditState.pixel-width; }
+            }
+            VerticalLayout {
+                Caption { text: @tr("Height in pixels"); }
+                TextField { name: @tr("Height in pixels"); text <=> EditState.pixel-height; }
+            }
         }
     }
     if root.confirm : Dialog {
