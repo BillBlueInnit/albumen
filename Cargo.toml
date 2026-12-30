@@ -12,6 +12,7 @@ members = [
     "crates/media",
     "crates/core-api",
     "crates/platform-linux",
+    "crates/platform-mac",
     "crates/platform-win",
     "crates/app",
     "xtask",
@@ -40,6 +41,7 @@ albumen-thumb = { path = "crates/thumb" }
 albumen-media = { path = "crates/media" }
 albumen-core-api = { path = "crates/core-api" }
 albumen-platform-linux = { path = "crates/platform-linux" }
+albumen-platform-mac = { path = "crates/platform-mac" }
 albumen-platform-win = { path = "crates/platform-win" }
 
 # Gate 1 (UI) — keep `live-preview` out of workspace defaults (dev feature on crates/app).

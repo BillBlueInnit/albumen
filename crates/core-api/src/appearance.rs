@@ -103,8 +103,30 @@ pub fn query_os_appearance() -> PlatformAppearance {
     map_os_appearance(albumen_platform_win::window::query_os_appearance())
 }
 
+/// What the user has chosen in the system settings. Only works on the main thread.
+#[cfg(target_os = "macos")]
+pub fn query_os_appearance() -> PlatformAppearance {
+    let system = albumen_platform_mac::window::appearance();
+    let system = system.unwrap_or_default();
+    PlatformAppearance {
+        is_dark: system.is_dark,
+        reduced_motion: system.reduced_motion,
+        accent_rgba: system.accent.map(|[r, g, b]| [r, g, b, 255]),
+        ..PlatformAppearance::default()
+    }
+}
+
+/// Lets the content reach up to the top edge of the window, below the system's own buttons.
+/// Returns `false` as long as there is no window.
+#[cfg(target_os = "macos")]
+pub fn use_unified_title_bar(window: &impl raw_window_handle::HasWindowHandle) -> bool {
+    window
+        .window_handle()
+        .is_ok_and(|handle| albumen_platform_mac::window::use_unified_title_bar(handle.as_raw()))
+}
+
 /// Fallback for platforms without an appearance backend.
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 pub fn query_os_appearance() -> PlatformAppearance {
     PlatformAppearance::default()
 }

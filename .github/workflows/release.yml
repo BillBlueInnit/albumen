@@ -69,7 +69,7 @@ jobs:
           run=$(gh run list --workflow ci.yml --branch main --event push --commit "$COMMIT" --status success --json databaseId --jq '.[0].databaseId // empty')
           if [ -n "$run" ]; then
             left=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts?per_page=100" --jq '[.artifacts[] | select((.name | startswith("package-")) and (.expired | not))] | length')
-            [ "$left" -ge 4 ] || run=
+            [ "$left" -ge 5 ] || run=
           fi
           echo "run=$run" >> "$GITHUB_OUTPUT"
           if [ -n "$run" ]; then
@@ -115,7 +115,7 @@ jobs:
         run: |
           set -euo pipefail
           cd dist
-          for file in linux-x64.{deb,pkg.tar.zst,rpm,tar.gz} windows-{arm64,x64,x86}.zip; do
+          for file in linux-x64.{deb,pkg.tar.zst,rpm,tar.gz} macos-arm64.zip windows-{arm64,x64,x86}.zip; do
             echo "albumen-$VERSION-$file"
           done | sort > ../expected.txt
           ls | sort | diff ../expected.txt -

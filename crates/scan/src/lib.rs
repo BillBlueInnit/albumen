@@ -19,6 +19,8 @@ use thiserror::Error;
 
 mod cloud;
 mod hash;
+#[cfg(any(target_os = "macos", test))]
+mod poll;
 mod suppress;
 mod volume;
 mod walk;

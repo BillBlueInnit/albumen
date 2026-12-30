@@ -18,6 +18,9 @@ png.workspace = true
 thiserror.workspace = true
 zune-jpeg.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+albumen-platform-mac.workspace = true
+
 [target.'cfg(target_os = "linux")'.dependencies]
 albumen-platform-linux.workspace = true
 

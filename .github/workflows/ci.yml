@@ -106,8 +106,10 @@ jobs:
       - uses: actions/checkout@v7
       - uses: EmbarkStudios/cargo-deny-action@v2
 
+  # Pull requests get the package that most people can try out. With the label
+  # `all-platforms` they get all of them.
   packages:
     name: Packages
     uses: ./.github/workflows/build.yml
     with:
-      all: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.all) }}
+      all: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.all) || contains(github.event.pull_request.labels.*.name, 'all-platforms') }}

@@ -118,13 +118,13 @@ impl AlbumsService {
     }
 
     /// Sends regular local files to the OS Recycle Bin via `IFileOperation`
-    /// (`FOF_ALLOWUNDO`) on Windows, or to the FreeDesktop trash on Linux.
+    /// (`FOF_ALLOWUNDO`) on Windows, or to the trash on Linux and macOS.
     ///
     /// Rejects cloud placeholders, symlinks/reparse points, directories,
     /// nonexistent paths, and relative/empty/NUL paths upfront **without**
     /// opening or hydrating files. Never permanently deletes files silently,
     /// and preserves album membership links in `library.db` until removed.
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     pub fn move_items_to_recycle_bin(paths: &[&Path]) -> Result<(), AlbumsError> {
         if paths.is_empty() {
             return Ok(());
@@ -136,11 +136,13 @@ impl AlbumsService {
         let moved = albumen_platform_win::file_ops::move_to_recycle_bin(paths);
         #[cfg(target_os = "linux")]
         let moved = albumen_platform_linux::trash::move_to_trash(paths);
+        #[cfg(target_os = "macos")]
+        let moved = albumen_platform_mac::trash::move_to_trash(paths);
         moved.map_err(|err| AlbumsError::RecycleBin(err.to_string()))
     }
 
     /// Stub for platforms without a trash backend.
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     pub fn move_items_to_recycle_bin(paths: &[&Path]) -> Result<(), AlbumsError> {
         if paths.is_empty() {
             return Ok(());

@@ -40,7 +40,7 @@ pub enum ShellIntegrationError {
 
 /// Whether [`pick_library_folder`] must run on the UI thread. The Linux dialog blocks
 /// without a message loop, so there it belongs on a background thread.
-pub const FOLDER_DIALOG_NEEDS_UI_THREAD: bool = cfg!(windows);
+pub const FOLDER_DIALOG_NEEDS_UI_THREAD: bool = !cfg!(target_os = "linux");
 
 /// Return a selected directory, or None if the dialog was dismissed.
 pub fn pick_library_folder(owner: isize) -> Result<Option<PathBuf>, ShellIntegrationError> {
@@ -57,7 +57,15 @@ pub fn pick_library_folder(owner: isize) -> Result<Option<PathBuf>, ShellIntegra
         // Scans refuse symlinked ancestors, which are common in Linux home folders.
         Ok(picked.map(std::fs::canonicalize).transpose()?)
     }
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(target_os = "macos")]
+    {
+        let _ = owner;
+        let picked = albumen_platform_mac::dialog::pick_folder()?;
+        // Scans refuse symlinked ancestors.
+        Ok(picked.map(std::fs::canonicalize).transpose()?)
+    }
+
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {
         let _ = owner;
         Err(ShellIntegrationError::UnsupportedPlatform)
@@ -181,6 +189,13 @@ pub fn open_default_apps_settings() -> Result<(), ShellIntegrationError> {
     }
 }
 
+/// Calls `handler` with files that are opened from the Finder, now and later. Call this once
+/// on the main thread, when the window exists but events are not handled yet.
+#[cfg(target_os = "macos")]
+pub fn on_open_files(handler: impl Fn(Vec<PathBuf>) + Send + Sync + 'static) -> bool {
+    albumen_platform_mac::open_files::on_open(handler)
+}
+
 /// Shows a folder in the system's file manager.
 pub fn open_folder(dir: &Path) -> io::Result<()> {
     #[cfg(windows)]
@@ -196,7 +211,12 @@ pub fn open_folder(dir: &Path) -> io::Result<()> {
         albumen_platform_linux::desktop::open_folder(dir)
     }
 
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(target_os = "macos")]
+    {
+        albumen_platform_mac::finder::open_folder(dir)
+    }
+
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {
         let _ = dir;
         Err(io::Error::from(io::ErrorKind::Unsupported))
@@ -223,7 +243,12 @@ pub fn show_in_folder(path: &Path) -> io::Result<()> {
             .or_else(|_| open_folder(path.parent().ok_or(io::ErrorKind::InvalidInput)?))
     }
 
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(target_os = "macos")]
+    {
+        albumen_platform_mac::finder::show_in_folder(path)
+    }
+
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {
         let _ = path;
         Err(io::Error::from(io::ErrorKind::Unsupported))
@@ -246,7 +271,12 @@ pub fn open_url(url: &str) -> io::Result<()> {
         albumen_platform_linux::portal::open_url(url).map_err(io::Error::other)
     }
 
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(target_os = "macos")]
+    {
+        albumen_platform_mac::finder::open_url(url)
+    }
+
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {
         Err(io::ErrorKind::Unsupported.into())
     }
@@ -281,7 +311,13 @@ pub fn open_with_another_app(path: &Path) -> io::Result<()> {
         albumen_platform_linux::portal::open_with_chooser(path).map_err(io::Error::other)
     }
 
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(target_os = "macos")]
+    {
+        let is_video = crate::viewer::is_video(path);
+        albumen_platform_mac::finder::open_with_system_app(path, is_video)
+    }
+
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {
         let _ = path;
         Err(io::Error::from(io::ErrorKind::Unsupported))

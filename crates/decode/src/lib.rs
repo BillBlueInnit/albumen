@@ -18,6 +18,8 @@ mod embedded;
 mod gif;
 #[cfg(target_os = "linux")]
 mod heif;
+#[cfg(target_os = "macos")]
+mod image_io;
 mod jpeg;
 mod orient;
 mod png;
@@ -35,6 +37,8 @@ pub use embedded::{EMBEDDED_HEAD_BYTES, decode_embedded_thumbnail};
 pub use gif::GifDecoder;
 #[cfg(target_os = "linux")]
 pub use heif::HeifDecoder;
+#[cfg(target_os = "macos")]
+pub use image_io::ImageIoDecoder;
 pub use jpeg::JpegDecoder;
 pub use orient::parse_exif_orientation;
 pub use png::PngDecoder;

@@ -276,10 +276,10 @@ export component Switch inherits Pressable {
             : root.checked ? Theme.brand : Theme.high-contrast ? Theme.control : Theme.track;
         border-width: root.checked ? 0px : 1px;
         border-color: Theme.high-contrast ? Theme.control-outline
-            : Theme.style == DesktopStyle.gnome ? transparent : Theme.control-border;
+            : Theme.round-controls ? transparent : Theme.control-border;
         animate background { duration: Motion.effects; easing: Motion.effects-curve; }
         Rectangle {
-            private property <length> size: Theme.style == DesktopStyle.gnome ? 20px
+            private property <length> size: Theme.round-controls ? 20px
                 : root.hovered ? 14px : 12px;
             animate size { duration: Motion.effects-fast; easing: Motion.effects-curve; }
             width: self.size;
@@ -290,7 +290,7 @@ export component Switch inherits Pressable {
             x: 12px - self.size / 2 + self.place * (parent.width - 24px);
             y: (parent.height - self.height) / 2;
             background: root.checked ? Theme.brand-ink
-                : Theme.style == DesktopStyle.gnome ? Theme.knob : Theme.control-border;
+                : Theme.round-controls ? Theme.knob : Theme.control-border;
         }
     }
 }

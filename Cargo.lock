@@ -178,6 +178,7 @@ dependencies = [
  "albumen-metadata",
  "albumen-model",
  "albumen-platform-linux",
+ "albumen-platform-mac",
  "albumen-platform-win",
  "albumen-scan",
  "albumen-thumb",
@@ -214,6 +215,7 @@ version = "0.0.1-beta.1"
 dependencies = [
  "albumen-model",
  "albumen-platform-linux",
+ "albumen-platform-mac",
  "albumen-platform-win",
  "gif",
  "image-webp",
@@ -281,6 +283,21 @@ dependencies = [
  "wayland-protocols",
  "wayland-server",
  "zbus 6.10.0",
+]
+
+[[package]]
+name = "albumen-platform-mac"
+version = "0.0.1-beta.1"
+dependencies = [
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-foundation 0.3.2",
+ "objc2-image-io",
+ "raw-window-handle",
+ "tempfile",
+ "thiserror 2.0.24",
 ]
 
 [[package]]
@@ -3500,6 +3517,16 @@ dependencies = [
  "block2 0.6.2",
  "objc2 0.6.5",
  "objc2-core-foundation",
+]
+
+[[package]]
+name = "objc2-image-io"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "32b0446e98cf4a784cc7a0177715ff317eeaa8463841c616cfc78aa4f953c4ea"
+dependencies = [
+ "objc2-core-foundation",
+ "objc2-core-graphics",
 ]
 
 [[package]]

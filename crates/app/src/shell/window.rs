@@ -53,6 +53,42 @@ impl AppShell {
         }
     }
 
+    /// The system tells neither about its colors nor when the window is there, so both are
+    /// looked at. That costs nothing that could be measured.
+    #[cfg(target_os = "macos")]
+    pub(super) fn follow_desktop_appearance() {
+        use albumen_core_api::appearance::{query_os_appearance, use_unified_title_bar};
+
+        const WINDOW: std::time::Duration = std::time::Duration::from_millis(10);
+        const COLORS: std::time::Duration = std::time::Duration::from_secs(2);
+        thread_local! {
+            static TIMERS: [slint::Timer; 2] = std::array::from_fn(|_| slint::Timer::default());
+        }
+        TIMERS.with(|[window, colors]| {
+            window.start(slint::TimerMode::Repeated, WINDOW, || {
+                let mut is_done = false;
+                with_shell(|shell| {
+                    shell.with_ui(|_, ui| {
+                        is_done = use_unified_title_bar(&ui.window().window_handle())
+                    });
+                });
+                if is_done {
+                    TIMERS.with(|[window, _]| window.stop());
+                }
+            });
+            let mut last = query_os_appearance();
+            colors.start(slint::TimerMode::Repeated, COLORS, move || {
+                let now = query_os_appearance();
+                if now != last {
+                    last = now;
+                    with_shell(|shell| {
+                        shell.with_ui(|shell, ui| shell.chrome.apply_os_appearance(ui, now));
+                    });
+                }
+            });
+        });
+    }
+
     /// Follows the desktop when its color scheme, contrast or accent changes.
     #[cfg(target_os = "linux")]
     pub(super) fn follow_desktop_appearance() {

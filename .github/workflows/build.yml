@@ -136,6 +136,54 @@ jobs:
           path: out/*
           if-no-files-found: error
 
+  macos:
+    if: inputs.all
+    name: macOS arm64
+    timeout-minutes: 60
+    runs-on: macos-latest
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '13.0'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          cache: false
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: release
+          shared-key: aarch64-apple-darwin
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      # What only a Mac can tell: its codecs, the trash and watching folders.
+      - name: Tests of the system services
+        run: cargo test --release --locked -p albumen-platform-mac -p albumen-scan
+
+      - name: Build
+        run: cargo build --release --locked -p albumen
+
+      - name: Package
+        run: python3 scripts/package_macos.py --out out
+
+      - name: The packaged app starts and opens a photo like from the Finder
+        run: ./scripts/test_macos.sh out/*.zip pictures
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: package-macos-arm64
+          path: out/*
+          if-no-files-found: error
+
+      # Nobody here has a Mac, so this is how the interface is looked at.
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: debug-macos-pictures
+          path: pictures/*
+
   # Installs each package on the kind of system it is for.
   install:
     needs: linux

@@ -231,6 +231,8 @@ fn run_window(
         shell.window_shown();
         start_content(opts, shell);
     });
+    #[cfg(target_os = "macos")]
+    follow_finder();
     let ipc = opts.is_normal_launch().then(start_ipc).flatten();
     let harness = Harness::start(opts, &ui, &grid, started);
 
@@ -254,6 +256,19 @@ fn run_window(
         return ExitCode::FAILURE;
     }
     harness.finish(opts, &ui, renderer, &stats)
+}
+
+/// The Finder does not start the app a second time and does not pass files as arguments.
+#[cfg(target_os = "macos")]
+fn follow_finder() {
+    let _ = albumen_core_api::shell_integration::on_open_files(|files| {
+        let _ = slint::invoke_from_event_loop(move || {
+            // The viewer goes through the whole folder anyway.
+            if let Some(file) = files.into_iter().next() {
+                with_shell(|shell| shell.open_path(file));
+            }
+        });
+    });
 }
 
 /// Receives files opened by later launches.

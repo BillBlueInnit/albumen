@@ -216,7 +216,7 @@ impl AppShell {
         })));
         with_shell(|shell| shell.sync_all(ui));
         wire(ui);
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         Self::follow_desktop_appearance();
     }
 

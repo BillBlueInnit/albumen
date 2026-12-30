@@ -7,6 +7,7 @@ A release has few files, and each of them is for somebody. Everything that only 
 | Windows 10 and 11 | `albumen-<version>-windows-x64.zip` |
 | Windows on ARM | `albumen-<version>-windows-arm64.zip` |
 | 32-bit Windows 10 | `albumen-<version>-windows-x86.zip` |
+| macOS 13 or newer on Apple silicon, experimental | `albumen-<version>-macos-arm64.zip` |
 | Debian, Ubuntu | `albumen-<version>-linux-x64.deb` |
 | Fedora, openSUSE | `albumen-<version>-linux-x64.rpm` |
 | Arch Linux | `albumen-<version>-linux-x64.pkg.tar.zst` |
@@ -15,6 +16,7 @@ A release has few files, and each of them is for somebody. Everything that only 
 
 - Every package contains one program, `LICENSE` and `THIRD_PARTY_NOTICES.md`. The program does not depend on files next to it. There are no codec packs and no external DLLs.
 - The Linux packages add a menu entry, the icon and the file types for "Open with". They contain the same program as the archive.
+- `Albumen.app` is signed without a certificate, so macOS asks before it opens the app for the first time. Nobody who works on Albumen has a Mac: CI runs the tests of the system services there, opens a photo like the Finder does and keeps pictures of the window in `debug-macos-pictures`. Look at them before a release.
 - The updater looks for the names of the Windows archives, so they must not change.
 - Linux builds run on Ubuntu 22.04, so they start on every system with glibc 2.35 or newer. HEIF needs `libheif`, which the packages recommend.
 
@@ -39,7 +41,7 @@ A version with a suffix such as `0.2.0-beta.1` becomes a pre-release. To publish
 
 - Lints, tests and packages run at the same time, and nothing is compiled twice for a release.
 - Clippy for Windows runs on Linux, which is about twice as fast.
-- Pull requests only build the Windows x64 package. `main` builds all of them.
+- Pull requests only build the Windows x64 package. `main` builds all of them, and so does a pull request with the label `all-platforms`.
 - Only `main` writes caches. GitHub keeps 10 GB per repository, and caches of every branch used to displace each other, which made most builds start from nothing.
 
 ## Release checklist
@@ -71,6 +73,14 @@ Linux, with [nfpm](https://nfpm.goreleaser.com) in `PATH`:
 ```sh
 cargo build --release --locked -p albumen
 python3 scripts/package_linux.py
+```
+
+macOS, on Apple silicon:
+
+```sh
+cargo build --release --locked -p albumen
+python3 scripts/package_macos.py
+./scripts/test_macos.sh target/packages/*.zip pictures
 ```
 
 Development builds such as `release-fast` do not qualify for size reports. Section sizes in the JSON report describe the raw PE layout. Use symbol or linker analysis before attributing bytes to a library.
