@@ -1,23 +1,12 @@
-//! Facade for Favorites, manual albums, and safe OS
+//! Facade for Favorites, folder albums, and safe OS
 //! Recycle Bin deletion (M2 Wave 3a, ADR 0007, ADR 0010, ADR 0020).
 
 use std::fs;
 use std::path::Path;
 
-use albumen_db::albums::MAX_ALBUM_NAME_CHARS;
 use albumen_db::{DbError, LibraryDb};
 use albumen_model::ContentHash;
 use thiserror::Error;
-
-/// Plain-data album summary forwarded to the UI.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AlbumInfo {
-    pub id: i64,
-    pub name: String,
-    pub item_count: u64,
-    pub created_at_ms: i64,
-    pub updated_at_ms: i64,
-}
 
 /// Request for toggling a favorite item bound by stable [`ContentHash`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,74 +45,13 @@ impl AlbumsService {
         Ok(())
     }
 
-    /// Creates a manual album and returns its row ID.
-    pub fn create_album(
-        library: &mut LibraryDb,
-        name: &str,
-        now_ms: i64,
-    ) -> Result<i64, AlbumsError> {
-        let trimmed = validate_album_name(name)?;
-        Ok(library.create_album(trimmed, now_ms)?)
-    }
-
-    /// Renames a manual album; returns `false` if it does not exist.
-    pub fn rename_album(
-        library: &mut LibraryDb,
-        album_id: i64,
-        new_name: &str,
-        now_ms: i64,
-    ) -> Result<bool, AlbumsError> {
-        let trimmed = validate_album_name(new_name)?;
-        Ok(library.rename_album(album_id, trimmed, now_ms)?)
-    }
-
-    /// Deletes a manual album without deleting user media files.
-    pub fn delete_album(library: &mut LibraryDb, album_id: i64) -> Result<bool, AlbumsError> {
-        Ok(library.delete_album(album_id)?)
-    }
-
-    /// Adds content-hash items to `album_id`, ignoring duplicates.
-    pub fn add_album_items(
-        library: &mut LibraryDb,
-        album_id: i64,
-        items: &[ContentHash],
-        added_at_ms: i64,
-    ) -> Result<usize, AlbumsError> {
-        Ok(library.add_album_items(album_id, items, added_at_ms)?)
-    }
-
-    /// Removes content-hash items from `album_id`.
-    pub fn remove_album_items(
-        library: &mut LibraryDb,
-        album_id: i64,
-        items: &[ContentHash],
-        now_ms: i64,
-    ) -> Result<usize, AlbumsError> {
-        Ok(library.remove_album_items(album_id, items, now_ms)?)
-    }
-
-    /// Lists all manual albums with item counts.
-    pub fn list_albums(library: &LibraryDb) -> Result<Vec<AlbumInfo>, AlbumsError> {
-        Ok(library
-            .list_albums()?
-            .into_iter()
-            .map(|a| AlbumInfo {
-                id: a.id,
-                name: a.name,
-                item_count: a.item_count,
-                created_at_ms: a.created_at_ms,
-                updated_at_ms: a.updated_at_ms,
-            })
-            .collect())
-    }
-
     /// Sends regular local files to the OS Recycle Bin via `IFileOperation`
     /// (`FOF_ALLOWUNDO`) on Windows, or to the trash on Linux and macOS.
     ///
     /// Rejects cloud placeholders, symlinks/reparse points, directories,
     /// nonexistent paths, and relative/empty/NUL paths upfront **without**
     /// opening or hydrating files. Never permanently deletes files silently,
-    /// and preserves album membership links in `library.db` until removed.
+    /// and leaves favorite records intact.
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     pub fn move_items_to_recycle_bin(paths: &[&Path]) -> Result<(), AlbumsError> {
         if paths.is_empty() {
@@ -154,24 +82,169 @@ impl AlbumsService {
     }
 }
 
-fn validate_album_name(name: &str) -> Result<&str, AlbumsError> {
-    let trimmed = name.trim();
-    if trimmed.is_empty() {
-        return Err(AlbumsError::InvalidInput(
-            "album name cannot be empty".to_owned(),
-        ));
+fn rename_exclusive(old: &Path, new: &Path) -> Result<(), crate::EditError> {
+    #[cfg(windows)]
+    let moved = albumen_platform_win::file_ops::rename_directory_new(old, new);
+    #[cfg(target_os = "linux")]
+    let moved = albumen_platform_linux::rename_exclusive(old, new);
+    #[cfg(target_os = "macos")]
+    let moved = albumen_platform_mac::rename_exclusive(old, new);
+    moved.map_err(|_| {
+        if new.try_exists().unwrap_or(false) {
+            crate::EditError::NameTaken
+        } else {
+            crate::EditError::Storage
+        }
+    })
+}
+
+fn directory_name(name: &str) -> bool {
+    let base = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end()
+        .to_ascii_uppercase();
+    !name.is_empty()
+        && name == name.trim()
+        && !name.ends_with('.')
+        && name.encode_utf16().count() <= 255
+        && !name
+            .chars()
+            .any(|c| c.is_control() || r#"<>:"/\|?*"#.contains(c))
+        && !matches!(
+            base.as_str(),
+            "CON" | "NUL" | "AUX" | "PRN" | "CONIN$" | "CONOUT$"
+        )
+        && !["COM", "LPT"].iter().any(|p| {
+            base.strip_prefix(p)
+                .is_some_and(|s| s.chars().count() == 1 && "0123456789¹²³".contains(s))
+        })
+}
+
+/// Rename only a known, online directory. A root move has to commit its
+/// configuration too. Never overwrite a directory during rollback.
+pub fn rename_folder(
+    album: &crate::AlbumSummary,
+    name: &str,
+    config: &Path,
+) -> Result<std::path::PathBuf, crate::EditError> {
+    use crate::EditError::{InvalidName, Storage};
+    use crate::settings::{load_settings, save_settings};
+    let old = &album.path;
+    if !directory_name(name) || old.file_name().is_none() {
+        return Err(InvalidName);
     }
-    if trimmed.chars().count() > MAX_ALBUM_NAME_CHARS {
-        return Err(AlbumsError::InvalidInput(format!(
-            "album name exceeds maximum length of {MAX_ALBUM_NAME_CHARS} characters"
-        )));
+    if album.offline
+        || !old.starts_with(&album.root)
+        || !safe_ancestors(&old.join("child"))
+        || config.starts_with(old)
+        || crate::metadata_api::probe_is_cloud_placeholder(old).unwrap_or(true)
+    {
+        return Err(Storage);
     }
-    if trimmed.chars().any(char::is_control) {
-        return Err(AlbumsError::InvalidInput(
-            "album name cannot contain control characters".to_owned(),
-        ));
+    let mut settings = load_settings(config).map_err(|_| Storage)?.settings;
+    if !settings.library_roots.contains(&album.root) {
+        return Err(Storage);
     }
-    Ok(trimmed)
+    let new = old.with_file_name(name);
+    if old == &new {
+        return Ok(new);
+    }
+    if new.try_exists().map_err(|_| Storage)?
+        || settings
+            .library_roots
+            .iter()
+            .any(|p| p == &new || p.starts_with(&new))
+    {
+        return Err(crate::EditError::NameTaken);
+    }
+    let previous = settings.library_roots.clone();
+    for root in &mut settings.library_roots {
+        if let Ok(suffix) = root.strip_prefix(old) {
+            *root = if suffix.as_os_str().is_empty() {
+                new.clone()
+            } else {
+                new.join(suffix)
+            };
+        }
+    }
+    rename_exclusive(old, &new)?;
+    if previous != settings.library_roots && save_settings(config, &settings).is_err() {
+        if rename_exclusive(&new, old).is_err() {
+            return Err(crate::EditError::Recovery);
+        }
+        return Err(Storage);
+    }
+    Ok(new)
+}
+
+#[cfg(test)]
+#[test]
+fn folder_album_rename_is_exclusive_and_updates_roots() {
+    use crate::settings::{AppSettings, load_settings, save_settings};
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path().canonicalize().unwrap();
+    let old = base.join("trip");
+    let new = base.join("journey");
+    let config = base.join("config.toml");
+    fs::create_dir_all(old.join("day")).unwrap();
+    fs::File::create(old.join("day").join("picture.jpg")).unwrap();
+    let mut settings = AppSettings::default();
+    settings.library_roots.push(old.clone());
+    save_settings(&config, &settings).unwrap();
+    let album = crate::AlbumSummary {
+        root: old.clone(),
+        path: old.clone(),
+        name: "trip".into(),
+        offline: false,
+        id: 1,
+        count: 1,
+        cover: None,
+    };
+    for invalid in [
+        "",
+        "..",
+        ".",
+        "file/child",
+        "a\\b",
+        "NUL",
+        "Lpt1.jpg",
+        "a.",
+        "C:drive",
+        "con",
+        "foo ",
+    ] {
+        assert_eq!(
+            rename_folder(&album, invalid, &config),
+            Err(crate::EditError::InvalidName)
+        );
+    }
+    assert!(
+        safe_ancestors(&old.join("child")),
+        "plain directory ancestry"
+    );
+    assert_eq!(
+        load_settings(&config)
+            .unwrap()
+            .settings
+            .library_roots
+            .as_slice(),
+        std::slice::from_ref(&old)
+    );
+    fs::create_dir(&new).unwrap();
+    assert_eq!(
+        rename_folder(&album, "journey", &config),
+        Err(crate::EditError::NameTaken)
+    );
+    assert!(old.join("day").join("picture.jpg").is_file());
+    fs::remove_dir(&new).unwrap();
+    rename_folder(&album, "journey", &config).unwrap();
+    assert!(new.join("day").join("picture.jpg").is_file());
+    assert_eq!(
+        load_settings(&config).unwrap().settings.library_roots,
+        [new]
+    );
 }
 
 pub(crate) fn safe_ancestors(path: &Path) -> bool {
@@ -182,13 +255,14 @@ pub(crate) fn safe_ancestors(path: &Path) -> bool {
     {
         return false;
     }
-    let mut dir = std::path::PathBuf::new();
-    for part in path.parent().into_iter().flat_map(Path::components) {
-        dir.push(part);
-        if !dir.is_absolute() {
-            continue;
-        }
-        let Ok(meta) = fs::symlink_metadata(&dir) else {
+    // Use each original path verbatim. Reassembling the components of
+    // an extended Windows path can lose its drive or UNC prefix.
+    for dir in path
+        .ancestors()
+        .skip(1)
+        .take_while(|dir| dir.file_name().is_some())
+    {
+        let Ok(meta) = fs::symlink_metadata(dir) else {
             return false;
         };
         if !meta.is_dir() || meta.is_symlink() {
@@ -238,7 +312,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn facade_round_trips_albums_validates_names_and_guards_recycle_bin() {
+    fn favorites_and_recycle_guards() {
         let tmp = TempDir::new().unwrap();
         let mut lib = LibraryDb::open(
             &tmp.path().join("data/library.db"),
@@ -246,19 +320,6 @@ mod tests {
         )
         .unwrap();
         let h = ContentHash([3u8; 32]);
-
-        assert!(matches!(
-            AlbumsService::create_album(&mut lib, "   ", 10),
-            Err(AlbumsError::InvalidInput(_))
-        ));
-        assert!(matches!(
-            AlbumsService::create_album(&mut lib, &"a".repeat(201), 10),
-            Err(AlbumsError::InvalidInput(_))
-        ));
-        assert!(matches!(
-            AlbumsService::create_album(&mut lib, "line\nbreak", 10),
-            Err(AlbumsError::InvalidInput(_))
-        ));
 
         AlbumsService::set_favorite(
             &mut lib,
@@ -271,13 +332,6 @@ mod tests {
         .unwrap();
         assert!(lib.is_favorite(h).unwrap());
 
-        let id = AlbumsService::create_album(&mut lib, "Favorites Backup", 20).unwrap();
-        assert_eq!(
-            AlbumsService::add_album_items(&mut lib, id, &[h], 25).unwrap(),
-            1
-        );
-        assert_eq!(AlbumsService::list_albums(&lib).unwrap()[0].item_count, 1);
-        assert_eq!(lib.list_album_items(id).unwrap(), vec![h]);
         assert!(AlbumsService::move_items_to_recycle_bin(&[]).is_ok());
 
         // Reject directory, relative path, and nonexistent path upfront.

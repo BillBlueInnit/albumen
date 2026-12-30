@@ -227,7 +227,9 @@ pub fn pictures_dir() -> Option<PathBuf> {
     return albumen_platform_win::fs::pictures_dir();
     #[cfg(target_os = "linux")]
     return albumen_platform_linux::xdg::pictures_dir();
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(target_os = "macos")]
+    return std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Pictures"));
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     None
 }
 

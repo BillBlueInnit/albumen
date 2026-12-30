@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 
 use std::cmp::Ordering;
+use std::ops::Range;
 
 /// Layout metrics fed from `Theme` / `Metrics` (defaulting to Win11 Fluent 2).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -149,6 +150,34 @@ impl GridLayout {
 
     pub(crate) fn tile_size(&self) -> f64 {
         self.tile_size
+    }
+
+    /// From one row or column to the next.
+    pub(crate) fn row_stride(&self) -> f64 {
+        self.row_stride
+    }
+
+    pub(crate) fn padding_x(&self) -> f64 {
+        self.metrics.padding_x.max(0.0)
+    }
+
+    fn section(&self, section_index: u32) -> Option<&SectionLayout> {
+        let sections = &self.sections;
+        let at = sections.binary_search_by_key(&section_index, |s| s.section_index);
+        sections.get(at.ok()?)
+    }
+
+    /// The items of a section, and where its first row begins.
+    pub(crate) fn section_grid(&self, section_index: u32) -> Option<(Range<usize>, f64)> {
+        let section = self.section(section_index)?;
+        let first = section.first_item_index as usize;
+        let items = first..first + section.item_count as usize;
+        Some((items, section.grid_y_start))
+    }
+
+    /// Where the date of a section is.
+    pub(crate) fn section_top(&self, section_index: u32) -> Option<f64> {
+        Some(self.section(section_index)?.y_start)
     }
 
     pub(crate) fn total_height(&self) -> f64 {
@@ -297,6 +326,18 @@ impl GridLayout {
             }
         });
         idx.ok().and_then(|i| self.sections.get(i))
+    }
+
+    /// The item at a place in the document, which can also be a gap or a date.
+    pub(crate) fn item_at(&self, x: f64, doc_y: f64) -> Option<usize> {
+        let section = self.section_for_y(doc_y)?;
+        let cell = |along: f64| {
+            let at = (along / self.row_stride).floor();
+            (at >= 0.0 && along - at * self.row_stride < self.tile_size).then_some(at as usize)
+        };
+        let column = cell(x - self.padding_x()).filter(|&column| column < self.columns)?;
+        let item = cell(doc_y - section.grid_y_start)? * self.columns + column;
+        (item < section.item_count as usize).then(|| section.first_item_index as usize + item)
     }
 
     /// Computes document-space square bounds for `item_index`.

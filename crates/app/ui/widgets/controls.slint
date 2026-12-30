@@ -36,7 +36,7 @@ export component Hairline inherits Rectangle {
 }
 
 // Keyboard, pointer and accessibility behaviour shared by everything that is clicked.
-component Pressable inherits FocusScope {
+export component Pressable inherits FocusScope {
     in property <string> name;
     in property <bool> is-enabled: true;
     in property <length> ring-radius: Metrics.radius-control;
@@ -710,26 +710,35 @@ export component Dialog inherits FocusScope {
             clip: true;
             border-radius: parent.border-radius;
             card := VerticalLayout {
-                VerticalLayout {
-                    padding: 24px;
-                    spacing: 12px;
+                Flickable {
+                    min-height: 0px;
+                    preferred-height: body.preferred-height;
+                    content-height: body.preferred-height;
+                    content-width: self.width;
                     vertical-stretch: 1;
-                    Text {
-                        text: root.title;
-                        color: Theme.text-primary;
-                        font-family: Metrics.font-family;
-                        font-size: Metrics.font-size-subtitle;
-                        font-weight: 600;
-                        wrap: word-wrap;
+                    body := VerticalLayout {
+                        width: parent.width;
+                        height: self.preferred-height;
+                        padding: 24px;
+                        spacing: 12px;
+                        vertical-stretch: 1;
+                        Text {
+                            text: root.title;
+                            color: Theme.text-primary;
+                            font-family: Metrics.font-family;
+                            font-size: Metrics.font-size-subtitle;
+                            font-weight: 600;
+                            wrap: word-wrap;
+                        }
+                        if root.message != "" : Text {
+                            text: root.message;
+                            color: Theme.text-secondary;
+                            font-family: Metrics.font-family;
+                            font-size: Metrics.font-size-body;
+                            wrap: word-wrap;
+                        }
+    @children
                     }
-                    if root.message != "" : Text {
-                        text: root.message;
-                        color: Theme.text-secondary;
-                        font-family: Metrics.font-family;
-                        font-size: Metrics.font-size-body;
-                        wrap: word-wrap;
-                    }
-                    @children
                 }
                 Rectangle {
                     visible: !root.busy;

@@ -66,13 +66,15 @@ impl ScanReport {
 impl AppShell {
     pub(crate) fn has_library_roots(&self) -> bool {
         self.library_folders()
-            .is_some_and(|folders| !folders.roots.is_empty())
+            .is_some_and(|folders| folders.all_local_disks || !folders.roots.is_empty())
     }
 
     fn library_folders(&self) -> Option<LibraryFolders> {
         let settings = self.settings.borrow();
         let settings = settings.as_ref()?.settings();
         Some(LibraryFolders {
+            all_local_disks: settings.library_roots.is_empty()
+                && settings.all_local_disks_authorized,
             roots: settings.library_roots.clone(),
             auto_scan: settings.auto_scan,
         })
@@ -83,8 +85,11 @@ impl AppShell {
         let Some(folders) = self.library_folders() else {
             return;
         };
-        let has_folders = !folders.roots.is_empty();
-        self.with_ui(|_, ui| ui.global::<Library>().set_has_folders(has_folders));
+        let has_folders = folders.all_local_disks || !folders.roots.is_empty();
+        self.with_ui(|_, ui| {
+            ui.global::<Library>().set_has_folders(has_folders);
+            ui.global::<Library>().set_scan_paused(false);
+        });
         self.scan_started(has_folders);
         if self.library_events.borrow().is_some() {
             if let Ok(grid) = self.grid.try_borrow() {
@@ -111,7 +116,33 @@ impl AppShell {
     }
 
     /// Compares every file with the index, because the user asked for it.
+    pub(super) fn pause_scan(&self) {
+        let Some(mut folders) = self.library_folders() else {
+            return;
+        };
+        self.with_ui(|s, ui| {
+            let library = ui.global::<Library>();
+            if library.get_scan_paused() {
+                s.configure_library();
+                if folders.auto_scan == albumen_core_api::settings::AutoScanSetting::Off {
+                    s.scan_now();
+                }
+            } else if library.get_scan_active() {
+                // Reconfigure interrupts the active scan and drops filesystem
+                // watchers. Keep the persisted scan preference for resume.
+                folders.auto_scan = albumen_core_api::settings::AutoScanSetting::Off;
+                library.set_scan_paused(true);
+                s.grid.borrow().send(CoreCommand::Configure(folders));
+                s.scan_finished(false);
+            }
+        })
+    }
+
     pub(super) fn scan_now(&self) {
+        if !self.has_library_roots() {
+            self.open_index_setup();
+            return;
+        }
         self.scan_started(true);
         let known = self.photo_total();
         self.scan.borrow_mut().asked_with = Some(known);
@@ -131,7 +162,7 @@ impl AppShell {
             return;
         };
         let now = self.photo_total();
-        let message = match (self.locale, now.checked_sub(before)) {
+        let message = match (self.locale.get(), now.checked_sub(before)) {
             (UiLocale::ZhCn, None) => format!("已移除 {} 张不存在的照片", before - now),
             (UiLocale::En, None) => format!("{} missing photos removed", before - now),
             (UiLocale::ZhCn, Some(0)) => "没有发现新照片".to_owned(),
@@ -158,9 +189,15 @@ impl AppShell {
                 CoreEvent::LibraryChanged => library_changed = true,
                 &CoreEvent::ScanProgress { done, total } => self.scan_progress(done, total),
                 &CoreEvent::ScanFinished { incomplete } => {
+                    // Pausing ends the scan as well, but nothing is up to date then.
+                    if self.scan_paused() {
+                        self.scan_finished(false);
+                        self.scan.borrow_mut().asked_with = None;
+                        continue;
+                    }
                     self.scan_finished(!incomplete);
                     if incomplete {
-                        self.set_status(self.locale.pick(
+                        self.set_status(self.locale.get().pick(
                             "Some library folders could not be read.",
                             "部分图库文件夹无法读取。",
                         ));
@@ -169,7 +206,7 @@ impl AppShell {
                 }
                 CoreEvent::LibraryFailed => {
                     self.scan_finished(false);
-                    self.set_status(self.locale.pick(
+                    self.set_status(self.locale.get().pick(
                         "The library could not be read. Check the cache folder.",
                         "图库读取失败，请检查缓存目录。",
                     ));
@@ -221,6 +258,12 @@ impl AppShell {
         }
     }
 
+    fn scan_paused(&self) -> bool {
+        self.ui
+            .upgrade()
+            .is_some_and(|ui| ui.global::<Library>().get_scan_paused())
+    }
+
     fn scan_started(&self, show_now: bool) {
         if let Ok(mut scan) = self.scan.try_borrow_mut() {
             if !scan.running {
@@ -268,11 +311,11 @@ impl AppShell {
             return;
         };
         let active = scan.running && scan.visible;
-        let (ratio, status) = (scan.ratio(), scan.status(self.locale));
+        let (ratio, status) = (scan.ratio(), scan.status(self.locale.get()));
         drop(scan);
         self.with_ui(|_, ui| {
             let library = ui.global::<Library>();
-            library.set_scan_active(active);
+            library.set_scan_active(active && !library.get_scan_paused());
             library.set_scan_ratio(ratio);
             library.set_scan_status(SharedString::from(status));
         });

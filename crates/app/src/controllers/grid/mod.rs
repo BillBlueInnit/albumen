@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use albumen_core_api::model::{FileId, MediaKind, ThumbTier};
+use albumen_core_api::pointer::ScrollSource;
 use albumen_core_api::{
     CoreCommand, CoreEvent, CoreHandle, PREVIEW_GENERATION, ThumbnailPixels, TimelineItem,
     local_today,
@@ -19,6 +20,7 @@ use slint::{
     TimerMode, VecModel,
 };
 
+use self::flow::{Flow, Shape};
 use self::layout::{GridLayout, LayoutMetrics, ScrollAnchor, SectionSpan, VisibleSlice};
 use self::selection::SelectionSet;
 use self::thumb_cache::{ByteLruCache, DEFAULT_THUMB_CACHE_BYTES};
@@ -28,6 +30,7 @@ use crate::format::{
 };
 use crate::{AppWindow, GridState, HeaderData, MediaBadgeKind, Metrics, TileData};
 
+mod flow;
 pub(crate) mod layout;
 mod library;
 pub(crate) mod selection;
@@ -85,6 +88,77 @@ impl Wheel {
     }
 }
 
+/// How much larger two fingers make the tiles for one step, as a logarithm: about a third.
+const PINCH_STEP: f64 = 0.3;
+
+/// The last movements of fingers that push the photos.
+#[derive(Debug, Default)]
+struct Push(Vec<(Instant, f64)>);
+
+impl Push {
+    /// Fingers that slow down before they leave do not push.
+    const COUNTS: Duration = Duration::from_millis(80);
+    const LEAST: f64 = 150.0;
+    const MOST: f64 = 9_000.0;
+
+    fn add(&mut self, delta: f64, now: Instant) {
+        self.0
+            .retain(|(at, _)| now.duration_since(*at) < Self::COUNTS);
+        self.0.push((now, delta));
+    }
+
+    /// Pixels per second when the fingers left.
+    fn speed(&self, now: Instant) -> f64 {
+        let recent: Vec<_> = self
+            .0
+            .iter()
+            .filter(|(at, _)| now.duration_since(*at) < Self::COUNTS)
+            .collect();
+        let (Some((first, _)), Some((last, _))) = (recent.first(), recent.last()) else {
+            return 0.0;
+        };
+        // The first movement took place before it was reported.
+        let moved: f64 = recent.iter().skip(1).map(|(_, delta)| delta).sum();
+        let time = last.duration_since(*first).as_secs_f64();
+        if time < 0.005 || now.duration_since(*last) > Duration::from_millis(50) {
+            return 0.0;
+        }
+        (moved / time).clamp(-Self::MOST, Self::MOST)
+    }
+}
+
+/// Whether the photos rush by. One date pushing the other out of the way is a movement as long
+/// as it can be followed. Many times a second it only flickers.
+#[derive(Debug, Default)]
+struct Rush {
+    last: Option<(Instant, f64)>,
+    /// Pixels per second, smoothed.
+    speed: f64,
+    on: bool,
+}
+
+impl Rush {
+    /// A date is pushed away within 40 px. Two limits, so it does not go back and forth.
+    const BEGINS: f64 = 1_300.0;
+    const ENDS: f64 = 600.0;
+    /// Without a movement for this long, the photos have stopped.
+    const PAUSE: Duration = Duration::from_millis(110);
+
+    fn moved(&mut self, to: f64, now: Instant) {
+        let Some((at, from)) = self.last.replace((now, to)) else {
+            return;
+        };
+        let time = now.duration_since(at);
+        if time >= Self::PAUSE {
+            self.speed = 0.0;
+        } else {
+            let dt = time.as_secs_f64().max(0.004);
+            self.speed += ((to - from).abs() / dt - self.speed) * (1.0 - (-dt / 0.05).exp());
+        }
+        self.on = self.speed > if self.on { Self::ENDS } else { Self::BEGINS };
+    }
+}
+
 /// A critically damped spring that pulls the scroll position to `target`.
 #[derive(Debug)]
 struct Glide {
@@ -92,15 +166,24 @@ struct Glide {
     /// Pixels per second.
     speed: f64,
     at: Instant,
+    /// Runs out by itself after fingers have pushed it, instead of being pulled to `target`.
+    coasts: bool,
 }
 
 impl Glide {
     /// 2π divided by the duration of 0.3 s, like the springs in `motion.slint`.
     const STIFFNESS: f64 = 21.0;
+    /// Seconds in which a push loses most of its speed.
+    const COASTS_FOR: f64 = 0.35;
 
     fn advance(&mut self, position: f64, now: Instant) -> f64 {
         let dt = now.duration_since(self.at).as_secs_f64().min(0.1);
         self.at = now;
+        if self.coasts {
+            let before = self.speed;
+            self.speed *= (-dt / Self::COASTS_FOR).exp();
+            return position + (before - self.speed) * Self::COASTS_FOR;
+        }
         let offset = position - self.target;
         let pull = self.speed + Self::STIFFNESS * offset;
         let decay = (-Self::STIFFNESS * dt).exp();
@@ -128,6 +211,17 @@ pub(crate) struct ControllerMetrics {
     pub header_slot_count: usize,
 }
 
+/// How photos get to their places in another layout.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reflow {
+    /// At once, because something is being pulled.
+    Follow,
+    /// Row by row, with the same photos in the same order.
+    Glide,
+    /// There are other photos. Those that stay in their row slide, the others fade in.
+    Rearrange,
+}
+
 pub(crate) struct GridController {
     ui: slint::Weak<AppWindow>,
     core: Option<CoreHandle>,
@@ -143,11 +237,18 @@ pub(crate) struct GridController {
     timeline_scroll: f64,
     reflow_anchor: Option<ScrollAnchor>,
     origin_y: f64,
-    /// Photos that stay visible slide to their place in the next layout.
+    /// Photos move to their place in the next layout.
     tiles_move: bool,
+    /// The last movement of all rows. Another one takes over from where it is.
+    flow: Option<Flow>,
+    leaving: Rc<VecModel<TileData>>,
     /// Where the wheel is taking the grid.
     glide: Option<Glide>,
     wheel: Wheel,
+    push: Push,
+    /// What a pinch adds up to since the last step, as a logarithm.
+    stretched: f64,
+    stretched_at: Option<Instant>,
     scroll_forward: bool,
     is_scrubbing: bool,
     /// Another page is shown, and the grid has let go of its tiles.
@@ -183,7 +284,9 @@ pub(crate) struct GridController {
     last_requested_px: u16,
 
     // Cached UI property keys to skip redundant SharedString allocations/setters.
-    last_sticky_key: Option<(u32, i32)>,
+    last_sticky_key: Option<(u32, i32, bool)>,
+    rush: Rush,
+    rush_timer: Timer,
 
     // Diagnostics for `--bench-grid`.
     thumbnails_uploaded: u64,
@@ -224,9 +327,11 @@ impl GridController {
         let section_spans = library::section_spans(&core);
         let tile_pool = Rc::new(VecModel::default());
         let header_pool = Rc::new(VecModel::default());
+        let leaving = Rc::new(VecModel::default());
         let state = ui.global::<GridState>();
         state.set_tiles(ModelRc::from(tile_pool.clone()));
         state.set_headers(ModelRc::from(header_pool.clone()));
+        state.set_leaving(ModelRc::from(leaving.clone()));
         state.set_item_count(count_i32(core.item_count()));
 
         Rc::new(RefCell::new(Self {
@@ -244,8 +349,13 @@ impl GridController {
             reflow_anchor: None,
             origin_y: 0.0,
             tiles_move: false,
+            flow: None,
+            leaving,
             glide: None,
             wheel: Wheel::default(),
+            push: Push::default(),
+            stretched: 0.0,
+            stretched_at: None,
             scroll_forward: true,
             is_scrubbing: false,
             is_resting: false,
@@ -271,6 +381,8 @@ impl GridController {
             min_generation,
             last_requested_px: 0,
             last_sticky_key: None,
+            rush: Rush::default(),
+            rush_timer: Timer::default(),
             thumbnails_uploaded: 0,
             stale_ui_dropped: 0,
             max_upload_batch: 0,
@@ -309,6 +421,20 @@ impl GridController {
         self.item_for_index(idx)
             .map(|item| (item.width, item.height))
             .filter(|&(width, height)| width > 0 && height > 0)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn scrolled_to(&self) -> f64 {
+        self.scroll_y
+    }
+
+    /// The photo at a place in the grid as it is scrolled now. The date at the top covers it.
+    pub(crate) fn item_at(&self, x: f64, y: f64) -> Option<usize> {
+        let below_date = self.metrics.section_header_height..self.viewport_height;
+        let is_inside = below_date.contains(&y);
+        self.layout
+            .item_at(x, y + self.scroll_y)
+            .filter(|_| is_inside)
     }
 
     /// Returns the thumbnail of `idx` if it is still cached.
@@ -393,7 +519,11 @@ impl GridController {
         self.viewport_height = height;
 
         if width_changed || self.layout.columns() == 0 {
-            self.reflow(is_jump);
+            self.reflow(if is_jump {
+                Reflow::Glide
+            } else {
+                Reflow::Follow
+            });
         } else {
             self.scroll_y = self.layout.clamp_scroll(self.scroll_y, height);
         }
@@ -401,24 +531,35 @@ impl GridController {
         self.sync_viewport(true);
     }
 
-    /// Lays out the grid again. With `moving`, photos that stay visible slide to their new
-    /// place.
-    fn reflow(&mut self, moving: bool) {
+    /// Lays out the grid again.
+    fn reflow(&mut self, how: Reflow) {
         let shift = self.origin_y - self.scroll_y;
         // Capture once until the next intentional scroll. Recomputing the
         // first index on every resize step would drift toward earlier rows.
         if self.reflow_anchor.is_none() {
             self.reflow_anchor = self.layout.anchor_at(self.scroll_y);
         }
+        let how = if self.reduced_motion() {
+            Reflow::Follow
+        } else {
+            how
+        };
+        let is_glide = how == Reflow::Glide && self.layout.columns() > 0;
+        let before = self
+            .reflow_anchor
+            .filter(|_| is_glide)
+            .map(|anchor| (anchor.item, self.shape(anchor.item)));
         self.layout
             .rebuild(self.viewport_width, &self.section_spans, self.metrics);
         self.scroll_y = self
             .reflow_anchor
             .map_or(0., |a| self.layout.restore_anchor(a, self.viewport_height));
-        self.tiles_move = moving && !self.reduced_motion();
+        self.tiles_move = how != Reflow::Follow;
         // The layer with all photos stays where it is while they move inside of it.
         let shift = if self.tiles_move { shift } else { 0.0 };
         self.origin_y = self.snap(self.scroll_y + shift);
+        let last = self.flow.take().zip(self.travelled());
+        self.flow = before.map(|(item, before)| Flow::new(item, before, self.shape(item), last));
         let new_px = self.target_px();
         let px_changed = new_px != self.last_target_px;
         self.last_target_px = new_px;
@@ -432,10 +573,109 @@ impl GridController {
         }
     }
 
+    /// What is on the screen now. The row of photo `anchor` stays where it is.
+    fn shape(&self, anchor: usize) -> Shape {
+        let at = (self.origin_y, self.scroll_y);
+        Shape::new(&self.layout, at, self.viewport_height, anchor)
+    }
+
+    /// How far the photos have come on their way, unless they have arrived.
+    fn travelled(&self) -> Option<f64> {
+        let ui = self.ui.upgrade()?;
+        let share = f64::from(ui.global::<GridState>().get_travelled());
+        (share < 1.0).then_some(share.max(0.0))
+    }
+
     fn reduced_motion(&self) -> bool {
         self.ui
             .upgrade()
             .is_none_or(|ui| ui.global::<Metrics>().get_reduced_motion())
+    }
+
+    /// Scrolls by what a wheel or a touchpad reported. A wheel moves in steps and glides through
+    /// them. Fingers are followed exactly.
+    pub(crate) fn on_scroll(&mut self, delta_y: f64, source: ScrollSource) {
+        let turns_wheel = match source {
+            ScrollSource::Wheel => true,
+            ScrollSource::Touchpad => false,
+            ScrollSource::Unknown => delta_y.abs() >= 40.0,
+        };
+        if turns_wheel && !self.reduced_motion() {
+            return self.on_wheel(delta_y);
+        }
+        self.push.add(delta_y, Instant::now());
+        self.on_scroll_by(delta_y);
+    }
+
+    /// The fingers have left the touchpad, so the photos go on with the speed they had.
+    pub(crate) fn on_lifted(&mut self) {
+        let now = Instant::now();
+        let speed = self.push.speed(now);
+        self.push = Push::default();
+        if self.reduced_motion() || speed.abs() < Push::LEAST {
+            return;
+        }
+        let target = self.layout.clamp_scroll(
+            self.scroll_y + speed * Glide::COASTS_FOR,
+            self.viewport_height,
+        );
+        self.set_glide(Some(Glide {
+            target,
+            speed,
+            at: now.checked_sub(FIRST_STEP).unwrap_or(now),
+            coasts: true,
+        }));
+    }
+
+    /// Fingers on the touchpad hold what is still moving.
+    pub(crate) fn on_rested(&mut self) {
+        self.push = Push::default();
+        if self.glide.as_ref().is_some_and(|glide| glide.coasts) {
+            self.set_glide(None);
+        }
+    }
+
+    /// Two fingers change the size of the tiles in the steps that there are.
+    pub(crate) fn on_pinch(&mut self, factor: f32) {
+        if factor.is_finite() && factor > 0.0 {
+            self.stretch(f64::from(factor).ln());
+        }
+    }
+
+    pub(crate) fn on_pinch_ended(&mut self) {
+        self.stretched = 0.0;
+    }
+
+    /// Ctrl with a wheel, which is also how Windows delivers a pinch.
+    pub(crate) fn on_zoom_wheel(&mut self, delta_y: f64, source: ScrollSource) {
+        let notches = delta_y / Wheel::NOTCH;
+        let turns_wheel = source == ScrollSource::Wheel
+            || (source == ScrollSource::Unknown && notches.fract() == 0.0);
+        if turns_wheel {
+            // A whole notch is a step.
+            self.stretch(notches * PINCH_STEP);
+        } else {
+            self.stretch(notches);
+        }
+    }
+
+    /// `by` is the logarithm of how much larger.
+    fn stretch(&mut self, by: f64) {
+        let now = Instant::now();
+        let is_new = self
+            .stretched_at
+            .replace(now)
+            .is_none_or(|at| now.duration_since(at) > Duration::from_millis(400));
+        if is_new || self.stretched * by < 0.0 {
+            self.stretched = 0.0;
+        }
+        self.stretched += by;
+        // Rounding must not cost a notch.
+        while self.stretched.abs() >= PINCH_STEP * 0.999 {
+            let step = self.stretched.signum();
+            self.stretched -= step * PINCH_STEP;
+            self.on_zoom_density(step as i32);
+        }
     }
 
     /// Moves the target of the running glide, or starts one.
@@ -458,6 +698,7 @@ impl GridController {
             Glide {
                 target,
                 speed,
+                coasts: false,
                 // The first frame moves already.
                 at: self
                     .glide
@@ -474,7 +715,12 @@ impl GridController {
         };
         let next = glide.advance(self.scroll_y, Instant::now());
         self.on_scroll_by(next - self.scroll_y);
-        let is_done = (glide.target - self.scroll_y).abs() < 0.3 && glide.speed.abs() < 10.0;
+        let is_there = (glide.target - self.scroll_y).abs() < 0.3;
+        let is_done = if glide.coasts {
+            is_there || glide.speed.abs() < 15.0
+        } else {
+            is_there && glide.speed.abs() < 10.0
+        };
         self.set_glide((!is_done).then_some(glide));
     }
 
@@ -663,16 +909,6 @@ impl GridController {
         self.apply_focus_move(count - 1, shift);
     }
 
-    pub(crate) fn on_toggle_select_focused(&mut self) {
-        if self.layout.item_count() == 0 {
-            return;
-        }
-        let idx = self.focused_index;
-        self.selected.toggle(idx);
-        self.selection_anchor = Some(idx);
-        self.refresh_all_active_slots();
-    }
-
     pub(crate) fn on_select_all(&mut self) {
         let count = self.layout.item_count();
         if count > 0 {
@@ -706,7 +942,7 @@ impl GridController {
         self.metrics.min_tile_px = DENSITY_STEPS_PX[next];
 
         if self.viewport_width > 0.0 {
-            self.reflow(true);
+            self.reflow(Reflow::Glide);
             self.sync_viewport(true);
         }
     }
@@ -806,6 +1042,12 @@ impl GridController {
         (idx < self.layout.item_count()).then_some(idx)
     }
 
+    pub(crate) fn monitor_changed(&mut self) {
+        self.thumb_cache.clear();
+        self.invalidate_slots_for_relayout(true);
+        self.sync_viewport(true);
+    }
+
     fn clear_all_tile_images(&mut self) {
         for slot in 0..self.item_for_slot.len() {
             if let Some(mut d) = self.tile_pool.row_data(slot)
@@ -878,15 +1120,28 @@ impl GridController {
         );
 
         self.ensure_page_cache(slice.item_range);
+        self.show_leaving(&slice);
         self.reconcile_tile_slots(&slice, must_update_coords);
-        self.tiles_move = false;
         self.reconcile_headers(&slice, must_update_coords);
+        let rearranged = std::mem::take(&mut self.tiles_move);
 
+        self.rush.moved(self.scroll_y, Instant::now());
+        if self.rush.on {
+            // Movements that just end do not tell.
+            self.rush_timer
+                .start(TimerMode::SingleShot, Rush::PAUSE, || {
+                    crate::shell::with_shell(crate::shell::AppShell::calm_grid);
+                });
+        }
         if let Some(ui) = self.ui.upgrade() {
             let state = ui.global::<GridState>();
+            state.set_rushing(self.rush.on);
             let shift = self.snap(self.origin_y - self.scroll_y) as f32;
             state.set_shift_y(shift);
             state.set_tile_size(self.layout.tile_size() as f32);
+            if rearranged {
+                state.set_arrangement(state.get_arrangement().wrapping_add(1));
+            }
             state.set_scrollbar_needed(needed);
             state.set_scroll_ratio(if needed {
                 (self.scroll_y / max_s).clamp(0.0, 1.0) as f32
@@ -906,22 +1161,25 @@ impl GridController {
                     .and_then(|c| c.sections().get(sticky.section_index as usize))
             {
                 let y_q = (sticky.viewport_y * 10.0).round() as i32;
-                let key = Some((sticky.section_index, y_q));
+                let key = Some((sticky.section_index, y_q, self.rush.on));
                 if key != self.last_sticky_key {
                     self.last_sticky_key = key;
                     let h = HeaderData {
                         valid: true,
                         y: sticky.viewport_y as f32,
-                        title: format_day_heading(
-                            self.locale,
-                            (sec.year, sec.month, sec.day),
-                            local_today(),
-                        )
+                        from_y: sticky.viewport_y as f32,
+                        title: if self.rush.on {
+                            format_scrub_date(self.locale, sec.year, sec.month)
+                        } else {
+                            let day = (sec.year, sec.month, sec.day);
+                            format_day_heading(self.locale, day, local_today())
+                        }
                         .into(),
-                        count_label: SharedString::from(format_item_count(
-                            self.locale,
-                            sec.item_count,
-                        )),
+                        count_label: if self.rush.on {
+                            SharedString::default()
+                        } else {
+                            format_item_count(self.locale, sec.item_count).into()
+                        },
                         accessible_label: SharedString::from(format_header_accessible_label(
                             self.locale,
                             sec.year,
@@ -946,6 +1204,21 @@ impl GridController {
 
         if !self.is_scrubbing {
             self.flush_thumbnail_requests(&slice, false);
+        }
+    }
+
+    /// Every date and label is written anew.
+    pub(crate) fn set_locale(&mut self, locale: UiLocale) {
+        self.locale = locale;
+        self.invalidate_headers();
+        self.refresh_all_active_slots();
+        self.sync_viewport(true);
+    }
+
+    /// The photos have stopped rushing by.
+    pub(crate) fn calm(&mut self) {
+        if std::mem::take(&mut self.rush).on {
+            self.sync_viewport(false);
         }
     }
 
@@ -976,6 +1249,42 @@ impl GridController {
             return Some(item.clone());
         }
         self.core.as_ref()?.item_by_index(index)
+    }
+
+    /// Photos that go to another row are there twice for a moment: they leave here and arrive
+    /// there.
+    fn show_leaving(&self, slice: &VisibleSlice) {
+        let flow = self.flow.as_ref().filter(|_| self.tiles_move);
+        let Some(flow) = flow else {
+            if self.leaving.row_count() > 0 && (self.tiles_move || self.travelled().is_none()) {
+                self.leaving.set_vec(Vec::new());
+            }
+            return;
+        };
+        let staying: HashSet<usize> = slice.tiles.iter().map(|tile| tile.item_index).collect();
+        let total = self.layout.item_count();
+        let leaving = flow.leaving(|item| staying.contains(&item));
+        let tiles = leaving.into_iter().filter_map(|leaving| {
+            let item = self.item_for_index(leaving.item)?;
+            let image = self.thumb_cache.peek(item.id).map(|c| c.image.clone());
+            let (has_image, selected) = (image.is_some(), self.selected.contains(leaving.item));
+            let ([x, y, _], image) = (leaving.to, image.unwrap_or_default());
+            let (x, y) = (x as f32, y as f32);
+            let mut data = self.build_tile_data(
+                leaving.item,
+                x,
+                y,
+                &item,
+                image,
+                has_image,
+                selected,
+                false,
+                total,
+            );
+            glide_from(&mut data, leaving.from);
+            Some(data)
+        });
+        self.leaving.set_vec(tiles.collect::<Vec<_>>());
     }
 
     fn reconcile_tile_slots(&mut self, slice: &VisibleSlice, must_update_coords: bool) {
@@ -1023,6 +1332,8 @@ impl GridController {
                     d.x = x_f;
                     d.y = doc_y_rel;
                     d.moves = false;
+                    d.arrives = false;
+                    d.glides = false;
                     self.tile_pool.set_row_data(slot, d);
                 }
                 continue;
@@ -1056,7 +1367,18 @@ impl GridController {
                 focused,
                 total_items,
             );
-            data.moves = known_slot.is_some();
+            let start = self.flow.as_ref().filter(|_| self.tiles_move);
+            if let Some(start) = start.and_then(|flow| flow.start(placement.item_index)) {
+                glide_from(&mut data, start);
+            } else if self.tiles_move {
+                // Photos of one row keep their order and distance. What leaves the row would
+                // cross the others on its way.
+                let same_row = known_slot
+                    .and_then(|slot| self.tile_pool.row_data(slot))
+                    .is_some_and(|old| (old.y - doc_y_rel).abs() < placement.size as f32 * 0.6);
+                data.moves = same_row;
+                data.arrives = !same_row;
+            }
             self.item_for_slot[slot] = Some(item.id);
             self.item_index_for_slot[slot] = Some(placement.item_index);
             self.slot_for_item.insert(item.id, slot);
@@ -1117,9 +1439,13 @@ impl GridController {
         self.active_headers.clear();
         for (slot, vh) in slice.headers.iter().enumerate() {
             if let Some(sec) = sections.get(vh.section_index as usize) {
+                let y = (vh.doc_y - self.origin_y) as f32;
+                let flow = self.flow.as_ref().filter(|_| self.tiles_move);
+                let start = flow.and_then(|flow| flow.header_y(vh.section_index));
                 let data = HeaderData {
                     valid: true,
-                    y: (vh.doc_y - self.origin_y) as f32,
+                    y,
+                    from_y: start.map_or(y, |start| start as f32),
                     title: format_day_heading(
                         self.locale,
                         (sec.year, sec.month, sec.day),
@@ -1195,6 +1521,11 @@ impl GridController {
             x,
             y,
             moves: false,
+            arrives: false,
+            glides: false,
+            from_x: x,
+            from_y: y,
+            from_size: 0.0,
             has_image,
             image,
             selected,
@@ -1372,6 +1703,11 @@ impl GridController {
     }
 }
 
+fn glide_from(tile: &mut TileData, [x, y, size]: flow::Place) {
+    tile.glides = true;
+    (tile.from_x, tile.from_y, tile.from_size) = (x as f32, y as f32, size as f32);
+}
+
 /// Thumbnails are opaque, so they can be uploaded as they are.
 pub(crate) fn image_from_pixels(px: &ThumbnailPixels) -> Option<Image> {
     let expected = u64::from(px.width) * u64::from(px.height) * 4;
@@ -1474,6 +1810,36 @@ mod tests {
     }
 
     #[test]
+    fn a_push_runs_out_smoothly_and_a_stop_before_lifting_does_not_push() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut push = Push::default();
+        for i in 0..10 {
+            push.add(16.0, at(i * 8));
+        }
+        let speed = push.speed(at(80));
+        assert!((speed - 2000.0).abs() < 1.0, "{speed}");
+        assert_eq!(push.speed(at(140)), 0.0);
+        assert_eq!(Push::default().speed(start), 0.0);
+        let mut glide = Glide {
+            target: speed * Glide::COASTS_FOR,
+            speed,
+            at: start,
+            coasts: true,
+        };
+        let (mut position, mut step) = (0.0, f64::INFINITY);
+        for frame in 1..=300 {
+            let next = glide.advance(position, start + frame * Duration::from_millis(8));
+            assert!(
+                next >= position && next - position < step,
+                "it only slows down"
+            );
+            (step, position) = (next - position, next);
+        }
+        assert!((position - 700.0).abs() < 3.0, "{position}");
+    }
+
+    #[test]
     fn a_glide_arrives_without_overshooting() {
         let start = Instant::now();
         let frame = Duration::from_millis(16);
@@ -1481,6 +1847,7 @@ mod tests {
             target: 300.0,
             speed: 0.0,
             at: start,
+            coasts: false,
         };
         let mut position = 0.0;
         for step in 1..=30 {
@@ -1493,5 +1860,28 @@ mod tests {
             }
         }
         assert!(300.0 - position < 0.5, "{position}");
+    }
+
+    #[test]
+    fn dates_only_hold_still_while_photos_rush_by() {
+        let start = Instant::now();
+        let scroll = |rush: &mut Rush, from: u64, for_ms: u64, speed: f64, y: &mut f64| {
+            for at in (from..from + for_ms).step_by(16) {
+                *y += speed * 0.016;
+                rush.moved(*y, start + Duration::from_millis(at));
+            }
+        };
+        let (mut rush, mut y) = (Rush::default(), 0.0);
+        scroll(&mut rush, 0, 500, 500.0, &mut y);
+        assert!(!rush.on, "a date can be followed at this speed");
+        scroll(&mut rush, 500, 300, -5_000.0, &mut y);
+        assert!(rush.on);
+        scroll(&mut rush, 800, 300, 900.0, &mut y);
+        assert!(rush.on, "in between it stays as it is");
+        scroll(&mut rush, 1_100, 400, 300.0, &mut y);
+        assert!(!rush.on);
+        // Going somewhere else at once is no movement.
+        rush.moved(y + 90_000.0, start + Duration::from_millis(3_000));
+        assert!(!rush.on);
     }
 }

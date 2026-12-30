@@ -318,12 +318,7 @@ fn apply_locale(
     };
     let locale = opts.locale.or_else(saved).unwrap_or_else(UiLocale::detect);
     chrome::apply_desktop_style(ui, locale);
-    if let Err(err) = slint::select_bundled_translation(locale.translation_id()) {
-        eprintln!(
-            "albumen: warning: could not select translation `{}`: {err:?}",
-            locale.translation_id()
-        );
-    }
+    chrome::apply_language(ui, locale);
     locale
 }
 

@@ -14,9 +14,9 @@ Similarly, targeting Windows, macOS, Linux, and mobile simultaneously from day o
 
 ## Decision
 1. **Positioning:** Local non-destructive photo library manager **plus** a fast double-click image viewer.
-   - Users add existing folders as library roots; Albumen never moves, renames, or reorganizes user directories.
-   - All indexes, thumbnails, albums, favorites, and user overrides live in Albumen's own storage (`library.db`, `index.db`, `thumbs/*.pack`), except when the user explicitly triggers EXIF write-back, lossless rotation, or Recycle Bin deletion.
-2. **Platform rollout:** **Windows first** (MVP through `v1.0`) -> **macOS** (`v1.x`) -> **Linux** (`v1.x`). **No mobile apps.**
+   - Users add existing folders as library roots; indexing does not move or rename directories. Only an explicit album rename changes the directory name.
+   - All indexes, thumbnails, favorites, and user overrides live in Albumen's own storage (`library.db`, `index.db`, `thumbs/*.pack`), except when the user explicitly triggers EXIF write-back, lossless rotation, or Recycle Bin deletion.
+2. **Platform rollout.** Windows is primary. Maintain Linux parity and an experimental Apple silicon build. No mobile apps.
 3. **Future-proofing:** All core crates (`model`, `db`, `jobs`, `scan`, `decode`, `metadata`, `thumb`, `media`, `core-api`) are OS-agnostic; OS APIs sit behind traits implemented in `crates/platform-win` (and later `platform-mac`, `platform-linux`). Photos carry a stable `ContentHash` (BLAKE3) so multi-device sync remains possible in `v2+` without schema redesign.
 
 ## Consequences

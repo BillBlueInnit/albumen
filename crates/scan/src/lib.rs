@@ -693,4 +693,54 @@ mod tests {
         assert_eq!(items[1].entry.status, FileStatus::Offline);
         assert!(items[1].entry.is_cloud_placeholder);
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn platform_dir_reader_does_not_follow_symlinks_or_drop_broken_links() {
+        use std::os::unix::fs::symlink;
+
+        let tmp = TempDir::new().unwrap();
+        let outside = TempDir::new().unwrap();
+        File::create(tmp.path().join("real.jpg")).unwrap();
+        File::create(outside.path().join("ext.jpg")).unwrap();
+        symlink(
+            outside.path().join("ext.jpg"),
+            tmp.path().join("ext_link.jpg"),
+        )
+        .unwrap();
+        symlink(
+            tmp.path().join("missing.jpg"),
+            tmp.path().join("broken.jpg"),
+        )
+        .unwrap();
+        symlink(tmp.path(), tmp.path().join("loop_dir")).unwrap();
+
+        let entries = PlatformDirReader.read_dir(tmp.path()).unwrap();
+        let names: Vec<_> = entries
+            .iter()
+            .map(|e| {
+                (
+                    e.name.to_string_lossy().into_owned(),
+                    e.is_symlink_or_junction,
+                )
+            })
+            .collect();
+        assert!(names.contains(&("real.jpg".to_owned(), false)));
+        assert!(names.contains(&("ext_link.jpg".to_owned(), true)));
+        assert!(names.contains(&("broken.jpg".to_owned(), true)));
+        assert!(names.contains(&("loop_dir".to_owned(), true)));
+
+        let batch = scan_root_default(
+            tmp.path(),
+            VolumeId(1),
+            &HashMap::new(),
+            &ScanOptions {
+                full_rescan: true,
+                compute_hashes: false,
+            },
+        );
+        assert_eq!(batch.upserts.len(), 1);
+        assert_eq!(batch.upserts[0].rel_path, "real.jpg");
+        assert_eq!(batch.stats.symlinks_skipped, 3);
+    }
 }

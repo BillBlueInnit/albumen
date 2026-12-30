@@ -44,7 +44,7 @@ impl AppShell {
         let Ok(snap) = self.dedupe.try_borrow().map(|d| d.build_ui_snapshot()) else {
             return;
         };
-        let locale = self.locale;
+        let locale = self.locale.get();
         let selected = snap.selected_recycle_count;
         let summary = match (locale, snap.total_reclaimable_label.as_str()) {
             (UiLocale::ZhCn, "") => format!("{} 组", snap.total_groups),
@@ -115,7 +115,7 @@ impl AppShell {
             .find(|member| member.is_kept)
             .or(group.members.first())
             .map_or(group.title, |member| member.file_name.clone());
-        let summary = match (self.locale, group.reclaimable_label.as_str()) {
+        let summary = match (self.locale.get(), group.reclaimable_label.as_str()) {
             (_, "") => group.summary,
             (UiLocale::ZhCn, size) => format!("{} · 可释放 {size}", group.summary),
             (UiLocale::En, size) => format!("{} · {size} can be freed", group.summary),
@@ -135,7 +135,7 @@ impl AppShell {
             member.dims_label,
             member.size_label,
             if member.distance > 0 {
-                match self.locale {
+                match self.locale.get() {
                     UiLocale::ZhCn => format!("差异 {}", member.distance),
                     UiLocale::En => format!("differs by {}", member.distance),
                 }

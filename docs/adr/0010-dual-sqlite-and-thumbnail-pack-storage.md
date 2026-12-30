@@ -1,5 +1,7 @@
 # ADR 0010: Storage Split — Dual SQLite Databases, BLAKE3 Identity & Thumbnail Pack Files
 
+> **Beta 3 update.** Folder albums are derived from immediate parent paths. Favorites, explicit pairing choices and the last metadata undo receipt live in the durable library. Album rename is a separate user action. The scanner remains read-only. The original decision follows for context.
+
 - **Status:** Accepted
 - **Date:** 2026-12-27
 

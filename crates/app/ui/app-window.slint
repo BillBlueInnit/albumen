@@ -5,10 +5,12 @@
 // moves while nothing happens (ADR 0021).
 import { Motion, Page, Entrance } from "motion.slint";
 import { Theme, Metrics, ViewerBackground, DesktopStyle } from "theme.slint";
-import { Tip, IconButton, TextField, EmptyState, Label, Caption, MenuPanel, MenuEntry } from "widgets/controls.slint";
+import { Dialog, Paragraph, Button, Tip, IconButton, TextField, EmptyState, Label, Caption, MenuPanel, MenuEntry } from "widgets/controls.slint";
 import { TimelineGrid, GridState, TileData, HeaderData, MediaBadgeKind } from "pages/timeline-grid.slint";
 import { Library, LibraryDialog, AppView, CardItem, NavItem, CollectionOverview } from "pages/library.slint";
 import { FolderStrip, FolderPicker, FolderRow } from "pages/folder-picker.slint";
+import { AlbumLook, AlbumPeek, LookPicture } from "pages/album-look.slint";
+import { Pointer } from "pointer.slint";
 import { TitleBar, WindowButtons } from "frame/title-bar.slint";
 import { Pane } from "frame/pane.slint";
 import { Header } from "frame/header.slint";
@@ -17,8 +19,12 @@ import { SettingsState, SettingsView, RootItem } from "pages/settings-view.slint
 import { StorageState, StoragePhase, StorageDialogs } from "pages/storage.slint";
 import { BatchInfoState, BatchInfoPhase, BatchInfoDialogs } from "pages/batch-info.slint";
 import { DedupeState, DedupeView, DedupeMode, DedupeMemberItem, DedupeGroupItem } from "pages/dedupe-view.slint";
-import { MetaState, MetadataEditor, InfoLine, MetadataFilterMode, MetadataSectionItem, MetadataFieldItem } from "viewer/metadata-editor.slint";
-import { ViewerState, PhotoViewer } from "viewer/viewer.slint";
+import { MetaState, MetadataEditor, InfoLine, Plot, MetadataFilterMode, MetadataSectionItem, MetadataFieldItem } from "viewer/metadata-editor.slint";
+import { EditState, EditTool } from "viewer/edit-state.slint";
+import { PhotoEditor } from "viewer/photo-editor.slint";
+import { ViewerState } from "viewer/viewer-state.slint";
+import { PhotoViewer } from "viewer/viewer.slint";
+import { QuickView } from "viewer/quick-view.slint";
 import { Periods, PeriodLevel, PeriodCard, PeriodHeading, PeriodOverview } from "pages/periods.slint";
 import { StripItem } from "viewer/filmstrip.slint";
 import {
@@ -27,10 +33,10 @@ import {
 } from "frame/dialogs.slint";
 
 export {
-    Theme, Metrics, ViewerBackground, DesktopStyle, Library, LibraryDialog, AppView, CardItem, NavItem, FolderPicker, FolderRow, GridState,
+    Theme, Metrics, Pointer, AlbumLook, LookPicture, ViewerBackground, DesktopStyle, Library, LibraryDialog, AppView, CardItem, NavItem, FolderPicker, FolderRow, GridState,
     TileData, HeaderData, MediaBadgeKind, SearchState, SettingsState, RootItem, StorageState, StoragePhase, BatchInfoState, BatchInfoPhase, DedupeState, DedupeMode,
-    DedupeMemberItem, DedupeGroupItem, MetaState, InfoLine, MetadataFilterMode, MetadataSectionItem, MetadataFieldItem,
-    Periods, PeriodLevel, PeriodCard, PeriodHeading, ViewerState, StripItem, CloudState, HydrationOverlayPhase, TimeShiftState, TimeShiftDiffItem, DiagnosticsState,
+    DedupeMemberItem, DedupeGroupItem, MetaState, InfoLine, Plot, MetadataFilterMode, MetadataSectionItem, MetadataFieldItem,
+    Periods, PeriodLevel, PeriodCard, PeriodHeading, EditState, EditTool, ViewerState, StripItem, CloudState, HydrationOverlayPhase, TimeShiftState, TimeShiftDiffItem, DiagnosticsState,
 }
 
 export component AppWindow inherits Window {
@@ -53,10 +59,10 @@ export component AppWindow inherits Window {
     in property <int> caption-hover;
     in property <bool> is-maximized;
     // Areas of the title bar that take clicks instead of moving the window.
-    out property <length> client-left-x: ViewerState.open ? viewer.left-area-x : menu-btn.x;
-    out property <length> client-left-w: ViewerState.open ? viewer.left-area-w : menu-btn.width;
-    out property <length> client-right-x: ViewerState.open ? viewer.right-area-x : root.wide-search ? search-field.x : search-btn.x;
-    out property <length> client-right-w: ViewerState.open ? viewer.right-area-w : root.wide-search ? search-field.width : search-btn.width;
+    out property <length> client-left-x: EditState.open ? editor.left-area-x : ViewerState.full-view ? viewer.left-area-x : menu-btn.x;
+    out property <length> client-left-w: EditState.open ? editor.left-area-w : ViewerState.full-view ? viewer.left-area-w : menu-btn.width;
+    out property <length> client-right-x: EditState.open ? editor.right-area-x : ViewerState.full-view ? viewer.right-area-x : root.wide-search ? search-field.x : search-btn.x;
+    out property <length> client-right-w: EditState.open ? editor.right-area-w : ViewerState.full-view ? viewer.right-area-w : root.wide-search ? search-field.width : search-btn.width;
     callback client-areas-changed();
     changed client-left-x => { root.client-areas-changed(); }
     changed client-left-w => { root.client-areas-changed(); }
@@ -96,7 +102,11 @@ export component AppWindow inherits Window {
     changed roomy => { root.edge-moves = false; root.pane-open = root.roomy; }
     changed minimal => { root.pane-open = root.roomy; }
     out property <length> sidebar-width: root.roomy && root.pane-open ? root.pane-width : root.minimal ? 0px : 48px;
-    // The content slides along with the edge of the pane. It gets its final width at once.
+    // The content slides along with the edge of the pane. It is laid out for its final width at
+    // once, while the sheet below it always reaches to the panel or the edge of the window.
+    private property <length> content-width: root.width - root.sidebar-width - (root.info-open && root.info-docked ? root.info-width : 0px);
+    private property <length> info-edge: root.info-open && root.info-docked ? root.info-width : 0px;
+    animate info-edge { duration: Motion.spatial; easing: Motion.effects-curve; }
     private property <length> pane-edge: root.sidebar-width;
     private property <bool> edge-moves;
     animate pane-edge { duration: root.edge-moves ? Motion.spatial : 0ms; easing: Motion.effects-curve; }
@@ -104,9 +114,9 @@ export component AppWindow inherits Window {
     // Where the photo grid starts, so that Rust can place the opening photo on its tile.
     out property <length> content-top: Metrics.toolbar-height + root.header-height + body.grid-y;
 
-    private property <bool> asking: Library.dialog != LibraryDialog.none || DedupeState.confirm-open
+    private property <bool> asking: Library.setup-open || Library.dialog != LibraryDialog.none || DedupeState.confirm-open
         || TimeShiftState.open || DiagnosticsState.open || StorageState.phase != StoragePhase.none || BatchInfoState.phase != BatchInfoPhase.none || CloudState.phase != HydrationOverlayPhase.hidden;
-    private property <bool> covered: root.asking || ViewerState.open;
+    private property <bool> covered: root.asking || ViewerState.open || AlbumLook.open;
     changed covered => { if !self.covered { root.focus-page(); } }
     // A dialog above the viewer gives the keyboard back to the viewer.
     changed asking => { if !self.asking { root.focus-page(); } }
@@ -116,7 +126,13 @@ export component AppWindow inherits Window {
     init => { root.focus-page(); }
 
     function focus-page() {
-        if root.covered { if ViewerState.open && !root.asking { viewer.focus-info(); } return; }
+        if root.covered {
+            if EditState.open && !root.asking { editor.focus(); }
+            else if ViewerState.full-view && !root.asking { viewer.focus-info(); }
+            else if ViewerState.open && !root.asking { quick.focus(); }
+            else if AlbumLook.open && !root.asking { album-peek.focus(); }
+            return;
+        }
         if Library.view == AppView.search { if root.wide-search { search-field.focus(); } else { search-bar.focus-field(); } }
         else if Library.shows-grid { grid.focus(); }
         else { page.focus(); }
@@ -125,7 +141,15 @@ export component AppWindow inherits Window {
     shell := FocusScope {
         visible: !viewer.covers-library;
         enabled: !root.covered;
+        key-released(event) => {
+            if event.text == Key.Space { AlbumLook.end(); }
+            EventResult.reject
+        }
         key-pressed(event) => {
+            if event.text == Key.Space && Pointer.album >= 0 {
+                if !event.repeat { AlbumLook.asked += 1; }
+                return EventResult.accept;
+            }
             if event.text == Key.Escape {
                 if root.floating { root.pane-open = false; menu-btn.focus(); }
                 else if root.info-open { root.toggle-info(); }
@@ -215,7 +239,7 @@ export component AppWindow inherits Window {
         sheet := Rectangle {
             x: root.pane-edge;
             y: Metrics.toolbar-height;
-            width: parent.width - root.sidebar-width - (root.info-open && root.info-docked ? root.info-width : 0px);
+            width: parent.width - root.pane-edge - root.info-edge;
             height: parent.height - self.y;
             background: Theme.canvas;
             border-top-left-radius: root.sidebar-width > 0px ? Metrics.radius-overlay : 0px;
@@ -234,7 +258,9 @@ export component AppWindow inherits Window {
 
             body := FocusScope {
                 enabled: !root.floating;
+                x: 0px;
                 y: root.header-height;
+                width: root.content-width;
                 height: parent.height - self.y;
                 private property <bool> searching: Library.view == AppView.search;
                 // The navigation already shows the first level when it is open.
@@ -257,6 +283,7 @@ export component AppWindow inherits Window {
                         enabled: Library.shows-grid && !root.covered;
                         y: body.grid-y;
                         height: max(0px, parent.height - body.grid-y);
+                        right-edge: sheet.width;
                         menu-requested(x, y) => { photo-menu.place-x = x; photo-menu.place-y = y; menu.show(); }
                     }
                 }
@@ -264,7 +291,7 @@ export component AppWindow inherits Window {
                     y: body.grid-y;
                     height: parent.height - self.y;
                     icon: Library.view == AppView.favorites ? "heart" : Library.view == AppView.albums ? "albums"
-                        : Library.has-folders ? "timeline" : "add-folder";
+                        : Library.has-folders ? "timeline" : "search";
                     busy: Library.scan-active && Library.view == AppView.timeline;
                     ratio: Library.scan-ratio;
                     title: Library.view == AppView.favorites ? @tr("No favorites yet")
@@ -272,18 +299,15 @@ export component AppWindow inherits Window {
                         : Library.view == AppView.folders ? @tr("No photos in this folder")
                         : Library.scan-active ? Library.scan-status
                         : Library.has-folders ? @tr("No photos or videos were found in these folders.")
-                        : @tr("Bring your photos together");
+                        : @tr("Index photos");
                     message: Library.view == AppView.favorites ? @tr("Select photos and press the heart to find them here.")
-                        : Library.view == AppView.albums ? @tr("Select photos in the timeline and add them to this album.")
+                        : Library.view == AppView.albums ? @tr("Albums show photos and videos directly inside each folder.")
                         : Library.view != AppView.timeline || Library.scan-active ? ""
-                        : Library.has-folders ? "" : @tr("Choose the folders with your photos. They stay where they are and are never changed without asking.");
+                        : Library.has-folders ? "" : @tr("Find photos and videos on your drives and browse them together in Albumen.");
                     private property <bool> can-add: Library.view == AppView.timeline && Library.can-add-folder && !Library.scan-active;
-                    private property <bool> offers-pictures: self.can-add && !Library.has-folders && Library.pictures-folder != "";
-                    action: self.offers-pictures ? @tr("Add “{}”", Library.pictures-folder) : self.can-add ? @tr("Add Folder") : "";
-                    action-icon: "add-folder";
-                    second-action: self.offers-pictures ? @tr("Choose another folder") : "";
-                    clicked => { if self.offers-pictures { Library.add-pictures-folder(); } else { Library.add-folder(); } }
-                    second-clicked => { Library.add-folder(); }
+                    action: self.can-add ? @tr("Start indexing") : "";
+                    action-icon: "search";
+                    clicked => { Library.index-photos(); }
                 }
                 if body.searching && GridState.item-count == 0 : SearchHint {
                     y: body.grid-y;
@@ -303,13 +327,13 @@ export component AppWindow inherits Window {
                     if Library.view == AppView.albums : CollectionOverview {
                         empty-icon: "albums";
                         empty-title: @tr("No albums yet");
-                        empty-message: @tr("An album collects photos from different folders without moving them.");
-                        empty-action: @tr("New Album");
-                        empty-action-icon: "plus";
-                        empty-clicked => { Library.new-album(); }
+                        empty-message: @tr("Albums show photos and videos directly inside each folder.");
+                        empty-action: Library.can-add-folder && !Library.scan-active ? @tr("Start indexing") : "";
+                        empty-action-icon: "search";
+                        empty-clicked => { Library.index-photos(); }
                     }
                     if Library.view == AppView.duplicates : DedupeView {}
-                    if Library.view == AppView.settings : SettingsView {}
+                    if Library.view == AppView.settings : SettingsView { x: 0px; width: sheet.width; window-width: root.width; window-height: root.height; }
                 }
             }
         }
@@ -333,6 +357,7 @@ export component AppWindow inherits Window {
             TouchArea { scroll-event(event) => { EventResult.accept } }
             info := MetadataEditor {
                 enabled: root.info-open && !root.covered;
+                final-width: root.minimal ? parent.width : MetaState.expanded ? parent.room : root.info-width;
                 close-requested => { root.toggle-info(); }
             }
             if !root.info-docked : Rectangle { x: 0px; width: 1px; background: Theme.subtle-border; }
@@ -358,11 +383,17 @@ export component AppWindow inherits Window {
     }
 
     viewer := PhotoViewer {
-        enabled: ViewerState.open && !root.asking;
+        enabled: ViewerState.full-view && !root.asking && !EditState.open;
+        lends-photo: editor.present;
+        editing: editor.shown;
+        edit-entered: editor.entered;
         hovered-button: root.caption-hover;
         // Rust takes this back before the library can be seen again.
         changed covers-library => { if self.covers-library { Theme.above-photo = true; } }
     }
+    album-peek := AlbumPeek { enabled: AlbumLook.open && !root.asking; }
+    quick := QuickView { enabled: ViewerState.open && ViewerState.quick && !root.asking; }
+    editor := PhotoEditor { enabled: EditState.open && !root.asking; }
     if Metrics.windows-chrome && !ViewerState.fullscreen : WindowButtons {
         x: parent.width - self.width;
         y: 0px;
@@ -374,6 +405,21 @@ export component AppWindow inherits Window {
         glass: viewer.buttons-glass;
     }
 
+    if Library.setup-open : Dialog {
+        title: @tr("Scan local drives?");
+        message: @tr("Albumen will scan local drives for photos and videos and build an index. Your files won’t be moved, changed, or uploaded. You can adjust the scan scope in Settings at any time.");
+        card-width: 488px;
+        confirm: @tr("Start scan");
+        cancel: @tr("Cancel");
+        can-confirm: true;
+        confirmed => { Library.finish-setup(true); }
+        dismissed => { Library.finish-setup(false); }
+        if Library.expanding-scope : Paragraph {
+            text: @tr("Removing the last folder expands the scan to all local drives, including connected removable drives.");
+            color: Theme.text-primary;
+        }
+        if Library.setup-error != "" : Paragraph { text: Library.setup-error; color: Theme.status-error; }
+    }
     LibraryDialogs { visible: Library.dialog != LibraryDialog.none || DedupeState.confirm-open; }
     if TimeShiftState.open : TimeShiftDialog {}
     if DiagnosticsState.open : DiagnosticsDialog {}
@@ -419,16 +465,6 @@ export component AppWindow inherits Window {
                         hint: "F";
                         clicked => { menu.close(); Library.toggle-favorite(true); }
                     }
-                    MenuEntry {
-                        icon: "add-album";
-                        label: @tr("Add to Album");
-                        clicked => { menu.close(); Library.choose-album(true); }
-                    }
-                    if Library.is-custom-album : MenuEntry {
-                        icon: "remove";
-                        label: @tr("Remove from Album");
-                        clicked => { menu.close(); Library.remove-from-album(true); }
-                    }
                     if !Library.menu-is-single : MenuEntry {
                         icon: "edit";
                         label: @tr("Edit Info");
@@ -460,7 +496,7 @@ export component AppWindow inherits Window {
         visible: self.shown > 0.01;
         opacity: self.shown;
         x: (parent.width - self.width) / 2;
-        y: parent.height - self.height - 20px + (1 - self.shown) * Motion.rise;
+        y: parent.height - self.height - (EditState.open ? 116px : ViewerState.full-view ? viewer.strip-room + 16px : 20px) + (1 - self.shown) * Motion.rise;
         width: min(message.preferred-width + 36px, parent.width - 32px);
         height: 40px;
         border-radius: Metrics.radius-overlay;

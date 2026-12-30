@@ -1,0 +1,60 @@
+// The pieces that float above an open photo. The viewer and the editor are built from the same
+// ones and put them in the same places, so going from one to the other moves nothing but the photo.
+import { Theme, Metrics } from "../theme.slint";
+
+// A group of controls on top of the photo.
+export component Glass inherits Rectangle {
+    in property <bool> interactive: true;
+    height: 40px;
+    border-radius: Metrics.radius-overlay;
+    background: Theme.glass;
+    border-width: 1px;
+    border-color: Theme.glass-border;
+    drop-shadow-blur: 12px;
+    drop-shadow-offset-y: 3px;
+    drop-shadow-color: Theme.shadow;
+    // What lies below gets no clicks and does not scroll.
+    // Swiping goes on to the photo below, even over a bar that has faded out.
+    TouchArea { enabled: root.interactive; scroll-event(event) => { event.delta-x == 0px ? EventResult.accept : EventResult.reject } }
+}
+
+export component GlassText inherits Text {
+    color: Theme.glass-ink;
+    font-family: Metrics.font-family;
+    font-size: 13px;
+    vertical-alignment: center;
+    overflow: elide;
+}
+
+// The bar in one of the upper corners. If the buttons of the window are in that corner, it
+// unfolds from behind them.
+export component CornerBar inherits Glass {
+    in property <bool> trailing;
+    // What the buttons of the window take, measured from the edge.
+    in property <length> room;
+    in property <length> controls-width;
+    in property <float> unfolded: 1;
+    out property <bool> has-hover: hover.has-hover;
+    out property <length> margin: self.buttons == 0px ? 12px : 8px;
+    private property <length> buttons: max(0px, root.room - 8px);
+
+    y: 8px;
+    width: self.buttons == 0px ? root.controls-width
+        : self.buttons - 8px + (root.controls-width + 8px) * root.unfolded;
+    visible: self.opacity > 0.01;
+    hover := TouchArea { enabled: root.interactive; }
+    Rectangle {
+        clip: root.buttons > 0px && root.unfolded < 1;
+        if root.buttons > 0px : Rectangle {
+            x: root.trailing ? parent.width - root.buttons + 4px : root.buttons - 5px;
+            width: 1px;
+            height: 18px;
+            background: Theme.glass-border;
+        }
+        Rectangle {
+            x: root.trailing ? parent.width - root.buttons - self.width : root.buttons;
+            width: root.controls-width;
+            @children
+        }
+    }
+}

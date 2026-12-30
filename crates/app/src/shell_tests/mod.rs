@@ -1,7 +1,7 @@
 //! Exercise the real Slint tree without a native window, user data, or a file picker.
 #![forbid(unsafe_code)]
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
@@ -14,7 +14,7 @@ use crate::chrome;
 use crate::format::UiLocale;
 use crate::{AppView, AppWindow, Library, LibraryDialog, Metrics, SearchState, Theme};
 
-mod library;
+pub(crate) mod library;
 mod viewer;
 
 thread_local! {
@@ -34,7 +34,7 @@ impl Platform for TestPlatform {
     }
 }
 
-fn advance(ms: u64) {
+pub(crate) fn advance(ms: u64) {
     CLOCK.set(CLOCK.get() + Duration::from_millis(ms));
     platform::update_timers_and_animations();
 }
@@ -103,6 +103,252 @@ fn press(window: &MinimalSoftwareWindow, text: impl Into<slint::SharedString>) {
 }
 
 #[test]
+fn large_photo_switches_between_overview_and_detail() {
+    use crate::{EditState, ViewerState};
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    platform::set_platform(Box::new(TestPlatform(window.clone()))).expect("software backend");
+    let ui = AppWindow::new().unwrap();
+    chrome::apply_desktop_style(&ui, UiLocale::En);
+    ui.global::<Metrics>().set_reduced_motion(true);
+    ui.show().unwrap();
+    window.set_size(LogicalSize::new(800., 540.));
+    let state = ui.global::<ViewerState>();
+    let make = |pixel: [u8; 3]| {
+        slint::Image::from_rgb8(slint::SharedPixelBuffer::clone_from_slice(
+            &pixel.repeat(80 * 60),
+            80,
+            60,
+        ))
+    };
+    state.set_image(make([221, 66, 44]));
+    state.set_has_image(true);
+    state.set_open(true);
+    state.set_image_x(-3072.);
+    state.set_image_y(-4370.);
+    state.set_image_w(6944.);
+    state.set_image_h(9280.);
+    state.set_detail(make([32, 202, 70]));
+    state.set_detail_x(3000. / 6944.);
+    state.set_detail_y(4300. / 9280.);
+    state.set_detail_w(960. / 6944.);
+    state.set_detail_h(680. / 9280.);
+    render(&window, "detail");
+    let center = |frame: &slint::SharedPixelBuffer<Rgb8Pixel>| frame.as_slice()[270 * 800 + 400];
+    assert!(center(&draw(&window)).g > 175);
+    state.set_image_x(-3540.);
+    render(&window, "overview");
+    assert!(center(&draw(&window)).r > 190);
+    let edit = ui.global::<EditState>();
+    edit.set_ready(true);
+    let mut sample = slint::SharedPixelBuffer::<Rgb8Pixel>::new(640, 400);
+    for (i, pixel) in sample.make_mut_slice().iter_mut().enumerate() {
+        let (x, y) = (i % 640, i / 640);
+        *pixel = if y < 245 {
+            Rgb8Pixel {
+                r: (80 + y / 2) as u8,
+                g: (165 + y / 4) as u8,
+                b: 232,
+            }
+        } else {
+            Rgb8Pixel {
+                r: 38,
+                g: (145 - (y - 245) / 2) as u8,
+                b: 138,
+            }
+        };
+        if (x as i32 - 435).pow(2) + (y as i32 - 139).pow(2) < 68 * 68 {
+            *pixel = Rgb8Pixel {
+                r: 255,
+                g: 217,
+                b: 127,
+            };
+        }
+        if y < 270 && y > 106 + x.abs_diff(202) * 2 / 3 {
+            *pixel = Rgb8Pixel {
+                r: 49,
+                g: 100,
+                b: 108,
+            };
+        }
+        if y < 285 && y > 125 + x.abs_diff(555) * 3 / 4 {
+            *pixel = Rgb8Pixel {
+                r: 21,
+                g: 81,
+                b: 90,
+            };
+        }
+    }
+    let image = slint::Image::from_rgb8(sample);
+    edit.set_photo(image.clone());
+    edit.set_photo_w(640.);
+    edit.set_photo_h(400.);
+    let keep = |x: f32, w: f32| {
+        edit.set_crop_x(x);
+        edit.set_view_x(x);
+        edit.set_crop_w(w);
+        edit.set_view_w(w);
+        edit.set_crop_h(400.);
+        edit.set_view_h(400.);
+    };
+    keep(0., 640.);
+    edit.set_width("640".into());
+    edit.set_height("400".into());
+    edit.set_open(true);
+    render(&window, "editor");
+    // The controls lie where those of the viewer were, and take clicks there.
+    let end = ui.get_client_right_x() + ui.get_client_right_w();
+    let left = ui.global::<Metrics>().get_buttons_right().max(12.);
+    assert_eq!(end, 800. - left);
+
+    // An edge reports how far it was pulled in pixels of the photo, the middle moves it.
+    let pulled = Rc::new(RefCell::new(Vec::new()));
+    let calls = pulled.clone();
+    edit.on_grab(move |x, y| calls.borrow_mut().push((x as f32, y as f32)));
+    let calls = pulled.clone();
+    edit.on_pull(move |x, y| calls.borrow_mut().push((x, y)));
+    let settled = Rc::new(Cell::new(0));
+    let calls = settled.clone();
+    edit.on_settle(move || calls.set(calls.get() + 1));
+    // 540 - 52 for the tools - 60 for the scale - 64 for the bars.
+    let scale = (364.0_f32 / 400.).min((800. - 64.) / 640.);
+    let (mid, high) = (400., 64. + 364. / 2.);
+    let button = PointerEventButton::Left;
+    let drag = |from: (f32, f32), to: (f32, f32)| {
+        let at = |(x, y)| LogicalPosition::new(x, y);
+        window.dispatch_event(WindowEvent::PointerMoved { position: at(from) });
+        window.dispatch_event(WindowEvent::PointerPressed {
+            position: at(from),
+            button,
+        });
+        window.dispatch_event(WindowEvent::PointerMoved { position: at(to) });
+        window.dispatch_event(WindowEvent::PointerReleased {
+            position: at(to),
+            button,
+        });
+        platform::update_timers_and_animations();
+    };
+    drag((mid + 320. * scale, high), (mid + 280. * scale, high));
+    drag((mid, high), (mid + 10. * scale, high));
+    let seen = pulled.take();
+    assert_eq!((seen[0], seen[2]), ((1., 0.), (0., 0.)));
+    assert!((seen[1].0 + 40.).abs() < 0.5 && (seen[3].0 - 10.).abs() < 0.5);
+    assert_eq!(settled.get(), 2);
+
+    // Saving is offered once there is something to save, and starts nothing by itself.
+    let wrote = Rc::new(Cell::new(0));
+    let copy = wrote.clone();
+    edit.on_save(move |replace| copy.set(if replace { 2 } else { 1 }));
+    click(&window, end - 30., 28.);
+    render(&window, "save-unchanged");
+    edit.set_changed(true);
+    edit.set_can_undo(true);
+    edit.set_can_replace(true);
+    click(&window, end - 30., 28.);
+    render(&window, "save-choice");
+    assert_eq!(wrote.get(), 0);
+    // The first choice is the one that can do no harm.
+    click(&window, end - 60., 74.);
+    assert_eq!(wrote.get(), 1);
+    advance(300);
+    click(&window, end - 30., 28.);
+    render(&window, "save-choice-again");
+    click(&window, end - 60., 110.);
+    render(&window, "replace");
+    assert_eq!(wrote.get(), 1, "replacing asks again");
+    press(&window, slint::platform::Key::Escape);
+    advance(300);
+    render(&window, "replace-dismissed");
+    assert!(edit.get_open());
+
+    // Leaving with changes asks, without them it does not.
+    let closed = Rc::new(Cell::new(0));
+    let calls = closed.clone();
+    edit.on_close(move || calls.set(calls.get() + 1));
+    press(&window, slint::platform::Key::Escape);
+    render(&window, "leave");
+    assert_eq!(closed.get(), 0);
+    press(&window, slint::platform::Key::Escape);
+    advance(300);
+    edit.set_changed(false);
+    render(&window, "stay");
+    press(&window, slint::platform::Key::Escape);
+    assert_eq!(closed.get(), 1);
+
+    // What is covered is given as places on what is kept.
+    let received = Rc::new(Cell::new(None));
+    let seen = received.clone();
+    edit.on_cover(move |x0, y0, x1, y1| seen.set(Some([x0, y0, x1, y1])));
+    edit.set_tool(crate::EditTool::Cover);
+    advance(300);
+    draw(&window);
+    drag(
+        (mid - 160. * scale, high - 100. * scale),
+        (mid + 160. * scale, high + 100. * scale),
+    );
+    render(&window, "covered");
+    let places = received.take().unwrap();
+    for (place, expected) in places.into_iter().zip([0.25, 0.25, 0.75, 0.75]) {
+        assert!((place - expected).abs() < 0.01, "{places:?}");
+    }
+    for (tool, tag) in [
+        (crate::EditTool::Crop, "crop"),
+        (crate::EditTool::Draw, "draw"),
+        (crate::EditTool::Resize, "resize"),
+    ] {
+        edit.set_tool(tool);
+        for (width, height) in [(800., 400.), (500., 600.), (360., 240.)] {
+            window.set_size(LogicalSize::new(width, height));
+            render(&window, &format!("editor-{tag}"));
+        }
+    }
+    window.set_size(LogicalSize::new(800., 540.));
+    let plot = crate::shell::plot(
+        albumen_core_api::editor::histogram(image.to_rgba8().unwrap().as_bytes()).as_ref(),
+    );
+    assert!(plot.has_data && plot.red.starts_with("M0 340L0") && plot.luminance.starts_with('M'));
+    edit.set_open(false);
+    advance(500);
+    draw(&window);
+    advance(500);
+    window.set_size(LogicalSize::new(1160., 760.));
+    state.set_image_x(50.);
+    state.set_image_y(70.);
+    state.set_image_w(800.);
+    state.set_image_h(500.);
+    state.set_detail_w(0.);
+    state.set_image(image);
+    state.set_info_open(true);
+    ui.global::<crate::MetaState>().set_plot(plot);
+    ui.global::<crate::MetaState>().set_has_target(true);
+    render(&window, "info-graph");
+    state.set_open(false);
+    let batch = ui.global::<crate::BatchInfoState>();
+    batch.set_title("Edit Info of 3 Photos".into());
+    batch.set_can_undo(true);
+    batch.set_phase(crate::BatchInfoPhase::Edit);
+    window.set_size(LogicalSize::new(360., 240.));
+    render(&window, "batch-small");
+    batch.set_phase(crate::BatchInfoPhase::None);
+    let library = ui.global::<Library>();
+    library.set_can_add_folder(true);
+    chrome::apply_desktop_style(&ui, UiLocale::ZhCn);
+    slint::select_bundled_translation("zh_CN").unwrap();
+    ui.global::<Theme>().set_prefers_dark(false);
+    window.set_size(LogicalSize::new(1160., 760.));
+    library.set_setup_open(true);
+    let response = Rc::new(Cell::new(None));
+    let called = response.clone();
+    library.on_finish_setup(move |confirm| called.set(Some(confirm)));
+    render(&window, "Albumen-confirm-drives");
+    assert!(response.get().is_none());
+    press(&window, slint::platform::Key::Escape);
+    assert_eq!(response.get(), Some(false));
+    library.set_setup_open(false);
+    render(&window, "Albumen-start-home");
+    ui.hide().unwrap();
+}
+
+#[test]
 fn library_shell_across_sizes() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     platform::set_platform(Box::new(TestPlatform(window.clone()))).expect("software backend");
@@ -113,7 +359,7 @@ fn library_shell_across_sizes() {
     follow_navigation(&ui);
     let adds = Rc::new(Cell::new(0));
     let calls = adds.clone();
-    library.on_add_folder(move || calls.set(calls.get() + 1));
+    library.on_index_photos(move || calls.set(calls.get() + 1));
     ui.show().expect("offscreen show");
     window.dispatch_event(WindowEvent::WindowActiveChanged(true));
     for (width, height, scale, language) in [
@@ -155,11 +401,19 @@ fn library_shell_across_sizes() {
         assert_eq!(adds.get(), before + 1, "add folder at {size}");
 
         // Opening the navigation above the content never resizes the photo grid.
-        click(&window, 24., 24.);
+        click(
+            &window,
+            ui.get_client_left_x() + ui.get_client_left_w() / 2.,
+            24.,
+        );
         render(&window, "pane");
         if width >= 1008. {
             assert_eq!(ui.get_sidebar_width(), 48.);
-            click(&window, 24., 24.);
+            click(
+                &window,
+                ui.get_client_left_x() + ui.get_client_left_w() / 2.,
+                24.,
+            );
         } else {
             assert_eq!(ui.get_sidebar_width(), sidebar);
         }
@@ -234,16 +488,13 @@ fn dialogs_answer_the_keyboard(window: &MinimalSoftwareWindow, ui: &AppWindow) {
     show(LibraryDialog::Recycle);
     press(window, slint::platform::Key::Return);
     assert_eq!(confirmed.get(), 1, "the recycle bin gives files back");
-    show(LibraryDialog::DeleteAlbum);
-    press(window, slint::platform::Key::Return);
-    assert_eq!(confirmed.get(), 1, "a deleted album does not come back");
     show(LibraryDialog::Recycle);
     press(window, slint::platform::Key::Escape);
     assert_eq!(library.get_dialog(), LibraryDialog::None);
 
-    // A new album needs a name, which can be typed at once.
+    // A renamed album needs a name, which can be typed at once.
     library.set_dialog_text(Default::default());
-    show(LibraryDialog::NewAlbum);
+    show(LibraryDialog::RenameAlbum);
     press(window, slint::platform::Key::Return);
     assert_eq!(confirmed.get(), 1);
     press(window, "x");
@@ -262,18 +513,18 @@ fn sidebar_unfolds(window: &MinimalSoftwareWindow, ui: &AppWindow) {
     library.invoke_open_view(AppView::Timeline);
     let opened = Rc::new(Cell::new(-1));
     let calls = opened.clone();
-    library.on_open_folder(move |index| calls.set(index));
+    library.on_open_album(move |index| calls.set(index));
     let folders = ["2023", "2024", "Camera"].map(|name| crate::NavItem {
         label: name.into(),
         count: "1,204".into(),
         ..Default::default()
     });
-    library.set_nav_folders(slint::ModelRc::from(folders));
+    library.set_nav_albums(slint::ModelRc::from(folders));
     library.set_favorites_count("12".into());
     render(window, "sidebar");
 
     // The first folder is at this height, or Duplicates once the folders are folded away.
-    let first = 224.;
+    let first = 185.;
     let film = |tag: &str| {
         for step in 0..10 {
             save(
@@ -287,28 +538,37 @@ fn sidebar_unfolds(window: &MinimalSoftwareWindow, ui: &AppWindow) {
     };
     click(window, 100., first);
     assert_eq!(opened.take(), 0);
-    click(window, 224., 187.);
+    click(window, 224., 148.);
     film("fold");
     click(window, 100., first);
-    assert_eq!(opened.get(), 0, "the folders are gone");
+    assert_eq!(opened.get(), 0, "albums folded");
+    click(window, 100., 698.);
     assert_eq!(library.get_view(), AppView::Duplicates);
-    click(window, 224., 187.);
+    click(window, 224., 148.);
     film("unfold");
 
     // The narrow pane has no room for them. Clicks go to the page below instead.
-    click(window, 24., 24.);
+    click(
+        window,
+        ui.get_client_left_x() + ui.get_client_left_w() / 2.,
+        24.,
+    );
     film("close");
     assert_eq!(ui.get_sidebar_width(), 48.);
     library.invoke_open_view(AppView::Timeline);
-    click(window, 24., first);
+    click(window, 24., 698.);
     assert_eq!(library.get_view(), AppView::Duplicates);
-    click(window, 24., 24.);
+    click(
+        window,
+        ui.get_client_left_x() + ui.get_client_left_w() / 2.,
+        24.,
+    );
     film("open");
     opened.set(-1);
     click(window, 100., first);
     assert_eq!(opened.get(), 0);
 
-    library.set_nav_folders(Default::default());
+    library.set_nav_albums(Default::default());
     library.set_favorites_count(Default::default());
     library.invoke_open_view(AppView::Timeline);
     ui.global::<Metrics>().set_reduced_motion(true);
@@ -386,6 +646,8 @@ fn settings_choices(window: &MinimalSoftwareWindow, ui: &AppWindow) {
     let calls = selected.clone();
     settings.on_set_theme_mode(move |n| calls.set(Some(("theme", n))));
     let calls = selected.clone();
+    settings.on_set_language(move |n| calls.set(Some(("language", n))));
+    let calls = selected.clone();
     settings.on_set_animations(move |n| calls.set(Some(("animations", n))));
     let calls = selected.clone();
     settings.on_set_viewer_backdrop(move |n| calls.set(Some(("backdrop", n))));
@@ -395,10 +657,11 @@ fn settings_choices(window: &MinimalSoftwareWindow, ui: &AppWindow) {
     // entry with the control, and the entries are 36 logical pixels apart.
     for (label, y, current, target) in [
         ("scan", 226., 0, 1),
-        ("theme", 398., 0, 2),
-        ("animations", 458., 0, 1),
-        ("backdrop", 518., 0, 2),
-        ("strip", 578., 1, 0),
+        ("language", 398., 0, 2),
+        ("theme", 458., 0, 2),
+        ("animations", 518., 0, 1),
+        ("backdrop", 578., 0, 2),
+        ("strip", 638., 1, 0),
     ] {
         click(window, 1020., y);
         draw(window);

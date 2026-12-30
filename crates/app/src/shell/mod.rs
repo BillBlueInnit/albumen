@@ -7,21 +7,26 @@
 //! never holds a reference that would keep the controllers alive.
 #![forbid(unsafe_code)]
 
+mod album_look;
 mod batch_info;
 mod batch_time;
 mod browse;
 mod dedupe;
 mod diagnostics;
+pub(crate) mod editor;
 mod folders;
 mod hydration;
 mod library;
 mod metadata;
 mod periods;
+mod sample;
+mod scenery;
 mod search;
 mod settings;
 mod storage;
 mod strip;
 mod timeline;
+mod touchpad;
 mod video;
 mod viewer;
 mod viewer_folder;
@@ -55,6 +60,8 @@ use crate::controllers::viewer::ViewerController;
 use crate::event_bridge::EventBridge;
 use crate::format::UiLocale;
 
+#[cfg(test)]
+pub(crate) use editor::plot;
 pub(crate) use settings::{backdrop_to_slint, theme_mode};
 pub(crate) use viewer::decode_done;
 
@@ -68,6 +75,13 @@ pub(crate) fn with_shell(f: impl FnOnce(&AppShell)) {
     let shell = ACTIVE_SHELL.with(|slot| slot.try_borrow().ok()?.clone());
     if let Some(shell) = shell {
         f(&shell);
+    }
+}
+
+fn tag_locale(locale: UiLocale) -> TagLocale {
+    match locale {
+        UiLocale::ZhCn => TagLocale::ZhCn,
+        UiLocale::En => TagLocale::En,
     }
 }
 
@@ -93,12 +107,13 @@ pub(crate) struct ShellInit {
 
 pub(crate) struct AppShell {
     ui: slint::Weak<AppWindow>,
-    locale: UiLocale,
+    locale: Cell<UiLocale>,
     paths: Option<AppPaths>,
     exe_path: Option<PathBuf>,
     chrome: Rc<AppChrome>,
     restart_after_exit: Cell<bool>,
     picking_folder: Cell<bool>,
+    index_candidate: RefCell<Option<PathBuf>>,
 
     grid: Rc<RefCell<GridController>>,
     bridge: Arc<EventBridge>,
@@ -117,16 +132,23 @@ pub(crate) struct AppShell {
     /// The open Live Photo starts to move as soon as it is there.
     plays_when_shown: Cell<bool>,
     strip: strip::Strip,
+    sample: sample::Sample,
+    look: album_look::Look,
     viewer_clear_timer: Timer,
     viewer_nav_timer: Timer,
     viewer_reduce_timer: Timer,
+    monitor_timer: Timer,
     skim: viewer::Skim,
+    gestures: RefCell<viewer::Gestures>,
+    swipe_timer: Timer,
+    touchpad: touchpad::Touchpad,
 
     settings: RefCell<Option<SettingsController>>,
     diag: RefCell<Option<DiagnosticsController>>,
     hydration: RefCell<CloudHydrationController>,
     metadata: RefCell<MetadataController>,
     batch_time: RefCell<BatchTimeController>,
+    editor: editor::Session,
     batch_info: batch_info::BatchInfo,
     search: RefCell<SearchController>,
     dedupe: RefCell<DedupeController>,
@@ -155,10 +177,7 @@ impl AppShell {
         let index_db = paths.as_ref().map(AppPaths::index_db_path);
         let journal = paths.as_ref().map(AppPaths::poison_journal_path);
 
-        let mut metadata = MetadataController::new(match locale {
-            UiLocale::ZhCn => TagLocale::ZhCn,
-            UiLocale::En => TagLocale::En,
-        });
+        let mut metadata = MetadataController::new(tag_locale(locale));
         metadata.configure_worker(
             library_db,
             backups,
@@ -180,12 +199,13 @@ impl AppShell {
 
         ACTIVE_SHELL.set(Some(Rc::new(Self {
             ui: slint::ComponentHandle::as_weak(ui),
-            locale,
+            locale: Cell::new(locale),
             paths,
             exe_path,
             chrome,
             restart_after_exit: Cell::new(false),
             picking_folder: Cell::new(false),
+            index_candidate: RefCell::default(),
             grid,
             bridge,
             library_events: RefCell::new(None),
@@ -199,25 +219,100 @@ impl AppShell {
             viewer_folder: RefCell::default(),
             plays_when_shown: Cell::default(),
             strip: strip::Strip::default(),
+            sample: sample::Sample::default(),
+            look: album_look::Look::default(),
             viewer_clear_timer: Timer::default(),
             viewer_nav_timer: Timer::default(),
             viewer_reduce_timer: Timer::default(),
+            monitor_timer: Timer::default(),
             skim: viewer::Skim::default(),
+            gestures: RefCell::default(),
+            swipe_timer: Timer::default(),
+            touchpad: touchpad::Touchpad::default(),
             settings: RefCell::new(settings),
             diag: RefCell::new(diag),
             hydration: RefCell::new(CloudHydrationController::new()),
             metadata: RefCell::new(metadata),
             batch_time: RefCell::new(BatchTimeController::new(locale)),
+            editor: editor::Session::default(),
             batch_info: batch_info::BatchInfo::default(),
             search: RefCell::new(search),
             dedupe: RefCell::new(dedupe),
             dedupe_rows: RefCell::default(),
             tasks: RefCell::new(Vec::new()),
         })));
-        with_shell(|shell| shell.sync_all(ui));
+        with_shell(|shell| {
+            shell.set_software_rendering(renderer == "software");
+            shell.sync_all(ui);
+        });
         wire(ui);
+        with_shell(|shell| {
+            let last = std::cell::Cell::new(None);
+            let busy = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            shell.monitor_timer.start(
+                slint::TimerMode::Repeated,
+                std::time::Duration::from_millis(600),
+                move || {
+                    with_shell(|shell| {
+                        shell.with_ui(|shell, ui| {
+                            use slint::ComponentHandle;
+                            use std::sync::atomic::Ordering;
+                            if ui.window().is_minimized() || busy.load(Ordering::Acquire) {
+                                return;
+                            }
+                            let pos = ui.window().position();
+                            let size = ui.window().size();
+                            let center = (
+                                pos.x.saturating_add((size.width / 2) as i32),
+                                pos.y.saturating_add((size.height / 2) as i32),
+                            );
+                            if last.replace(Some(center)) == Some(center) {
+                                return;
+                            }
+                            let hwnd =
+                                crate::chrome::extract_win32_hwnd(ui.window()).unwrap_or_default();
+                            busy.store(true, Ordering::Release);
+                            let finished = busy.clone();
+                            shell.spawn_task(
+                                "albumen-color",
+                                move || {
+                                    albumen_core_api::appearance::update_monitor(
+                                        hwnd, center.0, center.1,
+                                    )
+                                },
+                                move |shell, changed| {
+                                    finished.store(false, Ordering::Release);
+                                    if changed {
+                                        shell.monitor_changed();
+                                    }
+                                },
+                            );
+                        })
+                    });
+                },
+            );
+        });
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         Self::follow_desktop_appearance();
+    }
+
+    /// Everything on screen changes to another language at once.
+    pub(super) fn change_language(&self, locale: UiLocale) {
+        if self.locale.replace(locale) == locale {
+            return;
+        }
+        self.with_ui(|shell, ui| {
+            crate::chrome::apply_language(ui, locale);
+            if let Ok(mut grid) = shell.grid.try_borrow_mut() {
+                grid.set_locale(locale);
+            }
+            shell.batch_time.borrow_mut().set_locale(locale);
+            shell.dedupe.borrow_mut().set_locale(locale);
+            shell.metadata.borrow_mut().set_locale(tag_locale(locale));
+            shell.search.borrow_mut().set_locale(locale);
+            shell.sync_all(ui);
+        });
+        self.show_place();
     }
 
     fn sync_all(&self, ui: &AppWindow) {
@@ -237,6 +332,9 @@ impl AppShell {
     /// next when the user asked to restart into an update.
     pub(crate) fn close() -> Option<PathBuf> {
         let shell = ACTIVE_SHELL.take()?;
+        // It uses the connection of the window, which is still open.
+        shell.touchpad.stop();
+        shell.swipe_timer.stop();
         shell.stop_info();
         for task in shell.tasks.take() {
             let _ = task.join();
@@ -244,6 +342,7 @@ impl AppShell {
         shell.viewer_clear_timer.stop();
         shell.viewer_nav_timer.stop();
         shell.viewer_reduce_timer.stop();
+        shell.monitor_timer.stop();
         shell.skim.stop();
         shell.browse.stop();
         shell.dedupe.borrow_mut().shutdown();
@@ -313,9 +412,12 @@ fn wire(ui: &AppWindow) {
     browse::wire(ui);
     folders::wire(ui);
     periods::wire(ui);
+    sample::wire(ui);
+    album_look::wire(ui);
     settings::wire(ui);
     storage::wire(ui);
     batch_info::wire(ui);
+    editor::wire(ui);
     diagnostics::wire(ui);
     strip::wire(ui);
     viewer::wire(ui);

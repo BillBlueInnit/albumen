@@ -8,7 +8,7 @@ Thanks for your interest in contributing to **Albumen**! Because photo libraries
 
 ## 1. Development Environment
 
-- **Supported Windows Baseline:** Windows 10 22H2 (build 19045+) or Windows 11 (`x86_64` and `aarch64`).
+- **Supported Baselines (Windows & Linux):** Windows 10 22H2 (build 19045+) or Windows 11 (`x86_64`, `aarch64`, and `x86`), and Linux `x86_64` with glibc 2.35+. macOS ARM64 (`13+`) is experimental.
 - **Rust Toolchain:** Managed automatically via [`rust-toolchain.toml`](rust-toolchain.toml). Install [rustup](https://rustup.rs/) and Cargo will pick the exact pinned compiler, `rustfmt`, and `clippy`.
 - **Linux:** a C compiler, `pkg-config`, and the fontconfig and OpenSSL headers. `libheif` is optional at run time. On Arch and CachyOS: `sudo pacman -S --needed base-devel fontconfig openssl libheif`.
   Two tests need a session bus or Wayland and are ignored by default. Run them with `dbus-run-session -- cargo test -p albumen-platform-linux -- --ignored portal compositor`.
@@ -22,40 +22,26 @@ Thanks for your interest in contributing to **Albumen**! Because photo libraries
 
 ---
 
-## 2. Workspace Layout & Layering Rules
+## 2. Workspace boundaries
 
-```text
-crates/
-├── app/            # Binary `albumen`: Slint UI, .slint components, .po translations, updater
-├── core-api/       # Narrow UI-agnostic facade (the ONLY internal crate `app` may depend on)
-├── model/          # Pure domain types (ContentHash, TimeSource, MediaKind) — zero I/O
-├── db/             # rusqlite (WAL): data/library.db (user data) + cache/index.db (rebuildable)
-├── jobs/           # 3-lane priority thread pool, cancellation tokens, poison-file crash journal
-├── scan/           # Parallel directory walk, dir-mtime pruning, live watcher, volume & cloud logic
-├── decode/         # Decoder trait: pure-Rust SIMD (JPEG/PNG/WebP/GIF) + OS codecs (HEIF/AVIF)
-├── metadata/       # EXIF/XMP parsing & verified atomic file write-back
-├── thumb/          # ICC -> sRGB (`moxcms`), orientation, scaling, 256 MB pack files, LRU caches
-├── media/          # VideoBackend (Media Foundation IMFMediaEngine) + Live/Motion Photos
-├── platform-win/   # `unsafe` allowed: safe wrappers over Win32 / COM
-├── platform-linux/ # `unsafe` allowed in two modules: libheif, portals, single instance, trash
-└── metadata-ffi/   # `unsafe` allowed: C ABI over `metadata`
-xtask/              # `cargo xtask lint` architectural & repository invariant checks
-```
-
----
+[Architecture](ARCHITECTURE.md) documents the crate graph and threading model.
+Keep the UI behind `albumen-core-api`. Pure Rust EXIF/XMP readers and writers
+live in `albumen-metadata`. Only its separate FFI crate owns C pointers. Run
+`bash scripts/test_metadata.sh` on Linux to build both libraries and exercise
+the C99 and C++17 consumers. On Windows use the same command in Git Bash with MSVC x64 installed. It builds the C consumer in C11 mode against the DLL and links the C++17 consumer statically. See [ADR 0009](docs/adr/0009-safe-tiered-metadata-writing.md).
 
 ## 3. Architectural & Coding Red Lines
 
 `cargo xtask lint`, `clippy.toml`, and `deny.toml` check these in CI on every Pull Request:
 
 1. **`unsafe` Quarantine:**
-   - Only `crates/platform-win`, `crates/platform-linux` and `crates/metadata-ffi` (and future platform crates) may contain `unsafe`. All other crates must begin with `#![forbid(unsafe_code)]`, with **one** narrow exception: `crates/app/src/main.rs` uses `#![deny(unsafe_code)]` solely to attach a single `#[allow(unsafe_code, ..., reason = "...")]` on `mod slint_ui { slint::include_modules!(); }` because Slint `1.19.1`'s `ItemTreeVTable_static!` macro expansion emits `#[allow(unsafe_code)]`. All other modules and `build.rs` in `crates/app` keep `#![forbid(unsafe_code)]`, and `cargo xtask lint` enforces the exact lint allowlist and forbids `unsafe` items.
+   - Only `crates/platform-win`, `crates/platform-linux`, `crates/platform-mac` and `crates/metadata-ffi` may contain `unsafe`. All other crates must begin with `#![forbid(unsafe_code)]`, with **one** narrow exception: `crates/app/src/main.rs` uses `#![deny(unsafe_code)]` solely to attach a single `#[allow(unsafe_code, ..., reason = "...")]` on `mod slint_ui { slint::include_modules!(); }` because Slint `1.19.1`'s `ItemTreeVTable_static!` macro expansion emits `#[allow(unsafe_code)]`. All other modules and `build.rs` in `crates/app` keep `#![forbid(unsafe_code)]`, and `cargo xtask lint` enforces the exact lint allowlist and forbids `unsafe` items.
    - Every `unsafe` block in `platform-win` requires a `// SAFETY:` comment explaining why all preconditions hold, `crates/platform-win/src/lib.rs` enforces `#![deny(unsafe_op_in_unsafe_fn)]`, and its public API must be 100 % safe Rust.
 2. **Narrow-Waist UI Boundary:**
    - `crates/app` must depend **only** on `albumen-core-api` among workspace crates — never directly on `albumen-db`, `albumen-scan`, `albumen-platform-win`, etc.
 3. **Never Corrupt or Surprise-Modify User Files:**
-   - Albumen never moves or reorganizes user folders.
-   - `std::fs::write` is disallowed (`clippy.toml`). Any modification to a user photo (`albumen-metadata`) must write a temporary file in the same directory, `sync_all()`, re-parse and verify that compressed pixel bitstream bytes are identical to the original, register self-write watcher suppression, and atomically swap via `ReplaceFileW`.
+   - Scanning never changes user folders. Only a user-requested album rename can rename its directory. Reject collisions, roots, offline paths and symlink traversal.
+   - `std::fs::write` is disallowed (`clippy.toml`). Any metadata write to a user photo (`albumen-metadata`) must write a temporary file in the same directory, `sync_all()`, re-parse and verify that compressed pixel bitstream bytes are identical to the original, register self-write watcher suppression, and atomically swap via `ReplaceFileW`.
    - **Never auto-download cloud placeholders:** When scanning files with `FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS`, `RECALL_ON_OPEN`, or `OFFLINE` (e.g., OneDrive Files On-Demand), index attributes only and use cached shell thumbnails without opening the file stream.
    - **Offline drives are not deletions:** Unplugged removable drives or disconnected network shares must display as *Offline*, preserving index entries, thumbnails, and albums.
 4. **Fast Compiles & Dependency Hygiene:**

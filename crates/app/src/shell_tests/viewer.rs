@@ -11,6 +11,7 @@ pub(super) fn exercise(window: &MinimalSoftwareWindow, ui: &AppWindow) {
     window_buttons_join_the_viewer(window, ui);
     the_top_moves_the_window(window, ui);
     a_held_button_goes_on(window, ui);
+    live_photo_input(window, ui);
     the_strip_can_be_pulled(window, ui);
 }
 
@@ -206,8 +207,19 @@ fn viewer_navigation_renews_controls(window: &MinimalSoftwareWindow, ui: &AppWin
     advance(500);
     draw(window);
 
-    // Each click is less than 2.5 s after the last. The sequence crosses
-    // the original deadline twice, with time for the fade to finish.
+    // A first look is brief. Moving the pointer reveals the buttons for longer.
+    advance(800);
+    draw(window);
+    advance(250);
+    draw(window);
+    click(window, 762., 300.);
+    assert_eq!(clicks.get(), 0, "the first look should have ended");
+    window.dispatch_event(WindowEvent::PointerMoved {
+        position: LogicalPosition::new(410., 300.),
+    });
+    draw(window);
+    advance(250);
+    draw(window);
     for expected in 1..=4 {
         advance(1500);
         draw(window);
@@ -216,7 +228,7 @@ fn viewer_navigation_renews_controls(window: &MinimalSoftwareWindow, ui: &AppWin
         click(window, 762., 300.);
         assert_eq!(clicks.get(), expected, "next button vanished while paging");
     }
-    advance(2600);
+    advance(3100);
     draw(window);
     advance(500);
     draw(window);
@@ -246,6 +258,9 @@ fn window_buttons_join_the_viewer(window: &MinimalSoftwareWindow, ui: &AppWindow
     ui.global::<Library>().invoke_open_view(AppView::Timeline);
     metrics.set_reduced_motion(false);
     ui.global::<Theme>().set_prefers_dark(false);
+    // The host can be macOS. Windows has no traffic lights on the left.
+    let host_buttons = (metrics.get_buttons_left(), metrics.get_buttons_right());
+    metrics.set_buttons_left(0.);
     metrics.set_windows_chrome(true);
     metrics.set_buttons_right(138.);
     viewer.set_in_library(true);
@@ -366,6 +381,8 @@ fn window_buttons_join_the_viewer(window: &MinimalSoftwareWindow, ui: &AppWindow
             advance(500);
         }
     }
+    metrics.set_buttons_left(host_buttons.0);
+    metrics.set_buttons_right(host_buttons.1);
     chrome::apply_desktop_style(ui, UiLocale::En);
 }
 
@@ -407,6 +424,45 @@ fn the_top_moves_the_window(window: &MinimalSoftwareWindow, ui: &AppWindow) {
     draw(window);
     advance(500);
     chrome::apply_desktop_style(ui, UiLocale::En);
+}
+
+fn live_photo_input(window: &MinimalSoftwareWindow, ui: &AppWindow) {
+    let state = ui.global::<ViewerState>();
+    let weak = ui.as_weak();
+    state.on_toggle_live(move || {
+        let ui = weak.unwrap();
+        let state = ui.global::<ViewerState>();
+        state.set_live_playing(!state.get_live_playing());
+    });
+    state.set_is_live(true);
+    open_at_800(window, ui);
+    let space = || slint::platform::Key::Space.into();
+    window.dispatch_event(WindowEvent::KeyPressed { text: space() });
+    assert!(state.get_live_playing());
+    window.dispatch_event(WindowEvent::KeyPressRepeated { text: space() });
+    assert!(state.get_live_playing());
+    window.dispatch_event(WindowEvent::KeyReleased { text: space() });
+    assert!(!state.get_live_playing());
+    // The compact layout starts with the Live button, followed by the disclosure.
+    window.set_size(LogicalSize::new(500., 400.));
+    draw(window);
+    click(window, ui.get_client_right_x() + 20., 28.);
+    assert!(
+        state.get_live_playing(),
+        "a click plays past pointer release"
+    );
+    state.set_live_playing(false);
+    window.dispatch_event(WindowEvent::KeyPressed { text: space() });
+    assert!(state.get_live_playing());
+    state.set_live_playing(false);
+    window.dispatch_event(WindowEvent::KeyPressRepeated { text: space() });
+    window.dispatch_event(WindowEvent::KeyReleased { text: space() });
+    assert!(
+        !state.get_live_playing(),
+        "ending while held must not restart playback"
+    );
+    state.set_is_live(false);
+    close(window, ui);
 }
 
 fn frames(window: &MinimalSoftwareWindow, count: usize) {
@@ -520,7 +576,11 @@ fn the_strip_can_be_pulled(window: &MinimalSoftwareWindow, ui: &AppWindow) {
             window.dispatch_event(WindowEvent::PointerMoved { position: at(x) });
             frames(window, 1);
             let off = off_center(window);
-            assert!(off < 24., "the open photo stays in the middle: {off}");
+            assert!(
+                off < 24.,
+                "the open photo stays in the middle: {off}, to {to}, step {step}, at {}",
+                viewer.get_strip_place()
+            );
         }
         frames(window, hold);
         window.dispatch_event(WindowEvent::PointerReleased {
@@ -545,6 +605,15 @@ fn the_strip_can_be_pulled(window: &MinimalSoftwareWindow, ui: &AppWindow) {
     assert_eq!(viewer.get_strip_place(), rolled, "it comes to rest");
 
     // A held button rolls it the same way.
+    let weak = ui.as_weak();
+    let steps = seen.clone();
+    viewer.on_go(move |by| {
+        let ui = weak.unwrap();
+        let state = ui.global::<ViewerState>();
+        let at = state.get_strip_place() + by;
+        steps.borrow_mut().push(at);
+        state.set_strip_place(at);
+    });
     viewer.set_strip_place(0);
     viewer.set_has_next(true);
     frames(window, 40);
@@ -582,4 +651,246 @@ fn the_strip_can_be_pulled(window: &MinimalSoftwareWindow, ui: &AppWindow) {
     close(window, ui);
     viewer.set_has_strip(false);
     viewer.set_strip(Default::default());
+}
+
+/// The line under the pen lies exactly where the photo has it once the pen is lifted, however
+/// thick it is and wherever it was drawn.
+#[test]
+fn a_drawn_line_lies_where_the_photo_will_have_it() {
+    use crate::{EditState, EditTool};
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    platform::set_platform(Box::new(TestPlatform(window.clone()))).expect("software backend");
+    let ui = AppWindow::new().unwrap();
+    chrome::apply_desktop_style(&ui, UiLocale::En);
+    ui.global::<Metrics>().set_reduced_motion(true);
+    ui.show().unwrap();
+    window.set_size(LogicalSize::new(1000., 700.));
+    ui.global::<ViewerState>().set_open(true);
+    let edit = ui.global::<EditState>();
+    edit.set_photo_w(600.);
+    edit.set_photo_h(400.);
+    edit.set_crop_w(600.);
+    edit.set_crop_h(400.);
+    edit.set_view_w(600.);
+    edit.set_view_h(400.);
+    edit.set_ready(true);
+    edit.set_open(true);
+    edit.set_tool(EditTool::Draw);
+    edit.set_line_color(slint::Color::from_rgb_u8(255, 0, 0));
+
+    // A photo with a red square around each place.
+    let photo = |places: &[(u32, u32)]| {
+        let mut pixels = slint::SharedPixelBuffer::<Rgb8Pixel>::new(600, 400);
+        for (i, pixel) in pixels.make_mut_slice().iter_mut().enumerate() {
+            let (x, y) = (i as u32 % 600, i as u32 / 600);
+            let near = |&(px, py): &(u32, u32)| {
+                (px - 5..px + 5).contains(&x) && (py - 5..py + 5).contains(&y)
+            };
+            let is_red = places.iter().any(near);
+            *pixel = if is_red { [255, 0, 0] } else { [90; 3] }.into();
+        }
+        slint::Image::from_rgb8(pixels)
+    };
+    let middle = || {
+        draw(&window);
+        let frame = draw(&window);
+        let red = |(i, p): (usize, &Rgb8Pixel)| (p.r > 200 && p.g < 40).then_some(i);
+        let red: Vec<usize> = frame
+            .as_slice()
+            .iter()
+            .enumerate()
+            .filter_map(red)
+            .collect();
+        assert!(red.len() > 4, "{}", red.len());
+        let mean = |of: &dyn Fn(usize) -> usize| {
+            red.iter().map(|i| of(*i) as f32).sum::<f32>() / red.len() as f32
+        };
+        (mean(&|i| i % 1000), mean(&|i| i / 1000))
+    };
+    advance(2_000);
+    for place in [(40, 40), (560, 40), (300, 200), (560, 360)] {
+        edit.set_photo(photo(&[place]));
+        edit.set_line("".into());
+        let there = middle();
+        edit.set_photo(photo(&[]));
+        let seen = [[place.0 as f32 / 600., place.1 as f32 / 400.]];
+        edit.set_line(crate::shell::editor::outline(&seen, [600., 400.]).into());
+        let mut thin = None;
+        for width in [3., 12., 40.] {
+            edit.set_line_width(width);
+            let line = middle();
+            let away = |from: (f32, f32)| (line.0 - from.0).hypot(line.1 - from.1);
+            // This renderer scales a picture in coarse steps, which adds up to 3 px.
+            assert!(
+                away(there) < 3.5,
+                "{place:?} with {width}: {there:?}, but {line:?}"
+            );
+            assert!(
+                away(*thin.get_or_insert(line)) < 1.,
+                "{place:?} with {width}: {thin:?}, but {line:?}"
+            );
+        }
+    }
+}
+
+/// Swipes go through the bar of a video, which is there even after it has faded out.
+#[test]
+fn a_swipe_over_the_controls_of_a_video_reaches_the_photo() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    platform::set_platform(Box::new(TestPlatform(window.clone()))).expect("software backend");
+    let ui = AppWindow::new().unwrap();
+    chrome::apply_desktop_style(&ui, UiLocale::En);
+    ui.show().unwrap();
+    window.set_size(LogicalSize::new(1000., 700.));
+    let state = ui.global::<ViewerState>();
+    state.set_open(true);
+    state.set_is_video(true);
+    state.set_playing(true);
+    let picture = slint::SharedPixelBuffer::<Rgb8Pixel>::clone_from_slice(
+        &[0, 200, 0].repeat(160 * 90),
+        160,
+        90,
+    );
+    state.set_preview(slint::Image::from_rgb8(picture));
+    state.set_has_preview(true);
+    let moved = Rc::new(Cell::new(0.));
+    let sum = moved.clone();
+    state.on_scroll_photo(move |dx, _, _, _, _, _| {
+        sum.set(sum.get() + dx);
+        0
+    });
+    advance(5_000);
+    draw(&window);
+    for y in [660., 350., 24.] {
+        let position = LogicalPosition::new(500., y);
+        window.dispatch_event(WindowEvent::PointerMoved { position });
+        window.dispatch_event(WindowEvent::PointerScrolled {
+            position,
+            delta_x: -8.,
+            delta_y: 1.,
+        });
+        assert_eq!(moved.replace(0.), -8., "at {y}");
+    }
+    // There is something to move before the first frame was decoded.
+    let left_edge = |window: &MinimalSoftwareWindow| {
+        let frame = draw(window);
+        let row = &frame.as_slice()[350 * 1000..351 * 1000];
+        row.iter().position(|p| p.g > 150 && p.r < 60)
+    };
+    assert_eq!(left_edge(&window), Some(0));
+    state.set_swiping(true);
+    state.set_swipe(60.);
+    advance(16);
+    assert_eq!(left_edge(&window), Some(60));
+}
+
+/// Whoever opens a photo wants to see it. The bars leave soon unless the pointer really moves,
+/// and after that they stay for longer.
+#[test]
+fn the_bars_leave_sooner_after_opening_and_trembling_does_not_count() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    platform::set_platform(Box::new(TestPlatform(window.clone()))).expect("software backend");
+    let ui = AppWindow::new().unwrap();
+    chrome::apply_desktop_style(&ui, UiLocale::En);
+    ui.show().unwrap();
+    window.set_size(LogicalSize::new(1000., 700.));
+    let state = ui.global::<ViewerState>();
+    let point = |x: f32, y: f32| {
+        let position = LogicalPosition::new(x, y);
+        window.dispatch_event(WindowEvent::PointerMoved { position });
+        advance(1);
+    };
+    let wait = |ms: u64| {
+        for _ in 0..ms / 50 {
+            advance(50);
+        }
+    };
+    // The empty viewer is dark, and the bars are lighter.
+    let bars = || {
+        let frame = draw(&window);
+        let row = &frame.as_slice()[24 * 1000..25 * 1000];
+        row.iter().any(|p| p.r > 60)
+    };
+    // In the middle, and where the bar will be.
+    for (x, y) in [(500., 350.), (900., 28.)] {
+        point(x, y);
+        state.set_open(true);
+        wait(400);
+        for i in 0..4 {
+            point(x + (i % 2) as f32 * 3., y + (i % 3) as f32 * 2.);
+        }
+        assert!(bars(), "they are there at first");
+        wait(1_200);
+        assert!(!bars(), "trembling does not hold them");
+        for i in 0..4 {
+            point(x - (i % 2) as f32 * 3., y);
+        }
+        wait(200);
+        assert!(!bars(), "nor does it bring them back");
+        point(500., 380.);
+        point(500., 420.);
+        wait(300);
+        assert!(bars(), "a movement does");
+        wait(2_000);
+        assert!(bars(), "and they stay for longer now");
+        wait(1_500);
+        assert!(!bars());
+        state.set_open(false);
+        wait(1_000);
+    }
+}
+
+/// Two fingers pull the strip like a hand does, in the viewer and in the settings.
+#[test]
+fn two_fingers_pull_the_strip_and_let_it_roll() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    platform::set_platform(Box::new(TestPlatform(window.clone()))).expect("software backend");
+    let ui = AppWindow::new().unwrap();
+    chrome::apply_desktop_style(&ui, UiLocale::En);
+    ui.show().unwrap();
+    window.set_size(LogicalSize::new(1000., 700.));
+    let state = ui.global::<ViewerState>();
+    state.set_has_strip(true);
+    state.set_strip_first(-40);
+    state.set_strip_last(40);
+    let weak = ui.as_weak();
+    state.on_skim_to(move |at| weak.unwrap().global::<ViewerState>().set_strip_place(at));
+    state.set_open(true);
+    advance(500);
+    draw(&window);
+    let position = LogicalPosition::new(500., 660.);
+    window.dispatch_event(WindowEvent::PointerMoved { position });
+    let swipe = |by: f32| {
+        window.dispatch_event(WindowEvent::PointerScrolled {
+            position,
+            delta_x: by,
+            delta_y: 1.,
+        });
+        advance(16);
+    };
+    // Slowly, one photo per width of a picture.
+    for _ in 0..40 {
+        swipe(-3.4);
+    }
+    let pulled = state.get_strip_place();
+    assert!((3..=4).contains(&pulled), "{pulled}");
+    for _ in 0..40 {
+        advance(16);
+    }
+    assert_eq!(
+        state.get_strip_place(),
+        pulled,
+        "slow fingers set nothing off"
+    );
+    for _ in 0..12 {
+        swipe(20.);
+    }
+    let left = state.get_strip_place();
+    assert!(left < pulled - 5, "{left}");
+    let pointer = ui.global::<crate::Pointer>();
+    pointer.set_lifted(pointer.get_lifted() + 1);
+    for _ in 0..120 {
+        advance(16);
+    }
+    assert!(state.get_strip_place() < left - 5, "it rolls on");
 }

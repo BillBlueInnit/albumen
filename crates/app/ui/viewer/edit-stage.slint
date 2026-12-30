@@ -1,0 +1,346 @@
+// The photo behind the frame. The frame stays upright and fills the space there is, the photo
+// moves, turns and grows behind it. Only numbers change here, never pixels.
+import { Motion } from "../motion.slint";
+import { Theme, Metrics, FocusRing } from "../theme.slint";
+import { ViewerState } from "viewer-state.slint";
+import { EditState, EditTool, EditLayout } from "edit-state.slint";
+
+export component EditStage inherits Rectangle {
+    // From the photo in the viewer (0) to the editor (1).
+    in property <float> entered;
+    private property <bool> interactive: EditState.open && EditState.ready && !EditState.busy && !EditState.asking;
+    // Space for what is kept.
+    private property <length> area-x: EditLayout.beside(root.width);
+    private property <length> area-y: EditLayout.above;
+    private property <length> area-w: max(40px, root.width - 2 * root.area-x);
+    private property <length> area-h: max(40px, root.height - root.area-y - EditLayout.below(root.width, root.height));
+    clip: true;
+
+    private property <duration> glide: EditState.glides ? Motion.spatial : 0ms;
+    private property <float> cx: EditState.crop-x;
+    private property <float> cy: EditState.crop-y;
+    private property <float> cw: EditState.crop-w;
+    private property <float> ch: EditState.crop-h;
+    private property <float> vx: EditState.view-x;
+    private property <float> vy: EditState.view-y;
+    private property <float> vw: EditState.view-w;
+    private property <float> vh: EditState.view-h;
+    private property <float> turn: EditState.turn + EditState.angle;
+    animate cx, cy, cw, ch, vx, vy, vw, vh, turn { duration: root.glide; easing: Motion.effects-curve; }
+    // Reached its place. From here on, the size of the window must not glide either.
+    Timer { interval: 450ms; running: EditState.glides; triggered => { EditState.glides = false; } }
+
+    // Logical pixels per pixel of the original, here and in the viewer.
+    private property <length> fitted: min(root.area-w / root.vw, root.area-h / root.vh);
+    private property <length> viewed: ViewerState.image-w / root.cw;
+    private property <length> scale: root.viewed + (root.fitted - root.viewed) * root.entered;
+    // The middle of the photo.
+    private property <length> mid-x: (ViewerState.image-x + ViewerState.image-w / 2 - root.cx * root.scale) * (1 - root.entered)
+        + (root.area-x + root.area-w / 2 - root.vx * root.scale) * root.entered;
+    private property <length> mid-y: (ViewerState.image-y + ViewerState.image-h / 2 - root.cy * root.scale) * (1 - root.entered)
+        + (root.area-y + root.area-h / 2 - root.vy * root.scale) * root.entered;
+    // What is kept.
+    private property <length> kept-x: root.mid-x + (root.cx - root.cw / 2) * root.scale;
+    private property <length> kept-y: root.mid-y + (root.cy - root.ch / 2) * root.scale;
+    private property <length> kept-w: root.cw * root.scale;
+    private property <length> kept-h: root.ch * root.scale;
+
+    private property <bool> cropping: EditState.tool == EditTool.crop && EditState.open && EditState.ready;
+    private property <float> framed: root.cropping ? 1 : 0;
+    animate framed { duration: Motion.effects; easing: Motion.effects-curve; }
+
+    // Nothing gets through to the viewer below.
+    TouchArea { enabled: EditState.open; scroll-event(event) => { EventResult.accept } }
+    Image {
+        width: EditState.photo-w * root.scale;
+        height: EditState.photo-h * root.scale;
+        x: root.mid-x - self.width / 2;
+        y: root.mid-y - self.height / 2;
+        source: EditState.ready ? EditState.photo : ViewerState.has-image ? ViewerState.image : ViewerState.preview;
+        image-fit: fill;
+        transform-rotation: root.turned;
+    }
+
+    // The rest of the photo stays visible while the frame can be moved, and is gone otherwise.
+    // Only the photo is covered, because the controls of the viewer are still leaving behind it.
+    private property <angle> turned: EditState.pre-turned ? 0deg : root.turn * 1deg;
+    private property <length> reach-x: (abs(cos(root.turned)) * EditState.photo-w + abs(sin(root.turned)) * EditState.photo-h) * root.scale / 2 + 1px;
+    private property <length> reach-y: (abs(sin(root.turned)) * EditState.photo-w + abs(cos(root.turned)) * EditState.photo-h) * root.scale / 2 + 1px;
+    for side in [0, 1, 2, 3] : Rectangle {
+        x: side == 0 ? root.mid-x - root.reach-x : side == 1 ? root.kept-x + root.kept-w : root.kept-x;
+        y: side == 3 ? root.kept-y + root.kept-h : root.mid-y - root.reach-y;
+        width: max(0px, side == 0 ? root.kept-x - self.x : side == 1 ? root.mid-x + root.reach-x - self.x : root.kept-w);
+        height: max(0px, side == 2 ? root.kept-y - self.y : side == 3 ? root.mid-y + root.reach-y - self.y : 2 * root.reach-y);
+        background: Theme.viewer;
+        opacity: 1 - 0.32 * root.framed;
+    }
+
+    // Lines in thirds while something moves.
+    Rectangle {
+        x: root.kept-x;
+        y: root.kept-y;
+        width: root.kept-w;
+        height: root.kept-h;
+        visible: root.framed > 0.01;
+        opacity: root.framed;
+        private property <float> guided: grip.pressed || EditState.straightening ? 1 : 0;
+        animate guided { duration: Motion.effects; easing: Motion.effects-curve; }
+        for n in [1, 2] : Rectangle {
+            x: n * parent.width / 3;
+            width: 1px;
+            background: Theme.badge-foreground;
+            opacity: parent.guided * 0.6;
+        }
+        for n in [1, 2] : Rectangle {
+            y: n * parent.height / 3;
+            height: 1px;
+            background: Theme.badge-foreground;
+            opacity: parent.guided * 0.6;
+        }
+        Rectangle { border-width: 1px; border-color: Theme.badge-foreground; }
+        // Corners and the middles of the edges, on the outside where they cover nothing.
+        private property <length> arm: min(22px, parent.width / 7, parent.height / 7);
+        for i in [0, 1, 2, 3] : Rectangle {
+            private property <bool> right: mod(i, 2) == 1;
+            private property <bool> low: i >= 2;
+            x: self.right ? parent.width - parent.arm + 3px : -3px;
+            y: self.low ? parent.height - parent.arm + 3px : -3px;
+            width: parent.arm;
+            height: parent.arm;
+            Rectangle { x: 0px; y: parent.low ? parent.height - 3px : 0px; width: parent.width; height: 3px; border-radius: 1px; background: Theme.badge-foreground; }
+            Rectangle { y: 0px; x: parent.right ? parent.width - 3px : 0px; width: 3px; height: parent.height; border-radius: 1px; background: Theme.badge-foreground; }
+        }
+        for i in [0, 1] : Rectangle {
+            x: i == 0 ? -3px : parent.width;
+            width: 3px;
+            height: parent.arm;
+            border-radius: 1px;
+            background: Theme.badge-foreground;
+        }
+        for i in [0, 1] : Rectangle {
+            y: i == 0 ? -3px : parent.height;
+            height: 3px;
+            width: parent.arm;
+            border-radius: 1px;
+            background: Theme.badge-foreground;
+        }
+    }
+
+    // The area does not move with the frame, so the pointer keeps its hold.
+    grip := TouchArea {
+        private property <length> reach: 14px;
+        private property <bool> near: self.mouse-x > root.kept-x - self.reach && self.mouse-x < root.kept-x + root.kept-w + self.reach
+            && self.mouse-y > root.kept-y - self.reach && self.mouse-y < root.kept-y + root.kept-h + self.reach;
+        // Small frames still have a middle to move them by.
+        private property <length> inner-x: min(self.reach, root.kept-w / 4);
+        private property <length> inner-y: min(self.reach, root.kept-h / 4);
+        private property <int> over-x: !self.near ? 0 : self.mouse-x < root.kept-x + self.inner-x ? -1
+            : self.mouse-x > root.kept-x + root.kept-w - self.inner-x ? 1 : 0;
+        private property <int> over-y: !self.near ? 0 : self.mouse-y < root.kept-y + self.inner-y ? -1
+            : self.mouse-y > root.kept-y + root.kept-h - self.inner-y ? 1 : 0;
+        private property <int> held-x;
+        private property <int> held-y;
+        private property <int> side-x: self.pressed ? self.held-x : self.over-x;
+        private property <int> side-y: self.pressed ? self.held-y : self.over-y;
+        private property <bool> holding;
+        enabled: root.interactive && root.cropping;
+        mouse-cursor: !self.near && !self.pressed ? MouseCursor.default
+            : self.side-x * self.side-y > 0 ? MouseCursor.nwse-resize
+            : self.side-x * self.side-y < 0 ? MouseCursor.nesw-resize
+            : self.side-x != 0 ? MouseCursor.ew-resize
+            : self.side-y != 0 ? MouseCursor.ns-resize
+            : self.pressed ? MouseCursor.grabbing : MouseCursor.grab;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left && self.near {
+                self.held-x = self.over-x;
+                self.held-y = self.over-y;
+                self.holding = true;
+                EditState.grab(self.held-x, self.held-y);
+            } else if (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) && self.holding {
+                self.holding = false;
+                EditState.settle();
+            }
+        }
+        moved => {
+            if self.holding {
+                EditState.pull((self.mouse-x - self.pressed-x) / root.scale, (self.mouse-y - self.pressed-y) / root.scale);
+            }
+        }
+    }
+
+    // Drawing and covering happen on what is kept.
+    if EditState.ready && (EditState.tool == EditTool.draw || EditState.tool == EditTool.cover) : Rectangle {
+        x: root.kept-x;
+        y: root.kept-y;
+        width: root.kept-w;
+        height: root.kept-h;
+        clip: true;
+        // A path is fitted into its element less the width of its stroke. The element is larger by
+        // just that, so the line lies where the pen is and where the finished one is drawn.
+        if EditState.line != "" : Path {
+            x: -self.stroke-width / 2;
+            y: -self.stroke-width / 2;
+            width: parent.width + self.stroke-width;
+            height: parent.height + self.stroke-width;
+            viewbox-width: EditState.crop-w;
+            viewbox-height: EditState.crop-h;
+            stroke: EditState.line-color;
+            stroke-width: EditState.line-width * root.scale;
+            stroke-line-cap: round;
+            stroke-line-join: round;
+            fill: transparent;
+            commands: EditState.line;
+        }
+        // The same squares as in the photo that takes over from here.
+        if hand.covering || (hand.covered && EditState.drawing) : Image {
+            private property <length> reach: EditState.mosaic-reach * root.scale;
+            x: min(hand.from-x, hand.to-x) - self.reach;
+            y: min(hand.from-y, hand.to-y) - self.reach;
+            width: abs(hand.from-x - hand.to-x) + 2 * self.reach;
+            height: abs(hand.from-y - hand.to-y) + 2 * self.reach;
+            source: EditState.mosaic;
+            image-fit: fill;
+            image-rendering: pixelated;
+        }
+        hand := TouchArea {
+            private property <bool> down;
+            in-out property <bool> covering;
+            in-out property <bool> covered;
+            in-out property <length> from-x;
+            in-out property <length> from-y;
+            in-out property <length> to-x;
+            in-out property <length> to-y;
+            function show() {
+                EditState.covering(self.from-x / self.width, self.from-y / self.height, self.to-x / self.width, self.to-y / self.height);
+            }
+            enabled: root.interactive;
+            mouse-cursor: crosshair;
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                    self.down = true;
+                    if EditState.tool == EditTool.draw {
+                        EditState.start-line(self.mouse-x / self.width, self.mouse-y / self.height, EditState.pen-width, EditState.pen);
+                    } else {
+                        self.from-x = self.mouse-x;
+                        self.from-y = self.mouse-y;
+                        self.to-x = self.mouse-x;
+                        self.to-y = self.mouse-y;
+                        self.covered = false;
+                        self.show();
+                        self.covering = true;
+                    }
+                } else if event.kind == PointerEventKind.up && self.down {
+                    self.down = false;
+                    if self.covering {
+                        self.covering = false;
+                        if abs(self.to-x - self.from-x) >= 3px && abs(self.to-y - self.from-y) >= 3px {
+                            self.covered = true;
+                            EditState.cover(self.from-x / self.width, self.from-y / self.height, self.to-x / self.width, self.to-y / self.height);
+                        }
+                    } else {
+                        EditState.end-line();
+                    }
+                } else if event.kind == PointerEventKind.cancel {
+                    if self.down && !self.covering { EditState.end-line(); }
+                    self.down = false;
+                    self.covering = false;
+                }
+            }
+            moved => {
+                if self.covering {
+                    self.to-x = clamp(self.mouse-x, 0px, self.width);
+                    self.to-y = clamp(self.mouse-y, 0px, self.height);
+                    self.show();
+                } else if self.down {
+                    EditState.go-on(self.mouse-x / self.width, self.mouse-y / self.height);
+                }
+            }
+        }
+    }
+}
+
+component AngleText inherits Text {
+    y: 0px;
+    height: 16px;
+    color: EditState.angle == 0 ? Theme.text-secondary : Theme.text-primary;
+    font-family: Metrics.font-family;
+    font-size: Metrics.font-size-caption;
+    font-weight: 600;
+    vertical-alignment: center;
+}
+
+// Turns the photo by dragging the scale below it, up to 45° in both directions.
+export component StraightenRuler inherits FocusScope {
+    in property <bool> interactive;
+    private property <float> anchor;
+    // One degree.
+    private property <length> unit: max(4px, self.width / 90);
+    height: 40px;
+    enabled: root.interactive;
+    accessible-role: slider;
+    accessible-label: @tr("Straighten");
+    accessible-value: EditState.angle;
+    accessible-value-minimum: -45;
+    accessible-value-maximum: 45;
+    accessible-value-step: 0.1;
+    function turn-to(degrees: float) {
+        // It holds on to the straight position a little.
+        EditState.straighten(abs(degrees) < 0.35 ? 0 : clamp(round(degrees * 10) / 10, -45, 45));
+    }
+    function step(by: float) {
+        EditState.straighten(clamp(round((EditState.angle + by) * 10) / 10, -45, 45));
+        EditState.settle();
+    }
+    accessible-action-increment => { root.step(0.1); }
+    accessible-action-decrement => { root.step(-0.1); }
+    key-pressed(event) => {
+        if event.text == Key.LeftArrow { root.step(event.modifiers.shift ? -1 : -0.1); return EventResult.accept; }
+        if event.text == Key.RightArrow { root.step(event.modifiers.shift ? 1 : 0.1); return EventResult.accept; }
+        if event.text == Key.Home { EditState.straighten(0); EditState.settle(); return EventResult.accept; }
+        EventResult.reject
+    }
+    // The digits stand above the mark. The sign and the degrees hang at their sides, so the
+    // number stays where it is when they come and go.
+    digits := AngleText {
+        x: round((parent.width - self.width) / 2px) * 1px;
+        text: abs(EditState.angle);
+    }
+    if EditState.angle != 0 : AngleText {
+        x: digits.x - self.width - 1px;
+        text: EditState.angle > 0 ? "+" : "−";
+    }
+    AngleText {
+        x: digits.x + digits.width;
+        text: "°";
+    }
+    Rectangle {
+        y: 18px;
+        height: 18px;
+        clip: true;
+        for i in 91 : Rectangle {
+            private property <length> off: (i - 45 + EditState.angle) * root.unit;
+            private property <bool> main: mod(i, 5) == 0;
+            visible: abs(self.off) < parent.width / 2;
+            x: round((parent.width / 2 + self.off) / 1px) * 1px;
+            y: self.main ? 3px : 6px;
+            width: 1px;
+            height: self.main ? 12px : 6px;
+            background: Theme.text-primary;
+            opacity: (self.main ? 0.95 : 0.6) * clamp(1.15 - abs(self.off / parent.width) * 2.3, 0, 1);
+        }
+        Rectangle { x: round(parent.width / 2px) * 1px - 0.5px; width: 2px; height: 18px; border-radius: 1px; background: Theme.high-contrast ? Theme.accent : Theme.accent-text; }
+    }
+    if root.has-focus : FocusRing {}
+    private property <bool> held: touch.pressed;
+    changed held => { EditState.straightening = self.held; }
+    touch := TouchArea {
+        enabled: root.interactive;
+        mouse-cursor: self.pressed ? MouseCursor.grabbing : MouseCursor.grab;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left { root.anchor = EditState.angle; }
+            else if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel { EditState.settle(); }
+        }
+        moved => { if self.pressed { root.turn-to(root.anchor + (self.mouse-x - self.pressed-x) / root.unit); } }
+        double-clicked => { EditState.straighten(0); EditState.settle(); }
+    }
+}

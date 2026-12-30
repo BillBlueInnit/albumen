@@ -20,6 +20,7 @@ const MAX_ICC_BYTES: usize = 16 * 1024 * 1024;
 // Values from `libheif/heif.h`. They are part of its stable C ABI.
 const COLORSPACE_RGB: c_int = 1;
 const CHROMA_INTERLEAVED_RGBA: c_int = 11;
+const CHROMA_INTERLEAVED_RRGGBBAA_BE: c_int = 13;
 const CHANNEL_INTERLEAVED: c_int = 10;
 const ERROR_OK: c_int = 0;
 const ERROR_UNSUPPORTED_FILETYPE: c_int = 3;
@@ -84,6 +85,44 @@ pub fn decode_with_resize(
     min_edge: Option<u32>,
     resize: RgbaResizer,
 ) -> Result<HeifImage, HeifError> {
+    match decode_inner(data, max_pixels, min_edge, resize, false)? {
+        HeifPixels::Standard(image) => Ok(image),
+        HeifPixels::Hdr { .. } => Err(HeifError::Invalid("unexpected HDR output".to_owned())),
+    }
+}
+
+#[derive(Debug)]
+pub enum HeifPixels {
+    Standard(HeifImage),
+    /// Full-range RGB after libheif's matrix conversion. Each channel
+    /// occupies a big-endian word, with `bits` significant low bits.
+    Hdr {
+        width: u32,
+        height: u32,
+        bits: u8,
+        primaries: u8,
+        transfer: u8,
+        rgba: Vec<u8>,
+    },
+}
+
+/// Preserve PQ and HLG samples for the decoder's shared tone mapper.
+pub fn decode_samples(
+    data: &[u8],
+    max_pixels: u64,
+    min_edge: Option<u32>,
+    resize: RgbaResizer,
+) -> Result<HeifPixels, HeifError> {
+    decode_inner(data, max_pixels, min_edge, resize, true)
+}
+
+fn decode_inner(
+    data: &[u8],
+    max_pixels: u64,
+    min_edge: Option<u32>,
+    resize: RgbaResizer,
+    preserve_hdr: bool,
+) -> Result<HeifPixels, HeifError> {
     let api = api().ok_or(HeifError::LibraryMissing)?;
     let context = Context::new(api)?;
     // SAFETY: `context` is live, `data` outlives it, and null selects default options.
@@ -101,28 +140,53 @@ pub fn decode_with_resize(
     if u64::from(width) * u64::from(height) > max_pixels {
         return Err(HeifError::PixelLimit { width, height });
     }
+    let coding = handle.coding();
+    if preserve_hdr && let Some((primaries, transfer @ (16 | 18))) = coding {
+        // A phone's embedded thumbnail may already be SDR. Never apply the
+        // primary image's transfer function to that different rendition.
+        let image = Image::decode(&handle, CHROMA_INTERLEAVED_RRGGBBAA_BE)?;
+        // SAFETY: the image is live and the interleaved plane belongs to it.
+        let bits = unsafe { (api.image_bits)(image.ptr.as_ptr(), CHANNEL_INTERLEAVED) };
+        if !(8..=16).contains(&bits) {
+            return Err(HeifError::Invalid("invalid HDR precision".to_owned()));
+        }
+        let (width, height, rgba) = image.pixels(max_pixels, None, None)?;
+        return Ok(HeifPixels::Hdr {
+            width,
+            height,
+            rgba,
+            bits: bits as u8,
+            primaries,
+            transfer,
+        });
+    }
     let icc_profile = handle.icc_profile();
-    let is_display_p3 = icc_profile.is_none() && handle.is_display_p3();
+    let is_display_p3 = icc_profile.is_none()
+        && coding.is_some_and(|(p, _)| c_int::from(p) == PRIMARIES_DISPLAY_P3);
     let small = min_edge
         .and_then(|edge| handle.thumbnail(source_size, edge))
         .and_then(|(expected, thumbnail)| {
-            Image::decode(&thumbnail)
+            Image::decode(&thumbnail, CHROMA_INTERLEAVED_RGBA)
                 .ok()?
-                .pixels(max_pixels, Some(expected), resize)
+                .pixels(max_pixels, Some(expected), Some(resize))
                 .ok()
         });
     let (width, height, rgba8) = match small {
         Some(pixels) => pixels,
-        None => Image::decode(&handle)?.pixels(max_pixels, None, resize)?,
+        None => Image::decode(&handle, CHROMA_INTERLEAVED_RGBA)?.pixels(
+            max_pixels,
+            None,
+            Some(resize),
+        )?,
     };
-    Ok(HeifImage {
+    Ok(HeifPixels::Standard(HeifImage {
         width,
         height,
         source_size,
         rgba8,
         icc_profile,
         is_display_p3,
-    })
+    }))
 }
 
 fn suitable_thumbnail((w, h): (u32, u32), (full_w, full_h): (u32, u32), min_edge: u32) -> bool {
@@ -154,6 +218,7 @@ struct RawError {
 struct NclxHead {
     version: u8,
     primaries: c_int,
+    transfer: c_int,
 }
 
 fn check(error: RawError) -> Result<(), HeifError> {
@@ -209,6 +274,8 @@ struct Api {
         *const c_void,
     ) -> RawError,
     image_release: Free,
+    image_storage_bits: unsafe extern "C" fn(*const c_void, c_int) -> c_int,
+    image_bits: unsafe extern "C" fn(*const c_void, c_int) -> c_int,
     image_width: unsafe extern "C" fn(*const c_void, c_int) -> c_int,
     image_height: unsafe extern "C" fn(*const c_void, c_int) -> c_int,
     image_plane: unsafe extern "C" fn(*const c_void, c_int, *mut c_int) -> *const u8,
@@ -264,6 +331,8 @@ impl Api {
             nclx_free: symbol!(b"heif_nclx_color_profile_free\0"),
             decode: symbol!(b"heif_decode_image\0"),
             image_release: symbol!(b"heif_image_release\0"),
+            image_storage_bits: symbol!(b"heif_image_get_bits_per_pixel\0"),
+            image_bits: symbol!(b"heif_image_get_bits_per_pixel_range\0"),
             image_width: symbol!(b"heif_image_get_width\0"),
             image_height: symbol!(b"heif_image_get_height\0"),
             image_plane: symbol!(b"heif_image_get_plane_readonly\0"),
@@ -364,20 +433,21 @@ impl<'a> Handle<'a> {
         Some(icc)
     }
 
-    fn is_display_p3(&self) -> bool {
+    fn coding(&self) -> Option<(u8, u8)> {
         let api = self.context.api;
         let mut raw = null_mut();
         // SAFETY: `self` is live and `raw` is a valid place for the result.
         let result = check(unsafe { (api.nclx_get)(self.ptr.as_ptr(), &raw mut raw) });
         if result.is_err() || raw.is_null() {
-            return false;
+            return None;
         }
         // SAFETY: libheif returned an allocated profile, freed exactly once below.
         unsafe {
             let head = &*raw;
-            let is_p3 = head.version >= 1 && head.primaries == PRIMARIES_DISPLAY_P3;
+            let codes = (head.version >= 1).then_some((head.primaries, head.transfer));
             (api.nclx_free)(raw);
-            is_p3
+            let (p, t) = codes?;
+            Some((u8::try_from(p).ok()?, u8::try_from(t).ok()?))
         }
     }
 }
@@ -395,7 +465,7 @@ struct Image {
 }
 
 impl Image {
-    fn decode(handle: &Handle<'_>) -> Result<Self, HeifError> {
+    fn decode(handle: &Handle<'_>, chroma: c_int) -> Result<Self, HeifError> {
         let api = handle.context.api;
         let mut raw = null_mut();
         // SAFETY: `handle` is live, `raw` is a valid place, and null options are allowed.
@@ -404,7 +474,7 @@ impl Image {
                 handle.ptr.as_ptr(),
                 &raw mut raw,
                 COLORSPACE_RGB,
-                CHROMA_INTERLEAVED_RGBA,
+                chroma,
                 null(),
             )
         })?;
@@ -417,16 +487,17 @@ impl Image {
         &self,
         max_pixels: u64,
         thumbnail_size: Option<(u32, u32)>,
-        resize: RgbaResizer,
+        resize: Option<RgbaResizer>,
     ) -> Result<(u32, u32, Vec<u8>), HeifError> {
         let api = self.api;
         let mut stride = 0;
         // SAFETY: `self` is live and `stride` is a valid place for the result.
-        let (width, height, plane) = unsafe {
+        let (width, height, plane, storage) = unsafe {
             (
                 (api.image_width)(self.ptr.as_ptr(), CHANNEL_INTERLEAVED),
                 (api.image_height)(self.ptr.as_ptr(), CHANNEL_INTERLEAVED),
                 (api.image_plane)(self.ptr.as_ptr(), CHANNEL_INTERLEAVED, &raw mut stride),
+                (api.image_storage_bits)(self.ptr.as_ptr(), CHANNEL_INTERLEAVED),
             )
         };
         let (width, height) = positive(width, height)?;
@@ -439,8 +510,13 @@ impl Image {
         if thumbnail_size.is_some_and(|size| size != (width, height)) {
             return Err(HeifError::Invalid("thumbnail size mismatch".to_owned()));
         }
+        let pixel_bytes = match (storage, resize.is_some()) {
+            (32, true) => 4,
+            (64, false) => 8,
+            _ => return Err(HeifError::Invalid("unexpected channel depth".to_owned())),
+        };
         let row = (width as usize)
-            .checked_mul(4)
+            .checked_mul(pixel_bytes)
             .ok_or(HeifError::PixelLimit { width, height })?;
         let stride = usize::try_from(stride).unwrap_or(0);
         if plane.is_null() || stride < row || height as usize > isize::MAX as usize / stride {
@@ -453,7 +529,9 @@ impl Image {
             // are borrowed, and the callback cannot retain the borrow.
             unsafe { std::slice::from_raw_parts(plane.add(y * stride), row) }
         };
-        if let Some((w, h, pixels)) = resize((width, height), &read_row) {
+        if let Some(resize) = resize
+            && let Some((w, h, pixels)) = resize((width, height), &read_row)
+        {
             if w == 0
                 || h == 0
                 || w > width

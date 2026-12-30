@@ -5,7 +5,10 @@
 
 use std::collections::{HashMap, HashSet};
 
-use albumen_model::{ByteRange, FileId, FileStatus, ImageFormat, MediaKind, VolumeId};
+use albumen_model::{
+    ByteRange, FileId, FileStatus, ImageFormat, LiveDecisions, LiveId, MediaKind, Pairing,
+    VolumeId, pairing,
+};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::index::IndexReader;
@@ -29,6 +32,7 @@ struct Half {
     rel_path: String,
     is_movie: bool,
     live_id: Option<[u8; 16]>,
+    hash: Option<albumen_model::ContentHash>,
     /// The other half, as it is in the index now.
     known: Option<i64>,
     /// Without an identifier, a short movie may still belong to the photo of its name.
@@ -48,6 +52,9 @@ impl Half {
             live_id: row
                 .get::<_, Option<Vec<u8>>>(3)?
                 .and_then(|id| id.try_into().ok()),
+            hash: row
+                .get::<_, Option<[u8; 32]>>(7)?
+                .map(albumen_model::ContentHash),
             known: row.get(if is_movie { 5 } else { 4 })?,
             is_short_clip: is_movie
                 && is_short
@@ -74,12 +81,17 @@ impl Half {
 
 /// Brings `clip_id` and `photo_id` of a volume up to date. Only changed rows are written.
 ///
-/// Photo and movie have to be in the same folder and carry the same identifier. Copies and
-/// edited versions carry it as well, so files of the same name come first. A pair whose
-/// identifiers were lost, which happens when photos are converted, is recognized by its name
-/// if the movie is short enough.
-pub(crate) fn pair_live_photos(conn: &Connection, volume: VolumeId) -> Result<(), DbError> {
+/// No playback backend means no hidden movies, including previously paired ones.
+pub(crate) fn pair_live_photos(
+    conn: &Connection,
+    volume: VolumeId,
+    decisions: Option<&LiveDecisions>,
+) -> Result<(), DbError> {
     let halves = read_halves(conn, volume)?;
+    let Some(decisions) = decisions else {
+        return store(conn, &halves, &HashMap::new());
+    };
+    let decision = |photo: &Half, movie: &Half| decisions.get(&(photo.hash?, movie.hash?)).copied();
     let mut pairs: HashMap<i64, i64> = HashMap::new();
     let mut taken: HashSet<i64> = HashSet::new();
 
@@ -97,11 +109,20 @@ pub(crate) fn pair_live_photos(conn: &Connection, volume: VolumeId) -> Result<()
                 if pairs.contains_key(&photo.id) {
                     continue;
                 }
-                let movie = movies.iter().find(|movie| {
+                let mut candidates = movies.iter().filter(|movie| {
                     !taken.contains(&movie.id)
+                        && pairing(
+                            photo.live_id.map(LiveId),
+                            movie.live_id.map(LiveId),
+                            false,
+                            false,
+                            decision(photo, movie),
+                        ) == Pairing::Automatic
                         && (!same_name || movie.stem().eq_ignore_ascii_case(photo.stem()))
                 });
-                if let Some(movie) = movie {
+                if let Some(movie) = candidates.next()
+                    && candidates.next().is_none()
+                {
                     pairs.insert(photo.id, movie.id);
                     taken.insert(movie.id);
                 }
@@ -111,7 +132,8 @@ pub(crate) fn pair_live_photos(conn: &Connection, volume: VolumeId) -> Result<()
     for movie in &halves {
         if movie.is_short_clip
             && !taken.contains(&movie.id)
-            && let Some(photo) = photo_of_same_name(conn, volume, movie)?
+            && !decisions.is_empty()
+            && let Some(photo) = photo_of_same_name(conn, volume, movie, decisions)?
             && !pairs.contains_key(&photo)
         {
             pairs.insert(photo, movie.id);
@@ -125,7 +147,7 @@ fn read_halves(conn: &Connection, volume: VolumeId) -> Result<Vec<Half>, DbError
     // The last condition releases what is left of a pair when one of the files is gone.
     let mut stmt = conn
         .prepare_cached(
-            "SELECT id, rel_path, media_kind, live_id, clip_id, photo_id, duration_ms
+            "SELECT id, rel_path, media_kind, live_id, clip_id, photo_id, duration_ms, content_hash
              FROM files
              WHERE volume_id = ?1 AND status IN (?2, ?3)
                AND (live_id IS NOT NULL OR duration_ms <= ?4
@@ -152,11 +174,12 @@ fn photo_of_same_name(
     conn: &Connection,
     volume: VolumeId,
     movie: &Half,
+    decisions: &LiveDecisions,
 ) -> Result<Option<i64>, DbError> {
     let mut stmt = conn
         .prepare_cached(
-            "SELECT id FROM files
-             WHERE volume_id = ?1 AND rel_path = ?2 AND status IN (?3, ?4)
+            "SELECT id,content_hash FROM files
+             WHERE volume_id = ?1 AND rel_path = ?2 COLLATE NOCASE AND status IN (?3, ?4)
                AND format IN (?5, ?6) AND clip_len IS NULL
                AND (live_id IS NULL OR ?7);",
         )
@@ -173,12 +196,15 @@ fn photo_of_same_name(
                     image_format_to_i64(ImageFormat::Jpeg),
                     movie.live_id.is_none(),
                 ],
-                |row| row.get(0),
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Option<[u8; 32]>>(1)?)),
             )
             .optional()
             .map_err(map_sqlite)?;
-        if found.is_some() {
-            return Ok(found);
+        if let Some((id, Some(hash))) = found
+            && let Some(clip) = movie.hash
+            && decisions.get(&(albumen_model::ContentHash(hash), clip)) == Some(&true)
+        {
+            return Ok(Some(id));
         }
     }
     Ok(None)
@@ -275,7 +301,6 @@ mod tests {
     use crate::index::{FileContents, IndexDb, ItemSearchMeta, VideoContents};
     use crate::search::{SearchFilter, search_items};
     use crate::{DbWriteCmd, DbWriterHandle, find_exact_duplicates, list_dhash_candidates};
-    use albumen_model::LiveId;
 
     /// What to put into the index: path, identifier and duration.
     type File = (&'static str, Option<u8>, Option<i64>);
@@ -335,7 +360,10 @@ mod tests {
 
         fn pair(&self) {
             self.writer
-                .send(DbWriteCmd::PairLivePhotos(self.volume))
+                .send(DbWriteCmd::PairLivePhotos(
+                    self.volume,
+                    Some(LiveDecisions::new()),
+                ))
                 .unwrap();
             self.writer.flush().unwrap();
         }
@@ -434,7 +462,8 @@ mod tests {
             ("a/IMG_4.HEIC", Image, None),
             ("a/IMG_4.MOV", Video, None),
             ("b/IMG_1.MOV", Video, None),
-            ("c/IMG_6.jpg", LivePhoto, file("IMG_6.MOV")),
+            ("c/IMG_6.jpg", Image, None),
+            ("c/IMG_6.MOV", Video, None),
             ("c/IMG_7.jpg", Image, None),
             ("c/IMG_7.MOV", Video, None),
             ("c/motion.jpg", LivePhoto, Some(inside)),
@@ -454,10 +483,10 @@ mod tests {
             };
             search_items(&index.reader, &filter).unwrap().len()
         };
-        assert_eq!(found(None), 11);
-        assert_eq!(found(Some(LivePhoto)), 6);
-        assert_eq!(found(Some(Image)), 2);
-        assert_eq!(found(Some(Video)), 3);
+        assert_eq!(found(None), 12);
+        assert_eq!(found(Some(LivePhoto)), 5);
+        assert_eq!(found(Some(Image)), 3);
+        assert_eq!(found(Some(Video)), 4);
     }
 
     #[test]
@@ -492,6 +521,48 @@ mod tests {
                 .timeline()
                 .iter()
                 .all(|row| row.1 == MediaKind::LivePhoto)
+        );
+    }
+
+    #[test]
+    fn manual_confirmation_and_unpairing_survive_reindex() {
+        let index = Fixture::new(&[
+            ("one.jpg", None, None),
+            ("one.MOV", Some(3), Some(2000)),
+            ("two.HEIC", Some(4), None),
+            ("two.MOV", Some(4), Some(2100)),
+        ]);
+        index.pair();
+        assert_eq!(index.timeline().len(), 3);
+        let hash = |name: &str| ContentHash([index.ids[name].0 as u8; 32]);
+        let choices = LiveDecisions::from([
+            ((hash("one.jpg"), hash("one.MOV")), true),
+            ((hash("two.HEIC"), hash("two.MOV")), false),
+        ]);
+        for _ in 0..2 {
+            index
+                .writer
+                .send(DbWriteCmd::PairLivePhotos(
+                    index.volume,
+                    Some(choices.clone()),
+                ))
+                .unwrap();
+            index.writer.flush().unwrap();
+            let rows = index.timeline();
+            assert_eq!(rows.len(), 3);
+            assert_eq!(rows[0].1, MediaKind::LivePhoto);
+            assert_eq!(rows[1].1, MediaKind::Image);
+            assert_eq!(rows[2].1, MediaKind::Video);
+        }
+        index
+            .writer
+            .send(DbWriteCmd::PairLivePhotos(index.volume, None))
+            .unwrap();
+        index.writer.flush().unwrap();
+        assert_eq!(
+            index.timeline().len(),
+            4,
+            "a missing backend must never hide a separate video"
         );
     }
 

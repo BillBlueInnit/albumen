@@ -217,14 +217,27 @@ export global Theme {
     // Controls on top of a photo. They stay dark whatever the theme or backdrop is. White
     // text on them keeps a contrast of 4.5:1 above a white photo, which sets the limit to
     // how clear the glass can be.
-    out property <color> glass: high-contrast ? hc-window : #1c1c1ea0;
+    out property <float> glass-opacity: 0.76;
+    out property <color> glass: high-contrast ? hc-window : #1c1c1e.with-alpha(glass-opacity);
     out property <color> glass-hover: high-contrast ? hc-highlight : #ffffff2b;
     out property <color> glass-active: high-contrast ? hc-highlight : #ffffff42;
     out property <color> glass-border: high-contrast ? hc-window-text : #ffffff29;
     out property <color> glass-ink: high-contrast ? hc-window-text : #ffffff;
     out property <color> glass-ink-muted: high-contrast ? hc-window-text : #ffffffe0;
+    out property <color> live-ink: high-contrast ? hc-highlight-text : #ffdc72;
     // The same glass for a lot of text, in the colors of the theme.
-    out property <color> glass-sheet: high-contrast ? hc-window : dark ? #1c1c1ee0 : #f6f6f6eb;
+    out property <color> glass-sheet: high-contrast || dark ? glass : #f6f6f6.with-alpha(glass-opacity);
+    // What is drawn on a photo. It ends up in the file, so it is the same in every theme.
+    out property <[color]> pens: [#ff3b30, #ffcc00, #34c759, #0a84ff, #ffffff, #000000];
+    // Curves of the histogram. Where two channels lie above each other, their light adds up.
+    out property <color> plot-red: dark ? #b9504d : #d9706d;
+    out property <color> plot-green: dark ? #4a9159 : #63b073;
+    out property <color> plot-blue: dark ? #4a74c6 : #6d94e2;
+    out property <color> plot-yellow: dark ? #b5a04c : #d3bd66;
+    out property <color> plot-cyan: dark ? #4a979e : #67b5bc;
+    out property <color> plot-magenta: dark ? #9c559c : #bd77bf;
+    out property <color> plot-all: dark ? #808085 : #b0b0b5;
+    out property <color> plot-light: high-contrast ? hc-window-text : dark ? #ffffffd9 : #3a3a3cd9;
     // Messages above any page.
     out property <color> toast: high-contrast ? hc-window : #1c1c1ed9;
     out property <color> favorite: high-contrast ? hc-hotlight : #ff4f6d;

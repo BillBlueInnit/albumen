@@ -52,6 +52,7 @@ pub mod playback;
 pub mod power;
 pub mod shell_reg;
 pub mod shell_thumb;
+pub mod touchpad;
 #[cfg(windows)]
 pub mod video;
 pub mod watch;

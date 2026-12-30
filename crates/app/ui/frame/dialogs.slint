@@ -69,54 +69,11 @@ component NameDialog inherits Dialog {
     }
 }
 
-component AlbumChooser inherits Dialog {
-    title: @tr("Add to Album");
-    has-input: true;
-    init => { create.focus(); }
-    dismissed => { Library.dialog = LibraryDialog.none; }
-    Rectangle {
-        height: min(324px, 36px + Library.nav-albums.length * 36px);
-        create := MenuEntry {
-            y: 0px;
-            icon: "plus";
-            label: @tr("New Album");
-            clicked => { Library.add-to-album(-1); }
-        }
-        Flickable {
-            y: 36px;
-            height: parent.height - 36px;
-            content-width: self.width;
-            content-height: Library.nav-albums.length * 36px;
-            for item[index] in Library.nav-albums : MenuEntry {
-                y: index * 36px;
-                width: parent.width;
-                icon: "albums";
-                label: item.label;
-                hint: item.count;
-                clicked => { Library.dialog = LibraryDialog.none; Library.add-to-album(index); }
-            }
-        }
-    }
-}
-
 export component LibraryDialogs inherits Rectangle {
-    if Library.dialog == LibraryDialog.choose-album : AlbumChooser {}
-    if Library.dialog == LibraryDialog.new-album : NameDialog {
-        title: @tr("New Album");
-        message: Library.menu-label != "" ? @tr("{} will be added to it.", Library.menu-label) : "";
-        confirm: @tr("Create");
-    }
     if Library.dialog == LibraryDialog.rename-album : NameDialog {
         title: @tr("Rename Album");
+        message: @tr("This renames the folder on disk, including the path of every file inside.") + "\n" + Library.rename-path;
         confirm: @tr("Rename");
-    }
-    if Library.dialog == LibraryDialog.delete-album : Dialog {
-        title: @tr("Delete Album?");
-        message: @tr("“{}” is removed. Its photos stay in your library.", Library.title);
-        confirm: @tr("Delete Album");
-        danger: true;
-        confirmed => { Library.confirm-dialog(); }
-        dismissed => { Library.dialog = LibraryDialog.none; }
     }
     if Library.dialog == LibraryDialog.recycle : Dialog {
         title: @tr("Move to Recycle Bin?");

@@ -5,11 +5,11 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use albumen_core_api::model::{FileId, MediaKind};
+use albumen_core_api::model::FileId;
 use albumen_core_api::viewer::is_video;
-use albumen_core_api::{
-    CoreCommand, PREVIEW_GENERATION, STRIP_GENERATION, ThumbnailPixels, TimelineItem,
-};
+use albumen_core_api::{CoreCommand, PREVIEW_GENERATION, STRIP_GENERATION, ThumbnailPixels};
+#[cfg(test)]
+use albumen_core_api::{TimelineItem, model::MediaKind};
 use slint::{ComponentHandle, Image, Model, ModelRc, VecModel};
 
 use super::{AppShell, count_i32, with_shell};
@@ -41,7 +41,7 @@ pub(super) struct Strip {
     asked: RefCell<HashSet<FileId>>,
     /// Stand-ins for the photos around the open one, larger than those in the strip.
     previews: RefCell<HashMap<FileId, Image>>,
-    /// Position in the library that counts as zero. Small numbers stay precise.
+    /// Origin in the viewer's frozen sequence. Small numbers stay precise.
     base: Cell<Option<usize>>,
 }
 
@@ -103,6 +103,7 @@ struct Picture {
     label: String,
 }
 
+#[cfg(test)]
 impl From<TimelineItem> for Picture {
     fn from(item: TimelineItem) -> Self {
         Self {
@@ -121,33 +122,29 @@ fn position_of(slot: usize, current: usize, count: usize) -> Option<usize> {
 }
 
 impl AppShell {
-    /// Shows the newest photos, so that the settings page can show what a size looks like.
-    /// They do not depend on the page that the user comes from, which may be empty.
-    pub(super) fn preview_strip(&self, ui: &AppWindow) {
-        if let Ok(grid) = self.grid.try_borrow() {
+    /// The newest photos, to test how pictures get into the strip.
+    #[cfg(test)]
+    pub(crate) fn show_newest_strip(&self) {
+        self.with_ui(|shell, ui| {
+            let grid = shell.grid.borrow();
             let newest = grid.newest_items(SLOTS);
             let middle = newest.len() / 2;
-            self.strip.start_over();
-            self.show_strip(ui, &grid, middle, newest.len(), |at| {
+            shell.strip.start_over();
+            shell.show_strip(ui, &grid, middle, newest.len(), |at| {
                 newest.get(at).cloned().map(Picture::from)
             });
-        }
-    }
-
-    pub(super) fn fill_strip(&self, ui: &AppWindow, grid: &GridController, current: usize) {
-        self.show_strip(ui, grid, current, grid.item_count(), |at| {
-            grid.item_for_index(at).map(Picture::from)
         });
     }
 
-    /// Shows the files of the folder around the open one.
-    pub(super) fn fill_folder_strip(&self, ui: &AppWindow, grid: &GridController) {
-        let place = self.viewer.try_borrow().map(|viewer| {
-            let (before, after) = viewer.siblings_around();
-            (before, before + after + 1)
-        });
+    /// A refreshed grid can have a different order and include offline rows.
+    /// Both library and folder sessions use the same sequence as the arrow keys.
+    pub(super) fn fill_strip(&self, ui: &AppWindow, grid: &GridController) {
+        let place = self
+            .viewer
+            .try_borrow()
+            .map(|viewer| (viewer.current_index(), viewer.sibling_count()));
         let Ok((current, count)) = place else { return };
-        if ui.global::<ViewerState>().get_strip_size() == 0 {
+        if count < 2 || ui.global::<ViewerState>().get_strip_size() == 0 {
             return ui.global::<ViewerState>().set_has_strip(false);
         }
         self.show_strip(ui, grid, current, count, |at| {
@@ -205,12 +202,8 @@ impl AppShell {
             }
         }
         state.set_strip_place(offset(current));
-        let (before, after) = self
-            .viewer
-            .try_borrow()
-            .map_or((0, 0), |viewer| viewer.siblings_around());
-        state.set_strip_first(offset(current.saturating_sub(before)));
-        state.set_strip_last(offset((current + after).min(count.saturating_sub(1))));
+        state.set_strip_first(offset(0));
+        state.set_strip_last(offset(count.saturating_sub(1)));
         state.set_has_strip(count > 1);
 
         let mut asked = strip.asked.borrow_mut();
@@ -315,11 +308,8 @@ impl AppShell {
         self.strip.base.get().and_then(|base| {
             let position = base.checked_add_signed(isize::try_from(at).ok()?)?;
             let viewer = self.viewer.try_borrow().ok()?;
-            if self.in_folder() {
-                return position.checked_signed_diff(viewer.current_index());
-            }
-            let path = self.grid.try_borrow().ok()?.local_path(position)?;
-            viewer.distance_to(&path)
+            viewer.siblings().get(position)?;
+            position.checked_signed_diff(viewer.current_index())
         })
     }
 }

@@ -34,6 +34,12 @@ impl GridController {
         self.core.as_ref()?.local_path(idx)
     }
 
+    /// The newest photos of an album or folder and how many there are.
+    pub(crate) fn peek(&self, collection: Collection, count: usize) -> (Vec<TimelineItem>, usize) {
+        let core = self.core.as_ref();
+        core.map_or_else(Default::default, |core| core.peek(collection, count))
+    }
+
     /// Files directly in a folder that belong to the library, by their name.
     pub(crate) fn files_in(&self, dir: &Path) -> HashMap<String, FileId> {
         let core = self.core.as_ref();
@@ -46,6 +52,7 @@ impl GridController {
     }
 
     /// The newest photos of the whole library, not only of what is shown.
+    #[cfg(test)]
     pub(crate) fn newest_items(&self, count: usize) -> Vec<TimelineItem> {
         let core = self.core.as_ref();
         core.map_or_else(Vec::new, |core| core.newest_items(count))
@@ -316,7 +323,7 @@ impl GridController {
             if anchor.is_none() {
                 self.scroll_y = 0.0;
             }
-            self.reflow(true);
+            self.reflow(Reflow::Rearrange);
             // Without an anchor of its own, the view starts at the top again.
             self.reflow_anchor = anchor;
             self.sync_viewport(true);

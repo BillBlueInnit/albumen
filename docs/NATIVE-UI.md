@@ -6,12 +6,12 @@ Read this alongside [ADR 0001](adr/0001-product-scope-and-platform-priority.md),
 
 Albumen should feel like something Apple could have made: simple, fluid and clear without a manual. On every platform it still uses the colors, corners and fonts of that desktop.
 
-1. **Take away before adding.** One obvious way to do a thing. A control that is only sometimes useful appears only then: the Live button on Live Photos, the pencil once several photos are selected. A row of folders above the photos is left out when the sidebar already shows them.
-2. **The thing itself is the way in.** The title of a folder opens the list of folders. The arrow next to the Live button shows the photo or the video by itself. Nobody has to look for a menu.
+1. **Take away before adding.** One obvious way to do a thing. A control that is only sometimes useful appears only then: the Live button on Live Photos, the pencil on an editable photo.
+2. **The thing itself is the way in.** An album opens the photos directly in its folder. The arrow next to the Live button shows the photo or the video by itself. Nobody has to look for a menu.
 3. **The app does the work.** Opening either half of a Live Photo shows the whole. Switching to portable mode moves the data and cleans up. A drive that is plugged in again is scanned by itself.
 4. **Say what happened in plain words.** Name the file and the reason if something was left out, and offer to take it back. Never a code, never a promise that is not kept.
 5. **The photo comes first.** What lies above it is clear glass, floats free of the edges and leaves when the pointer rests. Panels are pieces of the same glass. Nothing cuts the photo with a straight line.
-6. **Everything answers at once.** Work happens in the background and never blocks a click. How things move is in [MOTION.md](MOTION.md).
+6. **Everything answers at once.** Work happens in the background and never blocks a click. How things move is in [Motion](#motion).
 
 ## One layout across Windows, macOS and Linux
 
@@ -19,12 +19,12 @@ The same task should be in the same place on each desktop. Use one Slint compone
 
 | Region | Shared behavior | Design references |
 | --- | --- | --- |
-| Leading pane | Keep Timeline, Albums, Folders and Duplicates in that order. Keep Settings at the bottom. Show folders and albums one level deep, and leave out a root folder that is the only one. Deeper folders are in the menu of the title: a tree that can be searched, with the way to the current folder unfolded. Collapse to icons and then an on-demand pane. Preserve the selected item and scroll position. | [Windows NavigationView](https://learn.microsoft.com/en-us/windows/apps/develop/ui/controls/navigationview), [Apple sidebars](https://developer.apple.com/design/human-interface-guidelines/sidebars), [GNOME navigation](https://developer.gnome.org/hig/guidelines/navigation.html), [KDE layout](https://develop.kde.org/hig/layout_and_nav/) |
+| Leading pane | Timeline, Favorites and Albums. Duplicates is a tool immediately above Settings. Preserve selection and scroll position when collapsing the pane. | [Windows NavigationView](https://learn.microsoft.com/en-us/windows/apps/develop/ui/controls/navigationview), [Apple sidebars](https://developer.apple.com/design/human-interface-guidelines/sidebars), [GNOME navigation](https://developer.gnome.org/hig/guidelines/navigation.html), [KDE layout](https://develop.kde.org/hig/layout_and_nav/) |
 | Top search | Keep a single query across widths. A search button reveals the field on small windows. Start with the entire library, update results as the query changes, and reveal filters on demand. Distinguish zero matches from an indexing failure. | [Apple search fields](https://developer.apple.com/design/human-interface-guidelines/search-fields), [GNOME search](https://developer.gnome.org/hig/patterns/nav/search.html), [KDE input](https://develop.kde.org/hig/getting_input/) |
 | Timeline levels | Years, months and all photos, switched at the right end of the header. A year leads to its months and a month to its photos. Changing the level keeps the date that is in view. | [Apple Photos](https://support.apple.com/guide/photos/browse-your-photo-library-pht53854a251/mac) |
 | Main area | Keep photos in a regular grid, grouped by date. Use a list for textual folder paths and settings. Anchor the visible item when changing density. Keep action labels and cache diagnostics off thumbnails. | [Windows ItemsView](https://learn.microsoft.com/en-us/windows/apps/develop/ui/controls/itemsview), [Apple collections](https://developer.apple.com/design/human-interface-guidelines/collections), [GNOME grid views](https://developer.gnome.org/hig/patterns/containers/grid-views.html), [KDE content](https://develop.kde.org/hig/displaying_content/) |
-| Selection and viewer | A click selects. Double-click or Enter opens. In the viewer, hold a button or an arrow key, or pull the filmstrip, to go through many photos. Distinguish selection from keyboard focus with a checkmark and a separate focus ring. Keep photo details on the trailing side and playback controls below the picture. With several photos selected, the pencil edits the information of all of them. Escape dismisses the innermost active layer first. | [Windows grid interaction](https://learn.microsoft.com/en-us/windows/apps/develop/ui/controls/listview-and-gridview), [GNOME selection](https://developer.gnome.org/hig/patterns/containers/selection-mode.html), [Apple split views](https://developer.apple.com/design/human-interface-guidelines/split-views) |
-| Empty library | Give one direct Add Folder action. Replace it with progress during indexing. Keep an unavailable drive distinct from an empty local folder. No welcome tour, example library or permanent footer. | [GNOME placeholder pages](https://developer.gnome.org/hig/patterns/feedback/placeholders.html), [KDE simplicity](https://develop.kde.org/hig/simple_by_default/) |
+| Selection and viewer | Click or Enter opens. Ctrl/Cmd, Shift and selection mode select items. Holding Space over a tile shows Quick Look until it is let go. Without a pointer on the photos it shows the one that the arrow keys are at. Space never selects: use the circle on a tile, Ctrl/Cmd or Shift with a click, Shift with the arrow keys, or Ctrl/Cmd+A. Distinguish keyboard focus and selection. Escape dismisses the innermost active layer first. | [Windows grid interaction](https://learn.microsoft.com/en-us/windows/apps/develop/ui/controls/listview-and-gridview), [GNOME selection](https://developer.gnome.org/hig/patterns/containers/selection-mode.html), [Apple split views](https://developer.apple.com/design/human-interface-guidelines/split-views) |
+| Empty library | Start with an empty timeline. Only Start indexing opens the local disk confirmation. Cancel leaves the app unconfigured. Only Settings offers Add Folder. Keep an unavailable drive distinct from an empty folder. | [GNOME placeholder pages](https://developer.gnome.org/hig/patterns/feedback/placeholders.html), [KDE simplicity](https://develop.kde.org/hig/simple_by_default/) |
 
 These are Albumen decisions. Use [WCAG focus visibility](https://www.w3.org/WAI/WCAG22/Understanding/focus-not-obscured-minimum.html), [non-text contrast](https://www.w3.org/WAI/WCAG22/Understanding/non-text-contrast.html) and [target sizing](https://www.w3.org/WAI/WCAG22/Understanding/target-size-minimum.html) as cross-platform review aids. Verify native desktop accessibility separately. Check the full hit area, including padding, and make every action usable without hover.
 
@@ -93,9 +93,133 @@ Use the [KDE HIG](https://develop.kde.org/hig/), [Kirigami components](https://d
 
 ## Review a Windows change
 
-1. Exercise the empty library, indexing, unavailable folder, populated timeline and empty search. The first local-folder action should open the picker directly. Cancel leaves the library unchanged.
+1. Exercise the empty library, indexing, unavailable folder, populated timeline and empty search. Start indexing opens a confirmation. Add Folder in Settings opens the picker directly. Cancel leaves the library unchanged.
 2. Resize through 360 × 240, 800 × 500 and 1080 × 700 logical pixels. Check 100%, 150% and 200% scaling, English and Simplified Chinese, light, dark, high contrast and reduced motion.
 3. On Windows, run `cargo run -p albumen -- --smoke-resize --items 0 --renderer software` and repeat with `--items 100000 --renderer femtovg`. On a desktop large enough for the initial 1080 × 680 window, this checks requested logical size, native client pixels, Slint surface size and navigation width through resize, maximize and restore. At 150% scaling the initial client should be 1620 × 1020. Winit and the frame subclass must agree on borderless sizing before first paint.
 4. Check caption hit targets, drag space, Snap Layouts and moving between monitors on Windows. Offscreen tests cover layout and callbacks only.
 5. Check Ctrl+F, Tab, arrow keys, Enter, Escape, and accessible names. Check that opening a photo and returning preserves the tile origin and scroll position.
 6. Keep benchmark counters in the benchmark output. Compare frame time, idle redraw and memory against [the release checklist](RELEASE.md).
+
+## Beta 3 UI handoff
+
+以下是 `feat/beta3` 的界面实现和后续修改入口。验收进度见[路线图](ROADMAP.md)，测试环境及发布条件见[发布检查](RELEASE.md)。文件路径以 `crates/app/` 为起点。
+
+| 区域 | 已做的交互和布局 | 修改位置 |
+| --- | --- | --- |
+| 首页与索引 | 空图库显示「建立照片索引」。点「开始索引」才出现「扫描本地磁盘？」，取消不保存，只在设置中添加目录。侧栏所有图标在 48 px 栏的中线上，展开收起时不移动。扫描是一行普通条目：图标、上次更新时间，扫描时图标变成进度圆环，点击暂停。查重紧邻设置上方。 | [窗口](../crates/app/ui/app-window.slint)、[侧栏 `ScanRow`](../crates/app/ui/frame/pane.slint)、[标题栏](../crates/app/ui/frame/header.slint)、[设置](../crates/app/ui/pages/settings-view.slint) |
+| 图库和速览 | 悬停的图块由 `GridState.hovered-index` 标识。按住空格，照片从图块长出来，松开就缩回图块，照片本身不变透明，只有背景淡入淡出。无关闭按钮，按 Esc、点外侧或窗口失去焦点也会收起，保留选择和滚动位置。视频与已配对的实况自动播放，退出释放播放器。快速滚动时顶部日期固定为月份（`Rush`）。宽度或图块大小改变时整行平移，换行的照片从一边滑出、从下一行滑入，中途可以反向（[`flow.rs`](../crates/app/src/controllers/grid/flow.rs)）。速览有三档大小，在设置里可以试。按住空格时，指针下的相册（卡片或侧栏条目）以同样的方式显示里面最多 24 张照片（[`album-look.slint`](../crates/app/ui/pages/album-look.slint)）。指针位置记在 [`pointer.slint`](../crates/app/ui/pointer.slint)，因为内容会在静止的指针下滚动。设置里的示例图由 [`scenery.rs`](../crates/app/src/shell/scenery.rs) 绘制，不联网。 | [网格](../crates/app/ui/pages/timeline-grid.slint)、[速览](../crates/app/ui/viewer/quick-view.slint)、[网格回调](../crates/app/src/shell/timeline.rs)、[播放](../crates/app/src/shell/video.rs) |
+| 查看器 | 首次打开 1 秒后淡出控件，指针恰好停在控件上也一样。指针移动超过 12 px 才算操作，之后延长到 3 秒，停在控件上时不隐藏。实况按钮和其他按钮同一样式：同心圆加「实况」，播放时变黄，窄窗只留图标。点一次播放一遍，空格按住播放、松开还原封面。单独播放视频时空格仍为暂停或继续。提示条在胶片条上方。 | [查看器和 `LiveButton`](../crates/app/ui/viewer/viewer.slint)、[状态](../crates/app/ui/viewer/viewer-state.slint)、[玻璃和角落的工具条](../crates/app/ui/viewer/glass.slint)、[视频控制器](../crates/app/src/controllers/video.rs) |
+| 翻页与手势 | 普通键、系统重复键和屏幕按钮都按相邻项目翻页，主图、序号和胶片条使用同一序列，拖动胶片条允许跨图。双指横滑时照片跟着手指移动，慢滑一张张看；快速一甩，照片继续飞过并逐渐慢下来，越快飞得越远，手指再放上去就停。手画弧线也不断。甩动由 `Gestures::release` 决定，胶片条的 `fling` 执行，与拖动胶片条同一套减速；Windows 和 macOS 的惯性由系统提供。看图时触控板上下滑动不起作用，滚轮缩放。图库里捏合按约三分之一一档改变图块大小，滑动松手后有惯性，手指再放上去就停。 | [胶片条](../crates/app/ui/viewer/filmstrip.slint)、[看图手势](../crates/app/src/shell/viewer/gestures.rs)、[触控板事件](../crates/app/src/shell/touchpad.rs)、[图库滚动](../crates/app/src/controllers/grid/mod.rs)、[解码和代次](../crates/app/src/controllers/viewer.rs) |
+| 编辑 | 编辑页就是换了控件的查看器：同样的背景，同样位置的玻璃条，照片从原位缩小进框。左上返回、文件名和尺寸，右上撤销、重做、保存。底部工具条左边是左右转 90°，随时可用，与所选工具无关；右边依次为裁剪、涂鸦、打码、尺寸，选项直接放在背景上。裁剪框拖边角，拖中间移动照片，松手后画面重新铺满；标尺 ±45°，拖动时显示三分线，角度的数字对准中线，正负号和度数符号挂在两侧。点保存弹出菜单，先列保存副本，覆盖再次确认。有改动时返回会询问。打码只能另存。 | [控件](../crates/app/ui/viewer/photo-editor.slint)、[画布和标尺](../crates/app/ui/viewer/edit-stage.slint)、[状态和布局](../crates/app/ui/viewer/edit-state.slint)、[回调](../crates/app/src/shell/editor.rs) |
+| 详情 | 直方图固定在信息栏底部，不随内容滚动，由矢量曲线绘制，三个通道重叠处颜色相加，亮度是一条线。最高的一点正好到顶，任何通道都不削平。没有背景框，只有底线。「全部」展开时字段按最终宽度排好，由移动的边缘露出（`final-width`）。编辑器不显示直方图。统计的是查看器预览像素，不能用它测量原片 HDR 亮度。 | [信息布局 `Histogram`](../crates/app/ui/viewer/metadata-editor.slint)、[统计](../crates/core-api/src/editor/histogram.rs)、[曲线](../crates/app/src/shell/editor.rs) |
+
+### 编辑器怎样保存改动
+
+- 裁剪、角度、转向和尺寸只是数字（[`Frame`](../crates/core-api/src/editor/frame.rs)），可以反复调整。角度变小时，被让出的画面会回来。
+- 涂鸦和打码以原图坐标记录（[`Mark`](../crates/core-api/src/editor/marks.rs)），裁剪和旋转之后仍在原处。打码向外多盖 3.5 个像素，因为旋转后的一个像素由相邻两个像素混成。普通马赛克是底下内容的平均色，文字和号码可以试出来，所以这里的色块只取自周围看得见的像素，加固定的明暗变化（`mosaic`）。测试要求：两张照片只有被遮的部分不同时，保存结果逐像素相同。
+- 保存时重新读取原图，一次完成全部采样（[`sample.rs`](../crates/core-api/src/editor/sample.rs)）。没有角度时逐像素照搬。JPEG 和 WebP 只转向时，覆盖原图只改方向标记，像素和元数据不变。
+- 覆盖后收藏跟着新内容走，没有拍摄时间的文件保留原来的时间。
+- 软件渲染器不能旋转图片（macOS 默认使用它），由 `Editor::turned` 先算好再显示。
+
+### 触控板和滚轮怎样区分
+
+工具库对两者报告同样的滚动，步长也不可靠：高精度滚轮会发很小的步长，有的触控板发整刻度。[`pointer.rs`](../crates/core-api/src/pointer.rs) 按系统取得来源，取不到时才按步长猜。
+
+| 系统 | 来源 | 捏合 | 惯性 |
+| --- | --- | --- | --- |
+| Windows | [原始输入](../crates/platform-win/src/touchpad.rs)：精密触控板只在被触摸时报告。滚动开始时手指在板上，就算触控板，直到滚完。只在窗口位于前台时监听。 | 系统转成 Ctrl 加滚轮 | 系统自带 |
+| Linux Wayland | [合成器的 `axis_source`](../crates/platform-linux/src/touchpad.rs)，在同一连接上另取一个 `wl_pointer`，独立线程等待，没有轮询。 | `zwp_pointer_gestures_v1`，winit 0.30 没有实现 | 松手由 `axis_stop` 得知，应用自己做 |
+| Linux X11 | 按步长猜 | 没有 | 没有 |
+| macOS | 按步长猜 | 系统手势 | 系统自带 |
+
+### 图标
+
+[`glyph.slint`](../crates/app/ui/widgets/glyph.slint) 里自绘的图标占满 24 网格的 3.5 到 20.5，线宽统一，Windows 上与系统符号字体一致。新增图标先和相邻图标并排放大检查，不能单独加大尺寸来补偿。
+
+### 调整样式和验证
+
+- 在 Linux 上看其他系统的样子：调试版设置 `ALBUMEN_STYLE=windows`、`mac`、`gnome` 或 `plasma`。它不含 Segoe 图标字体，也不能代替真机。
+- 动画属性在关闭时也要被读取，否则打开时直接跳到终点。写 `visible` 时不要用短路条件挡住它。
+
+- 在 [theme.slint](../crates/app/ui/theme.slint) 调整 `Theme.glass-opacity` 和 `Metrics.radius-overlay`。玻璃统一使用 0.76 透明通道值，明暗模式允许底色不同，高对比度优先保证可读性。Windows 悬浮面板、菜单和弹窗统一 8 个逻辑像素。圆形播放和翻页按钮保留圆形。
+- 在 [motion.slint](../crates/app/ui/motion.slint) 调整共用动效。移动和大小用空间弹簧，透明度和颜色用不越界的效果曲线。关闭、重开、反向都应从当前画面继续。手指拖动时直接跟随，不排队播放旧动画。减少动态效果时移除位移。参考下方 Apple 和 Google 文档。
+- 调整布局后运行 `cargo test -p albumen --locked`。检查 `library_shell_across_sizes`、`space_previews_the_hovered_tile_without_disturbing_selection`、`large_photo_switches_between_overview_and_detail` 和 `navigation_tests`。设置 `ALBUMEN_TEST_FRAMES` 为已有空目录可保留离屏输出。用 [Windows 真窗口测试](../crates/app/src/launch/harness/navigation.rs) 复查 150% 缩放。离屏测试和自动注入按键不能代替实体触控板、硬件 HDR 或真机编解码验证。
+
+## Motion
+
+How things move in Albumen, and why. Every duration and curve is defined once in
+[`crates/app/ui/motion.slint`](../crates/app/ui/motion.slint). Other files use its tokens and
+never write a number of their own.
+
+### What motion is for
+
+Motion answers a question: where did this come from, where did that go, did my click work.
+If an animation answers none, it is left out. The guidelines that this follows:
+
+- Material 3, [motion](https://m3.material.io/styles/motion/overview): springs instead of fixed
+  curves, and separate springs for movement and for color and opacity.
+- Apple, [Human Interface Guidelines: Motion](https://developer.apple.com/design/human-interface-guidelines/motion):
+  motion is brief, can be interrupted, and is never the only way to learn something.
+
+### Tokens
+
+| Token | Duration | Use |
+|---|---|---|
+| `effects-fast` | 120 ms | Hover, pressed, selection marks |
+| `effects` | 200 ms | Pages, dialogs and menus that fade in |
+| `spatial-fast` | 200 ms | Small things that move: switches, a selected tile, zoom steps |
+| `spatial` | 300 ms | Panels, the sidebar, tiles that change their place |
+| `spatial-slow` | 420 ms | A photo that opens to the whole window |
+
+The curves are springs, so an animation that is interrupted goes on from where it is at the
+speed it has. `spatial-curve` may overshoot slightly. `effects-curve` never does, because
+opacity and color beyond their target would flicker. `rise` (16 px) is how far a page or a
+menu travels while it fades in.
+
+### Patterns
+
+- **Editing.** Follow [Microsoft Photos](https://support.microsoft.com/en-us/windows/apps/photos/edit-photos-and-videos-in-windows) for crop handles and straightening. Use the whole page. Keep the save choice behind one action and require confirmation before replacing an eligible original. The RGB and luminance plot belongs below the Info rows. It is read-only.
+- **Surface geometry.** Share one opacity for viewer glass and one radius for all overlays. [DWM exposes a corner preference](https://learn.microsoft.com/en-us/windows/win32/api/dwmapi/ne-dwmapi-dwm_window_corner_preference). Use [Windows 11's 8 logical pixel radius](https://learn.microsoft.com/en-us/windows/apps/design/signature-experiences/geometry) for dialogs, viewer panels and Quick Look on Windows. Leave top-level maximized window clipping to the system.
+- **Quick Look.** Holding Space over a grid tile shows a preview, and letting go ends it. Keep the selection and scroll position. Start the movie of a Live Photo or video automatically and stop it on dismissal. Escape and a click outside return to the grid as well. Start at the tile and let the transition reverse mid-flight. Use the spatial spring for bounds, a non-overshooting effects curve for the backdrop, and only a fade with reduced motion. See [Apple, Animate with springs](https://developer.apple.com/videos/play/wwdc2023/10158/) and [Google, Material 3 MotionScheme](https://developer.android.com/reference/kotlin/androidx/compose/material3/MotionScheme).
+- **Opening a photo.** The photo grows out of its tile and returns to the tile of the photo
+  that is shown last. Decoding starts when the mouse button goes down.
+- **Buttons of the window.** Where the app draws them (Windows), there is one set. When a photo
+  opens, it moves from the title bar into the glass bar above the photo, which unfolds from
+  behind it, and closing plays the same way back. The colors change over while the backdrop is
+  halfway, so the symbols stay readable on both. The buttons never leave the areas in which
+  the system takes the clicks.
+- **The sidebar.** Its edge uncovers what is written there, so nothing is laid out again on the
+  way. Folders and albums unfold below their page and push the rest along.
+- **Years and months.** Going closer, the periods grow a little while they fade in. Going back,
+  they shrink. The switch itself never moves.
+- **A new layout.** Tiles slide to their new place when their size changes, a panel opens or
+  photos are deleted. While the edge of the window is dragged, they follow without delay.
+- **Other photos.** Switching to another page, folder or album fades the new photos in while
+  they settle.
+- **Scrolling.** A turn of the wheel glides to its target (a critically damped spring of 0.3 s).
+  Slow notches are small and all alike, fast ones cover up to six times the distance. Touchpads
+  report the movement of the finger and are followed directly.
+- **Many photos at once.** The system repeats arrow keys. Each event takes one step through
+  the same local files as the strip. Holding an on-screen button accelerates. A horizontal
+  swipe accumulates steps with a smooth speed curve. Pinch magnifies around the pointer.
+  Ignore continuous vertical scrolling over photos. What is in the middle is
+  the open photo, so the frame around it never leaves the middle by more than half a picture.
+  Let go while it moves, and it rolls out. Photos that pass by are shown from their thumbnails.
+  Decoding, metadata and playback wait until one of them stays for 120 ms.
+- **Live Photos.** A click plays once. Holding Space plays until release or the end of the clip.
+  The movie fades in over the photo when its first picture is there and fades
+  out when it ends, so the photo never jumps. Someone who opens the movie from the file manager
+  sees it move at once.
+- **Controls above a photo** fade after 1.2 s on first open and after 3 s of inactivity following interaction. Moving the pointer or navigating by button,
+  key or filmstrip resets the timer. Closing the viewer gives pointer input back to the grid
+  immediately, even while the previous photo is still returning to its tile.
+
+### Rules
+
+1. Nothing waits for an animation. Input works at any time and redirects what is moving.
+2. Hovering never moves or enlarges a photo.
+3. Nothing animates while nobody does anything. Idle means no frames.
+4. With reduced motion, movement is gone and short fades remain. The setting follows the
+   system and can be changed in the app.
+5. Animate `x`, `y`, `opacity` or a color. Animating the size of the photo grid would lay it
+   out again for each frame.

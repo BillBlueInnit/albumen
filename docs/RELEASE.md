@@ -61,6 +61,17 @@ A version with a suffix such as `0.2.0-beta.1` becomes a pre-release. To publish
 - [ ] Read the sizes in the summary of the CI run. For every miss, identify the code or dependency with evidence and document the next step.
 - [ ] Keep hardware acceleration, software fallback, image decoding, accessibility and OS compatibility. No executable packers.
 
+### Beta 3 hardware and data gates
+
+- Launch with no roots. Expect an empty timeline and no scan. Click Start indexing, cancel, verify no configuration write, restart and try again. Use only isolated, synthetic volumes for the all-disk check. Check custom scope, last-folder confirmation, pause, cancel, remount and direct file open.
+- Hover a different photo while several are selected. Hold Space and let go, after a moment and at once. End it with Escape, with a click outside and by switching to another window while Space is held. Verify no close button, unchanged selection and scroll position, playback on entry for videos and Live Photos and silence on exit. Check the first and subsequent hide delays, rapid direction changes, key release, trackpad, pinch, drag and reduced motion.
+- Check crop handles, dragging the angle ruler both ways, quarter turns, real output dimensions, drawing and the mosaic. Save must offer a copy first. Confirm that cancel preserves the original, replacement asks again and redaction cannot replace. Inspect the RGB and luminance plot below the details in both themes and verify that the editor has no plot.
+- Test real folder renames, collisions, disconnection and favorites. Reopen the last metadata batch in a new process, replace a file and check conflict handling. Run the independent ABI tests.
+- Verify 6944 × 9280 and landscape JPEG through the packaged executable. Zoom, pan, switch files, cross DPI boundaries and resize on Windows with both renderers. Inspect low-memory behavior, ghosting and missing tiles.
+- Open PNG, JPEG and HEIC through Finder. Inspect light and dark captures, movie frames and real Live Photos. Test pause, seek, mute, volume, replay and navigation with Media Foundation, GStreamer and AVFoundation. Check unsupported codecs.
+- Check ICC, PQ, HLG and gain map samples against reference output on SDR and HDR hardware. Verify Windows Advanced Color, macOS EDR and Wayland per-surface negotiation independently. X11 and unsupported compositors must show SDR. A screenshot alone cannot establish HDR luminance.
+- Record package and executable sizes, cold start, idle CPU and peak RSS. Treat missing hardware evidence as an open release gate.
+
 ## Local reproduction
 
 Windows, on a matching host. For the other variants use `arm64` with `aarch64-pc-windows-msvc` or `x86` with `i686-pc-windows-msvc`.
@@ -92,6 +103,8 @@ python3 scripts/package_macos.py
 Development builds such as `release-fast` do not qualify for size reports. Section sizes in the JSON report describe the raw PE layout. Use symbol or linker analysis before attributing bytes to a library.
 
 ## Mixed-library regression fixture
+
+For the numbered navigation check, use a disposable portable library restricted to the 24 numbered JPEGs that `python3 scripts/make_fixtures.py --out <dir>` creates, copied with their timestamps. Keep the strip enabled. Set `ALBUMEN_TEST_NAVIGATION` to a new empty output directory and run `albumen --smoke-library --locale zh_CN`. The harness sends window activation and input events to its own Slint window. It opens Quick Look, returns, clicks the first tile, dispatches 25 arrow steps at 32 ms intervals, and checks title, position and strip. The last photo should be 08. It then opens Info, starts editing, tests redaction and undo, drags the ruler and opens Save without writing a photo. Inspect the frames with `scripts/frames_png.py`. Repeat with `--renderer software` in a fresh directory. On Linux, `xvfb-run` or a headless compositor is enough. Test physical keys, focus loss, touchpad and cross-display behavior separately.
 
 Create a disposable portable directory and put a local 320×180, two-second H.264 MP4 in its test folder. Set `ALBUMEN_VIDEO_FIXTURE` to the absolute movie path. Check the duration, poster, playback controls and frame delivery through both renderers.
 

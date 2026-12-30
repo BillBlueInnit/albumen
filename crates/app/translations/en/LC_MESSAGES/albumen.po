@@ -11,11 +11,17 @@ msgstr ""
 msgid "4 or more stars"
 msgstr "4 or more stars"
 
+msgid "A Live Photo keeps its original. The copy is a still photo."
+msgstr "A Live Photo keeps its original. The copy is a still photo."
+
 msgid "About"
 msgstr "About"
 
 msgid "Add Folder"
 msgstr "Add Folder"
+
+msgid "Add folders to restrict indexing to those locations."
+msgstr "Add folders to restrict indexing to those locations."
 
 msgid "Add Keywords"
 msgstr "Add Keywords"
@@ -23,14 +29,8 @@ msgstr "Add Keywords"
 msgid "Add more photos"
 msgstr "Add more photos"
 
-msgid "Add to Album"
-msgstr "Add to Album"
-
 msgid "Add to Favorites"
 msgstr "Add to Favorites"
-
-msgid "Add “{}”"
-msgstr "Add “{}”"
 
 msgid "Album name"
 msgstr "Album name"
@@ -40,6 +40,9 @@ msgstr "Albumen"
 
 msgid "Albumen is offered in “Open with”."
 msgstr "Albumen is offered in “Open with”."
+
+msgid "Albumen will scan local drives for photos and videos and build an index. Your files won’t be moved, changed, or uploaded. You can adjust the scan scope in Settings at any time."
+msgstr "Albumen will scan local drives for photos and videos and build an index. Your files won’t be moved, changed, or uploaded. You can adjust the scan scope in Settings at any time."
 
 msgid "Albumen {} is available"
 msgstr "Albumen {} is available"
@@ -53,6 +56,9 @@ msgstr "Albums and settings are in your user folder."
 msgid "Albums and settings are next to the program and move with it."
 msgstr "Albums and settings are next to the program and move with it."
 
+msgid "Albums show photos and videos directly inside each folder."
+msgstr "Albums show photos and videos directly inside each folder."
+
 msgid "All"
 msgstr "All"
 
@@ -62,11 +68,11 @@ msgstr "All fields"
 msgid "All folders"
 msgstr "All folders"
 
+msgid "All local drives"
+msgstr "All local drives"
+
 msgid "Always"
 msgstr "Always"
-
-msgid "An album collects photos from different folders without moving them."
-msgstr "An album collects photos from different folders without moving them."
 
 msgid "Animations"
 msgstr "Animations"
@@ -81,7 +87,7 @@ msgid "Apply"
 msgstr "Apply"
 
 msgid "Applying..."
-msgstr "Applying..."
+msgstr "Applying…"
 
 msgid "At startup"
 msgstr "At startup"
@@ -95,14 +101,17 @@ msgstr "Author"
 msgid "Back"
 msgstr "Back"
 
+msgid "Back to the photo"
+msgstr "Back to the photo"
+
 msgid "Beta"
 msgstr "Beta"
 
 msgid "Black"
 msgstr "Black"
 
-msgid "Bring your photos together"
-msgstr "Bring your photos together"
+msgid "Blue"
+msgstr "Blue"
 
 msgid "Cache"
 msgstr "Cache"
@@ -124,12 +133,6 @@ msgstr "Check for updates"
 
 msgid "Check Now"
 msgstr "Check Now"
-
-msgid "Choose another folder"
-msgstr "Choose another folder"
-
-msgid "Choose the folders with your photos. They stay where they are and are never changed without asking."
-msgstr "Choose the folders with your photos. They stay where they are and are never changed without asking."
 
 msgid "Clear"
 msgstr "Clear"
@@ -170,8 +173,8 @@ msgstr "Could not download file"
 msgid "Crash minidumps may contain snippets of in-memory state; inspect the zip before sharing."
 msgstr "Crash minidumps may contain snippets of in-memory state; inspect the zip before sharing."
 
-msgid "Create"
-msgstr "Create"
+msgid "Crop"
+msgstr "Crop"
 
 msgid "Dark"
 msgstr "Dark"
@@ -182,12 +185,6 @@ msgstr "Decrease similarity threshold"
 msgid "Default photo viewer"
 msgstr "Default photo viewer"
 
-msgid "Delete Album"
-msgstr "Delete Album"
-
-msgid "Delete Album?"
-msgstr "Delete Album?"
-
 msgid "Description"
 msgstr "Description"
 
@@ -196,6 +193,9 @@ msgstr "Diagnostics"
 
 msgid "Discard"
 msgstr "Discard"
+
+msgid "Discard your changes?"
+msgstr "Discard your changes?"
 
 msgid "Download"
 msgstr "Download"
@@ -207,7 +207,13 @@ msgid "Download from cloud?"
 msgstr "Download from cloud?"
 
 msgid "Downloading original..."
-msgstr "Downloading original..."
+msgstr "Downloading original…"
+
+msgid "Drag over what nobody should see. It is removed from the saved photo for good."
+msgstr "Drag over what nobody should see. It is removed from the saved photo for good."
+
+msgid "Draw"
+msgstr "Draw"
 
 msgid "Duplicates"
 msgstr "Duplicates"
@@ -224,6 +230,9 @@ msgstr "Edit in a large view"
 msgid "Edit Info"
 msgstr "Edit Info"
 
+msgid "Edit photo"
+msgstr "Edit photo"
+
 msgid "Exact Duplicates"
 msgstr "Exact Duplicates"
 
@@ -231,7 +240,7 @@ msgid "Export Diagnostic Zip"
 msgstr "Export Diagnostic Zip"
 
 msgid "Exporting..."
-msgstr "Exporting..."
+msgstr "Exporting…"
 
 msgid "Favorites"
 msgstr "Favorites"
@@ -245,6 +254,9 @@ msgstr "Find a folder"
 msgid "Find a photo"
 msgstr "Find a photo"
 
+msgid "Find photos and videos on your drives and browse them together in Albumen."
+msgstr "Find photos and videos on your drives and browse them together in Albumen."
+
 msgid "Find photos you have more than once"
 msgstr "Find photos you have more than once"
 
@@ -254,9 +266,6 @@ msgstr "Fix invalid fields before saving"
 msgid "Folder"
 msgstr "Folder"
 
-msgid "Folders"
-msgstr "Folders"
-
 msgid "Follow System"
 msgstr "Follow System"
 
@@ -264,7 +273,7 @@ msgid "Follow Theme"
 msgstr "Follow Theme"
 
 msgid "Frees {}. Previews and the index are made again. Albums, favorites and settings stay."
-msgstr "Frees {}. Previews and the index are made again. Albums, favorites and settings stay."
+msgstr "Frees {}. Thumbnails and the index will be regenerated. Albums, favorites and settings stay."
 
 msgid "From"
 msgstr "From"
@@ -275,8 +284,14 @@ msgstr "From the camera"
 msgid "Full screen"
 msgstr "Full screen"
 
+msgid "Green"
+msgstr "Green"
+
 msgid "Grey"
 msgstr "Grey"
+
+msgid "Height in pixels"
+msgstr "Height in pixels"
 
 msgid "Hidden"
 msgstr "Hidden"
@@ -284,11 +299,11 @@ msgstr "Hidden"
 msgid "Hide albums"
 msgstr "Hide albums"
 
-msgid "Hide folders"
-msgstr "Hide folders"
-
 msgid "High contrast"
 msgstr "High contrast"
+
+msgid "Histogram"
+msgstr "Histogram"
 
 msgid "Hours"
 msgstr "Hours"
@@ -302,6 +317,12 @@ msgstr "Include offline drives"
 msgid "Increase similarity threshold"
 msgstr "Increase similarity threshold"
 
+msgid "Index photos"
+msgstr "Index photos"
+
+msgid "Indexing paused"
+msgstr "Indexing paused"
+
 msgid "Info"
 msgstr "Info"
 
@@ -313,6 +334,9 @@ msgstr "Keep Editing"
 
 msgid "Keep {} instead"
 msgstr "Keep {} instead"
+
+msgid "Language"
+msgstr "Language"
 
 msgid "Large"
 msgstr "Large"
@@ -337,6 +361,9 @@ msgstr "Library"
 
 msgid "Light"
 msgstr "Light"
+
+msgid "LIVE"
+msgstr "LIVE"
 
 msgid "Live Photos"
 msgstr "Live Photos"
@@ -392,9 +419,6 @@ msgstr "Mute"
 msgid "Never"
 msgstr "Never"
 
-msgid "New Album"
-msgstr "New Album"
-
 msgid "Next"
 msgstr "Next"
 
@@ -406,9 +430,6 @@ msgstr "No duplicates found"
 
 msgid "No favorites yet"
 msgstr "No favorites yet"
-
-msgid "No folders configured yet"
-msgstr "No folders configured yet"
 
 msgid "No items selected for time shift."
 msgstr "No items selected for time shift."
@@ -449,6 +470,9 @@ msgstr "One copy always stays. The others go to the recycle bin, where you can g
 msgid "One copy of each photo stays, with its albums and favorites. You can get the others back from the recycle bin."
 msgstr "One copy of each photo stays, with its albums and favorites. You can get the others back from the recycle bin."
 
+msgid "Only the direction of the photo is changed in its file. Its quality and information stay as they are."
+msgstr "Only the direction of the photo is changed in its file. Its quality and information stay as they are."
+
 msgid "Only the fields that you fill in are changed."
 msgstr "Only the fields that you fill in are changed."
 
@@ -476,8 +500,14 @@ msgstr "Open {}"
 msgid "Opens photos in Albumen when you double-click them."
 msgstr "Opens photos in Albumen when you double-click them."
 
+msgid "Pair as Live Photo"
+msgstr "Pair as Live Photo"
+
 msgid "Pause"
 msgstr "Pause"
+
+msgid "Pause indexing"
+msgstr "Pause indexing"
 
 msgid "Photo"
 msgstr "Photo"
@@ -499,6 +529,9 @@ msgstr "Photos nearby"
 
 msgid "Photos stay where they are. Nothing is copied or moved."
 msgstr "Photos stay where they are. Nothing is copied or moved."
+
+msgid "pixels"
+msgstr "pixels"
 
 msgid "Play"
 msgstr "Play"
@@ -522,13 +555,16 @@ msgid "Portable mode: file associations are off, so no stale entries are left be
 msgstr "Portable mode: file associations are off, so no stale entries are left behind."
 
 msgid "Previews and the index, which can be made again"
-msgstr "Previews and the index, which can be made again"
+msgstr "Thumbnails and the index (regenerated automatically)"
 
 msgid "Previous"
 msgstr "Previous"
 
 msgid "Project page"
 msgstr "Project page"
+
+msgid "Quick Look"
+msgstr "Quick Look"
 
 msgid "Rating"
 msgstr "Rating"
@@ -542,14 +578,20 @@ msgstr "Recycle"
 msgid "Recycle {}"
 msgstr "Recycle {}"
 
+msgid "Red"
+msgstr "Red"
+
+msgid "Redact"
+msgstr "Redact"
+
+msgid "Redo"
+msgstr "Redo"
+
 msgid "Reduced"
 msgstr "Reduced"
 
 msgid "Release channel"
 msgstr "Release channel"
-
-msgid "Remove from Album"
-msgstr "Remove from Album"
 
 msgid "Remove from Favorites"
 msgstr "Remove from Favorites"
@@ -557,11 +599,23 @@ msgstr "Remove from Favorites"
 msgid "Remove {}"
 msgstr "Remove {}"
 
+msgid "Removing the last folder expands the scan to all local drives, including connected removable drives."
+msgstr "Removing the last folder expands the scan to all local drives, including connected removable drives."
+
 msgid "Rename"
 msgstr "Rename"
 
 msgid "Rename Album"
 msgstr "Rename Album"
+
+msgid "Replace"
+msgstr "Replace"
+
+msgid "Replace Original…"
+msgstr "Replace Original…"
+
+msgid "Replace the original?"
+msgstr "Replace the original?"
 
 msgid "Reset"
 msgstr "Reset"
@@ -569,8 +623,14 @@ msgstr "Reset"
 msgid "Reset field"
 msgstr "Reset field"
 
+msgid "Resize"
+msgstr "Resize"
+
 msgid "Restart to finish"
 msgstr "Restart to finish"
+
+msgid "Resume indexing"
+msgstr "Resume indexing"
 
 msgid "Rotate left 90°"
 msgstr "Rotate left 90°"
@@ -581,8 +641,14 @@ msgstr "Rotate right 90°"
 msgid "Save"
 msgstr "Save"
 
+msgid "Save a Copy"
+msgstr "Save a Copy"
+
 msgid "Saving…"
 msgstr "Saving…"
+
+msgid "Scan local drives?"
+msgstr "Scan local drives?"
 
 msgid "Scan now"
 msgstr "Scan now"
@@ -620,9 +686,6 @@ msgstr "Select All Extras"
 msgid "Select photos and press the heart to find them here."
 msgstr "Select photos and press the heart to find them here."
 
-msgid "Select photos in the timeline and add them to this album."
-msgstr "Select photos in the timeline and add them to this album."
-
 msgid "Separated by commas"
 msgstr "Separated by commas"
 
@@ -647,14 +710,17 @@ msgstr "Show"
 msgid "Show albums"
 msgstr "Show albums"
 
-msgid "Show folders"
-msgstr "Show folders"
-
 msgid "Show in Folder"
 msgstr "Show in Folder"
 
+msgid "Shows a photo of the library for as long as you point at it and hold Space"
+msgstr "Shows a photo of the library for as long as you point at it and hold Space"
+
 msgid "Similar Photos"
 msgstr "Similar Photos"
+
+msgid "Size in this window"
+msgstr "Size in this window"
 
 msgid "Small"
 msgstr "Small"
@@ -668,11 +734,20 @@ msgstr "Smaller thumbnails"
 msgid "Stable"
 msgstr "Stable"
 
+msgid "Start indexing"
+msgstr "Start indexing"
+
+msgid "Start scan"
+msgstr "Start scan"
+
 msgid "Stop"
 msgstr "Stop"
 
 msgid "Stop Live Photo"
 msgstr "Stop Live Photo"
+
+msgid "Straighten"
+msgstr "Straighten"
 
 msgid "Switch to portable mode?"
 msgstr "Switch to portable mode?"
@@ -684,13 +759,13 @@ msgid "The cloud provider could not complete this download."
 msgstr "The cloud provider could not complete this download."
 
 msgid "The color around a photo that is open"
-msgstr "The color around a photo that is open"
+msgstr "Background color behind an open photo"
 
 msgid "The data of your library moves next to the program, so you can take both with you. Your photos stay where they are. Albumen starts again afterwards."
-msgstr "The data of your library moves next to the program, so you can take both with you. Your photos stay where they are. Albumen starts again afterwards."
+msgstr "Your library data moves next to the program, so you can take both with you. Your photos stay where they are. Albumen restarts afterwards."
 
 msgid "The data of your library moves to your user folder. Your photos stay where they are. Albumen starts again afterwards."
-msgstr "The data of your library moves to your user folder. Your photos stay where they are. Albumen starts again afterwards."
+msgstr "Your library data moves to your user folder. Your photos stay where they are. Albumen restarts afterwards."
 
 msgid "The file remains online only and was not downloaded."
 msgstr "The file remains online only and was not downloaded."
@@ -699,22 +774,37 @@ msgid "The files leave your folders. You can get them back from the recycle bin.
 msgstr "The files leave your folders. You can get them back from the recycle bin."
 
 msgid "The folder of the program is read-only, so everything stays in your user folder."
-msgstr "The folder of the program is read-only, so everything stays in your user folder."
+msgstr "The program folder is read-only, so everything stays in your user folder."
 
 msgid "The old data is only deleted once the copy has been checked."
 msgstr "The old data is only deleted once the copy has been checked."
+
+msgid "The photo in its folder is overwritten and cannot be restored. Some of its information may be lost."
+msgstr "The photo in its folder is overwritten and cannot be restored. Some of its information may be lost."
+
+msgid "The photo stays as it was."
+msgstr "The photo stays as it was."
 
 msgid "Theme"
 msgstr "Theme"
 
 msgid "There is a second library that is not used"
-msgstr "There is a second library that is not used"
+msgstr "Another unused library was found"
+
+msgid "Thick"
+msgstr "Thick"
+
+msgid "Thin"
+msgstr "Thin"
 
 msgid "This album is empty"
 msgstr "This album is empty"
 
 msgid "This build does not update itself. Install a newer version to update."
 msgstr "This build does not update itself. Install a newer version to update."
+
+msgid "This format can only be saved as a copy."
+msgstr "This format can only be saved as a copy."
 
 msgid "This format is never changed. Your edits are kept in the library."
 msgstr "This format is never changed. Your edits are kept in the library."
@@ -724,6 +814,9 @@ msgstr "This item is stored online only ({}). Download it to view the original?"
 
 msgid "This item is stored online only. Download it to view the original?"
 msgstr "This item is stored online only. Download it to view the original?"
+
+msgid "This renames the folder on disk, including the path of every file inside."
+msgstr "This renames the folder on disk, including the path of every file inside."
 
 msgid "Timeline"
 msgstr "Timeline"
@@ -740,8 +833,14 @@ msgstr "To"
 msgid "Tolerance"
 msgstr "Tolerance"
 
+msgid "Tools"
+msgstr "Tools"
+
 msgid "Try fewer or other words, or reset the filters."
 msgstr "Try fewer or other words, or reset the filters."
+
+msgid "Try it: point here and hold Space"
+msgstr "Try it: point here and hold Space"
 
 msgid "Turned off in the system settings"
 msgstr "Turned off in the system settings"
@@ -752,11 +851,20 @@ msgstr "Unable to play this video."
 msgid "Unchanged"
 msgstr "Unchanged"
 
+msgid "Undo"
+msgstr "Undo"
+
 msgid "Undo Last"
 msgstr "Undo Last"
 
+msgid "Undo previous batch"
+msgstr "Undo previous batch"
+
 msgid "Unmute"
 msgstr "Unmute"
+
+msgid "Unpair"
+msgstr "Unpair"
 
 msgid "Until Albumen is closed. The system setting is followed as well."
 msgstr "Until Albumen is closed. The system setting is followed as well."
@@ -782,6 +890,9 @@ msgstr "Version {}"
 msgid "Video"
 msgstr "Video"
 
+msgid "Video and Live Photo playback are unavailable on this system."
+msgstr "Video and Live Photo playback are unavailable on this system."
+
 msgid "Videos"
 msgstr "Videos"
 
@@ -795,10 +906,19 @@ msgid "Volume"
 msgstr "Volume"
 
 msgid "Waiting for cloud provider..."
-msgstr "Waiting for cloud provider..."
+msgstr "Waiting for cloud provider…"
 
 msgid "What is new"
 msgstr "What is new"
+
+msgid "What you covered is removed for good, so it can only be saved as a new photo. The original stays unchanged."
+msgstr "What you covered is removed for good, so it can only be saved as a new photo. The original stays unchanged."
+
+msgid "White"
+msgstr "White"
+
+msgid "Width in pixels"
+msgstr "Width in pixels"
 
 msgid "With time zone"
 msgstr "With time zone"
@@ -808,6 +928,9 @@ msgstr "Write changes to an .xmp file"
 
 msgid "Years"
 msgstr "Years"
+
+msgid "Yellow"
+msgstr "Yellow"
 
 msgid "You have unsaved changes."
 msgstr "You have unsaved changes."
@@ -830,11 +953,5 @@ msgstr "{} or more stars"
 msgid "{} unsaved change(s)"
 msgstr "{} unsaved change(s)"
 
-msgid "{} will be added to it."
-msgstr "{} will be added to it."
-
 msgid "{}% downloaded"
 msgstr "{}% downloaded"
-
-msgid "“{}” is removed. Its photos stay in your library."
-msgstr "“{}” is removed. Its photos stay in your library."

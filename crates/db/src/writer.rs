@@ -64,7 +64,7 @@ pub enum DbWriteCmd {
         contents: Box<FileContents>,
     },
     /// Finds out again which photos and movies of a folder belong together.
-    PairLivePhotos(VolumeId),
+    PairLivePhotos(VolumeId, Option<albumen_model::LiveDecisions>),
     /// Videos that could not be read count as new again.
     RetryVideos,
     MarkPoisoned {
@@ -336,7 +336,9 @@ fn execute_non_reply_cmd(conn: &Connection, cmd: &DbWriteCmd) -> Result<(), DbEr
             update_item_status_conn(conn, *file_id, *status)
         }
         DbWriteCmd::StoreContents { id, contents } => store_contents_conn(conn, *id, contents),
-        DbWriteCmd::PairLivePhotos(volume_id) => pair_live_photos(conn, *volume_id),
+        DbWriteCmd::PairLivePhotos(volume_id, decisions) => {
+            pair_live_photos(conn, *volume_id, decisions.as_ref())
+        }
         DbWriteCmd::RetryVideos => retry_videos_conn(conn),
         DbWriteCmd::MarkPoisoned {
             volume_id,

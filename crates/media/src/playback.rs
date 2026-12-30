@@ -10,7 +10,7 @@ pub fn playback_supported() -> bool {
     #[cfg(target_os = "linux")]
     return albumen_platform_linux::playback::is_available();
     #[cfg(not(target_os = "linux"))]
-    cfg!(windows)
+    cfg!(any(windows, target_os = "macos"))
 }
 
 /// Deliberately opaque. Native errors can include the user's path.
@@ -47,26 +47,36 @@ pub trait VideoBackend {
 
 #[cfg(target_os = "linux")]
 use albumen_platform_linux::playback::Player;
+#[cfg(target_os = "macos")]
+use albumen_platform_mac::playback::Player;
 #[cfg(windows)]
 use albumen_platform_win::playback::Player;
 
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+fn clip_range(part: ByteRange) -> Result<std::ops::Range<u64>, PlaybackError> {
+    if part.len == 0 {
+        return Err(PlaybackError);
+    }
+    Ok(part.offset..part.offset.checked_add(part.len).ok_or(PlaybackError)?)
+}
+
 /// Opens a movie, or the one stored in `part` of a photo.
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub fn open_video(
     path: &Path,
     part: Option<ByteRange>,
 ) -> Result<Box<dyn VideoBackend>, PlaybackError> {
-    let part = part.map(|part| part.offset..part.offset.saturating_add(part.len));
+    let part = part.map(clip_range).transpose()?;
     let player = Player::open(path, part).map_err(|_| PlaybackError)?;
     Ok(Box::new(player))
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 pub fn open_video(_: &Path, _: Option<ByteRange>) -> Result<Box<dyn VideoBackend>, PlaybackError> {
     Err(PlaybackError)
 }
 
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 impl VideoBackend for Player {
     fn play(&mut self) -> Result<(), PlaybackError> {
         Player::play(self).map_err(|_| PlaybackError)
@@ -99,5 +109,17 @@ impl VideoBackend for Player {
                 rgba: f.rgba,
             }),
         })
+    }
+}
+
+#[cfg(all(test, any(windows, target_os = "linux", target_os = "macos")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invalid_clip_ranges_are_refused_before_backend_startup() {
+        for (offset, len) in [(0, 0), (u64::MAX, 1), (u64::MAX - 100, 200)] {
+            assert!(clip_range(ByteRange { offset, len }).is_err());
+        }
     }
 }

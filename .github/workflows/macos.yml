@@ -43,9 +43,9 @@ jobs:
           shared-key: aarch64-apple-darwin
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      # What only a Mac can tell: its codecs, the trash and watching folders.
+      # What only a Mac can tell: its codecs, the trash, core-api and watching folders.
       - name: Tests of the system services
-        run: cargo test --release --locked -p albumen-platform-mac -p albumen-scan
+        run: cargo test --release --locked -p albumen-platform-mac -p albumen-scan -p albumen-core-api -p albumen
 
       - name: Build
         run: cargo build --release --locked -p albumen

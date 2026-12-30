@@ -67,7 +67,10 @@ fn hash_bytes(bytes: &[u8]) -> u64 {
 }
 
 fn compile_transform(src_profile: &ColorProfile) -> CachedTransform {
-    let dst_profile = srgb_profile();
+    compile_to(src_profile, srgb_profile())
+}
+
+fn compile_to(src_profile: &ColorProfile, dst_profile: &ColorProfile) -> CachedTransform {
     match src_profile.color_space {
         DataColorSpace::Rgb => match src_profile.create_transform_8bit(
             Layout::Rgba,
@@ -178,6 +181,13 @@ pub fn to_srgb_rgba(
         return ColorConvertOutcome::Unchanged;
     };
 
+    execute(rgba, cached)
+}
+
+fn execute(rgba: &mut [u8], cached: CachedTransform) -> ColorConvertOutcome {
+    if rgba.is_empty() || !rgba.len().is_multiple_of(4) {
+        return ColorConvertOutcome::Unchanged;
+    }
     let total_pixels = rgba.len() / 4;
     let chunk_cap = total_pixels.min(CHUNK_PIXELS);
 
@@ -222,9 +232,138 @@ pub fn to_srgb_rgba(
     }
 }
 
+/// Only presentation uses this process-wide destination. Indexing, exported
+/// images and duplicate comparison never depend on the attached monitor.
+struct DisplayProfile {
+    bytes: Vec<u8>,
+    profile: ColorProfile,
+    from_srgb: CachedTransform,
+}
+static DISPLAY: std::sync::RwLock<Option<Arc<DisplayProfile>>> = std::sync::RwLock::new(None);
+
+pub fn valid_rgb(bytes: &[u8]) -> bool {
+    !bytes.is_empty()
+        && bytes.len() <= MAX_ICC_BYTES
+        && ColorProfile::new_from_slice(bytes)
+            .is_ok_and(|p| p.color_space == moxcms::DataColorSpace::Rgb)
+}
+pub fn set_display(bytes: Option<Vec<u8>>) -> bool {
+    let next = bytes
+        .filter(|b| b.len() <= MAX_ICC_BYTES)
+        .and_then(|bytes| {
+            let profile = ColorProfile::new_from_slice(&bytes).ok()?;
+            if profile.color_space != DataColorSpace::Rgb {
+                return None;
+            }
+            let from_srgb = compile_to(srgb_profile(), &profile);
+            if !matches!(from_srgb, CachedTransform::Rgb(_)) {
+                return None;
+            }
+            Some(Arc::new(DisplayProfile {
+                bytes,
+                profile,
+                from_srgb,
+            }))
+        });
+    let Ok(mut active) = DISPLAY.write() else {
+        return false;
+    };
+    if active.as_ref().map(|p| &p.bytes) == next.as_ref().map(|p| &p.bytes) {
+        return false;
+    }
+    *active = next;
+    true
+}
+
+pub fn to_display(rgba: &mut [u8], icc: Option<&[u8]>, hint: ColorSpaceHint) {
+    let active = DISPLAY.read().ok().and_then(|v| v.clone());
+    convert_for_display(rgba, icc, hint, active.as_deref());
+}
+
+fn convert_for_display(
+    rgba: &mut [u8],
+    icc: Option<&[u8]>,
+    hint: ColorSpaceHint,
+    active: Option<&DisplayProfile>,
+) {
+    let Some(display) = active else {
+        to_srgb_rgba(rgba, icc, hint);
+        return;
+    };
+    let source = match icc {
+        Some(bytes) if bytes == display.bytes => return,
+        Some(bytes) if bytes.len() <= MAX_ICC_BYTES => ColorProfile::new_from_slice(bytes).ok(),
+        None if hint == ColorSpaceHint::DisplayP3 => Some(ColorProfile::new_display_p3()),
+        None if hint == ColorSpaceHint::AdobeRgb => Some(ColorProfile::new_adobe_rgb()),
+        _ => None,
+    };
+    let compiled = source.as_ref().map(|s| compile_to(s, &display.profile));
+    let transform = match compiled {
+        Some(valid @ (CachedTransform::Rgb(_) | CachedTransform::Gray(_))) => valid,
+        _ => display.from_srgb.clone(),
+    };
+    execute(rgba, transform);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn source_icc_and_p3_hint_target_the_monitor_directly() {
+        let p3 = ColorProfile::new_display_p3().encode().unwrap();
+        let profile = ColorProfile::new_adobe_rgb();
+        let display = DisplayProfile {
+            bytes: profile.encode().unwrap(),
+            from_srgb: compile_to(srgb_profile(), &profile),
+            profile,
+        };
+        let sample = [200, 58, 44, 77];
+        let mut embedded = sample;
+        let mut hinted = sample;
+        let mut managed = sample;
+        convert_for_display(
+            &mut embedded,
+            Some(&p3),
+            ColorSpaceHint::Unknown,
+            Some(&display),
+        );
+        convert_for_display(&mut hinted, None, ColorSpaceHint::DisplayP3, Some(&display));
+        convert_for_display(&mut managed, Some(&p3), ColorSpaceHint::Unknown, None);
+        assert!(embedded.iter().zip(hinted).all(|(a, b)| a.abs_diff(b) <= 1));
+        assert_ne!(embedded, managed);
+        assert_ne!(embedded, sample);
+        assert_eq!(embedded[3], 77);
+        let mut identity = sample;
+        convert_for_display(
+            &mut identity,
+            Some(&display.bytes),
+            ColorSpaceHint::Unknown,
+            Some(&display),
+        );
+        assert_eq!(identity, sample);
+        let mut corrupt = sample;
+        let mut srgb = sample;
+        convert_for_display(
+            &mut corrupt,
+            Some(b"broken"),
+            ColorSpaceHint::DisplayP3,
+            Some(&display),
+        );
+        convert_for_display(&mut srgb, None, ColorSpaceHint::Srgb, Some(&display));
+        assert_eq!(corrupt, srgb);
+    }
+
+    #[test]
+    fn sdr_transform_preserves_alpha_and_wide_gamut_identity() {
+        let p3 = ColorProfile::new_display_p3();
+        let mut vivid = [240, 25, 30, 93];
+        let original = vivid;
+        let status = execute(&mut vivid, compile_to(&p3, &p3));
+        assert_eq!(status, ColorConvertOutcome::Converted);
+        assert_eq!(vivid[3], 93);
+        assert!(vivid.iter().zip(original).all(|(a, b)| a.abs_diff(b) <= 1));
+    }
 
     #[test]
     fn srgb_and_unknown_without_icc_are_unchanged() {

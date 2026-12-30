@@ -550,6 +550,10 @@ impl std::fmt::Debug for MetadataController {
 }
 
 impl MetadataController {
+    pub(crate) fn set_locale(&mut self, locale: TagLocale) {
+        self.locale = locale;
+    }
+
     pub(crate) fn new(locale: TagLocale) -> Self {
         Self {
             locale,

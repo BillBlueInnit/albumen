@@ -76,6 +76,7 @@ pub struct Player {
     failed: Arc<AtomicBool>,
     playing: bool,
     opening: Option<Instant>,
+    pending_seek: Option<u64>,
     runtime: Runtime,
     _com: ComGuard,
 }
@@ -93,6 +94,9 @@ impl Drop for Player {
         // SAFETY: The player is still on the initializing MTA thread, holds
         // its own engine reference, and calls Shutdown exactly once.
         unsafe {
+            // Silence first, even if driver or stream teardown is slow.
+            let _ = self.engine.SetMuted(true);
+            let _ = self.engine.Pause();
             let _ = self.engine.Shutdown();
         }
     }
@@ -136,6 +140,7 @@ impl Player {
             failed,
             playing: false,
             opening: Some(Instant::now()),
+            pending_seek: None,
             runtime,
             _com: com,
         };
@@ -188,11 +193,20 @@ impl Player {
     }
 
     pub fn seek(&mut self, ms: u64) -> Result<()> {
+        self.pending_seek = Some(ms);
+        self.seek_if_ready()
+    }
+
+    fn seek_if_ready(&mut self) -> Result<()> {
+        let Some(ms) = self.pending_seek else {
+            return Ok(());
+        };
         // SAFETY: The engine is live and the argument is a finite nonnegative time.
         unsafe {
             if let Some(duration) = milliseconds(self.engine.GetDuration()) {
                 self.engine
                     .SetCurrentTime(ms.min(duration) as f64 / 1000.)?;
+                self.pending_seek = None;
             }
         }
         Ok(())
@@ -225,6 +239,7 @@ impl Player {
         if self.failed.load(Ordering::Acquire) {
             return Err(PlaybackError::Decode);
         }
+        self.seek_if_ready()?;
         // SAFETY: The engine and its MTA remain live, and these accessors
         // return scalar values. Do not tick until there is a video stream.
         unsafe {

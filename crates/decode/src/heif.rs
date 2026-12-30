@@ -33,12 +33,41 @@ impl Decoder for HeifDecoder {
     ) -> Result<DecodedImage, DecodeError> {
         req.check_guards()?;
         let decode =
-            |bytes: &[u8]| heif::decode_with_resize(bytes, req.max_pixels, req.short_edge, resize);
+            |bytes: &[u8]| heif::decode_samples(bytes, req.max_pixels, req.short_edge, resize);
         let image = match &req.bytes {
             Some(bytes) => decode(bytes),
             None => decode(&read_file(req)?),
         }
         .map_err(map_error)?;
+        let image = match image {
+            heif::HeifPixels::Standard(image) => image,
+            heif::HeifPixels::Hdr {
+                width,
+                height,
+                bits,
+                primaries,
+                transfer,
+                rgba,
+            } => {
+                let data = if bits == 8 {
+                    rgba.as_chunks::<2>().0.iter().map(|word| word[1]).collect()
+                } else {
+                    rgba
+                };
+                return crate::hdr::SourceSamples {
+                    width,
+                    height,
+                    bits,
+                    channels: 4,
+                    data,
+                    hdr: crate::hdr::HdrEncoding::from_codes(primaries, transfer, true),
+                    orientation: Orientation::IDENTITY,
+                    icc_profile: None,
+                    color_hint: ColorSpaceHint::Unknown,
+                }
+                .into_sdr();
+            }
+        };
         let icc_profile = cap_icc_profile(image.icc_profile);
         let color_hint = if image.is_display_p3 {
             ColorSpaceHint::DisplayP3

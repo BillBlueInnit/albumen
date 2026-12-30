@@ -1,7 +1,7 @@
-//! Favorites, manual albums, `user_overrides`, and undo log persistence in
+//! Favorites, `user_overrides`, and undo log persistence in
 //! `data/library.db` (M2 Wave 3a, ADR 0010).
 //!
-//! All user curation (favorites, manual albums, metadata overrides, undo log)
+//! All user curation (favorites, metadata overrides, undo log)
 //! is keyed by [`ContentHash`] so file moves and renames never break membership.
 //! No `rusqlite` types leak publicly and no raw user paths appear in errors.
 
@@ -10,9 +10,6 @@ use rusqlite::{OptionalExtension, TransactionBehavior, params};
 
 use crate::library::LibraryDb;
 use crate::{DbError, map_sqlite};
-
-/// Maximum Unicode scalar values allowed in an album name.
-pub const MAX_ALBUM_NAME_CHARS: usize = 200;
 
 const OVERRIDE_TABLES_DDL: &str = r#"
 CREATE TABLE IF NOT EXISTS user_override_fields (
@@ -36,16 +33,6 @@ CREATE INDEX IF NOT EXISTS idx_override_history_hash
     ON override_history(content_hash, id DESC);
 "#;
 
-/// Summary row for a user-created manual album.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AlbumSummary {
-    pub id: i64,
-    pub name: String,
-    pub item_count: u64,
-    pub created_at_ms: i64,
-    pub updated_at_ms: i64,
-}
-
 /// Key/value metadata override stored in `library.db` for an item.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OverrideFieldRecord {
@@ -64,19 +51,6 @@ pub struct OverrideMutation {
     pub value_json: Option<String>,
 }
 
-/// Partial user override patch used by higher-level APIs and batch tools.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct UserOverridePatch {
-    pub content_hash: Option<ContentHash>,
-    pub local_wall_ms: Option<i64>,
-    pub utc_sort_ms: Option<i64>,
-    pub tz_offset_min: Option<i16>,
-    pub orientation: Option<u8>,
-    pub rating: Option<i8>,
-    pub title: Option<String>,
-    pub description: Option<String>,
-}
-
 /// Reversible override edit entry returned by [`LibraryDb::undo_last_override`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UndoEntry {
@@ -89,202 +63,6 @@ pub struct UndoEntry {
 }
 
 impl LibraryDb {
-    /// Creates a new manual album and returns its row ID.
-    pub fn create_album(&mut self, name: &str, now_ms: i64) -> Result<i64, DbError> {
-        let trimmed = validate_album_name(name)?;
-        let mut stmt = self
-            .conn_mut()
-            .prepare_cached(
-                "INSERT INTO albums(name, created_at_ms, updated_at_ms)
-                 VALUES (?1, ?2, ?2);",
-            )
-            .map_err(map_sqlite)?;
-        stmt.execute(params![trimmed, now_ms]).map_err(map_sqlite)?;
-        drop(stmt);
-        Ok(self.conn_ref().last_insert_rowid())
-    }
-
-    /// Renames an existing album, returning `false` when `album_id` does not exist.
-    pub fn rename_album(
-        &mut self,
-        album_id: i64,
-        new_name: &str,
-        now_ms: i64,
-    ) -> Result<bool, DbError> {
-        let trimmed = validate_album_name(new_name)?;
-        let mut stmt = self
-            .conn_mut()
-            .prepare_cached("UPDATE albums SET name = ?1, updated_at_ms = ?2 WHERE id = ?3;")
-            .map_err(map_sqlite)?;
-        let changed = stmt
-            .execute(params![trimmed, now_ms, album_id])
-            .map_err(map_sqlite)?;
-        Ok(changed > 0)
-    }
-
-    /// Deletes a manual album and cascades its `album_items` links (never touches user files).
-    pub fn delete_album(&mut self, album_id: i64) -> Result<bool, DbError> {
-        let mut stmt = self
-            .conn_mut()
-            .prepare_cached("DELETE FROM albums WHERE id = ?1;")
-            .map_err(map_sqlite)?;
-        let changed = stmt.execute([album_id]).map_err(map_sqlite)?;
-        Ok(changed > 0)
-    }
-
-    /// Adds content-hash items to `album_id` atomically, ignoring duplicates.
-    /// Returns the number of newly inserted links.
-    pub fn add_album_items(
-        &mut self,
-        album_id: i64,
-        items: &[ContentHash],
-        added_at_ms: i64,
-    ) -> Result<usize, DbError> {
-        if items.is_empty() {
-            return Ok(0);
-        }
-        let tx = self
-            .conn_mut()
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(map_sqlite)?;
-
-        let exists: Option<i64> = tx
-            .query_row("SELECT id FROM albums WHERE id = ?1;", [album_id], |r| {
-                r.get(0)
-            })
-            .optional()
-            .map_err(map_sqlite)?;
-        if exists.is_none() {
-            return Err(invalid_album_input("album does not exist"));
-        }
-
-        let next_order: i64 = tx
-            .query_row(
-                "SELECT COALESCE(MAX(sort_order) + 1, 0) FROM album_items WHERE album_id = ?1;",
-                [album_id],
-                |r| r.get(0),
-            )
-            .map_err(map_sqlite)?;
-
-        let mut inserted = 0usize;
-        {
-            let mut stmt = tx
-                .prepare_cached(
-                    "INSERT INTO album_items(album_id, content_hash, sort_order, added_at_ms)
-                     VALUES (?1, ?2, ?3, ?4)
-                     ON CONFLICT(album_id, content_hash) DO NOTHING;",
-                )
-                .map_err(map_sqlite)?;
-            for (idx, hash) in items.iter().enumerate() {
-                let order = next_order.saturating_add(i64::try_from(idx).unwrap_or(i64::MAX));
-                inserted += stmt
-                    .execute(params![album_id, hash.0.as_slice(), order, added_at_ms])
-                    .map_err(map_sqlite)?;
-            }
-        }
-
-        if inserted > 0 {
-            tx.execute(
-                "UPDATE albums SET updated_at_ms = ?1 WHERE id = ?2;",
-                params![added_at_ms, album_id],
-            )
-            .map_err(map_sqlite)?;
-        }
-        tx.commit().map_err(map_sqlite)?;
-        Ok(inserted)
-    }
-
-    /// Removes content-hash items from `album_id` atomically.
-    /// Returns the number of removed membership links.
-    pub fn remove_album_items(
-        &mut self,
-        album_id: i64,
-        items: &[ContentHash],
-        now_ms: i64,
-    ) -> Result<usize, DbError> {
-        if items.is_empty() {
-            return Ok(0);
-        }
-        let tx = self
-            .conn_mut()
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(map_sqlite)?;
-        let mut removed = 0usize;
-        {
-            let mut stmt = tx
-                .prepare_cached(
-                    "DELETE FROM album_items WHERE album_id = ?1 AND content_hash = ?2;",
-                )
-                .map_err(map_sqlite)?;
-            for hash in items {
-                removed += stmt
-                    .execute(params![album_id, hash.0.as_slice()])
-                    .map_err(map_sqlite)?;
-            }
-        }
-        if removed > 0 {
-            tx.execute(
-                "UPDATE albums SET updated_at_ms = ?1 WHERE id = ?2;",
-                params![now_ms, album_id],
-            )
-            .map_err(map_sqlite)?;
-        }
-        tx.commit().map_err(map_sqlite)?;
-        Ok(removed)
-    }
-
-    /// Lists all manual albums with item counts in deterministic order
-    /// (`updated_at_ms DESC, name COLLATE NOCASE ASC, id ASC`).
-    pub fn list_albums(&self) -> Result<Vec<AlbumSummary>, DbError> {
-        let mut stmt = self
-            .conn_ref()
-            .prepare_cached(
-                "SELECT a.id, a.name, a.created_at_ms, a.updated_at_ms, COUNT(ai.content_hash)
-                 FROM albums a
-                 LEFT JOIN album_items ai ON ai.album_id = a.id
-                 GROUP BY a.id
-                 ORDER BY a.updated_at_ms DESC, a.name COLLATE NOCASE ASC, a.id ASC;",
-            )
-            .map_err(map_sqlite)?;
-        let rows = stmt
-            .query_map([], |row| {
-                let count_i64: i64 = row.get(4)?;
-                Ok(AlbumSummary {
-                    id: row.get(0)?,
-                    name: row.get(1)?,
-                    created_at_ms: row.get(2)?,
-                    updated_at_ms: row.get(3)?,
-                    item_count: u64::try_from(count_i64).unwrap_or(0),
-                })
-            })
-            .map_err(map_sqlite)?;
-        rows.collect::<Result<Vec<_>, _>>().map_err(map_sqlite)
-    }
-
-    /// Lists [`ContentHash`] members of `album_id` in deterministic order
-    /// (`sort_order ASC, added_at_ms ASC, content_hash ASC`).
-    ///
-    /// Fails with an error if a stored `content_hash` blob is not exactly 32 bytes.
-    pub fn list_album_items(&self, album_id: i64) -> Result<Vec<ContentHash>, DbError> {
-        let mut stmt = self
-            .conn_ref()
-            .prepare_cached(
-                "SELECT content_hash FROM album_items
-                 WHERE album_id = ?1
-                 ORDER BY sort_order ASC, added_at_ms ASC, content_hash ASC;",
-            )
-            .map_err(map_sqlite)?;
-        let rows = stmt
-            .query_map([album_id], |row| row.get::<_, Vec<u8>>(0))
-            .map_err(map_sqlite)?;
-        let mut out = Vec::new();
-        for row in rows {
-            let bytes = row.map_err(map_sqlite)?;
-            out.push(decode_content_hash(&bytes)?);
-        }
-        Ok(out)
-    }
-
     /// Upserts a metadata override field for `content_hash` inside an atomic
     /// `IMMEDIATE` transaction.
     ///
@@ -320,7 +98,7 @@ impl LibraryDb {
         }
         for mutation in mutations {
             if mutation.field_key.trim().is_empty() {
-                return Err(invalid_album_input("override field_key cannot be empty"));
+                return Err(invalid_override("override field_key cannot be empty"));
             }
         }
         self.ensure_override_tables()?;
@@ -385,7 +163,7 @@ impl LibraryDb {
         tx.commit().map_err(map_sqlite)
     }
 
-    /// Re-keys favorites, manual album memberships, override fields, and undo
+    /// Re-keys favorites, override fields, and undo
     /// history from `old` to `new` inside a single atomic transaction (used
     /// after verified in-place metadata edits change a file's BLAKE3 hash).
     pub fn rekey_content_hash(
@@ -411,15 +189,6 @@ impl LibraryDb {
         )
         .map_err(map_sqlite)?;
         tx.execute("DELETE FROM favorites WHERE content_hash = ?1;", [old_b])
-            .map_err(map_sqlite)?;
-
-        tx.execute(
-            "INSERT OR IGNORE INTO album_items(album_id, content_hash, sort_order, added_at_ms)
-             SELECT album_id, ?2, sort_order, added_at_ms FROM album_items WHERE content_hash = ?1;",
-            params![old_b, new_b],
-        )
-        .map_err(map_sqlite)?;
-        tx.execute("DELETE FROM album_items WHERE content_hash = ?1;", [old_b])
             .map_err(map_sqlite)?;
 
         if has_override_tables {
@@ -632,31 +401,7 @@ impl LibraryDb {
     }
 }
 
-fn validate_album_name(name: &str) -> Result<&str, DbError> {
-    let trimmed = name.trim();
-    if trimmed.is_empty() {
-        return Err(invalid_album_input("album name cannot be empty"));
-    }
-    if trimmed.chars().count() > MAX_ALBUM_NAME_CHARS {
-        return Err(invalid_album_input(
-            "album name exceeds maximum length of 200 characters",
-        ));
-    }
-    if trimmed.chars().any(char::is_control) {
-        return Err(invalid_album_input(
-            "album name cannot contain control characters",
-        ));
-    }
-    Ok(trimmed)
-}
-
-fn decode_content_hash(bytes: &[u8]) -> Result<ContentHash, DbError> {
-    let arr = <[u8; 32]>::try_from(bytes)
-        .map_err(|_| invalid_album_input("corrupt content_hash length in database"))?;
-    Ok(ContentHash(arr))
-}
-
-fn invalid_album_input(message: &str) -> DbError {
+fn invalid_override(message: &str) -> DbError {
     DbError::Sqlite {
         message: message.to_owned(),
         code: None,
@@ -680,56 +425,6 @@ mod tests {
     }
 
     #[test]
-    fn albums_validate_name_and_corrupt_content_hash_and_duplicate_safety() {
-        let (_tmp, mut lib) = open_test_lib();
-        let h1 = ContentHash([1u8; 32]);
-        let h2 = ContentHash([2u8; 32]);
-
-        assert!(lib.create_album(&"a".repeat(201), 100).is_err());
-        assert!(lib.create_album("bad\nname", 100).is_err());
-        assert!(lib.create_album("bad\0name", 100).is_err());
-
-        lib.set_favorite(h1, true, 100).unwrap();
-        assert!(lib.is_favorite(h1).unwrap());
-
-        let album_id = lib.create_album("Kyoto Trip", 1000).unwrap();
-        assert_eq!(
-            lib.add_album_items(album_id, &[h1, h2, h1], 1010).unwrap(),
-            2
-        );
-        assert_eq!(lib.add_album_items(album_id, &[h2], 1020).unwrap(), 0);
-        assert_eq!(lib.list_album_items(album_id).unwrap(), vec![h1, h2]);
-
-        let list = lib.list_albums().unwrap();
-        assert_eq!(list.len(), 1);
-        assert_eq!(list[0].name, "Kyoto Trip");
-        assert_eq!(list[0].item_count, 2);
-
-        assert!(lib.rename_album(album_id, "Kyoto 2026", 1030).unwrap());
-        assert!(!lib.rename_album(9999, "Ghost", 1030).unwrap());
-        assert!(lib.rename_album(album_id, "   ", 1030).is_err());
-        assert!(lib.rename_album(album_id, &"x".repeat(201), 1030).is_err());
-
-        assert_eq!(lib.remove_album_items(album_id, &[h1], 1040).unwrap(), 1);
-        assert_eq!(lib.list_album_items(album_id).unwrap(), vec![h2]);
-        assert!(lib.is_favorite(h1).unwrap());
-
-        // Inject corrupt hash blob -> must error instead of silently skipping.
-        lib.conn_mut()
-            .execute(
-                "INSERT INTO album_items(album_id, content_hash, sort_order, added_at_ms)
-                 VALUES (?1, X'010203', 99, 1050);",
-                [album_id],
-            )
-            .unwrap();
-        assert!(lib.list_album_items(album_id).is_err());
-
-        assert!(lib.delete_album(album_id).unwrap());
-        assert!(lib.list_albums().unwrap().is_empty());
-        assert!(!lib.delete_album(album_id).unwrap());
-    }
-
-    #[test]
     fn user_overrides_ignore_bogus_prev_value_and_rekey_preserves_everything() {
         let (_tmp, mut lib) = open_test_lib();
         let h_old = ContentHash([9u8; 32]);
@@ -747,14 +442,11 @@ mod tests {
         assert_eq!(lib.list_overrides(h_old).unwrap()[0].value_json, r#""Bob""#);
 
         lib.set_favorite(h_old, true, 150).unwrap();
-        let album_id = lib.create_album("Portraits", 160).unwrap();
-        lib.add_album_items(album_id, &[h_old], 165).unwrap();
 
-        // Rekey moves favorites, album membership, override fields, and undo history.
+        // Rekey moves favorites, override fields, and undo history.
         lib.rekey_content_hash(h_old, h_new).unwrap();
         assert!(!lib.is_favorite(h_old).unwrap());
         assert!(lib.is_favorite(h_new).unwrap());
-        assert_eq!(lib.list_album_items(album_id).unwrap(), vec![h_new]);
         assert!(lib.list_overrides(h_old).unwrap().is_empty());
         assert_eq!(lib.list_overrides(h_new).unwrap()[0].value_json, r#""Bob""#);
 

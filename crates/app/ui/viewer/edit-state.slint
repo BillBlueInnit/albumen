@@ -1,0 +1,99 @@
+// What the editor shows. Rust owns the edits (`src/shell/editor.rs`).
+
+export enum EditTool { crop, draw, cover, resize }
+
+// Where things go in a window of this size. The photo and the controls lie in different layers.
+export global EditLayout {
+    // Too low for two rows of controls.
+    public pure function is-low(width: length, height: length) -> bool { height < 420px && width >= 760px }
+    // What the controls take at the lower edge.
+    public pure function below(width: length, height: length) -> length { self.is-low(width, height) ? 68px : 112px }
+    out property <length> above: 64px;
+    public pure function beside(width: length) -> length { width < 640px ? 16px : 32px }
+}
+
+export global EditState {
+    in property <bool> open;
+    // The photo was decoded for editing. Until then, the picture of the viewer stands in.
+    in property <bool> ready;
+    // It is being saved.
+    in property <bool> busy;
+    in-out property <EditTool> tool;
+    in-out property <color> pen;
+    // A share of the shorter side of what is kept.
+    in-out property <float> pen-width;
+    in-out property <bool> straightening;
+    // A question covers the editor.
+    in-out property <bool> asking;
+    in property <bool> can-undo;
+    in property <bool> can-redo;
+    // Saving would give another photo.
+    in property <bool> changed;
+    // Something is covered, so only a new file can be saved.
+    in property <bool> covered;
+    in property <bool> can-replace;
+    // Nothing but quarter turns, which the file can store without touching a pixel.
+    in property <bool> only-turned;
+    in property <string> error;
+
+    // The photo with everything drawn on it, upright as in the file.
+    in property <image> photo;
+    // Its size in pixels of the original, which is the unit of all lengths below. They are
+    // measured from the middle of the photo.
+    in property <float> photo-w: 1;
+    in property <float> photo-h: 1;
+    // Quarter turns, counted on so that every turn goes the way that was asked for, and the
+    // angle on top of them, in degrees.
+    in property <float> turn;
+    in property <float> angle;
+    // `photo` is turned already, for renderers that cannot do it.
+    in property <bool> pre-turned;
+    // What is kept, and what the window is filled with. They differ while an edge is held.
+    in property <float> crop-x;
+    in property <float> crop-y;
+    in property <float> crop-w: 1;
+    in property <float> crop-h: 1;
+    in property <float> view-x;
+    in property <float> view-y;
+    in property <float> view-w: 1;
+    in property <float> view-h: 1;
+    // The next change glides to its place. Without it, everything follows the pointer.
+    in-out property <bool> glides;
+
+    // The line under the pen, in pixels of what is kept.
+    in property <string> line;
+    in property <color> line-color;
+    in property <float> line-width;
+    // The squares over the area under the pointer, one pixel each, and how far they go beyond
+    // it in pixels of the original.
+    in property <image> mosaic;
+    in property <float> mosaic-reach;
+    // Marks were made that `photo` does not show yet.
+    in property <bool> drawing;
+
+    // Size of the photo that would be saved.
+    in property <string> width;
+    in property <string> height;
+
+    callback begin();
+    callback close();
+    callback undo();
+    callback redo();
+    callback turn-by(bool /* clockwise */);
+    callback straighten(float /* degrees */);
+    // The held edges (-1, 0 or 1 in both directions), and how far the pointer has come since.
+    callback grab(int, int);
+    callback pull(float, float);
+    // The pointer was let go. What happened since it went down is one step to undo.
+    callback settle();
+    // Places are from 0 to 1 on what is kept, the width is a share of its shorter side.
+    callback start-line(float, float, float, color);
+    callback go-on(float, float);
+    callback end-line();
+    callback cover(float, float, float, float);
+    // The area that is being pulled open. `mosaic` shows what will be there.
+    callback covering(float, float, float, float);
+    callback set-width(string);
+    callback set-height(string);
+    callback save(bool /* replace the original */);
+}

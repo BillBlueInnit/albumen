@@ -160,7 +160,7 @@ impl AppShell {
         let is_many = snap.title_label.is_empty() && many.len() > 1;
         let title = if is_many {
             let count = format_count_number(many.len() as u64);
-            match self.locale {
+            match self.locale.get() {
                 UiLocale::ZhCn => format!("已选择 {count} 项"),
                 UiLocale::En => format!("{count} selected"),
             }
@@ -168,7 +168,7 @@ impl AppShell {
             snap.title_label
         };
         let lines = if is_many {
-            photo_info::describe_many(self.locale, &many)
+            photo_info::describe_many(self.locale.get(), &many)
         } else {
             self.inspected_lines()
         };
@@ -223,7 +223,7 @@ impl AppShell {
             .or_else(|| grid.only_selected())
             .filter(|&index| grid.local_path(index).as_deref() == Some(&*target.path))
             .and_then(|index| grid.item_for_index(index));
-        photo_info::describe(self.locale, &target.path, snapshot, item.as_ref())
+        photo_info::describe(self.locale.get(), &target.path, snapshot, item.as_ref())
     }
 
     /// The selected photos while no single one is open.

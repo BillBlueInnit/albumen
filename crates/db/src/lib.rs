@@ -2,7 +2,7 @@
 //!
 //! Two databases with different durability contracts (ADR 0010):
 //!
-//! * `library.db` — albums, favorites, tags, user time overrides, pending
+//! * `library.db` — favorites, tags, user time overrides, pending
 //!   metadata edits. Precious: backed up before every migration, never
 //!   deleted automatically. Refuses to write if its schema is newer than
 //!   this build understands (downgrade protection, ADR 0018).
@@ -296,7 +296,7 @@ mod tests {
         let db_path = tmp.path().join("data/library.db");
         let backups = tmp.path().join("data/backups");
 
-        let mut lib = LibraryDb::open(&db_path, &backups).unwrap();
+        let mut lib = LibraryDb::open_to_version(&db_path, &backups, 1, &[]).unwrap();
         let h = ContentHash([42u8; 32]);
         lib.set_favorite(h, true, 999).unwrap();
         drop(lib);

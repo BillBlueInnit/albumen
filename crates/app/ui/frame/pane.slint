@@ -3,7 +3,9 @@
 import { Motion } from "../motion.slint";
 import { Theme, Metrics, FocusRing, DesktopStyle } from "../theme.slint";
 import { Glyph } from "../widgets/glyph.slint";
-import { Caption, IconButton, ProgressLine } from "../widgets/controls.slint";
+import { Caption, IconButton, Pressable, Tip } from "../widgets/controls.slint";
+import { Pointer } from "../pointer.slint";
+import { LookTarget } from "../pages/album-look.slint";
 import { Library, AppView, NavItem } from "../pages/library.slint";
 
 // Widths of the narrow and of the open pane, and what is left between the margins.
@@ -11,6 +13,7 @@ global PaneSize {
     out property <length> narrow: 48px;
     out property <length> open: 248px;
     out property <length> content: self.open - 8px;
+    out property <length> rail: self.narrow - 8px;
 }
 
 component NavButton inherits FocusScope {
@@ -19,6 +22,8 @@ component NavButton inherits FocusScope {
     in property <string> hint;
     in property <bool> selected;
     in property <bool> nested;
+    // Its place among the albums, if it is one.
+    in property <int> album: -1;
     // 0 shows icons only, 1 everything. What is written keeps its place in between, so the
     // edge of the pane uncovers it and nothing is laid out again for every frame.
     in property <float> openness: 1;
@@ -34,6 +39,7 @@ component NavButton inherits FocusScope {
     accessible-action-default => { root.clicked(); }
     changed has-focus => { if self.has-focus { self.ensure-visible(ScrollBehavior.instant); } }
     key-pressed(event) => {
+        if event.text == Key.Space && Pointer.album >= 0 { return EventResult.reject; }
         if event.text == Key.Return || event.text == Key.Space {
             root.clicked();
         } else if event.text == Key.UpArrow {
@@ -66,7 +72,7 @@ component NavButton inherits FocusScope {
         }
     }
     Glyph {
-        x: root.nested ? 40px : 12px;
+        x: root.nested ? 40px : (PaneSize.rail - self.width) / 2;
         y: (parent.height - self.height) / 2;
         width: root.nested ? 16px : 18px;
         height: self.width;
@@ -98,7 +104,21 @@ component NavButton inherits FocusScope {
         color: root.selected || hit.has-hover ? (Theme.high-contrast ? root.ink : Theme.text-secondary) : Theme.text-secondary;
     }
     if root.has-focus : FocusRing {}
-    hit := TouchArea { clicked => { root.clicked(); } }
+    LookTarget {
+        visible: root.album >= 0;
+        in-navigation: true;
+        index: root.album;
+        hovered: hit.has-hover && root.album >= 0;
+    }
+    hit := TouchArea {
+        clicked => { root.clicked(); }
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.move {
+                Pointer.x = self.absolute-position.x + self.mouse-x;
+                Pointer.y = self.absolute-position.y + self.mouse-y;
+            }
+        }
+    }
 }
 
 // A page with places of its own below it. They unfold downwards and push the rest along.
@@ -109,6 +129,7 @@ component NavGroup inherits Rectangle {
     in property <bool> interactive;
     in property <bool> active;
     in property <bool> unfolded: true;
+    in property <bool> has-albums;
     in property <string> unfold-label;
     callback chosen(int);
     callback fold();
@@ -145,6 +166,7 @@ component NavGroup inherits Rectangle {
             width: parent.width;
             enabled: root.interactive && root.out > 0.5;
             nested: true;
+            album: root.has-albums ? index : -1;
             icon: item.is-offline ? "offline" : root.icon;
             label: item.label;
             hint: item.count;
@@ -154,45 +176,84 @@ component NavGroup inherits Rectangle {
     }
 }
 
-// Progress of a scan, or when the last one ended.
-component ScanStatus inherits Rectangle {
+// Looks for new photos, or tells how far that is. It has the shape of the entries around it,
+// so its symbol stays in line with theirs and nothing travels when the pane moves.
+component ScanRow inherits Pressable {
     in property <float> openness;
-    in property <bool> interactive;
-    private property <bool> compact: root.openness < 0.5;
-    private property <float> busy: Library.scan-active ? 1 : 0;
-    animate busy { duration: Motion.spatial; easing: Motion.effects-curve; }
-    height: 36px + 22px * min(root.busy, root.openness);
-    clip: root.busy > 0 && root.busy < 1;
+    private property <bool> scanning: Library.scan-active;
+    private property <float> ratio: clamp(Library.scan-ratio, 0.03, 0.999);
+    animate ratio { duration: Motion.effects; easing: Motion.effects-curve; }
+    private property <string> action: root.scanning ? @tr("Pause indexing")
+        : Library.scan-paused ? @tr("Resume indexing") : @tr("Scan now");
+    private property <string> status: Library.scan-paused ? @tr("Indexing paused") : Library.scan-status;
 
-    // The button is at the edge of the open pane, and on its own in the narrow one.
-    if !Library.scan-active || root.compact : IconButton {
-        x: (PaneSize.content - 36px) * root.openness;
-        y: 2px * root.openness;
-        size: 40px - 8px * root.openness;
-        enabled: root.interactive;
-        is-enabled: !Library.scan-active;
-        icon: "refresh";
-        label: Library.scan-active ? Library.scan-status : @tr("Scan now");
-        tip-above: true;
-        clicked => { Library.scan-now(); }
+    height: 36px;
+    horizontal-stretch: 1;
+    min-width: 0px;
+    name: root.action;
+    accessible-description: root.status;
+    clicked => {
+        Tip.text = "";
+        if root.scanning || Library.scan-paused { Library.pause-scan(); } else { Library.scan-now(); }
+    }
+    Rectangle {
+        border-radius: Metrics.radius-control;
+        background: root.pressed ? Theme.nav-selected : root.hovered ? Theme.nav-hover : transparent;
+        animate background { duration: Motion.effects-fast; easing: Motion.effects-curve; }
+    }
+    slot := Rectangle {
+        private property <color> ink: root.hovered ? Theme.text-on-hover : Theme.nav-text;
+        x: (PaneSize.rail - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: 18px;
+        height: 18px;
+        if !root.scanning : Glyph { name: Library.scan-paused ? "play" : "refresh"; ink: slot.ink; }
+        if root.scanning : Rectangle {
+            border-radius: self.width / 2;
+            border-width: 2px;
+            border-color: Theme.track;
+        }
+        if root.scanning : Path {
+            viewbox-width: 18;
+            viewbox-height: 18;
+            stroke: Theme.high-contrast ? slot.ink : Theme.accent-text;
+            stroke-width: 2px;
+            stroke-line-cap: round;
+            MoveTo { x: 9; y: 1; }
+            ArcTo {
+                radius-x: 8;
+                radius-y: 8;
+                x: 9 + 8 * sin(root.ratio * 360deg);
+                y: 9 - 8 * cos(root.ratio * 360deg);
+                large-arc: root.ratio > 0.5;
+                sweep: true;
+            }
+        }
+        if root.scanning && root.hovered : Glyph { width: 10px; height: 10px; name: "pause"; ink: slot.ink; }
     }
     Caption {
         visible: root.openness > 0.01;
         opacity: root.openness;
-        x: 12px;
-        y: 8px * root.busy;
-        height: 36px - 16px * root.busy;
-        width: PaneSize.content - (Library.scan-active ? 24px : 52px);
-        text: Library.scan-status;
+        x: 44px;
+        width: PaneSize.content - self.x - 12px;
+        height: parent.height;
+        text: root.status;
+        color: root.hovered && Theme.high-contrast ? Theme.text-on-hover : Theme.text-secondary;
         accessible-role: text;
         accessible-live-region: polite;
     }
-    if Library.scan-active : ProgressLine {
-        x: 8px + 4px * root.openness;
-        y: parent.height - (4px + 16px * root.openness);
-        width: 24px + (PaneSize.content - 48px) * root.openness;
-        ratio: Library.scan-ratio;
+    // What a click does, and in the narrow pane also how far it is.
+    Timer {
+        interval: 500ms;
+        running: root.hovered && !root.pressed && Tip.text == "";
+        triggered => {
+            Tip.x = root.absolute-position.x + root.width / 2;
+            Tip.y = root.absolute-position.y - 38px;
+            Tip.keys = root.openness < 0.5 ? root.status : "";
+            Tip.text = root.action;
+        }
     }
+    changed hovered => { if !self.hovered && Tip.text == self.action { Tip.text = ""; } }
 }
 
 export component Pane inherits Rectangle {
@@ -200,7 +261,7 @@ export component Pane inherits Rectangle {
     // From the narrow pane (0) to the open one (1), following the edge of the pane.
     private property <float> openness: clamp((root.width - PaneSize.narrow) / (PaneSize.open - PaneSize.narrow), 0, 1);
     private property <bool> albums-unfolded: true;
-    out property <bool> folders-unfolded: true;
+    out property <bool> folders-unfolded: false;
     in property <bool> floating;
     in property <bool> interactive;
     // A destination was chosen, so a floating pane can close.
@@ -251,6 +312,7 @@ export component Pane inherits Rectangle {
             }
             NavGroup {
                 places: Library.nav-albums;
+                has-albums: true;
                 icon: "albums";
                 openness: root.openness;
                 interactive: root.interactive;
@@ -269,39 +331,8 @@ export component Pane inherits Rectangle {
                     // Stands for the open album while that is out of sight.
                     selected: Library.view == AppView.albums && (root.compact || !root.albums-unfolded || !Library.is-open);
                     clicked => { root.open(AppView.albums); }
-                    step(by) => { if by > 0 { folders.focus(); } else { favorites.focus(); } }
+                    step(by) => { if by > 0 { duplicates.focus(); } else { favorites.focus(); } }
                 }
-            }
-            NavGroup {
-                places: Library.nav-folders;
-                icon: "folder";
-                openness: root.openness;
-                interactive: root.interactive;
-                active: Library.view == AppView.folders;
-                unfolded: root.folders-unfolded;
-                unfold-label: root.folders-unfolded ? @tr("Hide folders") : @tr("Show folders");
-                fold => { root.folders-unfolded = !root.folders-unfolded; }
-                chosen(index) => { Library.open-folder(index); root.chosen(); }
-                folders := NavButton {
-                    y: 0px;
-                    openness: root.openness;
-                    trailing: Library.nav-folders.length > 0 ? 28px : 0px;
-                    enabled: root.interactive;
-                    icon: Library.folders-offline ? "offline" : "folder";
-                    label: @tr("Folders");
-                    selected: Library.view == AppView.folders && (root.compact || !root.folders-unfolded || !Library.in-nav-folder);
-                    clicked => { root.open(AppView.folders); }
-                    step(by) => { if by > 0 { duplicates.focus(); } else { albums.focus(); } }
-                }
-            }
-            duplicates := NavButton {
-                openness: root.openness;
-                enabled: root.interactive;
-                icon: "duplicates";
-                label: @tr("Duplicates");
-                selected: Library.view == AppView.duplicates;
-                clicked => { root.open(AppView.duplicates); }
-                step(by) => { if by > 0 { settings.focus(); } else { folders.focus(); } }
             }
         }
     }
@@ -311,9 +342,18 @@ export component Pane inherits Rectangle {
         width: max(0px, root.width - 8px);
         height: self.preferred-height;
         spacing: 3px;
-        if Library.has-folders && root.height >= 320px : ScanStatus {
+        if Library.has-folders && root.height >= 320px : ScanRow {
             openness: root.openness;
-            interactive: root.interactive;
+            enabled: root.interactive;
+        }
+        duplicates := NavButton {
+            openness: root.openness;
+            enabled: root.interactive;
+            icon: "duplicates";
+            label: @tr("Duplicates");
+            selected: Library.view == AppView.duplicates;
+            clicked => { root.open(AppView.duplicates); }
+            step(by) => { if by > 0 { settings.focus(); } else { albums.focus(); } }
         }
         settings := NavButton {
             openness: root.openness;

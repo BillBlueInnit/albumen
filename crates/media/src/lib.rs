@@ -7,7 +7,7 @@
 //!   hands an RGBA buffer to Slint; GPU interop (e.g. `WGL_NV_DX_interop2`
 //!   with the FemtoVG/OpenGL renderer) is a later optimization.
 //! * Linux: GStreamer's `playbin`, loaded at run time, with an `appsink` for the pictures.
-//! * macOS: AVFoundation. (Later.)
+//! * macOS: AVPlayer audio and timing with AVPlayerItemVideoOutput for frames.
 //!
 //! Live/Motion Photos are detected at index time:
 //! * Apple Live Photo: HEIC + MOV pair sharing a `ContentIdentifier`.

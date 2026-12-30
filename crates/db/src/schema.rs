@@ -4,7 +4,12 @@ use rusqlite::{Connection, TransactionBehavior};
 use crate::{DbError, map_sqlite};
 
 /// Current schema version for precious user database `data/library.db`.
-pub const LIBRARY_SCHEMA_VERSION: u32 = 1;
+pub const LIBRARY_SCHEMA_VERSION: u32 = 2;
+
+pub(crate) const LIBRARY_V2_DDL:&str="
+    CREATE TABLE info_undo (path TEXT PRIMARY KEY, receipt TEXT NOT NULL);
+    CREATE TABLE live_decisions (photo BLOB NOT NULL, movie BLOB NOT NULL, paired INTEGER NOT NULL, PRIMARY KEY(photo,movie));
+";
 
 /// Current schema version for rebuildable cache database `cache/index.db`.
 ///
@@ -22,21 +27,6 @@ CREATE TABLE IF NOT EXISTS roots (
     display_name TEXT,
     added_at_ms INTEGER NOT NULL,
     UNIQUE(volume_key, rel_root)
-);
-
-CREATE TABLE IF NOT EXISTS albums (
-    id INTEGER PRIMARY KEY,
-    name TEXT NOT NULL,
-    created_at_ms INTEGER NOT NULL,
-    updated_at_ms INTEGER NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS album_items (
-    album_id INTEGER NOT NULL REFERENCES albums(id) ON DELETE CASCADE,
-    content_hash BLOB NOT NULL,
-    sort_order INTEGER NOT NULL DEFAULT 0,
-    added_at_ms INTEGER NOT NULL,
-    PRIMARY KEY(album_id, content_hash)
 );
 
 CREATE TABLE IF NOT EXISTS favorites (

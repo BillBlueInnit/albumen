@@ -528,6 +528,7 @@ mod win_subclass {
 
         if ok {
             state.installed.set(true);
+            crate::touchpad::listen(handle);
             Some(state)
         } else {
             SUBCLASSED_HWNDS.with(|set| {
@@ -546,6 +547,7 @@ mod win_subclass {
         if !state.installed.replace(false) {
             return;
         }
+        crate::touchpad::unlisten();
         SUBCLASSED_HWNDS.with(|set| {
             set.borrow_mut().remove(&state.hwnd);
         });
@@ -589,6 +591,7 @@ mod win_subclass {
             Rc::clone(&borrowed)
         };
 
+        crate::touchpad::on_message(hwnd, msg, lparam);
         if msg == WM_NCHITTEST && state.fullscreen.get() {
             return LRESULT(HTCLIENT as isize);
         }
@@ -838,6 +841,79 @@ fn query_rtl_build_number() -> Option<u32> {
     // SAFETY: `info` has `dwOSVersionInfoSize` initialized to `size_of::<OSVERSIONINFOW>()`.
     let status = unsafe { rtl_get_version(&mut info) };
     (status == 0 && info.dwBuildNumber > 0).then_some(info.dwBuildNumber)
+}
+
+/// Must be called from Slint's rendering callback. ANGLE and software rendering
+/// may not have a WGL context, in which case the conservative limit remains.
+#[cfg(windows)]
+pub fn texture_limit() -> Option<u32> {
+    #[link(name = "opengl32")]
+    unsafe extern "system" {
+        fn wglGetCurrentContext() -> *mut std::ffi::c_void;
+        fn glGetIntegerv(name: u32, out: *mut i32);
+    }
+    let mut edge = 0;
+    // SAFETY: the current context belongs to this thread. GL_MAX_TEXTURE_SIZE
+    // writes exactly one GLint to a live, aligned stack slot.
+    unsafe {
+        if wglGetCurrentContext().is_null() {
+            return None;
+        }
+        glGetIntegerv(0x0D33, &mut edge);
+    }
+    (edge > 0).then_some(edge as u32)
+}
+
+/// The legacy SDR display profile visible to this application. Use the
+/// per-device API, never look up a calibration file in the registry: Windows
+/// deliberately hides profiles from legacy applications under Advanced Color.
+#[cfg(windows)]
+pub fn monitor_profile(hwnd: isize) -> Option<Vec<u8>> {
+    use std::io::Read;
+    use std::os::windows::ffi::OsStringExt;
+    use windows::Win32::{
+        Foundation::HWND,
+        Graphics::Gdi::{
+            CreateDCW, DeleteDC, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFOEXW,
+            MonitorFromWindow,
+        },
+        UI::ColorSystem::GetICMProfileW,
+    };
+    use windows::core::{PCWSTR, PWSTR};
+    let mut info = MONITORINFOEXW::default();
+    info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+    let mut buffer = vec![0u16; 32768];
+    let mut len = buffer.len() as u32;
+    // SAFETY: Windows validates the borrowed HWND. The extended monitor struct
+    // begins with MONITORINFO. The DC is owned and released here, and the
+    // length passed to GetICMProfileW bounds its output in UTF-16 code units.
+    unsafe {
+        let monitor = MonitorFromWindow(HWND(hwnd as *mut _), MONITOR_DEFAULTTONEAREST);
+        if !GetMonitorInfoW(monitor, &mut info.monitorInfo).as_bool() {
+            return None;
+        }
+        if !info.szDevice.contains(&0) {
+            return None;
+        }
+        let device = PCWSTR(info.szDevice.as_ptr());
+        let dc = CreateDCW(device, device, PCWSTR::null(), None);
+        if dc.0.is_null() {
+            return None;
+        }
+        let ok = GetICMProfileW(dc, &mut len, Some(PWSTR(buffer.as_mut_ptr()))).as_bool();
+        let _ = DeleteDC(dc);
+        if !ok {
+            return None;
+        }
+    }
+    let end = buffer.iter().position(|&b| b == 0)?;
+    let path = std::ffi::OsString::from_wide(&buffer[..end]);
+    let file = std::fs::File::open(path).ok()?;
+    let mut bytes = Vec::new();
+    file.take(16 * 1024 * 1024 + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    Some(bytes)
 }
 
 #[cfg(test)]

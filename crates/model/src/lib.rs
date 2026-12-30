@@ -21,6 +21,57 @@ pub const LONGEST_CLIP_MS: i64 = 5_000;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct LiveId(pub [u8; 16]);
 
+pub type LiveDecisions = std::collections::HashMap<(ContentHash, ContentHash), bool>;
+
+/// Evidence shared by the file manager and the index. A same-name short
+/// movie is only a suggestion. Conflicting identifiers never form a pair.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pairing {
+    Automatic,
+    Suggested,
+    Separate,
+}
+
+pub fn pairing(
+    photo: Option<LiveId>,
+    movie: Option<LiveId>,
+    names_match: bool,
+    short_mov: bool,
+    decision: Option<bool>,
+) -> Pairing {
+    match (photo, movie) {
+        (Some(a), Some(b)) if a != b => Pairing::Separate,
+        _ if decision == Some(false) => Pairing::Separate,
+        (Some(a), Some(_)) if a.0 != [0; 16] => Pairing::Automatic,
+        _ if names_match && short_mov => {
+            if decision == Some(true) {
+                Pairing::Automatic
+            } else {
+                Pairing::Suggested
+            }
+        }
+        _ => Pairing::Separate,
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn identifiers_take_priority_over_names() {
+    let id = Some(LiveId([1; 16]));
+    assert_eq!(
+        pairing(id, Some(LiveId([2; 16])), true, true, Some(true)),
+        Pairing::Separate
+    );
+    assert_eq!(pairing(id, id, false, false, None), Pairing::Automatic);
+    assert_eq!(pairing(id, id, true, true, Some(false)), Pairing::Separate);
+    assert_eq!(pairing(None, id, true, true, None), Pairing::Suggested);
+    assert_eq!(
+        pairing(None, id, true, true, Some(true)),
+        Pairing::Automatic
+    );
+    assert_eq!(pairing(None, None, true, false, None), Pairing::Separate);
+}
+
 impl LiveId {
     /// Reads a UUID in its usual form, with or without a terminating zero.
     pub fn parse(text: &[u8]) -> Option<Self> {

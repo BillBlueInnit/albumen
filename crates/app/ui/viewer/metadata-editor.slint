@@ -40,7 +40,23 @@ export struct MetadataFieldItem {
     y: length,
 }
 
+// Outlines on a field of 1000 by 340, each closed along its lower edge.
+export struct Plot {
+    has-data: bool,
+    red: string,
+    green: string,
+    blue: string,
+    // What two of them have in common, and all three.
+    yellow: string,
+    cyan: string,
+    magenta: string,
+    all: string,
+    // Only the line.
+    luminance: string,
+}
+
 export global MetaState {
+    in property <Plot> plot;
     in-out property <string> search-query;
     in property <MetadataFilterMode> filter-mode;
     in property <string> title;
@@ -219,17 +235,63 @@ component SectionHeader inherits FocusScope {
     touch := TouchArea { clicked => { MetaState.toggle-section(root.section.key); } }
 }
 
+component PlotArea inherits Path {
+    viewbox-width: 1000;
+    viewbox-height: 340;
+}
+
+// How bright the photo is, channel by channel, like in every darkroom: where the curves lie
+// above each other, their colors add up. It has no box of its own, only a line to stand on.
+component Histogram inherits Rectangle {
+    in property <length> inset;
+    height: field.height + 12px + root.inset;
+    field := Rectangle {
+        // The curves keep their shape in a panel of any width.
+        x: root.inset;
+        y: 12px;
+        width: min(root.width - 2 * root.inset, 420px);
+        height: self.width * 0.34;
+        accessible-role: image;
+        accessible-label: @tr("Histogram");
+        PlotArea { commands: MetaState.plot.red; fill: Theme.plot-red; }
+        PlotArea { commands: MetaState.plot.green; fill: Theme.plot-green; }
+        PlotArea { commands: MetaState.plot.blue; fill: Theme.plot-blue; }
+        PlotArea { commands: MetaState.plot.yellow; fill: Theme.plot-yellow; }
+        PlotArea { commands: MetaState.plot.cyan; fill: Theme.plot-cyan; }
+        PlotArea { commands: MetaState.plot.magenta; fill: Theme.plot-magenta; }
+        PlotArea { commands: MetaState.plot.all; fill: Theme.plot-all; }
+        PlotArea { commands: MetaState.plot.luminance; stroke: Theme.plot-light; stroke-width: 1.3px; stroke-line-join: round; }
+        Rectangle { y: parent.height; height: 1px; background: Theme.subtle-border; }
+    }
+}
+
 export component MetadataEditor inherits FocusScope {
     // Above a photo, the panel has rounded corners and its glass is drawn behind it.
+    in property <bool> show-graph;
     in property <color> backdrop: Theme.sidebar-background;
     in property <length> corner-radius: 0px;
+    // The width that the panel has or is on its way to. The fields are laid out for it at once,
+    // and the moving edge only uncovers them.
+    in property <length> final-width: self.width;
     callback close-requested();
     private property <bool> fields-shown: MetaState.has-target && MetaState.shows-all;
     private property <length> pad: 16px;
-    private property <int> columns: max(1, floor((root.width - 2 * root.pad + 16px) / 276px));
-    private property <length> column-width: (root.width - 2 * root.pad - (root.columns - 1) * 16px) / root.columns;
+    private property <int> columns: max(1, floor((root.final-width - 2 * root.pad + 16px) / 276px));
+    private property <length> column-width: (root.final-width - 2 * root.pad - (root.columns - 1) * 16px) / root.columns;
     private property <int> asked-columns: root.enabled ? root.columns : 0;
-    changed asked-columns => { if self.asked-columns > 0 { MetaState.columns-changed(self.asked-columns); } }
+    changed asked-columns => {
+        if self.asked-columns > 0 {
+            MetaState.columns-changed(self.asked-columns);
+            // Fields in other columns fade in at their places instead of jumping there.
+            // Reading the property gives the animation its start.
+            root.arranged = false;
+            if root.arrived < 1 { arrival.start(); }
+        }
+    }
+    private property <bool> arranged: true;
+    private property <float> arrived: root.arranged ? 1 : 0;
+    animate arrived { duration: root.arranged ? Motion.effects : 0ms; easing: Motion.effects-curve; }
+    arrival := Timer { interval: 10ms; running: false; triggered => { self.stop(); root.arranged = true; } }
 
     accessible-role: region;
     accessible-label: @tr("Info");
@@ -337,6 +399,9 @@ export component MetadataEditor inherits FocusScope {
                 }
             }
 
+            // At the lower edge, whatever is above it and however far that is scrolled.
+            if !root.fields-shown && root.show-graph && MetaState.plot.has-data && root.height >= 340px : Histogram { inset: root.pad; }
+
             if root.fields-shown : VerticalLayout {
                 vertical-stretch: 1;
                 HorizontalLayout {
@@ -408,13 +473,15 @@ export component MetadataEditor inherits FocusScope {
                         section: section;
                         x: 0px;
                         y: section.y;
-                        width: root.width;
+                        width: root.final-width;
+                        opacity: root.arrived;
                     }
                     for field in MetaState.fields : FieldRow {
                         field: field;
                         x: root.pad + field.column * (root.column-width + 16px);
                         y: field.y;
                         width: root.column-width;
+                        opacity: root.arrived;
                     }
                 }
             }

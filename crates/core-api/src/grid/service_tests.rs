@@ -31,7 +31,7 @@ fn make_jpeg(width: u32, height: u32) -> Vec<u8> {
 }
 
 /// `make_jpeg` with the note in which an iPhone stores the identifier of a Live Photo.
-fn live_jpeg() -> Vec<u8> {
+pub(crate) fn live_jpeg() -> Vec<u8> {
     let mut note = b"Apple iOS\0\0\x01MM\0\x01\0\x11\0\x02\0\0\0\x25\0\0\0\x20\0\0\0\0".to_vec();
     note.extend(LIVE_ID.as_bytes());
     note.push(0);
@@ -67,6 +67,7 @@ fn with_exif(tiff: &[u8]) -> Vec<u8> {
 
 fn folders(roots: &[&Path], auto_scan: AutoScanSetting) -> LibraryFolders {
     LibraryFolders {
+        all_local_disks: false,
         roots: roots.iter().map(|root| root.to_path_buf()).collect(),
         auto_scan,
     }
@@ -515,38 +516,18 @@ fn collections_share_one_timeline() {
     handle.open(Collection::Favorites);
     assert_eq!(names(&handle), ["b.jpg", "top.jpg"]);
 
-    let create = |name: &str, items: &[model::FileId]| LibraryEdit::CreateAlbum {
-        name: name.to_owned(),
-        items: items.to_vec(),
-    };
-    assert_eq!(
-        apply_edit(&mut handle, &events, create("  ", &[])),
-        Err(EditError::InvalidName)
-    );
-    let album = apply_edit(&mut handle, &events, create("精选", &ids[..2]))
-        .unwrap()
-        .created_album
-        .unwrap();
-    assert_eq!(
-        apply_edit(&mut handle, &events, create(" 精选 ", &[])),
-        Err(EditError::NameTaken)
-    );
-    let add = LibraryEdit::AddToAlbum {
-        album,
-        items: vec![ids[1], ids[3]],
-    };
-    apply_edit(&mut handle, &events, add).unwrap();
-    handle.open(Collection::Album(album));
-    assert_eq!(names(&handle), ["c.jpg", "b.jpg", "top.jpg"]);
-    let remove = LibraryEdit::RemoveFromAlbum {
-        album,
-        items: vec![ids[0]],
-    };
-    apply_edit(&mut handle, &events, remove).unwrap();
-    assert_eq!(names(&handle), ["b.jpg", "top.jpg"]);
-    let summary = handle.albums().remove(0);
-    assert_eq!((summary.name.as_str(), summary.count), ("精选", 2));
-    assert_eq!(summary.cover, Some(ids[1]));
+    let albums = handle.albums();
+    assert_eq!(albums.len(), 2);
+    let direct = albums.iter().find(|a| a.path == photos).unwrap();
+    let nested = albums.iter().find(|a| a.path == trip).unwrap();
+    assert_eq!(direct.count, 1);
+    assert_eq!(nested.count, 3);
+    assert_eq!(nested.name, "第一天");
+    assert_eq!(nested.cover, Some(ids[0]));
+    handle.open(Collection::Album(direct.id));
+    assert_eq!(names(&handle), ["top.jpg"]);
+    handle.open(Collection::Album(nested.id));
+    assert_eq!(names(&handle), ["c.jpg", "b.jpg", "a.jpg"]);
 
     // A search result keeps the order of the timeline.
     handle.open(Collection::Items(
@@ -644,4 +625,172 @@ fn a_live_photo_is_one_photo_with_a_moving_part() {
     wait_for_scan(&mut handle, &events);
     assert_eq!(handle.item_count(), 3);
     handle.shutdown();
+}
+
+#[test]
+fn empty_scope_without_consent_never_scans_or_retires_existing_volumes() {
+    let tmp = TempDir::new().unwrap();
+    let photos = tmp.path().join("photos");
+    fs::create_dir_all(&photos).unwrap();
+    write_bytes(&photos.join("keep.jpg"), &make_jpeg(32, 24));
+    let paths = EnginePaths::new(tmp.path().join("data"), tmp.path().join("cache"));
+    let (mut first, events) = CoreHandle::start_library(config(&paths, &[&photos]));
+    assert!(!wait_for_scan(&mut first, &events));
+    let item = first.item_by_index(0).unwrap();
+    assert_eq!(
+        apply_edit(
+            &mut first,
+            &events,
+            LibraryEdit::SetFavorite {
+                items: vec![item.id],
+                favorite: true,
+            },
+        )
+        .unwrap()
+        .changed,
+        1
+    );
+    first.shutdown();
+
+    let empty = LibraryConfig {
+        paths: paths.clone(),
+        folders: LibraryFolders {
+            all_local_disks: false,
+            roots: Vec::new(),
+            auto_scan: AutoScanSetting::Live,
+        },
+    };
+    let (mut second, events) = CoreHandle::start_library(empty);
+    assert!(!wait_for_scan(&mut second, &events));
+    assert_eq!(second.item_count(), 0);
+    second.shutdown();
+
+    let reader = albumen_db::open_index_reader(&paths.index_db_path()).unwrap();
+    let volumes = reader.list_volumes().unwrap();
+    assert_eq!(volumes.len(), 1);
+    assert_eq!(
+        PathBuf::from(&volumes[0].mount_point),
+        photos,
+        "empty unconsented scope must not retire existing volume"
+    );
+    let stored = reader.get_item_by_id(item.id).unwrap().unwrap();
+    assert_eq!(stored.entry.status, model::FileStatus::Online);
+    assert!(stored.grid_thumb.is_some());
+    let lib = albumen_db::LibraryDb::open(&paths.library_db_path(), &paths.backups_dir()).unwrap();
+    assert!(lib.is_favorite(stored.entry.content_hash.unwrap()).unwrap());
+}
+
+#[test]
+fn all_local_disks_pause_skips_scan_even_when_discovered_roots_change() {
+    let previous = LibraryFolders {
+        all_local_disks: true,
+        roots: vec![PathBuf::from("/")],
+        auto_scan: AutoScanSetting::Live,
+    };
+    let paused = LibraryFolders {
+        all_local_disks: true,
+        roots: vec![PathBuf::from("/"), PathBuf::from("/run/media/me/USB")],
+        auto_scan: AutoScanSetting::Off,
+    };
+    assert!(super::service::should_skip_reconfigure(
+        &previous, &paused, false
+    ));
+    // Explicit custom-root changes must still trigger a scan even when auto_scan is Off.
+    let custom_a = folders(&[Path::new("/a")], AutoScanSetting::Off);
+    let custom_b = folders(&[Path::new("/a"), Path::new("/b")], AutoScanSetting::Off);
+    assert!(!super::service::should_skip_reconfigure(
+        &custom_a, &custom_b, false
+    ));
+}
+
+#[test]
+fn unplug_pause_and_restart_preserve_offline_record_favorite_and_thumbnail() {
+    let tmp = TempDir::new().unwrap();
+    let photos = tmp.path().join("photos");
+    let unplugged = tmp.path().join("unplugged");
+    fs::create_dir_all(&photos).unwrap();
+    write_bytes(&photos.join("keep.jpg"), &make_jpeg(32, 24));
+    let paths = EnginePaths::new(tmp.path().join("data"), tmp.path().join("cache"));
+
+    let (mut first, events) = CoreHandle::start_library(config(&paths, &[&photos]));
+    assert!(!wait_for_scan(&mut first, &events));
+    let item = first.item_by_index(0).unwrap();
+    assert_eq!(
+        apply_edit(
+            &mut first,
+            &events,
+            LibraryEdit::SetFavorite {
+                items: vec![item.id],
+                favorite: true,
+            },
+        )
+        .unwrap()
+        .changed,
+        1
+    );
+    first.send(CoreCommand::Configure(folders(
+        &[&photos],
+        AutoScanSetting::Off,
+    )));
+    assert!(!wait_for_scan(&mut first, &events));
+    first.shutdown();
+
+    let engine = crate::HeadlessEngine::open(crate::EngineConfig::new(paths.clone())).unwrap();
+    let original_thumb = engine
+        .read_thumbnail(item.id, ThumbTier::Grid)
+        .unwrap()
+        .expect("cached thumb bytes");
+    engine.shutdown().unwrap();
+
+    fs::rename(&photos, &unplugged).unwrap();
+    let (mut offline, events) = CoreHandle::start_library(config(&paths, &[&photos]));
+    assert!(wait_for_scan(&mut offline, &events));
+    assert_eq!(offline.item_count(), 1);
+    let offline_item = offline.item_by_index(0).unwrap();
+    assert_eq!(offline_item.id, item.id);
+    assert!(offline_item.is_offline);
+    assert!(offline_item.is_favorite);
+    offline.shutdown();
+
+    let engine = crate::HeadlessEngine::open(crate::EngineConfig::new(paths.clone())).unwrap();
+    let offline_thumb = engine
+        .read_thumbnail(item.id, ThumbTier::Grid)
+        .unwrap()
+        .expect("thumb bytes survive unplug and restart");
+    assert_eq!(offline_thumb, original_thumb);
+    engine.shutdown().unwrap();
+
+    fs::rename(&unplugged, &photos).unwrap();
+    let (mut back, events) = CoreHandle::start_library(config(&paths, &[&photos]));
+    assert!(!wait_for_scan(&mut back, &events));
+    let restored = back.item_by_index(0).unwrap();
+    assert_eq!(restored.id, item.id);
+    assert!(!restored.is_offline);
+    assert!(restored.is_favorite);
+    back.shutdown();
+}
+
+#[test]
+fn an_unplugged_drive_is_away_and_a_former_folder_is_not() {
+    let tmp = TempDir::new().unwrap();
+    let folder = tmp.path().join("photos");
+    fs::create_dir_all(&folder).unwrap();
+    let there = albumen_scan::VolumeTracker::resolve_root(&folder).unwrap();
+    let mut volume = model::VolumeInfo {
+        id: model::VolumeId(1),
+        volume_key: there.volume_key,
+        mount_point: folder.to_string_lossy().into_owned(),
+        fs_type: None,
+        is_online: false,
+    };
+    assert!(!super::service::is_away(&volume));
+    // The empty folder that a drive was mounted at belongs to another volume.
+    let key = std::mem::replace(&mut volume.volume_key, "uuid:1234".to_owned());
+    assert!(super::service::is_away(&volume));
+    volume.volume_key = key;
+    fs::remove_dir(&folder).unwrap();
+    assert!(super::service::is_away(&volume));
+    // Folders that were removed from the library have no place any more.
+    volume.mount_point.clear();
+    assert!(!super::service::is_away(&volume));
 }

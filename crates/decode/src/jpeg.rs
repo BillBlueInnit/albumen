@@ -1,13 +1,14 @@
 //! Pure-Rust JPEG decoding (ADR 0008): `zune-jpeg` for full images, `jpeg-decoder` for
 //! thumbnails because it can decode at a fraction of the size.
 
-use std::io::BufReader;
+use std::io::{BufReader, Seek};
+use std::sync::Mutex;
 
 use albumen_model::{DecodeErrorKind, ImageFormat, Orientation};
-use zune_jpeg::JpegDecoder as ZuneJpegDecoder;
 use zune_jpeg::zune_core::bytestream::{ZByteReaderTrait, ZCursor};
 use zune_jpeg::zune_core::colorspace::ColorSpace;
 use zune_jpeg::zune_core::options::DecoderOptions;
+use zune_jpeg::{JpegDecoder as ZuneJpegDecoder, ScanlineReadStatus, ScanlineStatus};
 
 use crate::{
     DecodeError, DecodeRequest, DecodedImage, Decoder, MAX_ICC_BYTES, cap_icc_profile,
@@ -98,19 +99,132 @@ fn decode_scaled(
     }))
 }
 
-fn decode_stream<R: ZByteReaderTrait>(
-    reader: R,
-    max_pixels: u64,
-) -> Result<DecodedImage, DecodeError> {
-    let options = DecoderOptions::new_fast()
+fn options() -> DecoderOptions {
+    DecoderOptions::new_fast()
         .set_max_width(usize::from(u16::MAX))
         .set_max_height(usize::from(u16::MAX))
         // Reject truncated scans instead of silently filling missing pixels with 128.
         .set_strict_mode(true)
         .jpeg_set_max_scans(MAX_JPEG_SCANS)
         .jpeg_set_max_metadata_size(MAX_ICC_BYTES)
-        .jpeg_set_out_colorspace(ColorSpace::RGBA);
-    let mut decoder = ZuneJpegDecoder::new_with_options(reader, options);
+        .jpeg_set_out_colorspace(ColorSpace::RGBA)
+}
+
+/// A checked, local JPEG kept open across pans. No decoded frame is cached.
+/// Sequential JPEG needs the entropy stream preceding the selected rows.
+/// Progressive files may also require the codec's coefficient buffer.
+#[derive(Debug)]
+pub struct JpegSource {
+    file: Mutex<std::fs::File>,
+    size: (u32, u32),
+    orientation: Orientation,
+    icc: Option<Vec<u8>>,
+}
+
+fn corrupt(message: impl ToString) -> DecodeError {
+    DecodeError::new(DecodeErrorKind::CorruptData, message.to_string())
+}
+
+impl JpegSource {
+    pub fn open(req: &DecodeRequest) -> Result<Self, DecodeError> {
+        req.check_guards()?;
+        if req.bytes.is_some() || req.format != ImageFormat::Jpeg {
+            return Err(corrupt("expected a local JPEG"));
+        }
+        let file = open_req_reader(req)?;
+        let mut decoder = ZuneJpegDecoder::new_with_options(BufReader::new(&file), options());
+        decoder.decode_headers().map_err(corrupt)?;
+        let info = decoder
+            .info()
+            .ok_or_else(|| corrupt("missing JPEG header"))?;
+        let size = (u32::from(info.width), u32::from(info.height));
+        check_pixel_limit(size.0, size.1, req.max_pixels)?;
+        let orientation = info
+            .exif_data
+            .as_deref()
+            .map_or(Orientation::IDENTITY, parse_exif_orientation);
+        let icc = cap_icc_profile(decoder.icc_profile());
+        drop(decoder);
+        Ok(Self {
+            file: Mutex::new(file),
+            size,
+            orientation,
+            icc,
+        })
+    }
+
+    pub fn orientation(&self) -> Orientation {
+        self.orientation
+    }
+    pub fn icc_profile(&self) -> Option<&[u8]> {
+        self.icc.as_deref()
+    }
+    pub fn size(&self) -> (u32, u32) {
+        self.size
+    }
+
+    /// Visit only the requested columns of each selected, unrotated RGBA row.
+    /// Stop at the lower edge unless the caller requested the entire image.
+    pub fn read_rows(
+        &self,
+        [x, y, w, h]: [u32; 4],
+        mut visit: impl FnMut(&[u8]),
+    ) -> Result<(), DecodeError> {
+        let (width, height) = self.size;
+        if w == 0 || h == 0 || x >= width || y >= height || w > width - x || h > height - y {
+            return Err(corrupt("invalid JPEG region"));
+        }
+        let mut file = self
+            .file
+            .lock()
+            .map_err(|_| corrupt("JPEG reader unavailable"))?;
+        file.rewind().map_err(DecodeError::io)?;
+        let mut decoder = ZuneJpegDecoder::new_with_options(BufReader::new(&*file), options());
+        let mut lines = decoder.scanline_output();
+        let stride = width as usize * 4;
+        if lines.start().map_err(corrupt)? != ScanlineStatus::Ready
+            || lines.output_height() != Some(height as usize)
+            || lines.output_row_bytes() != Some(stride)
+        {
+            return Err(corrupt("invalid or changed JPEG dimensions"));
+        }
+        let start = y as usize;
+        while lines.output_scanline() < start {
+            let remaining = start - lines.output_scanline();
+            if !matches!(lines.skip_scanlines(remaining).map_err(corrupt)?,ScanlineReadStatus::RowsProcessed{rows} if rows>0)
+            {
+                return Err(corrupt("truncated JPEG before region"));
+            }
+        }
+        let end = (y + h) as usize;
+        let mut stripe = vec![0; stride * 16];
+        let columns = x as usize * 4..(x + w) as usize * 4;
+        while lines.output_scanline() < end {
+            let len = (end - lines.output_scanline()).min(16) * stride;
+            match lines
+                .read_scanlines(&mut stripe[..len], stride)
+                .map_err(corrupt)?
+            {
+                ScanlineReadStatus::RowsProcessed { rows } if rows > 0 => {
+                    for row in stripe[..rows * stride].chunks_exact(stride) {
+                        visit(&row[columns.clone()]);
+                    }
+                }
+                _ => return Err(corrupt("truncated JPEG region")),
+            }
+        }
+        if end == height as usize && lines.finish().map_err(corrupt)? != ScanlineStatus::Complete {
+            return Err(corrupt("incomplete JPEG scan"));
+        }
+        Ok(())
+    }
+}
+
+fn decode_stream<R: ZByteReaderTrait>(
+    reader: R,
+    max_pixels: u64,
+) -> Result<DecodedImage, DecodeError> {
+    let mut decoder = ZuneJpegDecoder::new_with_options(reader, options());
 
     decoder
         .decode_headers()
@@ -222,6 +336,50 @@ pub(crate) mod tests {
         0x3F, // DC=0, AC=EOB, padded with 1s
         0xFF, 0xD9, // EOI
     ];
+
+    #[test]
+    fn checked_rows_enforce_guards_and_reject_truncation() {
+        use std::io::Write;
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("gray.jpg");
+        let mut req = DecodeRequest::from_path(path.clone(), ImageFormat::Jpeg, 0);
+        req.is_cloud_placeholder = true;
+        assert_eq!(
+            JpegSource::open(&req).unwrap_err().kind(),
+            DecodeErrorKind::CloudPlaceholderBlocked
+        );
+        req.is_cloud_placeholder = false;
+        std::fs::File::create(&path)
+            .unwrap()
+            .write_all(TINY_JPEG_1X1)
+            .unwrap();
+        assert_eq!(
+            JpegSource::open(&req).unwrap_err().kind(),
+            DecodeErrorKind::PixelLimitExceeded
+        );
+        req.max_pixels = 1;
+        let source = JpegSource::open(&req).unwrap();
+        assert!(
+            source
+                .read_rows([1, 0, 1, 1], |_| panic!("invalid region"))
+                .is_err()
+        );
+        let mut actual = Vec::new();
+        source
+            .read_rows([0, 0, 1, 1], |row| actual.extend_from_slice(row))
+            .unwrap();
+        assert_eq!(actual, JpegDecoder.decode(&req).unwrap().rgba);
+        drop(source);
+        std::fs::File::create(&path)
+            .unwrap()
+            .write_all(&TINY_JPEG_1X1[..TINY_JPEG_1X1.len() - 3])
+            .unwrap();
+        assert!(
+            JpegSource::open(&req)
+                .and_then(|s| s.read_rows([0, 0, 1, 1], |_| {}))
+                .is_err()
+        );
+    }
 
     #[test]
     fn decodes_minimal_jpeg_and_enforces_pixel_limit() {

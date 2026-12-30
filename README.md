@@ -1,115 +1,67 @@
 # Albumen
 
-[![CI](https://github.com/BillBlueInnit/albumen/actions/workflows/ci.yml/badge.svg)](https://github.com/BillBlueInnit/albumen/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[简体中文](README.zh-CN.md) · [Download](https://github.com/BillBlueInnit/albumen/releases) · [Report an issue](https://github.com/BillBlueInnit/albumen/issues)
 
-**Albumen** is a fast, low-overhead, non-destructive desktop photo library and quick image viewer built with **Rust** and **Slint** — local-first, zero telemetry, and respectful of your folders.
+[![CI](https://github.com/BillBlueInnit/albumen/actions/workflows/ci.yml/badge.svg)](https://github.com/BillBlueInnit/albumen/actions/workflows/ci.yml) [![MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-**Albumen** 是一款追求低占用、高性能、非侵入式的桌面本地相册与快速看图工具，基于 **Rust** 与 **Slint** 构建，完全本地运行、零遥测，不挪动也不重排你的原始文件夹。
+A local photo library and image viewer built with Rust and Slint for **Windows and Linux** (plus experimental macOS builds). Albumen works offline with no account and no telemetry. Indexing never moves, renames, or uploads your originals.
 
-> **Status / 当前状态** — Early beta. Windows (`x64` / `ARM64` / `x86`) and Linux (`x64`) are actively developed; macOS on Apple silicon is experimental. / 早期测试版。Windows 与 Linux 持续开发，macOS（Apple 芯片）为实验性版本。
+## Screenshots
 
----
+Screenshots using synthetic photos will be added under [`docs/images/`](docs/images/README.md) once the beta.3 interface is finalized (`home-light.png`, `home-dark.png`, `viewer-dark.png`, `quick-view.png`, `editor.png`).
 
-## Highlights / 核心特性
+## Download
 
-- **Phone-Gallery Experience, Desktop Respect / 手机相册体验，桌面级克制**
-  Timeline (Year / Month / Day), folder browsing, manual albums, favorites, search, duplicate review (exact & similar), and fast image viewing — **without ever moving or reorganizing your folders**.
-- **Format & Color Fidelity / 格式与色彩保真**
-  Pure-Rust decoding for JPEG, PNG, WebP, and GIF; OS codecs for HEIF/HEIC, AVIF, and video (Windows WIC / Media Foundation; `libheif` and GStreamer on Linux, loaded at run time; Image I/O on macOS); embedded ICC (Display P3, Adobe RGB, etc.) to sRGB color management.
-- **Live Photos & Motion Photos / 实况照片**
-  Both halves are recognized as one photo in the library and in any folder, even when only one of them is opened. Play it with **Space**, or look at the photo and the video separately with the arrow next to the Live button. / 图库和任意文件夹里都会把两半合成一张，只打开其中一半也行；按空格播放，点实况按钮旁的箭头可分开查看。
-- **Verified Metadata Editing / 可验证的元数据写回**
-  Atomic 6-step EXIF/XMP write pipeline (same-directory temp file -> `sync_all` -> pixel-bitstream BLAKE3 verification -> watcher suppression -> atomic replace) plus dual-time travel timezone handling. HEIF/AVIF edits remain database-only for safety. Select several photos and choose the pencil to edit all of them, with undo. / 选中多张照片点铅笔即可批量修改，并可撤销。
-- **Cloud & External Drive Safe / 云盘与外置盘友好**
-  Never triggers accidental OneDrive/cloud placeholder downloads during indexing; tracks removable drives by volume identity so unplugged drives stay browseable as offline instead of vanishing, and come back by themselves.
-- **Tiny Footprint & Quiet Idle / 低占用、安静常驻**
-  Designed for `< 200 MB` working set on 100,000-item libraries, `~0 %` idle CPU, native Light/Dark/High-Contrast themes, and throttled background indexing (Windows EcoQoS / Linux `nice`).
-- **Strict Privacy / 严格隐私**
-  **Zero telemetry.** Library data lives locally (`%LOCALAPPDATA%\Albumen` on Windows, XDG data and cache directories on Linux, or next to the program in portable mode). The only optional network request is checking GitHub Releases for updates on Windows.
+Early beta. **Windows and Linux** are supported together; **macOS** is experimental.
 
----
-
-## Platform Support / 平台支持
-
-| Platform | Status | Formats & Video | Notes |
+| Platform | Package | Requirements | Notes |
 | --- | --- | --- | --- |
-| **Windows 10 22H2+ / 11 (`x64`, `ARM64`, `x86`)** | Supported | JPEG, PNG, WebP, GIF, WIC (HEIF/AVIF via OS codecs), MP4/MOV/M4V via Media Foundation | Portable `.zip` releases (static CRT, no VC++ redistributable required) |
-| **Linux (`x64`)** | Supported | JPEG, PNG, WebP, GIF, HEIF/AVIF via system `libheif.so.1`, MP4/MOV/M4V via GStreamer (both optional, loaded at run time) | `.deb`, `.rpm` and Arch packages, or an archive that runs without installing. glibc 2.35 or newer |
-| **macOS 13+ (Apple silicon)** | Experimental | JPEG, PNG, WebP, GIF, HEIF/AVIF via the system. Videos open in QuickTime Player | Proven by CI only, not notarized: allow it once in *System Settings → Privacy & Security* |
+| Windows x64 / ARM64 / x86 | `.zip` | Windows 10 22H2+ or 11 | Unsigned executable; SmartScreen may prompt |
+| Linux x64 | `.deb`, `.rpm`, `.pkg.tar.zst`, `.tar.gz` | glibc 2.35+ | Optional system `libheif` for HEIF/HEIC |
+| macOS ARM64 | `.zip` | macOS 13+, Apple silicon | Experimental; not notarized |
 
----
+Get packages from [Releases](https://github.com/BillBlueInnit/albumen/releases).
 
-## Quick Start / 快速上手
+- **Windows:** extract the zip and run `albumen.exe`. Because the binary is not code-signed, Windows SmartScreen may ask before the first launch.
+- **Linux:** install `.deb` / `.rpm` / `.pkg.tar.zst` for menu entries and "Open with", or unpack `.tar.gz` to run standalone.
+- **macOS:** move `Albumen.app` to Applications. Because the app is not notarized, macOS may require approval in Privacy & Security.
 
-### Local Library / 本地相册
-Choose **Add Folder** on the empty timeline or in **Folders**. After the background scan finishes, click any item to view it, or press **Ctrl+F** to search. Removing a folder in Settings leaves all original files untouched.
+## First launch
 
-在空白时间轴或「文件夹」中选择「添加文件夹」。后台扫描完成后，单击即可查看，按 **Ctrl+F** 搜索。从设置中移除文件夹会保留原始文件。
+The timeline starts empty. Clicking **Start indexing** asks for confirmation before scanning local disks (including connected removable drives). Canceling writes nothing to config. To restrict scanning to specific folders, add them in **Settings**; removing the last folder asks for confirmation before expanding back to local disks.
 
-- Search metadata is populated when thumbnails are built; embedded metadata reads are capped at 32 MiB per image.
-- Large files use sampled hashes for duplicate candidates. **Exact** mode verifies complete files before recycling; **Similar** mode may include distinct images, so review selections before deleting.
+Albums map directly to folders on disk. Renaming an album renames its real folder.
 
-### Local Video Playback / 本地视频播放
-Click an MP4, MOV, or M4V in the timeline, or open the file with Albumen. Playback uses the codecs of the system: Media Foundation on Windows, GStreamer on Linux (`gst-plugins-good` and `gst-libav` or their equivalents).
+## Features
 
-- **Space** / click video: Play or pause
-- **M**: Mute
-- **↑ / ↓**: Volume
-- **Loop**: Repeat playback
-- **← / →**: Previous / next item (when a slider is not focused)
-- Minimizing pauses playback automatically.
+- Timeline, search, favorites, and folder-backed albums.
+- Single click opens a photo; Ctrl/Cmd or selection mode selects multiple items.
+- Hold **Space** over a thumbnail for **Quick Look** (videos and Live Photos play automatically). Let go and it is gone, with your selection and scroll position unchanged. Over an album, it shows what is inside.
+- Arrow keys or horizontal trackpad swipe browse; pinch zooms. In the full viewer, hold Space to play a Live Photo and release to return to the still, or click the Live button to play once.
+- Video playback, Live Photos and Motion Photos, exact and similar duplicate review.
+- EXIF/XMP metadata editing, batch updates with undo, and a read-only RGB/luminance histogram in Info.
+- Full-page editor with crop handles, straighten ruler, rotation, resize, drawing, and a mosaic that cannot be undone (always exported as a flattened PNG copy). Save offers a copy first; replacing an original requires separate confirmation where supported.
+- Portable mode, offline drive preservation, and cloud placeholders that are not downloaded during indexing.
 
----
+## Formats and limitations
 
-## Building from Source / 从源码构建
+- JPEG, PNG, WebP, and GIF use Rust decoders. HEIF/HEIC and AVIF use OS codecs (optional `libheif` on Linux).
+- Video playback uses Media Foundation on Windows, GStreamer on Linux, and experimental AVFoundation on macOS. H.264 and HEVC support depends on installed system codecs. No FFmpeg or libmpv is bundled.
+- **HDR output is not implemented yet.** The shared 8-bit viewer converts ICC profiles for SDR and outputs SDR even on HDR displays.
+- **HEIF files are read-only** for in-place metadata edits; edits are stored in the library database instead.
 
-`rust-toolchain.toml` selects the pinned Rust toolchain automatically.
+## Build from source
 
-### Windows (`x64` / `ARM64`)
-Prerequisites: [rustup](https://rustup.rs/) and MSVC Build Tools.
+Install [rustup](https://rustup.rs/). Windows needs MSVC Build Tools. Linux needs a C compiler, `pkg-config`, `fontconfig`, and OpenSSL development headers (`libheif` is optional at run time). The repository pins the Rust toolchain via [`rust-toolchain.toml`](rust-toolchain.toml).
 
-```powershell
-# Verification checks
-cargo xtask lint
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-
-# Run Albumen, the 100k grid benchmark, or the headless core CLI
+```sh
 cargo run -p albumen
-cargo run --profile release-fast -p albumen -- --bench-grid
-cargo run -p albumen-core-api --example gate2_cli -- --help
+cargo build --release --locked -p albumen
+cargo test --workspace --locked
 ```
 
-### Linux (`x64`)
-```bash
-# Arch / CachyOS (libheif and GStreamer are only needed at run time, for HEIF/AVIF and videos)
-sudo pacman -S --needed base-devel fontconfig openssl libheif gst-plugins-good gst-libav
-cargo build --release -p albumen
-./target/release/albumen ~/Pictures/photo.heic
-```
+See [CONTRIBUTING.md](CONTRIBUTING.md) for setup and checks, [ARCHITECTURE.md](ARCHITECTURE.md) for internals, [docs/RELEASE.md](docs/RELEASE.md) for packaging and release gates, and [docs/ROADMAP.md](docs/ROADMAP.md) for current progress.
 
-The packages do this for you. To register a downloaded binary as an image opener on Linux, open **Settings → System Integration → Register Open With**, then select it in **Default Apps**. **Remove System Integration** restores your previous default.
+## License
 
----
-
-## Documentation / 文档导航
-
-- [ARCHITECTURE.md](ARCHITECTURE.md) — Crate layering, threading, storage split (`library.db` / `index.db` / pack files), and data pipelines.
-- [CONTRIBUTING.md](CONTRIBUTING.md) — Development workflow, safety rules, and verification checklist.
-- [docs/ROADMAP.md](docs/ROADMAP.md) — What has been asked for, what is done, and the milestones.
-- [docs/NATIVE-UI.md](docs/NATIVE-UI.md) and [docs/MOTION.md](docs/MOTION.md) — Design principles and motion.
-- [docs/RELEASE.md](docs/RELEASE.md) — How a release is made, its files, checks, and size targets.
-- [docs/adr/](docs/adr/README.md) — Architecture Decision Records (`0001`–`0025`).
-
----
-
-## License & Attribution / 许可证与归属
-
-- **Albumen original code, documentation, and original assets** are licensed under the [**MIT License**](LICENSE) (`Copyright (c) 2026 BillBlueInnit and Albumen contributors`).
-- **UI framework:** Built with [**Slint**](https://slint.dev/) under the **Slint Royalty-Free Desktop License 2.0** (*Made with Slint*) — not GPLv3.
-- **Third-party crates, embedded components (e.g. bundled SQLite, Mozilla CA roots), and runtime OS codecs** remain under their respective licenses and terms. See [**THIRD_PARTY_NOTICES.md**](THIRD_PARTY_NOTICES.md) for the full breakdown and patent-boundary notes.
-
-- **Albumen 自有代码、文档与原创资源**采用 [MIT 协议](LICENSE)。
-- **界面框架**：基于 [Slint](https://slint.dev/)（使用 Slint Royalty-Free Desktop License 2.0，*Made with Slint*）。
-- **其他第三方组件与运行时系统解码器**各自遵循其原始许可证，详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+MIT for Albumen's own code and assets. Slint is used under the Royalty-Free Desktop License 2.0 (Made with Slint). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for dependency and codec licensing.

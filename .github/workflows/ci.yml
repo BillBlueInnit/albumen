@@ -87,10 +87,72 @@ jobs:
 
       - name: System libraries
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends dbus gstreamer1.0-plugins-base gstreamer1.0-plugins-good libfontconfig1-dev libgstreamer-plugins-base1.0-0 libssl-dev libwayland-client0 libheif1
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends dbus ffmpeg xvfb xauth gstreamer1.0-plugins-bad gstreamer1.0-libav gstreamer1.0-plugins-base gstreamer1.0-plugins-good libfontconfig1-dev libgstreamer-plugins-base1.0-0 libssl-dev libwayland-client0 libheif1
+
+      - name: Synthetic frame directory
+        shell: bash
+        run: mkdir -p "$RUNNER_TEMP/frames"
 
       - name: Tests
-        run: cargo test --workspace --locked
+        env:
+          ALBUMEN_TEST_FRAMES: ${{ runner.temp }}/frames
+        # All failures at once, instead of one per run.
+        run: cargo test --workspace --locked --no-fail-fast
+
+      - name: Encode interaction frames
+        if: always()
+        run: python scripts/frames_png.py "${{ runner.temp }}/frames"
+
+      - name: Save software-rendered interaction frames
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: frames-${{ matrix.name }}
+          path: ${{ runner.temp }}/frames/*.png
+          retention-days: 7
+
+      - name: Independent metadata libraries and C/C++ clients
+        if: runner.os == 'Linux'
+        run: bash scripts/test_metadata.sh
+
+      - name: Large photos and real video codecs
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          export ALBUMEN_SYNTHETIC="$RUNNER_TEMP/synthetic"
+          mkdir -p "$ALBUMEN_SYNTHETIC"
+          echo "ALBUMEN_SYNTHETIC=$ALBUMEN_SYNTHETIC" >> "$GITHUB_ENV"
+          for shape in 6944x9280 9280x6944; do
+            ffmpeg -loglevel error -f lavfi -i "color=c=orange:s=$shape:d=1:r=1" -frames:v 1 -q:v 3 -threads 2 -update 1 "$ALBUMEN_SYNTHETIC/$shape.jpg"
+          done
+          for codec in 264 265; do
+            ffmpeg -loglevel error -f lavfi -i testsrc2=size=320x180:rate=24:duration=2 -c:v "libx$codec" -threads 2 -pix_fmt yuv420p "$ALBUMEN_SYNTHETIC/h$codec.mp4"
+          done
+          cargo test --workspace --locked -- --ignored synthetic_sensor_zoom_and_pan
+          cargo build --locked -p albumen
+          for file in "$ALBUMEN_SYNTHETIC"/*.mp4; do
+            xvfb-run -a target/debug/albumen --renderer software --smoke-test "$file"
+          done
+
+          for shape in 6944x9280 9280x6944; do
+            for backend in default software; do
+              out="$RUNNER_TEMP/zoom/$shape-$backend"
+              mkdir -p "$out"
+              args=()
+              if [[ "$backend" == software ]]; then args=(--renderer software); fi
+              ALBUMEN_TEST_ZOOM="$out" xvfb-run -a target/debug/albumen --smoke-test "${args[@]}" "$ALBUMEN_SYNTHETIC/$shape.jpg"
+            done
+          done
+
+      - name: Encode zoom frames
+        if: always() && runner.os == 'Linux'
+        run: python3 scripts/frames_png.py "${{ runner.temp }}/zoom"
+      - uses: actions/upload-artifact@v7
+        if: always() && runner.os == 'Linux'
+        with:
+          name: linux-zoom-frames
+          path: ${{ runner.temp }}/zoom/**/*.png
+          retention-days: 7
 
       # A private session bus with a mock portal, an in-process compositor, and movies that
       # the test makes itself.

@@ -1,0 +1,130 @@
+// What the viewer shows. Rust fills it in (`src/shell/viewer.rs`, `strip.rs` and `video.rs`), and
+// Quick Look and the editor show the same photo.
+import { StripItem } from "filmstrip.slint";
+
+export global ViewerState {
+    in property <bool> open;
+    in property <bool> quick;
+    out property <bool> full-view: self.open && !self.quick;
+    in property <bool> has-image;
+    in property <image> image;
+    in property <image> detail;
+    in property <float> detail-x;
+    in property <float> detail-y;
+    in property <float> detail-w;
+    in property <float> detail-h;
+    // The thumbnail stands in until the full image has been decoded.
+    in property <bool> has-preview;
+    in property <image> preview;
+    // Set for zoom steps. Dragging and resizing follow the pointer without delay.
+    in property <bool> animate-zoom;
+    in property <string> filename;
+    in property <string> position;
+    in property <string> zoom-label;
+    in property <string> status;
+    in property <bool> info-open;
+    in property <bool> has-prev;
+    in property <bool> has-next;
+    // Only photos of the library can be favorites.
+    in property <bool> in-library;
+    in property <bool> is-favorite;
+
+    // Tile that the photo grows out of, in window coordinates.
+    in property <length> source-x;
+    in property <length> source-y;
+    in property <length> source-w: 160px;
+    in property <length> source-h: 160px;
+    // Where the photo belongs at the current zoom.
+    in property <length> image-x;
+    in property <length> image-y;
+    in property <length> image-w;
+    in property <length> image-h;
+    // Set for one frame when the next photo is shown, which then slides into place.
+    in property <length> slide-from;
+    // How far two fingers have pulled the photo on the way to the next one. While they do, it
+    // follows them without delay.
+    in property <length> swipe;
+    in property <bool> swiping;
+    // Photos per second that a quick swipe sets off, or 0 to stop them. The count changes with
+    // every new one.
+    in property <float> fling;
+    in property <int> fling-count;
+    in property <bool> fullscreen;
+
+    in property <bool> is-video;
+    in property <bool> no-video-backend;
+    in property <bool> playing;
+    in property <float> progress;
+    in property <string> time;
+    in property <bool> seekable;
+    in property <bool> muted;
+    in property <float> volume: 1;
+    in property <bool> looping;
+    in property <bool> failed;
+
+    // The photo has a moving part, which is shown in its place while it plays.
+    in property <bool> is-live;
+    in property <bool> live-playing;
+    in property <bool> has-live-frame;
+    in property <image> live-frame;
+    // Its movie is shown by itself, with the controls of a video.
+    in property <bool> clip-alone;
+    callback toggle-live();
+    in property <string> candidate;
+    in property <bool> can-split;
+    callback pair(bool);
+    callback live-faded();
+    callback show-clip(bool);
+
+    callback close();
+    callback go(int /* -1 or 1 */);
+    callback toggle-fullscreen();
+    callback toggle-info();
+    callback toggle-favorite();
+    callback recycle();
+    callback fit();
+    callback actual-size();
+    callback toggle-actual-size();
+    // The next round level: closer or further away.
+    callback zoom-step(bool);
+    // Between the whole photo and its actual size, around a point.
+    callback toggle-zoom(length, length);
+    callback open-elsewhere();
+    callback scroll-photo(length, length, bool, length, length, bool) -> int;
+    callback pinch(float, length, length);
+    callback reset-gestures();
+    callback pan-by(length, length);
+    callback resized(length, length);
+    // Small pictures of the photos around the open one.
+    in property <[StripItem]> strip;
+    in property <bool> has-strip;
+    // Hidden, small, medium or large.
+    in property <int> strip-size: 1;
+    // Size of a quick look: small, medium or large, and the space it gets in a window.
+    in property <int> quick-size: 1;
+    // The pointer has not moved since it was on a quick look.
+    in-out property <bool> quick-pointed;
+    public pure function quick-room-w(window: length) -> length {
+        self.quick-size == 0 ? min(720px, window * 0.6)
+            : self.quick-size == 1 ? min(1060px, window - clamp(window * 0.19, 28px, 220px))
+            : window - clamp(window * 0.05, 24px, 64px)
+    }
+    public pure function quick-room-h(window: length) -> length {
+        self.quick-size == 0 ? window * 0.6
+            : self.quick-size == 1 ? window - clamp(window * 0.2, 72px, 164px)
+            : window - clamp(window * 0.06, 32px, 64px)
+    }
+    in property <int> strip-place;
+    in property <int> strip-first;
+    in property <int> strip-last;
+    in property <bool> strip-glides;
+    in property <bool> strip-quick;
+    callback open-from-strip(int);
+    // Another photo passes the middle while the strip is pulled along.
+    callback skim-to(int);
+    callback toggle-play();
+    callback seek(float);
+    callback toggle-mute();
+    callback set-volume(float);
+    callback toggle-loop();
+}

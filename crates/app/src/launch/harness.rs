@@ -15,6 +15,10 @@ use crate::launch::cli::CliOptions;
 use crate::launch::{DEFAULT_WINDOW_HEIGHT_PX, DEFAULT_WINDOW_WIDTH_PX};
 use crate::{AppWindow, ViewerState};
 
+mod media;
+mod navigation;
+mod zoom;
+
 const SMOKE_TEST_HOLD: Duration = Duration::from_millis(200);
 const SMOKE_TIMEOUT: Duration = Duration::from_secs(20);
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
@@ -95,11 +99,16 @@ impl Harness {
     pub(crate) fn start(opts: &CliOptions, ui: &AppWindow, grid: &Grid, started: Instant) -> Self {
         let frames = Rc::new(FrameLog::default());
         let log = frames.clone();
-        let notifier_supported = opts.bench_grid
+        let bench = opts.bench_grid;
+        let notifier_supported = (bench || cfg!(windows))
             && ui
                 .window()
                 .set_rendering_notifier(move |state, _api| {
-                    if matches!(state, RenderingState::AfterRendering) {
+                    #[cfg(windows)]
+                    if matches!(state, RenderingState::RenderingSetup) {
+                        albumen_core_api::viewer::observe_texture_limit();
+                    }
+                    if bench && matches!(state, RenderingState::AfterRendering) {
                         log.record();
                     }
                 })
@@ -108,6 +117,11 @@ impl Harness {
         let smoke_video = opts.smoke_test && opts.open_file.as_deref().is_some_and(is_video);
         let smoke = if opts.smoke_resize {
             Some(start_resize_check(ui, resize_passed.clone()))
+        } else if opts.smoke_test
+            && opts.open_file.is_some()
+            && std::env::var_os("ALBUMEN_TEST_MEDIA").is_some()
+        {
+            Some(media::exercise(ui, smoke_video, resize_passed.clone()))
         } else if smoke_video {
             let ui = ui.as_weak();
             Some(quit_when(started, move || {
@@ -115,6 +129,20 @@ impl Harness {
                     ui.global::<ViewerState>().get_failed() || video_is_playing(&ui)
                 })
             }))
+        } else if opts.smoke_test
+            && opts.open_file.is_some()
+            && let Some(folder) = std::env::var_os("ALBUMEN_TEST_ZOOM")
+        {
+            Some(zoom::check_zoom(ui, folder.into(), resize_passed.clone()))
+        } else if opts.smoke_library
+            && let Some(out) = std::env::var_os("ALBUMEN_TEST_NAVIGATION")
+        {
+            Some(navigation::exercise(
+                ui,
+                grid.clone(),
+                out.into(),
+                resize_passed.clone(),
+            ))
         } else if opts.smoke_library {
             let grid = grid.clone();
             Some(quit_when(started, move || {
@@ -150,7 +178,7 @@ impl Harness {
         stats: &GridStats,
     ) -> ExitCode {
         if !self.resize_passed.get() {
-            eprintln!("albumen: window failed to reach its expected layout");
+            eprintln!("albumen: window or media check did not reach its expected state");
             return ExitCode::FAILURE;
         }
         let uploaded = stats.metrics.thumbnails_uploaded;

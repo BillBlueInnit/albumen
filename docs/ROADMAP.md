@@ -4,11 +4,106 @@
 
 M1 to M4 have landed: library, viewer, metadata, albums, search, duplicates, video, Live Photos and Motion Photos. Windows is the main platform. Linux has the same features. macOS on Apple silicon is experimental. The synthetic timeline remains available through `--items`, `--smoke-test` and `--bench-grid`. See the [build instructions](../README.md) and [how a release is made](RELEASE.md).
 
-Use a disposable portable directory with a `data/config.toml` that lists test folders, and `albumen.exe --smoke-library`, for local integration tests. Keep test assets and personal paths outside Git. The milestone lists below describe planned scope. Check the source and tests before treating an unchecked item as missing.
+Use a disposable portable directory with a `data/config.toml` that lists test folders, and `albumen.exe --smoke-library`, for local integration tests. Keep test assets and personal paths outside Git. See the release checklist for hardware and packaging gates.
 
 ## 需求清单 · What the owner has asked for
 
 项目负责人提过的全部要求。新的要求先写到这里，再开始做。“未在真机验证”表示只有自动测试或模拟环境的结果。
+
+### 0.0.1-beta.3 · 进行中
+
+#### 2026-12-30 交接检查点
+
+继续 [草稿 PR #7](https://github.com/BillBlueInnit/albumen/pull/7) 的 `feat/beta3`。先核对远端最新提交、工作区和 Actions，再读 [UI 实现与调整入口](NATIVE-UI.md#beta-3-ui-handoff)。以下为分阶段记录，当前分支未获发布批准。
+
+| 已处理 | 证据与待办 |
+| --- | --- |
+| macOS 窗口测试 | [原始失败](https://github.com/BillBlueInnit/albumen/actions/runs/52760075117) 在 Windows 窗钮模拟中保留了 Mac 左侧 76 px。复现后在 `fec39f4` 隔离并恢复宿主参数。原断言保留，本地通过。核对最新 macOS ARM64 系统服务、AVFoundation、Finder 与打包结果。 |
+| 翻图、触控板与实况 | `38883b8`、`0b18677` 修正旧方向计时器、实时索引错位和迟到的预读。编号序列排除 02、06，覆盖反向、边界、刷新和拖动。当前打开的图库仍为有界快照。旧驱动如把触控板滚动报告为整刻度鼠标事件，仍可能触发缩放。用真实触控板复核。 |
+| 速览与编辑 | `d2d234a` 引入速览。后续界面检查点移除关闭按钮，统一玻璃与圆角，加入整页图标编辑、校正标尺、裁剪框、保存选择及详情直方图。角度拖动松手后提交一次编辑，标尺回零。复查反复校正的重采样、窄窗、浅色对比度、键盘可用性和裁剪后直接保存。 |
+| 本地验证 | Windows 150% 窗口使用 24 张合成图，程序向自身发送鼠标和按键事件，25 步最终停在 08。部分运行曾在速览或中途丢失输入，测试已加入窗口激活事件并成功重跑，仍须人工复核真实焦点丢失。带截图和编辑的调试进程峰值约 620–836 MB，须单独测量发布构建。横竖 64MP JPEG 在 FemtoVG 和软件路径共 16 帧中心像素检查通过。未核实低显存、跨屏与真实原片。 |
+| 自动测试 | 较早工作树在 Windows 工作区 448 项通过、5 项按原设置忽略；新版编辑核心 4 项通过，界面阶段 89 项通过。Git Bash + MSVC 在 `0dd6b51` 支持独立 ABI 测试，43 个 Rust 库、7 个 FFI、动态 C 和静态 C++17 调用通过。[较早的 Windows/Linux CI](https://github.com/BillBlueInnit/albumen/actions/runs/52773535270) 对应 `d2d234a`，含 Linux C99 和 C++17。最新提交需重新执行完整检查。 |
+| 界面重做 | 编辑器、直方图、速览、实况按钮、侧栏动画和图标回到 beta.2 的视觉语言，见[实现入口](NATIVE-UI.md#beta-3-ui-handoff)。Linux 上两种渲染器都看过实际画面；Windows 和 macOS 只看过模拟外观，须真机确认。24 张编号照片快速往返 25 步，两种渲染器均停在 08，每一步的标题、序号和胶片条一致。 |
+| 索引审查 | 挂载、快照、系统目录、隐藏目录、符号链接和云端文件逐条加了测试。btrfs 子卷照常扫描。全盘模式下拔掉的盘显示为离线。取消授权后配置文件不变，已实测。 |
+| 大图 | 放大时从文件读取所需部分，6400 万像素的内存峰值由约 300 MB 降到 45 MB（只计解码）。每块细节最多约 130 ms，所以多取窗口三分之一的边缘，小幅移动不用等。 |
+| 发布阻塞 | 磁盘发现沿用 `d6384d0`，须复核挂载边界、云占位、应用缓存、断盘和重启后的离线条目，以及暂停和取消。三端原生 HDR 输出未完成。验证真实 Live Photo、Motion Photo、H.264/HEVC 的自动播放、停止及音频释放。查看 [发布清单](RELEASE.md) 中的全部硬件、安装、内存、包体积和同提交产物要求。 |
+
+#### 发布前最后一轮反馈
+
+项目负责人试用后提出，均已实现并随 beta.3 发布。真机手感留到发布后确认。
+
+| 反馈 | 处理 | 实现 |
+| --- | --- | --- |
+| 速览应按住空格才显示，松开就走 | 按住显示，松开、Esc、点外侧或窗口失去焦点收起 | `quick-view.slint` |
+| 空格选照片和速览打架 | 空格只用于速览，不再选择 | `timeline-grid.slint` |
+| 触控板翻页要有惯性和曲线 | 慢滑一张张看，快速一甩按速度飞过多张并减速，手指放回就停 | `gestures.rs` 的 `release` |
+| 横滑经过视频卡顿、卡手 | 控制条不再拦截横滑；先显示缩略图，手指停下才开始播放 | `glass.slint`、`shell/viewer.rs` |
+| 直方图应在信息栏底部，且不能裁切 | 固定在底部，最高点正好到顶 | `metadata-editor.slint`、`histogram.rs` |
+| 信息栏「全部」展开收起时抽搐 | 字段按最终宽度排好，由边缘露出 | `metadata-editor.slint` |
+| 校正角度的 0° 没对准中线 | 数字对准中线，符号挂在两侧 | `edit-stage.slint` |
+| 涂鸦松手后偏移 | 画的时候和保存后位置一致 | `edit-stage.slint` |
+| 打码不要黑块，要无法还原的像素块 | 马赛克只取周围颜色，不读被遮的内容 | `marks.rs` 的 `mosaic` |
+| 时间轴快速滚动时标题闪烁 | 快速滚动时固定显示月份，慢下来恢复日期 | `grid/mod.rs` 的 `Rush` |
+| 速览大小要能设置，并能试 | 小、中、大三档，旁边有比例示意和示例图片 | `settings-view.slint`、`shell/sample.rs` |
+| 照片条预览卡、方向键没反应 | 跟随屏幕刷新率滚动，支持左右键 | `filmstrip.slint`、`settings-view.slint` |
+| 全屏时设置右侧空一块 | 宽窗口自动两列，不分页 | `settings-view.slint` |
+| 语言要能在设置里改 | 跟随系统、简体中文、English，立即生效 | `AppShell::change_language` |
+| 侧栏展开收起时换行的照片瞬移 | 整行平移：一边滑出，同时从下一行滑入 | `grid/flow.rs` |
+| 滚动后速览仍显示滚走的那张 | 按下空格时按指针的实际位置查找，不看之前经过哪张 | `GridController::item_at`、`pointer.slint` |
+| 设置里的照片条开始是空的，且不要用相册里的照片 | 改用程序绘制的固定风景图，不联网、不存文件，没有照片时也能试 | `shell/scenery.rs`、`shell/sample.rs` |
+| 设置里的照片条不能用触控板滑 | 双指直接拖动照片条，松手有惯性，看图时的照片条相同 | `filmstrip.slint` 的 `push` |
+| 速览大小的示意图看不懂 | 画成带标题栏和图库的小窗口，下方注明「在窗口中的大小」 | `settings-view.slint` |
+| 开关侧栏时设置页抽搐 | 右侧控件不动，只有左边缘移动；列数由窗口宽度决定 | `settings-view.slint` |
+| 速览的动画不够快 | 弹出 150 毫秒，收起 110 毫秒 | `motion.slint` 的 `look` |
+| 相册也要能预览 | 指针停在相册卡片或侧栏的相册上，按住空格显示里面的照片 | `album-look.slint`、`shell/album_look.rs` |
+| 看图时打开详情，照片条闪烁 | 照片条和翻页按钮随面板平滑让位 | `viewer.slint` 的 `info-out` |
+| 点开照片后控件应更快消失，触控板抖动不算移动 | 首次 1 秒后淡出，移动超过 12 px 才算操作，之后为 3 秒 | `viewer.slint` 的 `pointed` |
+
+#### 随 beta.3 发布的已知问题
+
+项目负责人决定先发布 beta.3，以下留到后续版本，发布说明也要写明。
+
+| 未完成或未验证 | 现状 | 下一步 |
+| --- | --- | --- |
+| HDR 显示 | PQ、HLG 照片能解码并正确转成 SDR。查看器是 8 位，HDR 屏上仍输出 SDR。增益图只识别，不重建高光。 | 试验把照片放在透明窗口下方的原生表面（Wayland `wl_subsurface`、macOS `CAMetalLayer`）。离屏合成 Slint 的方案会丢失输入法和无障碍，已放弃。 |
+| 触控板真机 | Windows 按触控板的接触报告区分滚轮，Wayland 由合成器标明来源并支持捏合和惯性，见[说明](NATIVE-UI.md#触控板和滚轮怎样区分)。逻辑和协议有自动测试，手感只能在真机上确认。没有精密触控板驱动的旧笔记本仍按步长判断。 | 在 Windows 和 niri 上各试一遍：横滑、捏合、上下滑、外接鼠标滚轮。 |
+| Windows、macOS 真机 | 新界面只在 Linux 上用模拟外观看过。Windows 的测试和打包由 CI 运行。 | 按[发布检查](RELEASE.md)在真机走一遍：高 DPI、触控板、焦点、两种渲染器。 |
+| macOS CI | GitHub 常分不到 Mac，beta.3 的提交还没有跑过。 | 有结果后查看 `debug-macos-pictures`。 |
+| 视频原片 | H.264、HEVC、实况和动态照片用合成素材通过，Windows 和 macOS 后端只做过编译检查。 | 用手机原片在真机上听声音、测拖动和停止。 |
+| 内存 | FemtoVG 看完整的 4800 万像素照片峰值约 220 MB，其中约 190 MB 是测试环境的软件显卡驱动。 | 在真实显卡上测量。 |
+| 软件渲染 | 缩放图片用低精度定点数，画面右侧最多偏 3 px，涂鸦松手时可能看得出。显卡渲染没有这个问题。 | 按显示尺寸准备图片。 |
+| 切换语言 | 界面立即切换。已经列出的查重结果保留原来的语言，再查一次才更新。 | 切换时重写已有结果。 |
+| 闲置 | 每 0.6 秒检查一次窗口所在的屏幕。 | 改为由系统通知。 |
+
+#### 交互与功能要求
+
+- 图库速览（Quick Look）：指针停在缩略图上，按住空格才显示，松开就收起，从原图块弹出和缩回。实况照片和视频自动播放，收起时停止播放，保留原来的选择和滚动位置。动效参考 Apple 和 Google 官方规范。 空格不再用来选择照片。设置中可选速览的大小，旁边有固定的示例图片，可以按住空格试。相册也能按住空格预览里面的照片。照片条的预览也能用方向键试，拖动时不卡。
+- 时间轴快速滚动时，顶部标题固定并只显示月份，不反复播放推挤动画；慢下来恢复日期和推挤。
+- 侧栏展开或收起时，所有照片连续移到新位置，换到另一行的也不瞬移。
+- 设置中可切换软件语言（跟随系统、简体中文、English），立即生效。
+- 设置页在宽窗口和全屏时用两列铺开，不留大片空白，不分页。
+- 编辑页参考 Windows 照片，方框铅笔入口、整页画布、下方拖动校正角度及裁剪框，涂鸦和打码用图标。涂鸦松手后位置不变。打码显示为马赛克，不用黑块，但必须无法还原。点击保存再选另存或覆盖，覆盖需确认，打码仅另存。
+- 直方图固定在信息栏最底部，完整显示最高的颜色，不裁切。RGB 和亮度曲线叠加，不可编辑，不单独加不透明背景。速览不放关闭按钮。玻璃透明度及弹窗圆角统一，动效非线性、可中断，核对小窗口与高 DPI。
+- 快速翻图时以打开时可浏览的文件序列为准。连按、长按、反向和拖动后，主图、标题、序号和胶片条应始终指向同一文件。用编号照片回归并在 Windows 实测。
+- 查看照片时支持触控板双指横滑，按速度平滑加速，经过视频时同样跟手。忽略触控板上下滚动，保留捏合、鼠标滚轮缩放和胶片条拖动。
+- 双指捏合优先于滚动，抑制交错的纵向滚轮事件和微小反向抖动。
+- 打开照片后尽早淡出控件，移动鼠标或主动操作后延长显示时间。
+- 侧栏收起时，扫描、查重和设置图标与上方导航共用中心线，检查展开、收起和悬停动效。
+- 改进实况播放按钮和状态提示。按住空格播放，松开恢复封面；点击播放一次，结束回到封面。保留照片、视频切换。
+- 大图按可见区域加载细节，验证连续缩放、平移、切图、跨屏和渲染回退。
+- SDR 依据源和显示器配置转换颜色，未知配置回退 sRGB。Windows Advanced Color、macOS EDR、支持的 Wayland 需要高位深 HDR 输出，并明确显示 SDR 回退状态。
+- 实际文件夹作为相册，喜欢单列，查重放在设置上方。单击打开，修饰键或选择模式多选。
+- 实况照片只按可靠标识自动合并，支持确认候选和解除配对。
+- 批量元数据跨重启撤销、冲突保护、逐项结果和小窗布局。
+- 基础编辑、扁平化打码、另存和直方图。
+- 扫描范围默认为全部本地磁盘。首页「开始索引」打开确认，取消不授权，重启记住确认。只有设置页可添加自定义目录，移除最后一个目录须再次确认。排除系统、网络、云端占位、应用数据和重复挂载。
+- EXIF/XMP 保持独立 Rust 库和 C/C++ ABI，独立构建、测试，界面批量操作通过 facade。
+- macOS 系统 AVFoundation 内嵌视频、实况播放，HEIF 广色域、HDR 原生 EDR 呈现与 SDR 回退。HDR 高光需真机验证。
+- 中英文 README 分开维护，合并动效规范，AGENTS.md 为唯一代理入口，保留安全规则和构建依赖。
+- Windows 和 Linux 同等重要，macOS 实验性。打包、视觉和媒体测试通过后再发布。
+- 触控板在 Windows 和 Linux 上都要好用：慢滑一张张看，快速甩动有惯性和减速，捏合缩放，图库惯性滚动，不和滚轮混淆。
+- 编辑时随时可以左右转 90°，只是转照片，不进入裁剪。
+- 新功能沿用原来的界面风格，图标粗细和大小一致，遵守各平台的原生设计。
 
 ### 产品原则
 
@@ -22,7 +117,7 @@ Use a disposable portable directory with a `data/config.toml` that lists test fo
 | 要求 | 状态 | 说明 |
 | --- | --- | --- |
 | 设置页的胶片条预览一打开就有内容 | 完成 | 图库就绪后会自动补上 |
-| Live Photo、Motion Photo 识别成一张，能播放 | 完成，HEIC 实况未用真实样本验证 | [ADR 0013](adr/0013-video-and-live-photo-os-media-backend.md) |
+| Live Photo、Motion Photo 识别成一张，能播放 | 待验证 HEIC 实况原片和 macOS 内嵌播放 | [ADR 0013](adr/0013-video-and-live-photo-os-media-backend.md) |
 | 在资源管理器里点开动图的任意一半，都能识别并合并 | 完成 | 点开视频那一半会直接动起来 |
 | 动图可以拆开查看 | 完成 | 实况按钮旁的箭头：照片 / 视频 |
 | 从资源管理器打开图片，也有整个目录的预览条，翻页和应用内一样快 | 完成 | 与图库共用同一套缩略图和预读 |
@@ -33,7 +128,7 @@ Use a disposable portable directory with a `data/config.toml` that lists test fo
 | 批量写元数据 | 完成 | 描述、作者、版权、关键字；可停止、可撤销、逐项说明失败原因 |
 | 扫描边界情况：拔盘、权限不足、监听溢出后完整扫描 | 完成 | 插回后自动重新扫描；读不到的文件夹保留原记录 |
 | 看 4K 图片不能占 600–700 MB | 完成 | 见下表 |
-| Linux 视频播放 | 完成，未用 H.264/H.265 真实样本验证 | 使用系统的 GStreamer |
+| Linux 视频播放 | 合成 H.264/H.265 样本通过，待验证手机原片 | 使用系统的 GStreamer |
 | 无用代码清理 | 完成 | |
 
 ### 设置
@@ -67,7 +162,7 @@ Use a disposable portable directory with a `data/config.toml` that lists test fo
 
 ### 还没做
 
-- macOS 的视频和实况照片播放（AVFoundation）、公证、自动更新。
+- macOS 的公证、自动更新。
 - 在真实的 Windows、GNOME、KDE 和 Mac 上完整走一遍 [发布检查表](RELEASE.md#release-checklist)。
 - HEIF 直接写回文件。目前改动保存在图库里。
 
@@ -76,112 +171,8 @@ Use a disposable portable directory with a `data/config.toml` that lists test fo
 
 ---
 
-## Milestone Overview
+## 历史与后续验证
 
-```mermaid
-flowchart LR
-    M0["M0: Skeleton & 100k Grid Spike<br/>(3–4 wks) — GO / NO-GO GATE"]
-    M1["M1 / v0.1: Fast Viewer & Timeline<br/>(6–8 wks)"]
-    M2["M2 / v0.2: EXIF Write, Time & Albums<br/>(6–8 wks)"]
-    M3["M3 / v0.3: Search & Dedupe<br/>(4–6 wks)"]
-    M4["M4 / v0.4: Video & Live/Motion Photo<br/>(6–8 wks)"]
-    V1["v1.0: Hardening & Polish<br/>(3–4 wks)"]
-    V1X["v1.x+: NTFS MFT Service, macOS, Linux"]
+M0 验证十万项虚拟网格与无界面索引，M1 到 M4 依次引入看图、元数据、查重、视频及动态照片。早期虚拟相册与独立文件夹导航方案已撤销。以当前代码、[架构](../ARCHITECTURE.md)及 [ADR](adr/README.md) 为准。
 
-    M0 --> M1 --> M2 --> M3 --> M4 --> V1 --> V1X
-```
-
----
-
-## M0 — Workspace Skeleton, Headless Core Spike & 100k Slint Grid Gate (3–4 weeks)
-
-**Goal:** Prove the two highest-risk bets (*Slint + FemtoVG virtualized 2D photo grid at 100k scale* and *pure-Rust + WIC scan/thumb pipeline*) before investing in full UI polish.
-
-### Deliverables
-- [x] Workspace layout, `rust-toolchain.toml`, `.cargo/config.toml` (`rust-lld`), `clippy.toml`, `deny.toml`, `xtask lint`, CI workflow (`windows-latest` x64 + `windows-11-arm` arm64).
-- [ ] **Gate 1 — Slint 100k Virtualized Grid Prototype (`crates/app`):** *(Prototype & `--bench-grid` harness implemented; review hardening, live CI & final sign-off pending.)*
-  - `slint` `1.19.1` (`renderer-femtovg` + `renderer-software` fallback, opt-in `live-preview` feature).
-  - Custom virtualized 2D thumbnail grid component (variable column count on resize + sticky Year/Month/Day section headers + scrubbable scrollbar + keyboard navigation + AccessKit `accessible-role` / `accessible-label`).
-  - 100,000 synthetic items with async placeholder -> `slint::Image` uploads and cancellation on scroll.
-  - **Pass criteria:** Steady **60 fps** during rapid scroll and scrollbar scrubbing; working set **< 200 MB**; **0 % CPU** 2 seconds after input stops; incremental code edit + link **< 5 s**.
-  - **Kill switch:** If Slint + FemtoVG cannot meet the 60 fps / memory gate after proper virtualization, stop and re-evaluate UI layer (`crates/app` only; `core-api` and below remain untouched — candidates: GPUI, where BoxPilot patterns already exist, or WinUI 3 native shell).
-- [ ] **Gate 2 — Headless Core CLI / Example (`crates/core-api`):** *(Prototype, `gate2_cli`, and `crates/metadata` 102-tag foundation implemented; review hardening, live CI & final sign-off pending.)*
-  - `albumen-db`: `library.db` + `index.db` WAL bootstrap, `PRAGMA user_version` migrations, backup-before-migrate, schema downgrade guard.
-  - `albumen-scan`: Windows `FindFirstFileExW` parallel walk, directory-mtime pruning, volume GUID/serial tracking, OneDrive/cloud placeholder detection (`RECALL_ON_DATA_ACCESS` / `RECALL_ON_OPEN` / `OFFLINE`).
-  - `albumen-decode` + `albumen-thumb`: `zune-jpeg`, `png`, `image-webp`, `gif`, plus `platform-win` WIC decoder for HEIF/AVIF; `moxcms` ICC -> sRGB; `mozjpeg-rs` encoding; 256 MB pack writer/reader; `jobs` 3-lane scheduler + `poison.journal`.
-  - `albumen-metadata` foundation: 102-tag catalog, validators, and `MetadataHooks` contract (Option A **`albumen-metadata-ffi`** C ABI + header-only C++ RAII wrapper planned).
-- [x] Release workflow (`.github/workflows/release.yml`) modeled on BoxPilot (`v*` tag -> packages of the CI run for that commit -> GitHub Release, see [RELEASE.md](RELEASE.md)) and `git-cliff` config (`.github/cliff.toml`). *(Files added; live tag run verification pending.)*
-
----
-
-## M1 (`v0.1.0`) — Browsing, Fast Viewer, Dark Mode & Shell Integration (6–8 weeks)
-
-**Goal:** Daily-usable photo viewer and read-only local photo library on Windows.
-
-### Deliverables
-- [ ] **Timeline view:** Grouped by local capture date (Year / Month / Day) using the dual-time model (`jiff`, ADR 0011), smooth virtualized scrolling, zoomable grid density.
-- [ ] **Folders view:** Browse configured library roots by directory tree; live updates via `ReadDirectoryChangesW`; unplugged drives shown with an *Offline* badge (cached thumbnails still browseable).
-- [ ] **Cloud placeholder handling:** Never trigger downloads while scanning; pull cached thumbnails from `IShellItemImageFactory`; hydrate only on explicit open with progress indicator.
-- [ ] **Full-screen / Quick Viewer:**
-  - Pan, cursor-anchored smooth zoom, 1:1 pixel toggle, fit-to-window, Left/Right switching with neighbor prefetch, filmstrip/info sidebar.
-  - **Cold-start fast path (`albumen.exe <file>`):** Render target image in **< 300 ms** before opening SQLite; single-instance named pipe forwards subsequent opens to the running window.
-- [ ] **Theme & Dark Mode:** `System` / `Light` / `Dark` live switch, `DWMWA_USE_IMMERSIVE_DARK_MODE`, Win11 Mica (Win10 fallback), system accent color, High Contrast mode, separate viewer background option.
-- [ ] **Windows Integration & Lifecycle:** Settings (`config.toml` + `portable.txt` detection), reversible `HKCU` *Open With* / *Default Apps* registration, manual-confirm GitHub Releases updater (Stable + Beta channel), local rolling `tracing` logs + native minidump crash handler + redacted diagnostic zip export, zh-CN & en-US `.po` translations.
-
----
-
-## M2 (`v0.2.0`) — Metadata Editing, Time Correction & Library Organization (6–8 weeks)
-
-**Goal:** Turn Albumen from a fast browser into a safe organizer and EXIF editor.
-
-### Deliverables
-- [ ] **EXIF / XMP Inspector & Editor (`albumen-metadata`):**
-  - Read comprehensive camera metadata (shutter, aperture, ISO, lens, focal length, color space, GPS, MakerNote summary).
-  - Verified atomic write-back (`temp -> fsync -> pixel-segment byte check -> ReplaceFileW` + self-write watcher suppression) for **JPEG, PNG, WebP**: capture time/offset, GPS coordinates, Orientation, title/description, rating (0–5), keywords.
-  - Read-only file protection for **HEIF/AVIF**: store edits in `library.db` (and optional `.xmp` sidecar) with clear UI badge.
-  - **Batch edit & Time/Timezone Shifter:** Shift selected photos by `±Δt` or reassign timezone offset with a before/after diff preview; undoable when backed by `library.db`.
-  - Round-trip regression suite verified against `exiftool` in CI using the external sample corpus repository.
-- [ ] **Lossless orientation rotate** (writes EXIF `Orientation` tag without re-encoding pixels) and **Delete to Recycle Bin** (`IFileOperation`).
-- [ ] **Favorites & Manual Albums:** Stored in `library.db`, bound via `ContentHash` (BLAKE3) so moving/renaming files across watched folders preserves album membership.
-
----
-
-## M3 (`v0.3.0`) — Instant Search & Duplicate / Similar Photo Detection (4–6 weeks)
-
-**Goal:** Help users find anything instantly and clean up sprawling libraries.
-
-### Deliverables
-- [ ] **Instant Search (substring search and structured filters):** Filter by date/range, camera/lens model, filename, folder, tags/keywords, rating, media kind, time-source confidence, or offline status.
-- [ ] **Exact Duplicate Finder:** Group items sharing identical file size + full `ContentHash` (BLAKE3), with safe "keep best path / move others to Recycle Bin" comparison UI (preserving album links).
-- [ ] **Visually Similar Photo Finder:** Compute compact perceptual hashes (dHash / pHash on the sRGB grid thumbnail during background indexing) and cluster burst/near-duplicate shots with adjustable threshold.
-
----
-
-## M4 (`v0.4.0`) — Video Playback & Live / Motion Photos (6–8 weeks)
-
-**Goal:** Phone-gallery parity for mixed photo + short-video timelines.
-
-### Deliverables
-- [ ] **Video indexing & thumbnails:** Extract container duration, UTC creation time, dimensions, codec, and poster frame via Media Foundation (`IMFSourceReader` / `IShellItemImageFactory` fallback for placeholders), protected by `poison.journal`.
-- [x] **In-app Video Playback (`albumen-media`):** `VideoBackend` on Windows `IMFMediaEngine` (D3D11 texture -> CPU RGBA upload to Slint, play/pause, scrub, volume/mute, loop).
-- [x] **Live Photo & Motion Photo support:**
-  - Auto-pair Apple `.heic` + `.mov` (`ContentIdentifier`) into a single timeline card with a Live badge.
-  - Detect Google/Samsung Motion Photos (XMP `Container` / `MicroVideoOffset`) and play the embedded MP4 slice via a custom byte-range `IMFByteStream` without temp files.
-  - Hover/press-and-hold or toggle to play motion clip with audio.
-
----
-
-## `v1.0.0` — Stabilization, Fuzzing & Performance Sign-off (3–4 weeks)
-
-- [ ] 72-hour `cargo-fuzz` campaign clean across metadata parsers/writers and pure-Rust decoders.
-- [ ] Full 100k-item synthetic benchmark & real-world mixed corpus sign-off (< 300 ms cold start, < 200 MB working set, ~0 % idle CPU, EcoQoS verified).
-- [ ] Migration & downgrade-protection drills on `library.db`; accessibility pass (keyboard-only + Windows Narrator); user guide & troubleshooting docs (HEVC extension install, SmartScreen notice, portable mode).
-
----
-
-## Post-1.0 (`v1.x` / `v2.0`) Extensions (Explicitly Out of v1 Scope)
-
-- **`v1.1` — Optional NTFS Acceleration Service (`crates/accel-service`):** Opt-in minimal Windows service enumerating MFT and reading USN Journal for watched roots over a DACL-restricted named pipe (ADR 0006 Tier 1).
-- **`v1.2` — GPU Zero-Copy Video & Wide-Gamut Display:** `WGL_NV_DX_interop2` (or Slint `wgpu` texture import once mature) + monitor ICC profile output; direct HEIF EXIF write-back (`iloc` box rewriter).
-- **`v1.3+` — Cross-Platform:** Linux has everything that Windows has (ADR 0024). `crates/platform-mac` exists since ADR 0025 and still needs AVFoundation, notarization and somebody with a Mac.
-- **`v2.0` — Optional Add-ons:** Offline map view (privacy-preserving tiles + GCJ-02 handling), non-destructive crop/adjustments, optional downloadable local AI plugin (ONNX Runtime + DirectML/NPU for face clustering & semantic search), HDR / Ultra HDR gain-map rendering.
+发布前仍须通过 [发布检查](RELEASE.md)，包括跨屏颜色、HDR 实际输出、低显存大图缩放、macOS 媒体与长时间运行。继续跟踪崩溃恢复、降级保护、损坏输入模糊测试、离线磁盘及十万张图库的内存和响应时间。保留离线地图及可选本地模型作为后续提案。

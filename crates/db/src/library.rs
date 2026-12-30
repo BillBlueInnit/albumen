@@ -24,7 +24,12 @@ impl LibraryDb {
     /// Opens or creates `data/library.db`, enforcing downgrade protection and
     /// creating a pre-migration snapshot in `backups_dir` before any upgrade.
     pub fn open(db_path: &Path, backups_dir: &Path) -> Result<Self, DbError> {
-        Self::open_to_version(db_path, backups_dir, LIBRARY_SCHEMA_VERSION, &[])
+        Self::open_to_version(
+            db_path,
+            backups_dir,
+            LIBRARY_SCHEMA_VERSION,
+            &[(2, crate::schema::LIBRARY_V2_DDL)],
+        )
     }
 
     pub(crate) fn open_to_version(
@@ -81,6 +86,73 @@ impl LibraryDb {
             path: db_path.to_path_buf(),
             schema_version: target_version,
         })
+    }
+
+    pub fn live_decisions(&self) -> Result<albumen_model::LiveDecisions, DbError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT photo,movie,paired FROM live_decisions")
+            .map_err(map_sqlite)?;
+        stmt.query_map([], |r| {
+            Ok(((ContentHash(r.get(0)?), ContentHash(r.get(1)?)), r.get(2)?))
+        })
+        .map_err(map_sqlite)?
+        .collect::<Result<_, _>>()
+        .map_err(map_sqlite)
+    }
+
+    pub fn decide_live(
+        &self,
+        photo: ContentHash,
+        movie: ContentHash,
+        pair: bool,
+    ) -> Result<(), DbError> {
+        self.conn
+            .execute(
+                "INSERT OR REPLACE INTO live_decisions(photo,movie,paired) VALUES(?1,?2,?3)",
+                rusqlite::params![photo.0, movie.0, pair],
+            )
+            .map_err(map_sqlite)?;
+        Ok(())
+    }
+
+    /// One receipt per completed write. Only the first actual change starts
+    /// a batch, so a cancelled operation cannot erase the previous history.
+    pub fn record_info_change(
+        &mut self,
+        path: &str,
+        receipt: &str,
+        first: bool,
+    ) -> Result<(), DbError> {
+        let tx = self.conn.transaction().map_err(map_sqlite)?;
+        if first {
+            tx.execute("DELETE FROM info_undo", [])
+                .map_err(map_sqlite)?;
+        }
+        tx.execute(
+            "INSERT OR REPLACE INTO info_undo(path,receipt) VALUES(?1,?2)",
+            [path, receipt],
+        )
+        .map_err(map_sqlite)?;
+        tx.commit().map_err(map_sqlite)
+    }
+
+    pub fn info_receipts(&self) -> Result<Vec<String>, DbError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT receipt FROM info_undo ORDER BY rowid DESC")
+            .map_err(map_sqlite)?;
+        stmt.query_map([], |r| r.get(0))
+            .map_err(map_sqlite)?
+            .collect::<Result<_, _>>()
+            .map_err(map_sqlite)
+    }
+
+    pub fn forget_info_change(&self, path: &str) -> Result<(), DbError> {
+        self.conn
+            .execute("DELETE FROM info_undo WHERE path=?1", [path])
+            .map_err(map_sqlite)?;
+        Ok(())
     }
 
     /// Returns the filesystem path of this database.

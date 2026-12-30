@@ -32,3 +32,20 @@ Writing EXIF back into original photo files is the **single highest data-loss ri
 
 ## Re-evaluation Triggers
 - Promote HEIF in-file EXIF write-back in `v1.x` only after passing 100 % pixel-payload preservation and `exiftool -validate` across the multi-vendor HEIC corpus + 48 hours of `cargo-fuzz`.
+
+## Testing the public libraries
+
+Run from the workspace root. Neither target requires the GUI, SQLite or desktop services.
+
+```sh
+cargo build --release --locked -p albumen-metadata -p albumen-metadata-ffi
+cargo test --locked -p albumen-metadata -p albumen-metadata-ffi
+cargo tree --locked -p albumen-metadata-ffi -e normal
+bash scripts/test_metadata.sh
+```
+
+The last command exercises the public headers on Linux with a C99 reader linked
+against the shared library and a C++17 editor linked against the static archive.
+The Rust library and the FFI crate also produce rlibs. Keep the ABI version and
+status codes in sync with both headers. Only the host owns filesystem replacement
+policy. Library indexing, batch journaling and undo belong to the core facade.

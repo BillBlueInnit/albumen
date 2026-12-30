@@ -86,7 +86,7 @@ impl AppShell {
 
     fn cache_cleared(&self, freed: Option<u64>) {
         let Some(freed) = freed else {
-            self.storage_failed(self.locale.pick(
+            self.storage_failed(self.locale.get().pick(
                 "Some files are in use. Nothing that matters was changed.",
                 "有些文件正在使用，没有清理干净。重要的数据都没有动。",
             ));
@@ -94,7 +94,7 @@ impl AppShell {
         };
         self.show_storage_phase(StoragePhase::None);
         let size = format_bytes_si(freed);
-        self.set_status(match self.locale {
+        self.set_status(match self.locale.get() {
             UiLocale::ZhCn => format!("已释放 {size}，正在重新读取照片"),
             UiLocale::En => format!("{size} freed. Your photos are being read again."),
         });
@@ -139,7 +139,7 @@ impl AppShell {
             },
             move |shell, moved| match moved {
                 Ok(()) => shell.storage_moved(unregisters),
-                Err(err) => shell.storage_failed(&storage_error(shell.locale, &err)),
+                Err(err) => shell.storage_failed(&storage_error(shell.locale.get(), &err)),
             },
         );
     }
@@ -173,7 +173,7 @@ impl AppShell {
             |shell, left| {
                 if let Leftovers::Changed(dir) = left {
                     let dir = dir.display();
-                    shell.set_status(match shell.locale {
+                    shell.set_status(match shell.locale.get() {
                         UiLocale::ZhCn => format!("旧位置的数据后来有改动，没有删除：{dir}"),
                         UiLocale::En => format!("The old data has changed and was kept: {dir}"),
                     });
@@ -189,7 +189,7 @@ impl AppShell {
             false => Some(paths.data_dir.clone()),
         });
         if dir.is_none_or(|dir| open_folder(&dir).is_err()) {
-            self.set_status(self.locale.pick(
+            self.set_status(self.locale.get().pick(
                 "The file manager could not be opened.",
                 "无法打开文件管理器。",
             ));

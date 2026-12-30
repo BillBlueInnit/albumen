@@ -1,5 +1,8 @@
-// Symbols. Windows brings a symbol font. Elsewhere the same symbols are drawn as lines on
-// a 24 px grid with round ends, so they stay sharp at every size.
+// Symbols. Windows brings a symbol font. Elsewhere, and for what that font lacks, they are
+// drawn as lines on a 24 px grid with round ends, so they stay sharp at every size.
+//
+// Every drawn symbol fills the grid from about 3.5 to 20.5 and has one weight, which on
+// Windows is that of the font. Two of them next to each other must look like one set.
 import { Metrics, Theme } from "../theme.slint";
 
 export component Glyph inherits Rectangle {
@@ -9,17 +12,22 @@ export component Glyph inherits Rectangle {
     private property <bool> solid: root.name == "heart-filled" || root.name == "play"
         || root.name == "pause" || root.name == "star-filled";
 
-    // The symbol fonts of Windows have none for Live Photos.
-    private property <bool> drawn: !Metrics.windows-chrome || root.name == "live";
+    // The fonts have none for these, or none that belongs to its neighbors.
+    private property <bool> drawn: !Metrics.windows-chrome || Metrics.symbol-font == ""
+        || root.name == "live" || root.name == "draw" || root.name == "redact" || root.name == "resize"
+        || root.name == "edit-photo" || root.name == "rotate-left" || root.name == "rotate-right";
 
     // Segoe Fluent Icons and Segoe MDL2 Assets share these code points.
+    // The box is larger than the symbol, because a text is cut off at the edge of its box.
     if !root.drawn : Text {
-        width: parent.width;
-        height: parent.height;
+        x: -4px;
+        y: -4px;
+        width: parent.width + 8px;
+        height: parent.height + 8px;
         horizontal-alignment: center;
         vertical-alignment: center;
         font-family: Metrics.symbol-font;
-        font-size: min(parent.width, parent.height);
+        font-size: min(root.width, root.height);
         color: root.ink;
         text: root.name == "timeline" ? "\u{e91b}"
             : root.name == "albums" ? "\u{e7aa}"
@@ -48,7 +56,7 @@ export component Glyph inherits Rectangle {
             : root.name == "left" ? "\u{e76b}"
             : root.name == "right" ? "\u{e76c}"
             : root.name == "back" ? "\u{e72b}"
-            : root.name == "refresh" ? "\u{e72c}"
+            : root.name == "refresh" ? "\u{e895}"
             : root.name == "system" ? "\u{e770}"
             : root.name == "general" ? "\u{e9e9}"
             : root.name == "trash" ? "\u{e74d}"
@@ -59,8 +67,6 @@ export component Glyph inherits Rectangle {
             : root.name == "fullscreen" ? "\u{e740}"
             : root.name == "shrink" ? "\u{e73f}"
             : root.name == "location" ? "\u{e707}"
-            : root.name == "rotate-left" ? "\u{e80c}"
-            : root.name == "rotate-right" ? "\u{e7ad}"
             : root.name == "play" ? "\u{f5b0}"
             : root.name == "pause" ? "\u{f8ae}"
             : root.name == "volume" ? "\u{e767}"
@@ -72,6 +78,8 @@ export component Glyph inherits Rectangle {
             : root.name == "offline" ? "\u{f384}"
             : root.name == "remove" ? "\u{e8bb}"
             : root.name == "undo" ? "\u{e7a7}"
+            : root.name == "redo" ? "\u{e7a6}"
+            : root.name == "crop" ? "\u{e7a8}"
             : root.name == "warning" ? "\u{e7ba}"
             : "";
     }
@@ -82,7 +90,7 @@ export component Glyph inherits Rectangle {
         viewbox-width: 24;
         viewbox-height: 24;
         stroke: root.ink;
-        stroke-width: max(1.2px, self.width / 14);
+        stroke-width: Metrics.windows-chrome ? max(1px, self.width / 16) : max(1.2px, self.width / 14);
         stroke-line-cap: round;
         stroke-line-join: round;
         fill: root.solid ? root.ink : transparent;
@@ -108,19 +116,20 @@ export component Glyph inherits Rectangle {
             : root.name == "left" ? "M14.500 5.500L8 12L14.500 18.500"
             : root.name == "right" ? "M9.500 5.500L16 12L9.500 18.500"
             : root.name == "back" ? "M20 12H4.500M11 5.500L4.500 12L11 18.500"
-            : root.name == "refresh" ? "M20 4.500V9.500H15 M20 9.500A8.500 8.500 0 1 0 20.300 14"
+            : root.name == "refresh" ? "M3.8 11A8.300 8.300 0 0 1 18.300 6.600L20.200 8.700 M20.200 4V8.700H15.500 M20.200 13A8.300 8.300 0 0 1 5.700 17.400L3.800 15.300 M3.800 20V15.300H8.500"
             : root.name == "system" ? "M5.500 4H18.500A2.500 2.500 0 0 1 21 6.500V14A2.500 2.500 0 0 1 18.500 16.500H5.500A2.500 2.500 0 0 1 3 14V6.500A2.500 2.500 0 0 1 5.500 4Z M12 16.500V20.500M8 20.500H16"
             : root.name == "general" ? "M3.500 7.500H12.500M18.500 7.500H20.500 M15.500 4.800A2.700 2.700 0 1 0 15.510 4.800Z M3.500 16.500H5.500M11.500 16.500H20.500 M8.500 13.800A2.700 2.700 0 1 0 8.510 13.800Z"
             : root.name == "trash" ? "M4 6.500H20 M9 6.500V4.500A1 1 0 0 1 10 3.500H14A1 1 0 0 1 15 4.500V6.500 M6 6.500L7 18.700A2 2 0 0 0 9 20.500H15A2 2 0 0 0 17 18.700L18 6.500 M10 10.500V16.500M14 10.500V16.500"
             : root.name == "check" ? "M5 12.500L10 17.500L19.500 7"
             : root.name == "edit" ? "M4 20L5 15.500L16 4.500A2 2 0 0 1 19 4.500L19.500 5A2 2 0 0 1 19.500 8L8.500 19Z M14.500 6L18 9.500"
+            : root.name == "edit-photo" ? "M11.500 4.500H7A2.500 2.500 0 0 0 4.500 7V17A2.500 2.500 0 0 0 7 19.500H17A2.500 2.500 0 0 0 19.500 17V12.500 M10 14L10.700 10.900L17.700 3.900A1.700 1.700 0 0 1 20.100 6.300L13.100 13.300Z"
             : root.name == "filter" ? "M4 6.500H20M7 12H17M10 17.500H14"
             : root.name == "fit" ? "M4 9V6.500A2.500 2.500 0 0 1 6.500 4H9 M15 4H17.500A2.500 2.500 0 0 1 20 6.500V9 M20 15V17.500A2.500 2.500 0 0 1 17.500 20H15 M9 20H6.500A2.500 2.500 0 0 1 4 17.500V15"
             : root.name == "fullscreen" ? "M14 4H20V10M20 4L13.500 10.500 M10 20H4V14M4 20L10.500 13.500"
             : root.name == "shrink" ? "M20 4L14 10 M14 4.500V10H19.500 M4 20L10 14 M10 19.500V14H4.500"
             : root.name == "location" ? "M12 21C8 17 5.500 13.700 5.500 10.500A6.500 6.500 0 0 1 18.500 10.500C18.500 13.700 16 17 12 21Z M9.500 10.500A2.500 2.500 0 1 0 14.500 10.500A2.500 2.500 0 1 0 9.500 10.500"
-            : root.name == "rotate-left" ? "M4 4.500V9.500H9 M4 9.500A8.500 8.500 0 1 1 3.700 14"
-            : root.name == "rotate-right" ? "M20 4.500V9.500H15 M20 9.500A8.500 8.500 0 1 0 20.300 14"
+            : root.name == "rotate-left" ? "M11.500 9.500H18.500A2 2 0 0 1 20.500 11.500V18.500A2 2 0 0 1 18.500 20.500H11.500A2 2 0 0 1 9.500 18.500V11.500A2 2 0 0 1 11.500 9.500Z M14.500 4.500H11A6 6 0 0 0 5 10.500V15 M1.800 12L5 15.200L8.200 12"
+            : root.name == "rotate-right" ? "M12.500 9.500H5.500A2 2 0 0 0 3.500 11.500V18.500A2 2 0 0 0 5.500 20.500H12.500A2 2 0 0 0 14.500 18.500V11.500A2 2 0 0 0 12.500 9.500Z M9.500 4.500H13A6 6 0 0 1 19 10.500V15 M15.800 12L19 15.200L22.200 12"
             : root.name == "play" ? "M8 5.500L18.500 12L8 18.500Z"
             : root.name == "pause" ? "M8 5.500H9.500V18.500H8Z M14.500 5.500H16V18.500H14.500Z"
             : root.name == "volume" ? "M4 9.500H7L11.500 5.500V18.500L7 14.500H4Z M15 9A4.200 4.200 0 0 1 15 15 M17.500 6.500A7.800 7.800 0 0 1 17.500 17.500"
@@ -130,9 +139,27 @@ export component Glyph inherits Rectangle {
             : root.name == "camera" ? "M5.500 7H8L9.500 4.500H14.500L16 7H18.500A2.500 2.500 0 0 1 21 9.500V17A2.500 2.500 0 0 1 18.500 19.500H5.500A2.500 2.500 0 0 1 3 17V9.500A2.500 2.500 0 0 1 5.500 7Z M12 9.500A3.500 3.500 0 1 0 12.010 9.500Z"
             : root.name == "cloud" ? "M7 18.500A4 4 0 0 1 6.500 10.500A5.800 5.800 0 0 1 17.600 9.500A4.500 4.500 0 0 1 17.500 18.500Z"
             : root.name == "offline" ? "M8.500 7A5.800 5.800 0 0 1 17.600 9.500A4.500 4.500 0 0 1 20.500 16 M17 18.500H7A4 4 0 0 1 6 10.600 M4 4L20 20"
-            : root.name == "undo" ? "M8 5L4 9L8 13 M4 9H14.500A5 5 0 0 1 14.500 19H9"
+            : root.name == "draw" ? "M7.500 14.500L8.200 11.200L15.700 3.700A1.750 1.750 0 0 1 18.300 6.300L10.800 13.800Z M3.500 19.800C6 17.300 8.500 21.300 11.500 19.500C14 18 16.500 20.800 20.500 18.500"
+            : root.name == "minimize" ? "M3 12H21"
+            : root.name == "maximize" ? "M5 3H19A2 2 0 0 1 21 5V19A2 2 0 0 1 19 21H5A2 2 0 0 1 3 19V5A2 2 0 0 1 5 3Z"
+            : root.name == "restore" ? "M5 8H14A2 2 0 0 1 16 10V19A2 2 0 0 1 14 21H5A2 2 0 0 1 3 19V10A2 2 0 0 1 5 8Z M8 3H18A3 3 0 0 1 21 6V16"
+            : root.name == "undo" ? "M8.500 4.500L4 9L8.500 13.500 M4 9H14.500A5.250 5.250 0 0 1 14.500 19.500H9"
+            : root.name == "redo" ? "M15.500 4.500L20 9L15.500 13.500 M20 9H9.500A5.250 5.250 0 0 0 9.500 19.500H15"
+            : root.name == "crop" ? "M7 3V14.500A2.500 2.500 0 0 0 9.500 17H21 M3 7H14.500A2.500 2.500 0 0 1 17 9.500V21"
+            : root.name == "redact" ? "M7 3.500H17A3.500 3.500 0 0 1 20.500 7V17A3.500 3.500 0 0 1 17 20.500H7A3.500 3.500 0 0 1 3.500 17V7A3.500 3.500 0 0 1 7 3.500Z"
+            : root.name == "resize" ? "M7 3.500H17A3.500 3.500 0 0 1 20.500 7V17A3.500 3.500 0 0 1 17 20.500H7A3.500 3.500 0 0 1 3.500 17V7A3.500 3.500 0 0 1 7 3.500Z M8.500 15.500L15.500 8.500 M11.500 8H16V12.500 M8 11.500V16H12.500"
             : root.name == "warning" ? "M12 4L21 19.500H3Z M12 10V14.500 M12 17V17.010"
-            : root.name == "live" ? "M12 9.500A2.500 2.500 0 1 0 12.010 9.500Z M12 6A6 6 0 1 0 12.010 6Z M12 3V3.010M21 12H21.010M12 21V21.010M3 12H3.010"
+            : root.name == "live" ? "M12 10A2 2 0 1 0 12.010 10Z M12 6.300A5.700 5.700 0 1 0 12.010 6.300Z M12.00 2.40h0.01 M15.67 3.13h0.01 M18.79 5.21h0.01 M20.87 8.33h0.01 M21.60 12.00h0.01 M20.87 15.67h0.01 M18.79 18.79h0.01 M15.67 20.87h0.01 M12.00 21.60h0.01 M8.33 20.87h0.01 M5.21 18.79h0.01 M3.13 15.67h0.01 M2.40 12.00h0.01 M3.13 8.33h0.01 M5.21 5.21h0.01 M8.33 3.13h0.01"
             : "";
+    }
+
+    // The squares of a mosaic.
+    if root.drawn && root.name == "redact" : Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        fill: root.ink;
+        commands: "M7 7H12V12H7Z M12 12H17V17H12Z";
     }
 }

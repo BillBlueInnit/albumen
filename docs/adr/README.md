@@ -31,4 +31,4 @@
 | [0022](0022-unsafe-isolation-and-windows-target-baseline.md) | `unsafe` Isolated to `platform-win` & Win10 22H2+ / Win11 (x64 + ARM64) Baseline | Accepted | `xtask lint`, `Cargo.toml` lints |
 | [0023](0023-localization-and-accessibility.md) | Localization via Slint `@tr()` + `.po` (No ICU4X) & AccessKit UIA Rules | Accepted | Code review |
 | [0024](0024-linux-desktop-backend.md) | Linux: System `libheif` and GStreamer, XDG Portals, Single Instance & File Associations | Accepted | `xtask lint`, CI (Ubuntu) |
-| [0025](0025-macos-desktop-backend.md) | macOS on Apple Silicon: Image I/O, Finder, Unified Title Bar, Proven by CI | Accepted (experimental) | `xtask lint`, CI (macOS) |
+| [0025](0025-macos-desktop-backend.md) | macOS on Apple Silicon: Image I/O, AVFoundation, Finder and Unified Title Bar | Accepted (experimental) | `xtask lint`, CI (macOS) |

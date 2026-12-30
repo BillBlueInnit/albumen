@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 
 use albumen_core_api::paths::AppPaths;
 use albumen_core_api::settings::{
-    AnimationSetting, AppSettings, AutoScanSetting, FilmstripSetting, SETTINGS_SCHEMA_VERSION,
-    SettingsError, ThemeModeSetting, UpdateChannel, ViewerBackdropSetting, load_settings,
-    save_settings,
+    AnimationSetting, AppSettings, AutoScanSetting, FilmstripSetting, QuickLookSetting,
+    SETTINGS_SCHEMA_VERSION, SettingsError, ThemeModeSetting, UpdateChannel, ViewerBackdropSetting,
+    load_settings, save_settings,
 };
 use albumen_core_api::shell_integration::{
     DEFAULT_IMAGE_EXTENSIONS, ShellIntegrationError, ShellIntegrationStatus,
@@ -151,7 +151,7 @@ impl SettingsController {
     }
 
     /// Change only the chosen field. Restore it when the atomic save fails.
-    fn set_option<T: Copy>(
+    fn set_option<T: Clone>(
         &mut self,
         field: fn(&mut AppSettings) -> &mut T,
         value: T,
@@ -172,6 +172,15 @@ impl SettingsController {
 
     pub(crate) fn set_filmstrip(&mut self, value: FilmstripSetting) -> Result<(), SettingsError> {
         self.set_option(|settings| &mut settings.filmstrip, value)
+    }
+
+    pub(crate) fn set_quick_look(&mut self, value: QuickLookSetting) -> Result<(), SettingsError> {
+        self.set_option(|settings| &mut settings.quick_look, value)
+    }
+
+    /// Without a language, the one of the system is used.
+    pub(crate) fn set_language(&mut self, value: Option<String>) -> Result<(), SettingsError> {
+        self.set_option(|settings| &mut settings.locale, value)
     }
 
     pub(crate) fn set_auto_scan(&mut self, value: AutoScanSetting) -> Result<(), SettingsError> {
@@ -196,6 +205,20 @@ impl SettingsController {
         self.set_option(|settings| &mut settings.check_updates_on_startup, value)
     }
 
+    /// The only transition to disk-wide access. Removing the last custom
+    /// root and recording consent are a single atomic settings write.
+    pub(crate) fn authorize_local_disks(&mut self) -> Result<(), SettingsError> {
+        self.ensure_writable()?;
+        let previous = std::mem::take(&mut self.settings.library_roots);
+        let before = std::mem::replace(&mut self.settings.all_local_disks_authorized, true);
+        if let Err(error) = self.persist() {
+            self.settings.library_roots = previous;
+            self.settings.all_local_disks_authorized = before;
+            return Err(error);
+        }
+        Ok(())
+    }
+
     /// Adds a folder. One that lies inside another would show its photos twice, so an
     /// outer folder replaces those inside it, and an inner one is not added.
     pub(crate) fn add_library_root(&mut self, root: PathBuf) -> Result<AddedRoot, SettingsError> {
@@ -207,15 +230,27 @@ impl SettingsController {
         let previous = roots.clone();
         roots.retain(|known| !known.starts_with(&root));
         roots.push(root);
+        let seen = std::mem::replace(&mut self.settings.all_local_disks_authorized, false);
         if let Err(err) = self.persist() {
+            self.settings.all_local_disks_authorized = seen;
             self.settings.library_roots = previous;
             return Err(err);
         }
         Ok(AddedRoot::New)
     }
 
+    pub(crate) fn reload_roots(&mut self) {
+        if let Ok(loaded) = load_settings(&self.paths.config_path()) {
+            self.settings.library_roots = loaded.settings.library_roots;
+        }
+    }
+
     pub(crate) fn remove_library_root(&mut self, root: &Path) -> Result<(), SettingsError> {
         self.ensure_writable()?;
+        // Dropping the last root needs separate, explicit disk-wide consent.
+        if self.settings.library_roots.len() <= 1 {
+            return Ok(());
+        }
         let prev = self.settings.library_roots.clone();
         self.settings.library_roots.retain(|r| r != root);
         if let Err(err) = self.persist() {
@@ -406,6 +441,26 @@ mod tests {
     }
 
     #[test]
+    fn empty_scope_requires_independent_disk_consent_and_narrowing_revokes_it() {
+        let dir = TempDir::new("all-disks");
+        let paths = test_paths(&dir.0);
+        let load = || SettingsController::load(dir.0.join("albumen.exe"), paths.clone());
+        let mut ctrl = load();
+        assert!(!ctrl.settings().all_local_disks_authorized);
+        assert!(ctrl.settings().library_roots.is_empty());
+        ctrl.authorize_local_disks().unwrap();
+        assert!(load().settings().all_local_disks_authorized);
+        let photos = dir.0.join("Photos");
+        ctrl.add_library_root(photos.clone()).unwrap();
+        assert!(!load().settings().all_local_disks_authorized);
+        ctrl.remove_library_root(&photos).unwrap();
+        assert_eq!(load().settings().library_roots, vec![photos]);
+        ctrl.authorize_local_disks().unwrap();
+        assert!(load().settings().library_roots.is_empty());
+        assert!(load().settings().all_local_disks_authorized);
+    }
+
+    #[test]
     fn choices_survive_restart_and_failed_saves_roll_back() {
         let dir = TempDir::new("settings-choices");
         let paths = test_paths(&dir.0);
@@ -426,6 +481,8 @@ mod tests {
         ctrl.set_viewer_backdrop(ViewerBackdropSetting::Grey)
             .unwrap();
         ctrl.set_filmstrip(FilmstripSetting::Large).unwrap();
+        ctrl.set_quick_look(QuickLookSetting::Small).unwrap();
+        ctrl.set_language(Some("en".into())).unwrap();
         ctrl.set_update_channel(UpdateChannel::Beta).unwrap();
         ctrl.set_check_updates_on_startup(false).unwrap();
         let restored = load();

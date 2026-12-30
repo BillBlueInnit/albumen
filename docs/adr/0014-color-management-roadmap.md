@@ -1,5 +1,7 @@
 # ADR 0014: Color Management Roadmap (Embedded ICC -> sRGB First)
 
+> **Beta 3 update.** Monitor-aware SDR conversion supersedes the original sRGB-only viewer plan. Keep thumbnails portable and use compositor-managed sRGB where appropriate. Native HDR requires high-precision source samples, a negotiated display surface and hardware verification. Never infer HDR output from a file tag, EDID or an 8-bit screenshot. The original decision follows for context.
+
 - **Status:** Accepted
 - **Date:** 2026-12-27
 

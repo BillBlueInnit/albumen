@@ -1,13 +1,15 @@
 // What the library shows and what can be done with it. Rust owns the state
 // (`src/shell/library.rs`, `src/shell/browse.rs`), the pages only present it.
 import { Motion } from "../motion.slint";
+import { Pointer } from "../pointer.slint";
+import { AlbumLook, LookTarget } from "album-look.slint";
 import { Theme, Metrics, FocusRing } from "../theme.slint";
 import { Glyph } from "../widgets/glyph.slint";
 import { Label, Caption, Badge, EmptyState } from "../widgets/controls.slint";
 
 export enum AppView { timeline, favorites, albums, folders, duplicates, search, settings }
 
-export enum LibraryDialog { none, choose-album, new-album, rename-album, delete-album, recycle }
+export enum LibraryDialog { none, rename-album, recycle }
 
 // An album or folder with one of its photos.
 export struct CardItem {
@@ -35,6 +37,8 @@ export global Library {
     // An album or folder is open, and `go-back` leaves it.
     in property <bool> is-open;
     in property <bool> is-custom-album;
+    in property <string> album-path;
+    in-out property <string> rename-path;
     in property <[string]> crumbs;
     in property <[CardItem]> cards;
     // Folders of the whole library that can be chosen from.
@@ -50,8 +54,13 @@ export global Library {
     // Folders are configured. Without any, the app asks for the first one.
     in property <bool> has-folders;
     in property <bool> can-add-folder;
-    // The desktop's folder for pictures, offered as the first one.
-    in property <string> pictures-folder;
+    // The empty scope needs a separate grant for disk discovery.
+    in property <bool> setup-open;
+    in property <bool> expanding-scope;
+    in property <string> setup-error;
+    in property <bool> scan-paused;
+    callback finish-setup(bool);
+    callback pause-scan();
 
     in property <string> selection-label;
     in property <bool> selection-is-favorite;
@@ -75,34 +84,36 @@ export global Library {
     callback open-crumb(int);
     callback go-back();
     callback add-folder();
-    callback add-pictures-folder();
+    callback index-photos();
     callback scan-now();
     // With `true` these act on the photos of the menu, otherwise on the selection. An
     // action never has to guess which photos are meant.
     callback toggle-favorite(bool);
-    callback choose-album(bool);
     callback edit-info(bool);
-    callback remove-from-album(bool);
     // Asks first, then `confirm-dialog` moves the files.
     callback recycle(bool);
     callback open-from-menu();
     callback select-from-menu();
     callback show-in-folder();
-    // Answers the album chooser: a position in `nav-albums`, or -1 for a new album.
-    callback add-to-album(int);
-    // Asks for the name of an empty album.
-    callback new-album();
     callback confirm-dialog();
 }
 
 export component CollectionCard inherits FocusScope {
     in property <CardItem> item;
+    // Its place among the cards, if one can look into it.
+    in property <int> index: -1;
     callback clicked();
     private property <bool> hovered: touch.has-hover;
     accessible-role: button;
     accessible-label: item.count == "" ? item.label : item.label + ", " + item.count;
     accessible-action-default => { root.clicked(); }
     key-pressed(event) => {
+        if event.text == Key.Space && root.index >= 0 {
+            // What is pointed at comes first. `shell` in the window takes care of that.
+            if Pointer.album >= 0 { return EventResult.reject; }
+            if !event.repeat { target.look(); }
+            return EventResult.accept;
+        }
         if event.text == Key.Return || event.text == Key.Space {
             root.clicked();
             return EventResult.accept;
@@ -157,7 +168,24 @@ export component CollectionCard inherits FocusScope {
         width: parent.width;
         text: item.count;
     }
-    touch := TouchArea { clicked => { root.focus(); root.clicked(); } }
+    target := LookTarget {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.width;
+        visible: root.index >= 0;
+        index: root.index;
+        hovered: touch.has-hover && root.index >= 0;
+    }
+    touch := TouchArea {
+        clicked => { root.focus(); root.clicked(); }
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.move {
+                Pointer.x = self.absolute-position.x + self.mouse-x;
+                Pointer.y = self.absolute-position.y + self.mouse-y;
+            }
+        }
+    }
 }
 
 // Albums or folders as a grid of covers.
@@ -192,6 +220,7 @@ export component CollectionOverview inherits Rectangle {
             width: root.card-width;
             height: root.card-width + 50px;
             item: item;
+            index: index;
             clicked => { Library.open-card(index); }
         }
     }

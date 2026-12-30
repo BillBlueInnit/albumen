@@ -1,5 +1,8 @@
 // The photo grid. Rust places a fixed set of reused tiles, so its cost does not depend on
 // the size of the library (`src/controllers/grid/mod.rs`).
+import { ViewerState } from "../viewer/viewer-state.slint";
+import { AlbumLook } from "album-look.slint";
+import { Pointer } from "../pointer.slint";
 import { Motion } from "../motion.slint";
 import { Theme, Metrics, FocusRing } from "../theme.slint";
 import { Glyph } from "../widgets/glyph.slint";
@@ -19,6 +22,14 @@ export struct TileData {
     y: length,
     // The photo was visible before and slides to its new place.
     moves: bool,
+    // It is in another row now, or was not there. It fades in at its place, because on the way
+    // there it would cross all the others.
+    arrives: bool,
+    // All rows move on to other photos, and this one comes from there.
+    glides: bool,
+    from-x: length,
+    from-y: length,
+    from-size: length,
     has-image: bool,
     image: image,
     selected: bool,
@@ -35,6 +46,7 @@ export struct HeaderData {
     valid: bool,
     // Relative to `origin_y` for in-flow headers; push-up offset (<= 0px) for sticky header.
     y: length,
+    from-y: length,
     title: string,
     count-label: string,
     accessible-label: string,
@@ -43,14 +55,22 @@ export struct HeaderData {
 export global GridState {
     // Slot-reused pools populated by Rust.
     in property <[TileData]> tiles;
+    // Photos on their way out of a row, while they come into another one.
+    in property <[TileData]> leaving;
+    // How far the photos are on their way to another arrangement.
+    in-out property <float> travelled: 1;
     in property <[HeaderData]> headers;
     in property <HeaderData> sticky-header;
     in property <bool> show-sticky-header;
+    // The photos pass by too fast to follow a date that pushes the last one away.
+    in property <bool> rushing;
     // Offset of the whole content (`origin_y - scroll_y`), so scrolling moves one element.
     in property <length> shift-y;
     in property <length> tile-size: 160px;
     // Changes when other photos are shown than before.
     in property <int> place;
+    // Changes when the same photos are arranged in another way.
+    in property <int> arrangement;
     in property <int> item-count;
     in property <int> selected-count;
 
@@ -62,9 +82,9 @@ export global GridState {
     in property <string> scrub-date-label;
 
     // Positive scrolls down.
-    callback scroll-by(length);
+    // What a wheel or a touchpad reported. Rust knows which one it was.
+    callback scroll(length);
     // The wheel moves in steps. The grid glides through them, one call per frame.
-    callback wheel(length);
     in property <bool> gliding;
     callback glide();
     callback viewport-resized(length, length);
@@ -75,6 +95,13 @@ export global GridState {
     callback tile-clicked(int /* item */, bool /* ctrl */, bool /* shift */);
     // The button went down, so the photo will probably open.
     callback tile-pressed(int);
+    in-out property <int> hovered-index: -1;
+    // Shown while Space is held, for a tile or with -1 for the one that the keyboard is at. The
+    // key can be let go before the preview has the keyboard.
+    callback quick-view(int);
+    // For what is there now, which is not what the pointer entered if the photos have moved.
+    callback quick-view-at(length, length);
+    callback end-quick-view();
     // Prepares the menu of a photo, or of the selection if the photo belongs to it.
     callback prepare-menu(int);
     callback go-back();
@@ -83,10 +110,13 @@ export global GridState {
     callback home-focus(bool /* ctrl */, bool /* shift */);
     callback end-focus(bool /* ctrl */, bool /* shift */);
     callback activate-focused();
-    callback toggle-select-focused();
     callback select-all();
     callback clear-selection();
     callback zoom-density(int /* -1 smaller, +1 larger */);
+    // The same with Ctrl and a wheel, or with two fingers.
+    callback zoom-wheel(length);
+    callback pinch(float /* larger than before */);
+    callback pinch-ended();
 }
 
 component GridHeader inherits Rectangle {
@@ -158,27 +188,92 @@ component TileMark inherits Rectangle {
     }
 }
 
+// The photo of a tile and the marks on it.
+component TileFace inherits Rectangle {
+    in property <TileData> tile;
+    in property <bool> shaded;
+    border-radius: Metrics.radius-tile;
+    clip: true;
+    background: Theme.placeholder;
+
+    // A thumbnail that arrives late fades in. A recycled tile must not fade out.
+    Image {
+        visible: tile.has-image;
+        source: tile.image;
+        width: parent.width;
+        height: parent.height;
+        image-fit: cover;
+        opacity: tile.has-image ? 1 : 0;
+        animate opacity { duration: tile.has-image ? Motion.effects : 0ms; easing: Motion.effects-curve; }
+    }
+    if !tile.has-image && (tile.is-offline || tile.is-cloud || tile.media-badge == MediaBadgeKind.video) : Glyph {
+        width: 28px;
+        height: 28px;
+        name: tile.is-offline ? "offline" : tile.is-cloud ? "cloud" : "play";
+        ink: Theme.text-disabled;
+    }
+    // Shade at the top, behind the selection mark.
+    Rectangle {
+        y: 0px;
+        height: 48px;
+        background: @linear-gradient(180deg, Theme.tile-shade 0%, Theme.tile-shade.with-alpha(0) 100%);
+        opacity: root.shaded && !tile.selected && tile.has-image ? 1 : 0;
+        animate opacity { duration: Motion.effects-fast; easing: Motion.effects-curve; }
+    }
+    if tile.is-offline || tile.is-cloud : TileMark {
+        x: parent.width - self.width - 6px;
+        y: parent.height - self.height - 6px;
+        icon: tile.is-offline ? "offline" : "cloud";
+    }
+    if tile.media-badge != MediaBadgeKind.none : TileMark {
+        x: parent.width - self.width - 6px;
+        y: 6px;
+        icon: tile.media-badge == MediaBadgeKind.video ? "play" : "live";
+        label: GridState.tile-size < 110px ? "" : tile.duration-label;
+    }
+    if tile.is-favorite : Glyph {
+        x: 8px;
+        y: parent.height - self.height - 8px;
+        width: 16px;
+        height: 16px;
+        name: "heart-filled";
+        ink: Theme.high-contrast ? Theme.favorite : Theme.badge-foreground;
+    }
+}
+
 component GridTile inherits Rectangle {
     in property <TileData> tile;
     in property <bool> grid-has-focus: true;
+    in property <float> arrival: 1;
     callback pressed();
+    callback pointed();
     callback menu-requested(length, length);
     private property <bool> pending-ctrl;
     private property <bool> pending-shift;
     private property <bool> hovered: touch.has-hover || check-touch.has-hover;
+    // Slots are recycled while scrolling. Forget the old index even if the
+    // mouse hasn't moved since this slot was assigned a different tile.
+    private property <int> under-pointer: root.hovered && tile.valid ? tile.item-index : -1;
+    private property <int> reported: -1;
+    changed under-pointer => {
+        if GridState.hovered-index == root.reported { GridState.hovered-index = -1; }
+        root.reported = root.under-pointer;
+        if root.reported >= 0 { GridState.hovered-index = root.reported; }
+    }
     // A selected photo steps back inside its tile, so the selection reads at a glance.
     private property <float> picked: tile.selected ? 1 : 0;
     animate picked { duration: Motion.spatial-fast; easing: Motion.spatial-curve; }
     private property <length> inset: max(0px, root.picked * root.size * 0.07);
-    private property <length> size: GridState.tile-size;
+    private property <length> size: tile.glides ? tile.from-size + (GridState.tile-size - tile.from-size) * root.arrival : GridState.tile-size;
     private property <duration> travel: tile.moves ? Motion.spatial : 0ms;
     animate size { duration: root.travel; easing: Motion.effects-curve; }
 
-    x: tile.x;
-    y: tile.y;
+    x: tile.glides ? tile.from-x + (tile.x - tile.from-x) * root.arrival : tile.x;
+    y: tile.glides ? tile.from-y + (tile.y - tile.from-y) * root.arrival : tile.y;
     animate x, y { duration: root.travel; easing: Motion.effects-curve; }
     width: root.size;
     height: root.size;
+    opacity: tile.arrives ? root.arrival : 1;
     border-radius: Metrics.radius-tile;
     background: tile.selected ? Theme.selection : transparent;
 
@@ -191,6 +286,11 @@ component GridTile inherits Rectangle {
 
     touch := TouchArea {
         pointer-event(event) => {
+            if event.kind == PointerEventKind.move {
+                Pointer.x = self.absolute-position.x + self.mouse-x;
+                Pointer.y = self.absolute-position.y + self.mouse-y;
+                root.pointed();
+            }
             if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
                 root.pending-ctrl = event.modifiers.control;
                 root.pending-shift = event.modifiers.shift;
@@ -207,58 +307,13 @@ component GridTile inherits Rectangle {
         clicked => { GridState.tile-clicked(tile.item-index, root.pending-ctrl, root.pending-shift); }
     }
 
-    Rectangle {
+    TileFace {
         x: root.inset;
         y: root.inset;
         width: parent.width - 2 * root.inset;
         height: parent.height - 2 * root.inset;
-        border-radius: Metrics.radius-tile;
-        clip: true;
-        background: Theme.placeholder;
-
-        // A thumbnail that arrives late fades in. A recycled tile must not fade out.
-        Image {
-            visible: tile.has-image;
-            source: tile.image;
-            width: parent.width;
-            height: parent.height;
-            image-fit: cover;
-            opacity: tile.has-image ? 1 : 0;
-            animate opacity { duration: tile.has-image ? Motion.effects : 0ms; easing: Motion.effects-curve; }
-        }
-        if !tile.has-image && (tile.is-offline || tile.is-cloud || tile.media-badge == MediaBadgeKind.video) : Glyph {
-            width: 28px;
-            height: 28px;
-            name: tile.is-offline ? "offline" : tile.is-cloud ? "cloud" : "play";
-            ink: Theme.text-disabled;
-        }
-        // Shade at the top, behind the selection mark.
-        Rectangle {
-            y: 0px;
-            height: 48px;
-            background: @linear-gradient(180deg, Theme.tile-shade 0%, Theme.tile-shade.with-alpha(0) 100%);
-            opacity: root.hovered && !tile.selected && tile.has-image ? 1 : 0;
-            animate opacity { duration: Motion.effects-fast; easing: Motion.effects-curve; }
-        }
-        if tile.is-offline || tile.is-cloud : TileMark {
-            x: parent.width - self.width - 6px;
-            y: parent.height - self.height - 6px;
-            icon: tile.is-offline ? "offline" : "cloud";
-        }
-        if tile.media-badge != MediaBadgeKind.none : TileMark {
-            x: parent.width - self.width - 6px;
-            y: 6px;
-            icon: tile.media-badge == MediaBadgeKind.video ? "play" : "live";
-            label: GridState.tile-size < 110px ? "" : tile.duration-label;
-        }
-        if tile.is-favorite : Glyph {
-            x: 8px;
-            y: parent.height - self.height - 8px;
-            width: 16px;
-            height: 16px;
-            name: "heart-filled";
-            ink: Theme.high-contrast ? Theme.favorite : Theme.badge-foreground;
-        }
+        tile: root.tile;
+        shaded: root.hovered;
     }
 
     // Appears under the pointer and stays while the photo is selected.
@@ -292,6 +347,8 @@ component GridTile inherits Rectangle {
 }
 
 export component TimelineGrid inherits FocusScope {
+    // How far the photos can be seen. While a panel moves, that is not yet their final width.
+    in property <length> right-edge: self.width;
     private property <length> thumb-height: max(
         Metrics.scrollbar-thumb-min-height,
         min(root.height, root.height * clamp(GridState.thumb-ratio, 0.0, 1.0))
@@ -306,6 +363,20 @@ export component TimelineGrid inherits FocusScope {
     private property <int> place: GridState.place;
     changed place => { root.arrived = false; arrival.start(); }
     arrival := Timer { interval: 10ms; running: false; triggered => { self.stop(); root.arrived = true; } }
+    private property <bool> arranged: true;
+    private property <float> rearranged: root.arranged ? 1 : 0;
+    animate rearranged { duration: root.arranged ? Motion.spatial : 0ms; easing: Motion.effects-curve; }
+    private property <int> arrangement: GridState.arrangement;
+    private property <int> seen;
+    private property <float> travelled: root.seen == GridState.arrangement ? root.rearranged : 0;
+    changed travelled => { GridState.travelled = self.travelled; }
+    // Reading the property gives the animation its start. Until then, nothing has arrived.
+    changed arrangement => {
+        root.arranged = false;
+        if root.rearranged < 1 { root.seen = GridState.arrangement; }
+        rearrange.start();
+    }
+    rearrange := Timer { interval: 10ms; running: false; triggered => { self.stop(); root.arranged = true; } }
 
     private property <duration> frame: GridState.gliding ? animation-tick() : 0ms;
     changed frame => { if GridState.gliding { GridState.glide(); } }
@@ -320,6 +391,11 @@ export component TimelineGrid inherits FocusScope {
 
     // The focus ring appears once a key was used and goes away with the next click.
     private property <bool> keyboard;
+    // The arrow keys were used after the pointer had moved.
+    private property <bool> by-keys;
+    // How far a date can be pushed away by the next one, from not at all (0) to entirely (1).
+    private property <float> pushed: GridState.rushing ? 0 : 1;
+    animate pushed { duration: Motion.effects-fast; easing: Motion.effects-curve; }
 
     accessible-role: list;
     accessible-label: @tr("Timeline grid");
@@ -335,50 +411,70 @@ export component TimelineGrid inherits FocusScope {
         GridState.viewport-resized(self.width, self.height);
     }
 
+    key-released(event) => {
+        if event.text == Key.Space { GridState.end-quick-view(); AlbumLook.end(); }
+        EventResult.reject
+    }
     key-pressed(event) => {
+        if event.text == Key.Space {
+            // The photo that was pointed at last, with the mouse or the arrow keys. Space does
+            // nothing else here.
+            if !event.repeat && !event.modifiers.control && !event.modifiers.shift && !event.modifiers.alt {
+                if Pointer.album >= 0 { AlbumLook.asked += 1; }
+                else if root.by-keys { GridState.quick-view(-1); }
+                else if GridState.hovered-index >= 0 || ground.has-hover || ViewerState.quick-pointed {
+                    GridState.quick-view-at(Pointer.x - root.absolute-position.x, Pointer.y - root.absolute-position.y);
+                }
+            }
+            return EventResult.accept;
+        }
         root.keyboard = true;
         if event.modifiers.control && (event.text == "a" || event.text == "A") {
             GridState.select-all();
             return EventResult.accept;
         }
         if event.text == Key.LeftArrow {
+            root.by-keys = true;
             GridState.move-focus(-1, 0, event.modifiers.control, event.modifiers.shift);
             return EventResult.accept;
         }
         if event.text == Key.RightArrow {
+            root.by-keys = true;
             GridState.move-focus(1, 0, event.modifiers.control, event.modifiers.shift);
             return EventResult.accept;
         }
         if event.text == Key.UpArrow {
+            root.by-keys = true;
             GridState.move-focus(0, -1, event.modifiers.control, event.modifiers.shift);
             return EventResult.accept;
         }
         if event.text == Key.DownArrow {
+            root.by-keys = true;
             GridState.move-focus(0, 1, event.modifiers.control, event.modifiers.shift);
             return EventResult.accept;
         }
         if event.text == Key.PageUp {
+            root.by-keys = true;
             GridState.page-focus(-1, event.modifiers.control, event.modifiers.shift);
             return EventResult.accept;
         }
         if event.text == Key.PageDown {
+            root.by-keys = true;
             GridState.page-focus(1, event.modifiers.control, event.modifiers.shift);
             return EventResult.accept;
         }
         if event.text == Key.Home {
+            root.by-keys = true;
             GridState.home-focus(event.modifiers.control, event.modifiers.shift);
             return EventResult.accept;
         }
         if event.text == Key.End {
+            root.by-keys = true;
             GridState.end-focus(event.modifiers.control, event.modifiers.shift);
             return EventResult.accept;
         }
         if event.text == Key.Return {
             GridState.activate-focused();
-            return EventResult.accept;
-        }
-        if event.text == Key.Space {
-            GridState.toggle-select-focused();
             return EventResult.accept;
         }
         if event.text == Key.Escape && GridState.selected-count > 0 {
@@ -398,29 +494,40 @@ export component TimelineGrid inherits FocusScope {
 
     // Viewport clip wrapper (`clip` applies to Rectangle/Path, not FocusScope).
     Rectangle {
-        width: parent.width;
+        x: 0px;
+        width: max(parent.width, root.right-edge);
         height: parent.height;
         clip: true;
         background: transparent;
 
     // Full-viewport wheel listener sits behind tiles so tiles still receive clicks,
     // and Slint bubbles unhandled wheel events from tiles right here.
-    TouchArea {
+    ground := TouchArea {
         width: parent.width;
         height: parent.height;
         scroll-event(event) => {
             if event.modifiers.control && event.delta-y != 0px {
-                GridState.zoom-density(event.delta-y > 0px ? 1 : -1);
+                GridState.zoom-wheel(event.delta-y);
                 return EventResult.accept;
             }
             if event.delta-y != 0px {
                 // Negate so scrolling wheel down yields a positive downward delta.
-                // Wheels report whole steps, touchpads follow the finger already.
-                if abs(event.delta-y) >= 40px && !Metrics.reduced-motion { GridState.wheel(-event.delta-y); }
-                else { GridState.scroll-by(-event.delta-y); }
+                GridState.scroll(-event.delta-y);
                 return EventResult.accept;
             }
             EventResult.reject
+        }
+        // macOS and touchscreens. Wayland and Windows deliver a pinch in other ways.
+        ScaleRotateGestureHandler {
+            private property <float> previous: 1;
+            started => { self.previous = 1; }
+            updated => {
+                if self.scale > 0 {
+                    GridState.pinch(self.scale / self.previous);
+                    self.previous = self.scale;
+                }
+            }
+            ended => { GridState.pinch-ended(); }
         }
         clicked => {
             root.keyboard = false;
@@ -428,6 +535,10 @@ export component TimelineGrid inherits FocusScope {
             GridState.clear-selection();
         }
         pointer-event(event) => {
+            if event.kind == PointerEventKind.move {
+                Pointer.x = self.absolute-position.x + self.mouse-x;
+                Pointer.y = self.absolute-position.y + self.mouse-y;
+            }
             if event.kind == PointerEventKind.down {
                 root.keyboard = false;
                 root.focus();
@@ -448,25 +559,38 @@ export component TimelineGrid inherits FocusScope {
         for header in GridState.headers : GridHeader {
             visible: header.valid;
             x: 0px;
-            y: header.y;
+            y: header.from-y + (header.y - header.from-y) * root.travelled;
             width: root.width;
             header: header;
             is-sticky: false;
         }
 
+        for tile in GridState.leaving : TileFace {
+            private property <length> size: tile.from-size + (GridState.tile-size - tile.from-size) * root.travelled;
+            visible: root.travelled < 1;
+            x: tile.from-x + (tile.x - tile.from-x) * root.travelled;
+            y: tile.from-y + (tile.y - tile.from-y) * root.travelled;
+            width: self.size;
+            height: self.size;
+            tile: tile;
+        }
+
         for tile in GridState.tiles : GridTile {
             visible: tile.valid;
             grid-has-focus: root.keyboard && root.has-focus;
+            arrival: root.travelled;
             tile: tile;
-            pressed => { root.keyboard = false; root.focus(); }
+            pressed => { root.keyboard = false; root.by-keys = false; root.focus(); }
+            pointed => { root.by-keys = false; }
             menu-requested(x, y) => { root.menu-requested(x, y); }
         }
     }
 
-    // Solid pinned section header (pushes smoothly upward via `sticky-header.y <= 0px`).
+    // Solid pinned section header (pushes smoothly upward via `sticky-header.y <= 0px`). It
+    // stays in place while the photos rush by, and joins in again when they slow down.
     if GridState.show-sticky-header && GridState.sticky-header.valid : GridHeader {
         x: 0px;
-        y: GridState.sticky-header.y;
+        y: GridState.sticky-header.y * root.pushed;
         width: root.width;
         header: GridState.sticky-header;
         is-sticky: true;
@@ -482,7 +606,7 @@ export component TimelineGrid inherits FocusScope {
         opacity: 0.0;
         x: max(
             Metrics.spacing-sm,
-            root.width - Metrics.scrollbar-hit-width - Metrics.spacing-sm - self.width
+            root.right-edge - Metrics.scrollbar-hit-width - Metrics.spacing-sm - self.width
         ) + self.slide-x;
         y: clamp(
             root.thumb-y + (root.thumb-height - self.height) / 2,
@@ -524,7 +648,7 @@ export component TimelineGrid inherits FocusScope {
     if GridState.scrollbar-needed : Rectangle {
         private property <bool> thumb-expanded: scrollbar-touch.has-hover || GridState.is-scrubbing;
 
-        x: root.width - Metrics.scrollbar-hit-width;
+        x: root.right-edge - Metrics.scrollbar-hit-width;
         y: 0px;
         width: Metrics.scrollbar-hit-width;
         height: root.height;

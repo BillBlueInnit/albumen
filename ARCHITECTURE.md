@@ -25,7 +25,7 @@ flowchart TD
     api["crates/core-api<br/>Narrow-waist UI-agnostic facade"]
     jobs["crates/jobs<br/>3-lane priority queue, cancel tokens, poison journal"]
     scan["crates/scan<br/>Walk, dir-mtime prune, watcher, volume & cloud tracking"]
-    thumb["crates/thumb<br/>ICC->sRGB, orient, scale, 256MB pack files, LRU"]
+    thumb["crates/thumb<br/>ICC and SDR, orient, scale, 256MB pack files, LRU"]
     meta["crates/metadata<br/>EXIF/XMP parse + verified atomic write-back"]
     decode["crates/decode<br/>Decoder trait: pure-Rust + OS WIC"]
     media["crates/media<br/>VideoBackend (IMFMediaEngine) + Live/Motion Photo"]
@@ -161,12 +161,16 @@ On Linux, `data/` is `~/.local/share/albumen` and `cache/` is `~/.cache/albumen`
 ```
 
 ### Why Two Databases + Pack Files?
-- **`library.db` vs `index.db` (ADR 0010, ADR 0018):** If `index.db` or `thumbs/*.pack` gets corrupted, Albumen drops and rebuilds them automatically. `library.db` links user albums/favorites to photos via **`ContentHash` (BLAKE3)** plus last-known `(volume_id, rel_path)` so moving or renaming folders does not destroy albums. If an older Albumen binary sees a newer `PRAGMA user_version` on `library.db`, it refuses to mutate it instead of corrupting user data.
+- **`library.db` vs `index.db` (ADR 0010, ADR 0018):** If `index.db` or `thumbs/*.pack` gets corrupted, Albumen drops and rebuilds them automatically. `library.db` links favorites and overrides to photos via **`ContentHash` (BLAKE3)** plus last-known `(volume_id, rel_path)` so moving or renaming folders preserves favorites. If an older Albumen binary sees a newer `PRAGMA user_version` on `library.db`, it refuses to mutate it instead of corrupting user data.
 - **Pack files vs 100k loose files vs SQLite BLOBs (ADR 0010):** 100,000 loose files thrash NTFS metadata and Windows Defender real-time scanning; storing 3 GB of BLOBs inside SQLite bloats page caches and makes `VACUUM` painful. Append-only 256 MB pack files with `(pack_id, offset, len)` in `index.db` give positioned reads via `seek_read` on Windows and `read_at` on Unix.
 
 ---
 
 ### Timeline and search
+
+First launch shows an empty timeline. Start indexing requests explicit local disk consent. An empty scope without that grant starts no scan. Cancel writes nothing. Custom folders narrow the scope and revoke disk authorization. Removing the last one asks again. Indexing reads directories without moving media. Each immediate parent with media is one album. Explicitly renaming it requests a non-replacing directory rename and updates descendant paths. Favorites remain a separate content-based view.
+
+Opening a grid item freezes the nearby local paths and their file IDs. The viewer, strip, previews and position label use the same filtered sequence. Later grid queries supply favorite state by ID. Button and keyboard events request relative steps. A drag may choose an absolute offset. Only an explicitly adopted in-flight prefetch for the previous generation can satisfy a new request. Quick Look uses a one-item session with the same player and leaves grid selection and focus unchanged.
 
 The library worker reads 1,024 records per page in file ID order within one SQLite read transaction. Once the transaction ends it sorts the snapshot by day, time and ID. The UI selects a collection from that snapshot without opening SQLite. Search uses parameterized substring matches against file paths and metadata, then maps the resulting IDs back to timeline order.
 
@@ -189,7 +193,8 @@ Each item stores:
 
 ### 5.3 Decode, Color & Thumbnail Pipeline (ADR 0008, ADR 0014)
 1. **Select decoder:** Pure Rust (`zune-jpeg` for full JPEGs, `jpeg-decoder` for reduced JPEGs, `png`, `image-webp`, `gif`) for common web/camera formats; the system's `libheif` on Linux (ADR 0024), Image I/O on macOS (ADR 0025) and Windows WIC (`IWICImagingFactory`) for HEIF/AVIF/RAW (delegating HEVC hardware decode & patent licensing to Microsoft's HEVC extension; detect missing codec and show a non-intrusive install guide).
-2. **Color transform:** Extract ICC profile (or CICP / EXIF `ColorSpace` tag). Convert wide-gamut (e.g., Apple Display P3) to **sRGB** once using pure-Rust `moxcms` before caching thumbnails and before handing 8-bit RGBA buffers to Slint's FemtoVG renderer.
+2. **Display conversion.** Keep the source profile through decode. The viewer maps to the active SDR destination. Stored JPEG thumbnails use sRGB and are converted on display. Compositor-managed surfaces use sRGB to avoid applying the monitor transform twice. The shared Slint path cannot carry HDR highlights. See [ADR 0014](docs/adr/0014-color-management-roadmap.md).
+   **Large photos.** A bounded overview remains visible while a worker supplies detail for the visible source rectangle. Generation checks reject stale work after navigation. A single full decoded detail source can still dominate peak memory.
 3. **Orientation:** Apply EXIF `Orientation` (1..=8) so stored thumbnails are always upright.
    Decoders keep color and opacity apart. `albumen_thumb::premultiply` combines them for the viewer, and thumbnails are put on white.
 4. **Viewer fast path (`albumen.exe C:\path\photo.jpg`):** Immediately open the window, decode & display the target file on the `Visible` lane **before** opening `library.db`/`index.db`, then lazily enumerate sibling files in the folder for Left/Right navigation (target: < 300 ms cold start). If an Albumen instance is already running, forward the path over the single-instance named pipe and focus the window.
@@ -202,14 +207,15 @@ Supported direct write-back in v1: **JPEG, PNG, WebP** (plus lossless Orientatio
 4. Re-open temp file, parse container, and **assert compressed image bitstream bytes match the original byte-for-byte**.
 5. Register path in `scan`'s self-write suppression set; call `ReplaceFileW` (preserves NTFS ACLs, alternate streams, and creation time); optionally send backup to Recycle Bin.
 
-**FFI / C++ Interop Plan (Option A):** `albumen-metadata` remains pure safe Rust (`#![forbid(unsafe_code)]`, decoupled from `scan`, `db`, and `platform-win`, currently housing the 102-tag catalog, validators, and `MetadataHooks` contract). When C/C++ consumers or standalone tooling are needed, a separate future **`albumen-metadata-ffi`** crate (`cdylib`/`staticlib` + `cbindgen`-generated `albumen_metadata.h`) exposes a `#[repr(C)]` C ABI with `unsafe` isolated to the shim, paired with a thin header-only C++ RAII wrapper (`albumen_metadata.hpp`).
+**Independent metadata library.** `albumen-metadata` has no UI, database or desktop dependencies. `albumen-metadata-ffi` provides a C99 ABI, C++17 header and shared, static and Rust libraries. The host supplies atomic replacement. Batch journaling, conflict detection and reindexing stay in the core facade.
 
 ### 5.5 Video & Live / Motion Photos (ADR 0013)
 - Encapsulated behind `VideoBackend` in `crates/media`.
 - Windows backend wraps Media Foundation `IMFMediaEngine` in frame-server mode (`TransferVideoFrame` -> D3D11 texture -> v1 CPU RGBA staging upload to `slint::Image`; later optional `WGL_NV_DX_interop2` zero-copy with FemtoVG OpenGL).
 - The viewer starts one playback worker on demand. It guards the active session with the poison journal and feeds the engine a read-only stream from a checked no-recall handle. The worker coalesces commands and retains only the latest pending frame (maximum long edge 1920 px). It sleeps when paused or finished after allowing asynchronous seeks to settle. Switching items invalidates pending updates and releases the previous engine.
 - Linux uses GStreamer's `playbin`, which is loaded with the first video (`platform-linux/src/playback.rs`).
-- **Live Photos:** the scan stores Apple's `ContentIdentifier` of photos and movies, and `DbWriteCmd::PairLivePhotos` connects the halves (`crates/db/src/live.rs`). The movie is left out of the timeline, search and duplicates, and goes to the Recycle Bin together with its photo. Folders outside of the library are paired by `crates/core-api/src/live.rs`.
+- macOS uses AVFoundation via a main queue session and returns bounded RGBA frames through the same worker mailbox. Embedded clips are exposed as read-only byte ranges on a dedicated resource loader queue.
+- **Live Photos.** File opens and the index use a shared matching policy. Only reliable identifiers authorize automatic pairing. Ambiguous candidates stay separate until confirmed. Users can split pairs.
 - **Motion Photos:** `albumen_media::embedded_clip` finds the movie behind the photo from its XMP. It is played from a range of the file without extracting it.
 
 ### 5.6 Folders outside of the library

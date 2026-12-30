@@ -33,6 +33,7 @@ impl AppShell {
             shell.sync_client_areas(ui);
         });
         self.update_viewport(false, ViewerController::window_ready);
+        self.listen_to_touchpad();
     }
 
     /// Handles a file or focus request forwarded by a second launch.
