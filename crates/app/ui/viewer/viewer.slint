@@ -74,8 +74,13 @@ export global ViewerState {
     // Hidden, small, medium or large.
     in property <int> strip-size: 1;
     in property <int> strip-place;
+    in property <int> strip-first;
+    in property <int> strip-last;
     in property <bool> strip-glides;
+    in property <bool> strip-quick;
     callback open-from-strip(int);
+    // Another photo passes the middle while the strip is pulled along.
+    callback skim-to(int);
     callback toggle-play();
     callback seek(float);
     callback toggle-mute();
@@ -271,13 +276,26 @@ export component PhotoViewer inherits FocusScope {
     private property <float> controls: root.controls-wanted ? 1 : 0;
     animate controls { duration: Motion.effects; easing: Motion.effects-curve; }
     private property <float> controls-opacity: root.controls * root.shown;
-    private property <bool> over-controls: left-hover.has-hover || right-hover.has-hover || bottom-hover.has-hover || strip.has-hover
+    private property <bool> over-controls: left-hover.has-hover || right-hover.has-hover || bottom-hover.has-hover || strip.has-hover || strip.busy
         || root.hovered-button != 0;
     function wake() { root.resting = false; rest.restart(); }
     // Clicking again at the same position does not move the pointer.
     function navigate(by: int) {
         root.wake();
         ViewerState.go(by);
+    }
+    // -1 or 1 while a button or an arrow key is held down, and photos per second by then.
+    private property <int> hurry;
+    private property <float> pace;
+    private property <float> due;
+    changed hurry => { if self.hurry != 0 { self.pace = 5; self.due = 0; } }
+    changed has-focus => { if !self.has-focus { self.hurry = 0; } }
+    key-released(event) => {
+        if event.text == Key.LeftArrow || event.text == Key.RightArrow {
+            root.hurry = 0;
+            return EventResult.accept;
+        }
+        EventResult.reject
     }
     rest := Timer {
         interval: 2500ms;
@@ -303,7 +321,7 @@ export component PhotoViewer inherits FocusScope {
 
     changed is-open => {
         if self.is-open { root.wake(); self.focus(); }
-        else { root.dragging = false; }
+        else { root.dragging = false; root.hurry = 0; }
     }
     private property <bool> is-video: ViewerState.is-video;
     // Going to the next item can remove the focused button from the item tree.
@@ -324,9 +342,9 @@ export component PhotoViewer inherits FocusScope {
             else if ViewerState.fullscreen { ViewerState.toggle-fullscreen(); }
             else { ViewerState.close(); }
         } else if event.text == Key.LeftArrow {
-            root.navigate(-1);
+            if event.repeat { root.hurry = -1; } else { root.navigate(-1); }
         } else if event.text == Key.RightArrow {
-            root.navigate(1);
+            if event.repeat { root.hurry = 1; } else { root.navigate(1); }
         } else if event.text == Key.F11 {
             ViewerState.toggle-fullscreen();
         } else if event.text == Key.F2 || (event.modifiers.control && (event.text == "i" || event.text == "I")) {
@@ -456,7 +474,14 @@ export component PhotoViewer inherits FocusScope {
             width: 44px;
             height: 44px;
             border-radius: 22px;
-            IconButton {
+            // Held down, it goes on by itself.
+            private property <bool> went-on;
+            Timer {
+                interval: 380ms;
+                running: button.pressed && parent.possible && root.hurry == 0;
+                triggered => { parent.went-on = true; root.hurry = by; }
+            }
+            button := IconButton {
                 size: 42px;
                 icon-size: 18px;
                 x: 1px;
@@ -466,7 +491,29 @@ export component PhotoViewer inherits FocusScope {
                 is-enabled: ViewerState.open && parent.possible;
                 icon: by < 0 ? "left" : "right";
                 label: by < 0 ? @tr("Previous") : @tr("Next");
-                clicked => { root.navigate(by); }
+                // Letting go after that is not another click.
+                clicked => {
+                    if !parent.went-on { root.navigate(by); }
+                    parent.went-on = false;
+                }
+                changed pressed => {
+                    root.hurry = 0;
+                    if self.pressed { parent.went-on = false; }
+                }
+            }
+        }
+        // With a strip, the photos roll by there. Without one, they are counted here.
+        Timer {
+            interval: 50ms;
+            running: root.hurry != 0;
+            triggered => {
+                root.wake();
+                root.pace = min(18, root.pace + 0.35);
+                root.due += root.has-strip ? 0 : root.pace * 0.05;
+                if root.due >= 1 {
+                    root.due -= 1;
+                    root.navigate(root.hurry);
+                }
             }
         }
 
@@ -598,7 +645,12 @@ export component PhotoViewer inherits FocusScope {
             items: ViewerState.strip;
             size-step: ViewerState.strip-size;
             current: ViewerState.strip-place;
+            first: ViewerState.strip-first;
+            last: ViewerState.strip-last;
             glides: ViewerState.strip-glides;
+            quick: ViewerState.strip-quick;
+            drive: root.has-strip ? root.hurry * root.pace : 0;
+            pulled(at) => { root.wake(); ViewerState.skim-to(at); }
             chosen(at) => { root.wake(); ViewerState.open-from-strip(at); }
             step(by) => { root.navigate(by); }
         }

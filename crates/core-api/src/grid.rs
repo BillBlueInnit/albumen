@@ -48,6 +48,8 @@ const MAX_PREFETCH_QUEUE: usize = 512;
 pub const COVER_GENERATION: u64 = u64::MAX;
 /// Marks the small pictures below an open photo.
 pub const STRIP_GENERATION: u64 = u64::MAX - 1;
+/// Marks the stand-ins for photos that pass by in the viewer. Nothing is more urgent.
+pub const PREVIEW_GENERATION: u64 = u64::MAX - 2;
 /// More than any stored thumbnail has.
 const MAX_STORED_PIXELS: u64 = 4_000_000;
 /// Larger photos are too slow to decode while scrolling.
@@ -141,6 +143,15 @@ pub enum CoreCommand {
     /// `generation`, which is [`COVER_GENERATION`] or [`STRIP_GENERATION`]. Their shorter
     /// side has `px` pixels.
     LoadPictures {
+        items: Vec<model::FileId>,
+        px: u16,
+        generation: u64,
+    },
+    /// Like `LoadPictures`, in place of everything that still waits with the same
+    /// `generation`. What was dropped is not reported. The first of `items` comes first, and
+    /// all of them before pictures that are loaded ahead. For views that move on quickly,
+    /// where only the latest request counts.
+    ReplacePictures {
         items: Vec<model::FileId>,
         px: u16,
         generation: u64,
@@ -826,6 +837,28 @@ impl CoreHandle {
                 }
                 self.shared.cv.notify_all();
             }
+            CoreCommand::ReplacePictures {
+                items,
+                px,
+                generation,
+            } => {
+                let target_px = px.clamp(MIN_TARGET_PX, MAX_TARGET_PX);
+                let mut queue = self.shared.lock_queue();
+                if !queue.shutdown {
+                    queue.prefetch.retain(|job| job.generation != generation);
+                    let previews = |job: &&ThumbJob| job.generation == PREVIEW_GENERATION;
+                    let first = queue.prefetch.iter().take_while(previews).count();
+                    for (item_id, at) in items.into_iter().zip(first..) {
+                        let job = ThumbJob {
+                            item_id,
+                            generation,
+                            target_px,
+                        };
+                        queue.prefetch.insert(at, job);
+                    }
+                }
+                self.shared.cv.notify_all();
+            }
             CoreCommand::Shutdown => {
                 self.signal_shutdown();
             }
@@ -884,6 +917,13 @@ fn worker_loop(shared: Arc<SharedState>, tx: SyncSender<CoreEvent>) {
             loop {
                 if queue.shutdown {
                     return;
+                }
+                // The viewer covers the grid, so its previews do not wait for tiles.
+                if let Some(job) = queue
+                    .prefetch
+                    .pop_front_if(|job| job.generation == PREVIEW_GENERATION)
+                {
+                    break job;
                 }
                 // LIFO for `Visible` so newest viewport requests win immediately (ADR 0012).
                 if let Some(job) = queue.visible.pop_back() {

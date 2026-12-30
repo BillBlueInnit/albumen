@@ -1,20 +1,21 @@
 //! Quick viewer: opening, navigation, zoom and the transition back to the grid.
 #![forbid(unsafe_code)]
 
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use albumen_core_api::model::FileId;
 use albumen_core_api::shell_integration::open_with_another_app;
 use albumen_core_api::viewer::{ViewerError, is_video};
 use albumen_core_api::{LibraryEdit, ScanScope};
-use slint::{ComponentHandle, Image, SharedString, TimerMode};
+use slint::{ComponentHandle, Image, SharedString, Timer, TimerMode};
 
 use super::{AppShell, on_ui, with_shell};
 use crate::controllers::metadata::PendingMetaAction;
 use crate::controllers::viewer::{
-    NavigateAction, SourceRect, ViewerController, WorkerDoneCallback, WorkerResult,
-    format_viewer_error,
+    NavigateAction, Pace, SourceRect, ViewerController, WorkerDoneCallback, WorkerJobKind,
+    WorkerResult, format_viewer_error,
 };
 use crate::format::UiLocale;
 use crate::{AppWindow, Metrics, ViewerState};
@@ -23,6 +24,10 @@ use crate::{AppWindow, Metrics, ViewerState};
 const EXIT_CLEAR_MS: u64 = 450;
 const NAV_RESET_MS: u64 = 16;
 const NAV_OFFSET_PX: f32 = 40.0;
+/// Photos that follow each other sooner than this pass by and are not decoded.
+const SKIM_GAP: Duration = Duration::from_millis(250);
+/// How long a photo has to stay before it is decoded after all.
+const SETTLE_AFTER: Duration = Duration::from_millis(120);
 /// Photos before and after the open one that the arrow keys can reach.
 const VIEWER_REACH: usize = 2_000;
 
@@ -120,6 +125,28 @@ fn clear_image(ui: &AppWindow) {
     state.set_has_image(false);
     state.set_image(Image::default());
     set_preview(ui, None);
+}
+
+/// Paging through many photos quickly.
+#[derive(Default)]
+pub(super) struct Skim {
+    last_step: Cell<Option<Instant>>,
+    settle: Timer,
+}
+
+impl Skim {
+    pub(super) fn stop(&self) {
+        self.last_step.set(None);
+        self.settle.stop();
+    }
+}
+
+/// Shows a better thumbnail of the open photo, unless the photo itself is there.
+pub(super) fn show_stand_in(ui: &AppWindow, image: &Image) {
+    let state = ui.global::<ViewerState>();
+    if state.get_open() && !state.get_has_image() && !state.get_is_video() {
+        set_preview(ui, Some(image.clone()));
+    }
 }
 
 /// Thumbnail shown in place of the photo until it is decoded.
@@ -226,12 +253,19 @@ impl AppShell {
         self.open_with_hint(path, OpenHint::default());
     }
 
-    /// Size and thumbnail of a photo that the timeline has shown.
+    /// Size and best thumbnail of a photo of the library.
     fn known_photo(&self, path: &Path) -> Option<((u32, u32), Image)> {
         let id = *self.viewer_items.borrow().get(path)?;
         let grid = self.grid.try_borrow().ok()?;
         let index = grid.index_of(id)?;
-        Some((grid.item_size(index)?, grid.thumbnail(index)?))
+        let thumbnail = grid.thumbnail(index).or_else(|| self.strip.stand_in(id))?;
+        let size = grid.item_size(index).unwrap_or_else(|| {
+            // Only the proportions matter until the photo is decoded, but a small photo
+            // would not be enlarged.
+            let size = thumbnail.size();
+            (size.width * 16, size.height * 16)
+        });
+        Some((size, thumbnail))
     }
 
     /// Prepares for a photo that the mouse button is held down on.
@@ -301,6 +335,7 @@ impl AppShell {
     /// Points playback and the metadata panel at the item on screen.
     fn activate_path(&self, ui: &AppWindow, path: &Path) {
         self.sync_viewer_item(ui);
+        self.load_previews_around();
         if is_video(path) {
             self.update_metadata(|m| m.clear_target(""));
             self.video.open(ui, path);
@@ -311,6 +346,22 @@ impl AppShell {
     }
 
     pub(super) fn viewer_done(&self, result: WorkerResult) {
+        if result.kind == WorkerJobKind::Skim {
+            let shown = self.viewer.try_borrow_mut().ok().and_then(|mut viewer| {
+                let image = viewer.apply_skim(result)?;
+                Some((ViewerSnapshot::new(&viewer), image))
+            });
+            if let Some((snapshot, image)) = shown {
+                self.with_ui(|_, ui| {
+                    clear_image(ui);
+                    set_preview(ui, Some(image));
+                    ui.global::<ViewerState>()
+                        .set_status(SharedString::default());
+                    snapshot.push(ui);
+                });
+            }
+            return;
+        }
         let applied = self.viewer.try_borrow_mut().ok().and_then(|mut viewer| {
             let image = viewer.apply_worker_result(result)?;
             viewer.sharpen();
@@ -330,10 +381,19 @@ impl AppShell {
         }
     }
 
+    /// Goes on to a photo that is about to pass by.
+    pub(super) fn skim_viewer(&self, delta: isize) {
+        self.skim.last_step.set(Some(Instant::now()));
+        self.navigate_viewer(delta);
+    }
+
     pub(super) fn navigate_viewer_unchecked(&self, delta: isize) {
         let Some(ui) = self.ui.upgrade() else {
             return;
         };
+        let now = Instant::now();
+        let before = self.skim.last_step.replace(Some(now));
+        let skims = before.is_some_and(|before| now.duration_since(before) < SKIM_GAP);
         let (action, snapshot, path, preview) = {
             let Ok(mut viewer) = self.viewer.try_borrow_mut() else {
                 return;
@@ -342,7 +402,13 @@ impl AppShell {
                 .sibling(delta)
                 .and_then(|path| self.known_photo(path));
             let (size, preview) = known.unzip();
-            let action = viewer.navigate_async(delta, size);
+            let pace = if skims {
+                let has_preview = preview.is_some();
+                Pace::Skim { has_preview }
+            } else {
+                Pace::Step
+            };
+            let action = viewer.navigate_async(delta, size, pace);
             (
                 action,
                 ViewerSnapshot::new(&viewer),
@@ -351,14 +417,20 @@ impl AppShell {
             )
         };
         ui.global::<ViewerState>().set_animate_zoom(false);
+        ui.global::<ViewerState>().set_strip_quick(skims);
+        if skims {
+            // Nothing is decoded, played or read until one of them stays.
+            self.video.close(&ui);
+        }
+        let slide_by = if skims { 0 } else { delta };
         match action {
             NavigateAction::NoChange => return,
             NavigateAction::Ready(image) => {
-                self.slide(&ui, delta);
+                self.slide(&ui, slide_by);
                 snapshot.push_result(&ui, Ok(image), self.locale);
             }
             NavigateAction::Loading => {
-                self.slide(&ui, delta);
+                self.slide(&ui, slide_by);
                 let is_known = preview.is_some();
                 // Without a thumbnail, the previous photo stays until the next one is
                 // decoded, but never a video frame.
@@ -370,15 +442,48 @@ impl AppShell {
                 }
                 set_preview(&ui, preview);
                 snapshot.push(&ui);
-                ui.global::<ViewerState>().set_status(if is_known {
+                ui.global::<ViewerState>().set_status(if is_known || skims {
                     SharedString::default()
                 } else {
                     self.loading_text()
                 });
             }
         }
-        if let Some(path) = path {
+        if skims {
+            self.sync_viewer_item(&ui);
+            self.load_previews_around();
+            self.skim
+                .settle
+                .start(TimerMode::SingleShot, SETTLE_AFTER, || {
+                    with_shell(AppShell::settle_viewer);
+                });
+        } else if let Some(path) = path {
+            self.skim.settle.stop();
             self.activate_path(&ui, &path);
+        }
+    }
+
+    /// The user stopped at a photo, so it gets everything that was left out on the way.
+    fn settle_viewer(&self) {
+        let path = self.viewer.try_borrow_mut().ok().and_then(|mut viewer| {
+            viewer.settle();
+            viewer.current_path().map(Path::to_path_buf)
+        });
+        if let (Some(ui), Some(path)) = (self.ui.upgrade(), path)
+            && ui.global::<ViewerState>().get_open()
+        {
+            self.activate_path(&ui, &path);
+        }
+    }
+
+    /// Stand-ins for the open photo and its neighbours, so that going on is never blank.
+    fn load_previews_around(&self) {
+        let position = self.viewer_item().and_then(|item| {
+            let grid = self.grid.try_borrow().ok()?;
+            grid.index_of(item)
+        });
+        if let Some(position) = position {
+            self.load_previews(position);
         }
     }
 
@@ -424,6 +529,8 @@ impl AppShell {
             self.tile_rect(&ui, index)
         });
         self.viewer_items.borrow_mut().clear();
+        self.skim.stop();
+        self.strip.forget_previews();
         let target = {
             let Ok(mut viewer) = self.viewer.try_borrow_mut() else {
                 return;

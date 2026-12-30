@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use albumen_core_api::{
     COVER_GENERATION, CoreCommand, CoreEvent, CoreHandle, EnginePaths, LibraryConfig,
-    LibraryFolders, STRIP_GENERATION, ScanScope, local_time_of_day,
+    LibraryFolders, PREVIEW_GENERATION, STRIP_GENERATION, ScanScope, local_time_of_day,
 };
 use slint::{ComponentHandle, SharedString, Timer, TimerMode};
 
@@ -178,6 +178,9 @@ impl AppShell {
                 }
                 CoreEvent::ThumbnailReady(pixels) if pixels.generation == STRIP_GENERATION => {
                     self.strip_picture_loaded(pixels);
+                }
+                CoreEvent::ThumbnailReady(pixels) if pixels.generation == PREVIEW_GENERATION => {
+                    self.preview_loaded(pixels);
                 }
                 CoreEvent::ThumbnailReady(_) | CoreEvent::ThumbnailFailed { .. } => {}
             }
