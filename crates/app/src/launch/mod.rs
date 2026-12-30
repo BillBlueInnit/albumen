@@ -61,7 +61,14 @@ pub(crate) fn run() -> ExitCode {
         Ok(paths) => paths,
         Err(code) => return code,
     };
-    let renderer = opts.renderer.unwrap_or(RendererChoice::FemtoVg).as_str();
+    // OpenGL on the Macs of our CI mixes up the rows of the window as soon as a photo is shown
+    // (ADR 0025). Drawing without it is slower, but known to be right.
+    let default = if cfg!(target_os = "macos") {
+        RendererChoice::Software
+    } else {
+        RendererChoice::FemtoVg
+    };
+    let renderer = opts.renderer.unwrap_or(default).as_str();
     if let Err(err) = slint::BackendSelector::new()
         .renderer_name(renderer.to_owned())
         .select()
