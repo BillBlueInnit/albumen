@@ -753,15 +753,20 @@ mod tests {
             assert_eq!(full.rgba8.len(), 4 * 2 * 4);
             assert_eq!(&full.rgba8[0..4], &[0x10, 0x80, 0xE0, 0xFF]);
 
-            // Second decode reuses thread-local COM + WIC factory cleanly.
-            let scaled = decode_file_wic(&tmp.0, Some(2), 100).expect("decode scaled");
+            // The hint is the short edge. Requesting the original short edge
+            // keeps both dimensions and reuses the thread-local WIC factory.
+            let same = decode_file_wic(&tmp.0, Some(2), 100).expect("decode at source size");
+            assert_eq!(same, full);
+
+            let scaled = decode_file_wic(&tmp.0, Some(1), 100).expect("decode scaled");
             assert_eq!(scaled.source_width, 4);
             assert_eq!(scaled.source_height, 2);
             assert_eq!(scaled.width, 2);
             assert_eq!(scaled.height, 1);
             assert_eq!(scaled.rgba8.len(), 2 * 4);
 
-            let bomb = decode_file_wic(&tmp.0, Some(2), 7);
+            // The pixel limit applies to the original, even when scaling to 2×1.
+            let bomb = decode_file_wic(&tmp.0, Some(1), 7);
             assert!(matches!(
                 bomb,
                 Err(WicError::PixelLimitExceeded {
