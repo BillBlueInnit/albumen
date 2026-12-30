@@ -8,8 +8,8 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
-use std::sync::mpsc::{Receiver, Sender, SyncSender};
-use std::sync::{Arc, PoisonError};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use albumen_model::VolumeId;
@@ -26,6 +26,8 @@ const WATCH_DEBOUNCE: Duration = Duration::from_millis(700);
 /// The first pictures of a scan appear quickly, later ones in larger steps.
 const FIRST_UPDATE: Duration = Duration::from_millis(400);
 const UPDATE_INTERVAL: Duration = Duration::from_millis(1500);
+/// How often to look for a folder that is gone, such as one on a drive that was unplugged.
+const RETURN_CHECK: Duration = Duration::from_secs(3);
 /// A few new files are read quietly. For more, somebody is likely waiting.
 const QUIET_FILES: usize = 64;
 
@@ -50,6 +52,8 @@ pub(super) enum Request {
     /// Something changed in a watched folder.
     Changed(ScanScope),
     Configure(LibraryFolders),
+    /// A folder that was gone is there again.
+    Returned,
     Stop,
 }
 
@@ -59,6 +63,8 @@ pub(super) struct Service {
     pub(super) shared: Arc<SharedState>,
     pub(super) events: SyncSender<CoreEvent>,
     pub(super) requests: Sender<Request>,
+    /// Folders that should be watched but are gone.
+    pub(super) away: Arc<Mutex<HashSet<PathBuf>>>,
 }
 
 /// Requests that arrived together and are answered by one scan.
@@ -68,6 +74,7 @@ struct Work {
     /// The user is waiting for the result.
     asked: bool,
     folders: Option<LibraryFolders>,
+    returned: bool,
 }
 
 impl Work {
@@ -83,6 +90,7 @@ impl Work {
                 }
                 Request::Changed(scope) => work.add(scope),
                 Request::Configure(folders) => work.folders = Some(folders),
+                Request::Returned => work.returned = true,
                 Request::Stop => return None,
             }
             next = inbox.try_recv().ok();
@@ -108,7 +116,7 @@ impl Service {
         } else {
             self.scan(&ScanScope::default(), true);
         }
-        while let Ok(request) = inbox.recv() {
+        while let Some(request) = self.next(inbox) {
             let Some(mut work) = Work::collect(request, inbox) else {
                 return;
             };
@@ -126,17 +134,49 @@ impl Service {
                     continue;
                 }
                 work.asked = true;
+            } else if work.returned {
+                drop(watchers);
+                watchers = self.watch();
             }
             self.scan(&work.scope, work.asked);
         }
     }
 
+    /// Waits for something to do. Nothing announces that a drive was plugged in again or
+    /// that a server can be reached, so folders that are gone are looked for.
+    fn next(&self, inbox: &Receiver<Request>) -> Option<Request> {
+        loop {
+            if self.away().is_empty() {
+                return inbox.recv().ok();
+            }
+            match inbox.recv_timeout(RETURN_CHECK) {
+                Ok(request) => return Some(request),
+                Err(RecvTimeoutError::Disconnected) => return None,
+                Err(RecvTimeoutError::Timeout) => {
+                    if self.away().iter().any(|root| root.is_dir()) {
+                        return Some(Request::Returned);
+                    }
+                }
+            }
+        }
+    }
+
+    fn away(&self) -> MutexGuard<'_, HashSet<PathBuf>> {
+        self.away.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn watch(&self) -> Vec<DirectoryWatcher> {
+        self.away().clear();
         if self.folders.auto_scan != AutoScanSetting::Live {
             return Vec::new();
         }
         let start = |root: &PathBuf| {
+            if !root.is_dir() {
+                self.away().insert(root.clone());
+                return None;
+            }
             let requests = self.requests.clone();
+            let (root_path, away) = (root.clone(), self.away.clone());
             let suppressor = Arc::new(SelfWriteSuppressor::new());
             DirectoryWatcher::start(root, suppressor, WATCH_DEBOUNCE, move |change| {
                 let mut scope = ScanScope::default();
@@ -148,7 +188,10 @@ impl Service {
                         }
                     }
                     DirtyNotification::OverflowFullRescan => scope.full = true,
-                    DirtyNotification::RootOffline => {}
+                    DirtyNotification::RootOffline => {
+                        let mut away = away.lock().unwrap_or_else(PoisonError::into_inner);
+                        away.insert(root_path.clone());
+                    }
                 }
                 let _ = requests.send(Request::Changed(scope));
             })
@@ -181,6 +224,7 @@ impl Service {
     /// Publishes what the index says without looking at the folders.
     fn show_last_known(&self) -> Result<(), EngineError> {
         let engine = self.open_engine()?;
+        engine.retry_videos()?;
         let configured = self.configured();
         let online = engine.read_index(|index| reachable_volumes(index, &configured))?;
         self.publish(&engine, &online)?;

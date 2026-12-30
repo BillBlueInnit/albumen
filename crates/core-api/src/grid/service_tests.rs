@@ -309,6 +309,96 @@ fn watching_notices_added_edited_and_deleted_photos() {
     handle.shutdown();
 }
 
+/// As if a drive was unplugged and plugged in again.
+#[cfg(any(windows, target_os = "linux"))]
+#[test]
+fn a_folder_that_was_away_comes_back() {
+    let tmp = TempDir::new().unwrap();
+    let (photos, elsewhere) = (tmp.path().join("photos"), tmp.path().join("elsewhere"));
+    fs::create_dir_all(photos.join("trip")).unwrap();
+    write_bytes(&photos.join("trip/a.jpg"), &make_jpeg(32, 24));
+    let paths = EnginePaths::new(tmp.path().join("data"), tmp.path().join("cache"));
+    let live = LibraryConfig {
+        folders: folders(&[&photos], AutoScanSetting::Live),
+        ..config(&paths, &[])
+    };
+    let (mut handle, events) = CoreHandle::start_library(live);
+    wait_for_scan(&mut handle, &events);
+    assert_eq!(handle.item_count(), 1);
+    let first = handle.query_items(0, 1)[0].id;
+    let mut wait_until = |what: &str, done: &dyn Fn(&CoreHandle) -> bool| {
+        let start = Instant::now();
+        while !done(&handle) {
+            assert!(start.elapsed() < TIMEOUT, "{what}");
+            let _ = events.recv_timeout(Duration::from_millis(50));
+            handle.refresh();
+        }
+    };
+
+    // Windows does not rename a folder that is being watched.
+    if fs::rename(&photos, &elsewhere).is_ok() {
+        // It is still shown, but cannot be opened.
+        wait_until("the photo is away", &|h| {
+            h.item_count() == 1 && h.query_items(0, 1)[0].is_offline
+        });
+        write_bytes(&elsewhere.join("b.jpg"), &make_jpeg(40, 24));
+        fs::rename(&elsewhere, &photos).unwrap();
+        wait_until("both photos are there", &|h| h.item_count() == 2);
+        wait_until("the first one is what it was before", &|h| {
+            let items = h.query_items(0, 2);
+            items
+                .iter()
+                .any(|item| item.id == first && !item.is_offline)
+        });
+        write_bytes(&photos.join("trip/c.jpg"), &make_jpeg(48, 24));
+        wait_until("it is watched again", &|h| h.item_count() == 3);
+    }
+    handle.shutdown();
+}
+
+/// Photos in folders that cannot be read now are kept, and the others still change.
+#[cfg(unix)]
+#[test]
+fn a_folder_without_permission_keeps_its_photos() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = TempDir::new().unwrap();
+    let photos = tmp.path().join("photos");
+    let (locked, open) = (photos.join("locked"), photos.join("open"));
+    for folder in [&locked, &open] {
+        fs::create_dir_all(folder.join("deep")).unwrap();
+        write_bytes(&folder.join("a.jpg"), &make_jpeg(32, 24));
+        write_bytes(&folder.join("deep/b.jpg"), &make_jpeg(40, 24));
+    }
+    let paths = EnginePaths::new(tmp.path().join("data"), tmp.path().join("cache"));
+    let (mut handle, events) = CoreHandle::start_library(config(&paths, &[&photos]));
+    wait_for_scan(&mut handle, &events);
+    assert_eq!(handle.item_count(), 4);
+
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    let is_locked = fs::read_dir(&locked).is_err();
+    fs::remove_file(open.join("deep/b.jpg")).unwrap();
+    handle.send(CoreCommand::Rescan(ScanScope {
+        full: true,
+        ..ScanScope::default()
+    }));
+    wait_for_scan(&mut handle, &events);
+    // The administrator can read everything.
+    assert_eq!(handle.item_count(), 3);
+
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+    if is_locked {
+        fs::remove_file(locked.join("a.jpg")).unwrap();
+        handle.send(CoreCommand::Rescan(ScanScope {
+            full: true,
+            ..ScanScope::default()
+        }));
+        wait_for_scan(&mut handle, &events);
+        assert_eq!(handle.item_count(), 2);
+    }
+    handle.shutdown();
+}
+
 #[test]
 fn folders_can_be_added_and_removed_while_the_library_is_open() {
     let tmp = TempDir::new().unwrap();

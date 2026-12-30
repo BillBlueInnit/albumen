@@ -80,6 +80,7 @@ pub struct ViewerFrame {
     pub height: u32,
     /// Size of the photo, which may be larger.
     pub full_size: (u32, u32),
+    /// Colors are multiplied with their opacity.
     pub rgba8: Vec<u8>,
     pub format: ImageFormat,
 }
@@ -175,8 +176,11 @@ pub fn fast_open_image(
     };
     let has = decoded.width.min(decoded.height);
     let edge = short_edge.map_or(has, |edge| edge_to_keep(edge, has));
-    let (width, height, rgba8) =
+    let (width, height, mut rgba8) =
         upright_cover(decoded, edge).map_err(|e| ViewerError::Decode(e.to_string()))?;
+    if format != ImageFormat::Jpeg {
+        albumen_thumb::premultiply(&mut rgba8);
+    }
 
     Ok(ViewerFrame {
         path: path.to_path_buf(),

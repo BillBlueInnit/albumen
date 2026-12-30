@@ -346,13 +346,14 @@ impl IndexDb {
         update_item_search_meta_conn(&self.conn, file_id, meta)
     }
 
-    /// Updates the 64-bit perceptual `dHash` stored as an `i64` bitcast for `file_id`.
-    pub fn update_item_dhash(
-        &mut self,
-        file_id: FileId,
-        dhash: Option<u64>,
-    ) -> Result<(), DbError> {
-        update_item_dhash_conn(&self.conn, file_id, dhash)
+    /// Files get their perceptual hash with everything else that was read from them.
+    #[cfg(test)]
+    pub(crate) fn update_item_dhash(&self, id: FileId, dhash: Option<u64>) -> Result<(), DbError> {
+        let bits = dhash.map(u64::cast_signed);
+        self.conn
+            .execute("UPDATE files SET dhash = ?1 WHERE id = ?2;", (bits, id.0))
+            .map_err(map_sqlite)?;
+        Ok(())
     }
 
     pub(crate) fn begin_immediate(&mut self) -> Result<rusqlite::Transaction<'_>, DbError> {
@@ -514,9 +515,16 @@ impl IndexReader {
         get_item_search_meta_conn(&self.conn, file_id)
     }
 
-    /// Reads the 64-bit perceptual `dHash` stored for `file_id` (bitcast from `i64`).
-    pub fn get_item_dhash(&self, file_id: FileId) -> Result<Option<u64>, DbError> {
-        get_item_dhash_conn(&self.conn, file_id)
+    #[cfg(test)]
+    pub(crate) fn get_item_dhash(&self, id: FileId) -> Result<Option<u64>, DbError> {
+        let bits: Option<Option<i64>> = self
+            .conn
+            .query_row("SELECT dhash FROM files WHERE id = ?1;", [id.0], |row| {
+                row.get(0)
+            })
+            .optional()
+            .map_err(map_sqlite)?;
+        Ok(bits.flatten().map(i64::cast_unsigned))
     }
 
     /// Exposes the underlying read-only connection for intra-crate query modules.
@@ -1282,19 +1290,6 @@ pub(crate) fn update_item_search_meta_conn(
     Ok(())
 }
 
-pub(crate) fn update_item_dhash_conn(
-    conn: &Connection,
-    file_id: FileId,
-    dhash: Option<u64>,
-) -> Result<(), DbError> {
-    let mut stmt = conn
-        .prepare_cached("UPDATE files SET dhash = ?1 WHERE id = ?2;")
-        .map_err(map_sqlite)?;
-    let bits = dhash.map(|v| i64::from_ne_bytes(v.to_ne_bytes()));
-    stmt.execute(params![bits, file_id.0]).map_err(map_sqlite)?;
-    Ok(())
-}
-
 pub(crate) fn get_item_search_meta_conn(
     conn: &Connection,
     file_id: FileId,
@@ -1319,22 +1314,6 @@ pub(crate) fn get_item_search_meta_conn(
     })
     .optional()
     .map_err(map_sqlite)
-}
-
-pub(crate) fn get_item_dhash_conn(
-    conn: &Connection,
-    file_id: FileId,
-) -> Result<Option<u64>, DbError> {
-    let mut stmt = conn
-        .prepare_cached("SELECT dhash FROM files WHERE id = ?1;")
-        .map_err(map_sqlite)?;
-    let found: Option<Option<i64>> = stmt
-        .query_row([file_id.0], |row| row.get(0))
-        .optional()
-        .map_err(map_sqlite)?;
-    Ok(found
-        .flatten()
-        .map(|bits| u64::from_ne_bytes(bits.to_ne_bytes())))
 }
 
 pub(crate) fn row_to_item(row: &Row<'_>) -> rusqlite::Result<ItemRecord> {

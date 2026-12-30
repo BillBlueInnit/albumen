@@ -554,6 +554,7 @@ impl CoreHandle {
                 shared: Arc::clone(&shared),
                 events: tx.clone(),
                 requests: requests.clone(),
+                away: Arc::default(),
             };
             match thread::Builder::new()
                 .name("albumen-library".into())

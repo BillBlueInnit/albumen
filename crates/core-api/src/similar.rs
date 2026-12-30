@@ -940,7 +940,7 @@ mod tests {
 
     #[test]
     fn find_similar_from_index_round_trips_via_writer_cmd() {
-        use albumen_db::{DbWriteCmd, DbWriterHandle, IndexDb};
+        use albumen_db::{DbWriteCmd, DbWriterHandle, FileContents, IndexDb, ItemSearchMeta};
         use albumen_model::{
             ContentHash, DualTime, ImageFormat, ItemRecord, MediaEntry, MediaKind, Orientation,
             TimeSource,
@@ -1034,24 +1034,29 @@ mod tests {
             .unwrap();
 
         let writer = DbWriterHandle::spawn(db).unwrap();
-        writer
-            .send(DbWriteCmd::UpdateItemDhash {
-                id: ids[0],
-                dhash: 0x8000_0000_0000_0000,
-            })
-            .unwrap();
-        writer
-            .send(DbWriteCmd::UpdateItemDhash {
-                id: ids[1],
-                dhash: 0x8000_0000_0000_0003, // distance 2
-            })
-            .unwrap();
-        writer
-            .send(DbWriteCmd::UpdateItemDhash {
-                id: ids[2],
-                dhash: 0x0FFF_FFFF_FFFF_FFFF,
-            })
-            .unwrap();
+        // The first two differ in two bits.
+        let hashes = [1 << 63, (1 << 63) | 0b11, 0x0FFF_FFFF_FFFF_FFFF];
+        for (n, (&id, dhash)) in ids.iter().zip(hashes).enumerate() {
+            let contents = FileContents {
+                content_hash: ContentHash([n as u8 + 1; 32]),
+                size: Some((100, 100)),
+                orientation: Orientation::IDENTITY,
+                time: None,
+                dhash: Some(dhash),
+                search: ItemSearchMeta::default(),
+                grid_thumb: None,
+                video: None,
+                live_id: None,
+                clip: None,
+                status: FileStatus::Online,
+            };
+            writer
+                .send(DbWriteCmd::StoreContents {
+                    id,
+                    contents: Box::new(contents),
+                })
+                .unwrap();
+        }
         writer.shutdown().unwrap();
 
         let clusters = SimilarService::find_similar_from_index(&db_path, false, 4).unwrap();

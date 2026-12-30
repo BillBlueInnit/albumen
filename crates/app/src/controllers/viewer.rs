@@ -5,7 +5,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use albumen_core_api::metadata_api::probe_is_cloud_placeholder;
 use albumen_core_api::viewer::{
@@ -138,22 +138,35 @@ struct DecodeJob {
     short_edge: Option<u32>,
 }
 
-/// The displayed photo always decodes before its neighbors.
+/// Photos to decode, where only the last request counts.
 #[derive(Default)]
-struct DecodeQueue {
-    active: Option<DecodeJob>,
-    prefetch: VecDeque<DecodeJob>,
-}
+struct DecodeQueue(VecDeque<DecodeJob>);
 
 impl JobQueue for DecodeQueue {
     type Job = DecodeJob;
 
     fn pop(&mut self) -> Option<DecodeJob> {
-        self.active.take().or_else(|| self.prefetch.pop_front())
+        self.0.pop_front()
     }
 
     fn discard_on_shutdown(&mut self) {
-        *self = Self::default();
+        self.0.clear();
+    }
+}
+
+/// Decodes the neighbours of the open photo. A decoder cannot be interrupted, so they have
+/// a thread of their own, and going on never waits for a photo that was left behind.
+struct Prefetcher {
+    worker: Worker<DecodeQueue>,
+    /// The photo it works on.
+    current: Arc<Mutex<Option<PathBuf>>>,
+}
+
+impl Prefetcher {
+    fn is_at(&self, path: &Path) -> bool {
+        self.current
+            .lock()
+            .is_ok_and(|current| current.as_deref() == Some(path))
     }
 }
 
@@ -178,11 +191,13 @@ fn execute_decode(
     };
     // Esc or navigation may have superseded a decode while it was running.
     // Avoid allocating and copying another full RGBA buffer for a discarded frame.
-    if latest.is_stale(job.generation) {
+    // The user may have gone on to a neighbour, which is just what it was decoded for.
+    let is_wanted = || job.kind == WorkerJobKind::Prefetch || !latest.is_stale(job.generation);
+    if !is_wanted() {
         return None;
     }
     let result = result.map(DecodedPhoto::from);
-    (!latest.is_stale(job.generation)).then_some(WorkerResult {
+    is_wanted().then_some(WorkerResult {
         generation: job.generation,
         kind: job.kind,
         path: job.path,
@@ -240,6 +255,7 @@ pub(crate) struct ViewerController {
     poison_journal: Option<PathBuf>,
     latest: Generation,
     worker: Option<Worker<DecodeQueue>>,
+    prefetcher: Option<Prefetcher>,
     active_gen: u64,
     scale_factor: f64,
     /// The photo that is being decoded because the user is about to open it.
@@ -274,6 +290,7 @@ impl ViewerController {
             poison_journal,
             latest: Generation::default(),
             worker: None,
+            prefetcher: None,
             active_gen: 0,
             scale_factor: 1.0,
             expected: None,
@@ -284,6 +301,32 @@ impl ViewerController {
     /// Attaches the single persistent background decode/prefetch worker.
     pub(crate) fn attach_worker(&mut self, on_done: WorkerDoneCallback) {
         if self.worker.is_none() {
+            let journal = self.poison_journal.clone();
+            let latest = self.latest.clone();
+            let current = Arc::new(Mutex::new(None));
+            let working_on = current.clone();
+            let deliver = on_done.clone();
+            let worker = Worker::spawn("albumen-viewer-prefetch", move || {
+                move |job: DecodeJob| {
+                    if latest.is_stale(job.generation) {
+                        return;
+                    }
+                    let note = |path| {
+                        if let Ok(mut current) = working_on.lock() {
+                            *current = path;
+                        }
+                    };
+                    note(Some(job.path.clone()));
+                    // From here on it is finished, even if the generation changes.
+                    let latest = Generation::default();
+                    if let Some(result) = execute_decode(journal.as_deref(), &latest, job) {
+                        deliver(result);
+                    }
+                    note(None);
+                }
+            });
+            self.prefetcher = Some(Prefetcher { worker, current });
+
             let journal = self.poison_journal.clone();
             let latest = self.latest.clone();
             self.worker = Some(Worker::spawn("albumen-viewer-worker", move || {
@@ -299,6 +342,7 @@ impl ViewerController {
     /// Cleanly cancels pending jobs and joins the persistent worker thread.
     pub(crate) fn shutdown(&mut self) {
         self.latest.bump();
+        self.prefetcher = None;
         if let Some(mut worker) = self.worker.take() {
             worker.shutdown();
         }
@@ -726,8 +770,27 @@ impl ViewerController {
     /// `Some(result)` only when the UI should refresh the displayed active image.
     pub(crate) fn apply_worker_result(
         &mut self,
-        res: WorkerResult,
+        mut res: WorkerResult,
     ) -> Option<Result<Image, ViewerError>> {
+        if res.kind == WorkerJobKind::Prefetch {
+            if !self.is_open {
+                return None;
+            }
+            let is_waited_for = self.current_path.as_ref() == Some(&res.path)
+                && !self.frame_cache.contains_key(&res.path);
+            if !is_waited_for {
+                if let Ok(photo) = res.result
+                    && self.neighbours().contains(&Some(&res.path))
+                {
+                    self.keep_window_cache(res.path, photo.into());
+                }
+                return None;
+            }
+            // The user has gone on to it meanwhile. Another request for it is not needed.
+            self.active_gen = self.latest.bump();
+            res.generation = self.active_gen;
+            res.kind = WorkerJobKind::Active;
+        }
         if res.generation < self.active_gen {
             return None;
         }
@@ -746,13 +809,7 @@ impl ViewerController {
         }
 
         match res.kind {
-            WorkerJobKind::Skim => None,
-            WorkerJobKind::Prefetch => {
-                if let Ok(photo) = res.result {
-                    self.keep_window_cache(res.path, photo.into());
-                }
-                None
-            }
+            WorkerJobKind::Skim | WorkerJobKind::Prefetch => None,
             WorkerJobKind::Active | WorkerJobKind::ActivePreserveView => {
                 if self.current_path.as_ref() != Some(&res.path) {
                     return None;
@@ -814,22 +871,33 @@ impl ViewerController {
         };
         let generation = self.latest.bump();
         self.active_gen = generation;
+        let mut is_coming = false;
+        if let Some(prefetcher) = &self.prefetcher {
+            prefetcher.worker.submit(|queue| queue.0.clear());
+            is_coming = kind == WorkerJobKind::Active && prefetcher.is_at(&path);
+        }
         worker.submit(|queue| {
-            queue.prefetch.clear();
-            queue.active = Some(DecodeJob {
-                generation,
-                kind,
-                path,
-                short_edge,
-            });
+            queue.0.clear();
+            if !is_coming {
+                queue.0.push_back(DecodeJob {
+                    generation,
+                    kind,
+                    path,
+                    short_edge,
+                });
+            }
         });
         true
     }
 
     fn cancel_image_jobs(&mut self) {
         self.active_gen = self.latest.bump();
-        if let Some(worker) = &self.worker {
-            worker.submit(|queue| *queue = DecodeQueue::default());
+        let prefetcher = self
+            .prefetcher
+            .as_ref()
+            .map(|prefetcher| &prefetcher.worker);
+        for worker in self.worker.iter().chain(prefetcher) {
+            worker.submit(|queue| queue.0.clear());
         }
     }
 
@@ -910,7 +978,7 @@ impl ViewerController {
     }
 
     fn kick_neighbor_prefetch(&self) {
-        let Some(worker) = self.worker.as_ref() else {
+        let Some(prefetcher) = self.prefetcher.as_ref() else {
             return;
         };
         let targets: Vec<PathBuf> = self
@@ -919,6 +987,7 @@ impl ViewerController {
             .take(self.room_for_neighbours())
             .flatten()
             .filter(|path| !is_video(path) && !self.frame_cache.contains_key(*path))
+            .filter(|path| !prefetcher.is_at(path))
             .cloned()
             .collect();
         if targets.is_empty() {
@@ -926,8 +995,8 @@ impl ViewerController {
         }
         let generation = self.latest.current();
         let short_edge = self.screen_edge();
-        worker.submit(|queue| {
-            queue.prefetch = targets
+        prefetcher.worker.submit(|queue| {
+            queue.0 = targets
                 .into_iter()
                 .map(|path| DecodeJob {
                     generation,
@@ -997,6 +1066,36 @@ mod tests {
         vc.zoom_step(true);
         vc.sharpen();
         assert_eq!(vc.expected, None);
+    }
+
+    #[test]
+    fn a_neighbour_that_is_already_being_decoded_is_shown_when_it_arrives() {
+        let paths: Vec<PathBuf> = (0..5).map(|n| format!("/none/{n}.jpg").into()).collect();
+        let mut vc = ViewerController::new(None);
+        let tile = SourceRect::default();
+        vc.begin_open_async(paths[0].clone(), paths.clone(), tile, None, 800., 600.);
+        let requested = vc.active_gen;
+        let prefetched = |index: usize| WorkerResult {
+            generation: requested,
+            kind: WorkerJobKind::Prefetch,
+            path: paths[index].clone(),
+            result: Ok(photo(1200, 900, (4000, 3000))),
+        };
+        // Going on makes the request old, but not the photo.
+        vc.navigate_async(1, None, Pace::Step);
+        assert!(vc.active_gen > requested || vc.worker.is_none());
+        vc.active_gen = vc.latest.bump();
+        let shown = vc.apply_worker_result(prefetched(1)).expect("shown");
+        assert_eq!(shown.expect("image").size().width, 1200);
+        assert_eq!(vc.viewport().image_width, 4000.0);
+        // Another request for the same photo is not shown a second time.
+        assert!(vc.apply_worker_result(prefetched(1)).is_none());
+        // A neighbour is kept, any other photo is not.
+        assert!(vc.apply_worker_result(prefetched(2)).is_none());
+        assert!(vc.apply_worker_result(prefetched(4)).is_none());
+        assert!(vc.frame_cache.contains_key(&paths[2]) && !vc.frame_cache.contains_key(&paths[4]));
+        vc.close(None);
+        assert!(vc.apply_worker_result(prefetched(1)).is_none());
     }
 
     #[test]

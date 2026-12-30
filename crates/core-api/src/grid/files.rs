@@ -104,7 +104,10 @@ impl FolderFiles {
         let journal = self.journal.as_deref();
         fast_open_image(path, MAX_ORIGINAL_PIXELS, Some(edge), journal)
             .ok()
-            .map(|frame| (frame.width, frame.height, frame.rgba8))
+            .map(|mut frame| {
+                albumen_thumb::on_white(&mut frame.rgba8);
+                (frame.width, frame.height, frame.rgba8)
+            })
     }
 }
 

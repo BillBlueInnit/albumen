@@ -213,9 +213,6 @@ impl HeadlessEngine {
         let reader = index_db.open_reader()?;
         let poison_journal = Arc::new(PoisonJournal::open(config.paths.poison_journal_path())?);
         let writer = DbWriterHandle::spawn(index_db)?;
-        if cfg!(target_os = "linux") && albumen_media::playback_supported() {
-            writer.send(DbWriteCmd::RetryVideos)?;
-        }
 
         let thumbs_dir = config.paths.thumbs_dir();
         if index_was_rebuilt {
@@ -369,6 +366,17 @@ impl HeadlessEngine {
             }
         })?;
         writer.flush()?;
+        Ok(())
+    }
+
+    /// Tries videos again that could not be read, because the formats for them may have been
+    /// installed since then.
+    pub(crate) fn retry_videos(&self) -> Result<(), EngineError> {
+        if cfg!(target_os = "linux") && albumen_media::playback_supported() {
+            let writer = self.writer()?;
+            writer.send(DbWriteCmd::RetryVideos)?;
+            writer.flush()?;
+        }
         Ok(())
     }
 
