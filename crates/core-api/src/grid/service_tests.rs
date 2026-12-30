@@ -31,7 +31,7 @@ fn make_jpeg(width: u32, height: u32) -> Vec<u8> {
 }
 
 /// `make_jpeg` with the note in which an iPhone stores the identifier of a Live Photo.
-fn live_jpeg() -> Vec<u8> {
+pub(crate) fn live_jpeg() -> Vec<u8> {
     let mut note = b"Apple iOS\0\0\x01MM\0\x01\0\x11\0\x02\0\0\0\x25\0\0\0\x20\0\0\0\0".to_vec();
     note.extend(LIVE_ID.as_bytes());
     note.push(0);
@@ -515,38 +515,18 @@ fn collections_share_one_timeline() {
     handle.open(Collection::Favorites);
     assert_eq!(names(&handle), ["b.jpg", "top.jpg"]);
 
-    let create = |name: &str, items: &[model::FileId]| LibraryEdit::CreateAlbum {
-        name: name.to_owned(),
-        items: items.to_vec(),
-    };
-    assert_eq!(
-        apply_edit(&mut handle, &events, create("  ", &[])),
-        Err(EditError::InvalidName)
-    );
-    let album = apply_edit(&mut handle, &events, create("精选", &ids[..2]))
-        .unwrap()
-        .created_album
-        .unwrap();
-    assert_eq!(
-        apply_edit(&mut handle, &events, create(" 精选 ", &[])),
-        Err(EditError::NameTaken)
-    );
-    let add = LibraryEdit::AddToAlbum {
-        album,
-        items: vec![ids[1], ids[3]],
-    };
-    apply_edit(&mut handle, &events, add).unwrap();
-    handle.open(Collection::Album(album));
-    assert_eq!(names(&handle), ["c.jpg", "b.jpg", "top.jpg"]);
-    let remove = LibraryEdit::RemoveFromAlbum {
-        album,
-        items: vec![ids[0]],
-    };
-    apply_edit(&mut handle, &events, remove).unwrap();
-    assert_eq!(names(&handle), ["b.jpg", "top.jpg"]);
-    let summary = handle.albums().remove(0);
-    assert_eq!((summary.name.as_str(), summary.count), ("精选", 2));
-    assert_eq!(summary.cover, Some(ids[1]));
+    let albums = handle.albums();
+    assert_eq!(albums.len(), 2);
+    let direct = albums.iter().find(|a| a.path == photos).unwrap();
+    let nested = albums.iter().find(|a| a.path == trip).unwrap();
+    assert_eq!(direct.count, 1);
+    assert_eq!(nested.count, 3);
+    assert_eq!(nested.name, "第一天");
+    assert_eq!(nested.cover, Some(ids[0]));
+    handle.open(Collection::Album(direct.id));
+    assert_eq!(names(&handle), ["top.jpg"]);
+    handle.open(Collection::Album(nested.id));
+    assert_eq!(names(&handle), ["c.jpg", "b.jpg", "a.jpg"]);
 
     // A search result keeps the order of the timeline.
     handle.open(Collection::Items(

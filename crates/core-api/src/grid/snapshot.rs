@@ -111,6 +111,9 @@ pub(super) struct Root {
 
 #[derive(Debug, PartialEq)]
 pub(super) struct Album {
+    pub(super) path: PathBuf,
+    pub(super) root: PathBuf,
+    pub(super) offline: bool,
     pub(super) id: i64,
     pub(super) name: String,
     /// In timeline order.
@@ -136,19 +139,6 @@ impl Snapshot {
         let favorites: HashSet<ContentHash> = library.list_favorites()?.into_iter().collect();
         let times = crate::capture_time::overridden_times(library)?;
         let mut snapshot = Self::default();
-        let mut album_of: HashMap<ContentHash, Vec<usize>> = HashMap::new();
-        for album in library.list_albums()? {
-            for hash in library.list_album_items(album.id)? {
-                let position = snapshot.albums.len();
-                album_of.entry(hash).or_default().push(position);
-            }
-            snapshot.albums.push(Album {
-                id: album.id,
-                name: album.name,
-                rows: Vec::new(),
-            });
-        }
-        let mut members: Vec<(usize, FileId)> = Vec::new();
         // A scan can commit between pages. Keep the roots, durations and all
         // item pages on the same snapshot, then release it before sorting.
         index.with_snapshot(|index| {
@@ -188,9 +178,6 @@ impl Snapshot {
                             if let Some(time) = times.get(&hash) {
                                 row.set_time(*time);
                             }
-                            for &album in album_of.get(&hash).into_iter().flatten() {
-                                members.push((album, row.id));
-                            }
                         }
                         snapshot.rows.push(row);
                     }
@@ -199,14 +186,47 @@ impl Snapshot {
             Ok(())
         })?;
         snapshot.arrange();
-        for (album, id) in members {
-            if let Some(row) = snapshot.row_of(id) {
-                snapshot.albums[album].rows.push(row);
-            }
+        // Group once, after sorting. Each row contributes exactly once to
+        // its immediate parent. An empty ancestor has no album or cover.
+        let mut folders = std::collections::BTreeMap::<(u16, &str), Vec<u32>>::new();
+        for (i, row) in snapshot.rows.iter().enumerate() {
+            let parent = row.rel_path.rsplit_once('/').map_or("", |(dir, _)| dir);
+            folders
+                .entry((row.root, parent))
+                .or_default()
+                .push(i as u32);
         }
-        for album in &mut snapshot.albums {
-            album.rows.sort_unstable();
+        for ((index, dir), rows) in folders {
+            let root = &snapshot.roots[usize::from(index)];
+            let path = if dir.is_empty() {
+                root.path.clone()
+            } else {
+                root.path.join(dir)
+            };
+            let name = path
+                .file_name()
+                .unwrap_or(path.as_os_str())
+                .to_string_lossy()
+                .into_owned();
+            // A file ID can belong to only one album. Do not reuse an
+            // ordinal for a different folder after a rescan.
+            let id = rows
+                .iter()
+                .map(|&i| snapshot.rows[i as usize].id.0)
+                .min()
+                .unwrap_or_default();
+            snapshot.albums.push(Album {
+                id,
+                name,
+                path,
+                root: root.path.clone(),
+                offline: !root.is_online,
+                rows,
+            });
         }
+        snapshot
+            .albums
+            .sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.path.cmp(&b.path)));
         Ok(snapshot)
     }
 

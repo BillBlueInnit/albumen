@@ -22,25 +22,6 @@ pub enum LibraryEdit {
         items: Vec<FileId>,
         favorite: bool,
     },
-    CreateAlbum {
-        name: String,
-        items: Vec<FileId>,
-    },
-    RenameAlbum {
-        album: i64,
-        name: String,
-    },
-    DeleteAlbum {
-        album: i64,
-    },
-    AddToAlbum {
-        album: i64,
-        items: Vec<FileId>,
-    },
-    RemoveFromAlbum {
-        album: i64,
-        items: Vec<FileId>,
-    },
     /// Moves files to the recycle bin. Never deletes them for good.
     Recycle {
         items: Vec<FileId>,
@@ -53,13 +34,13 @@ pub struct EditOutcome {
     pub changed: usize,
     /// Photos that were left alone, for example because their drive is missing.
     pub skipped: usize,
-    pub created_album: Option<i64>,
     /// Files that are in the recycle bin now.
     pub recycled: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EditError {
+    Recovery,
     InvalidName,
     /// Another album has this name.
     NameTaken,
@@ -132,48 +113,7 @@ fn apply(paths: &EnginePaths, edit: &LibraryEdit) -> Result<EditOutcome, EditErr
             }
             Ok(outcome(items, hashes.len()))
         }
-        LibraryEdit::CreateAlbum { name, items } => {
-            require_free_name(library, name, None)?;
-            let album = AlbumsService::create_album(library, name, now)?;
-            let hashes = hashes_of(paths, items)?;
-            AlbumsService::add_album_items(library, album, &hashes, now)?;
-            Ok(EditOutcome {
-                created_album: Some(album),
-                ..outcome(items, hashes.len())
-            })
-        }
-        LibraryEdit::RenameAlbum { album, name } => {
-            require_free_name(library, name, Some(*album))?;
-            AlbumsService::rename_album(library, *album, name, now)?;
-            Ok(EditOutcome::default())
-        }
-        LibraryEdit::DeleteAlbum { album } => {
-            AlbumsService::delete_album(library, *album)?;
-            Ok(EditOutcome::default())
-        }
-        LibraryEdit::AddToAlbum { album, items } => {
-            let hashes = hashes_of(paths, items)?;
-            AlbumsService::add_album_items(library, *album, &hashes, now)?;
-            Ok(outcome(items, hashes.len()))
-        }
-        LibraryEdit::RemoveFromAlbum { album, items } => {
-            let hashes = hashes_of(paths, items)?;
-            AlbumsService::remove_album_items(library, *album, &hashes, now)?;
-            Ok(outcome(items, hashes.len()))
-        }
         LibraryEdit::Recycle { items } => recycle(paths, items),
-    }
-}
-
-/// Two albums with one name could not be told apart in a menu.
-fn require_free_name(library: &LibraryDb, name: &str, own: Option<i64>) -> Result<(), EditError> {
-    let taken = AlbumsService::list_albums(library)?
-        .iter()
-        .any(|album| Some(album.id) != own && album.name == name.trim());
-    if taken {
-        Err(EditError::NameTaken)
-    } else {
-        Ok(())
     }
 }
 

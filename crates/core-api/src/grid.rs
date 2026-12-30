@@ -21,7 +21,7 @@ mod edit;
 mod files;
 mod service;
 #[cfg(test)]
-mod service_tests;
+pub(crate) mod service_tests;
 mod snapshot;
 #[cfg(test)]
 pub(crate) mod test_files;
@@ -1098,8 +1098,15 @@ impl LibraryThumbs {
                     crate::cloud::CloudThumbOutcome::Cached {
                         width,
                         height,
-                        rgba8,
-                    } => Some((width, height, rgba8)),
+                        mut rgba8,
+                    } => {
+                        albumen_thumb::color::to_display(
+                            &mut rgba8,
+                            None,
+                            model::ColorSpaceHint::Srgb,
+                        );
+                        Some((width, height, rgba8))
+                    }
                     _ => None,
                 }
             }
@@ -1108,7 +1115,13 @@ impl LibraryThumbs {
                 let request =
                     DecodeRequest::from_bytes(bytes, model::ImageFormat::Jpeg, MAX_STORED_PIXELS);
                 let image = self.decoders.decode(&request).ok()?;
-                Some((image.width, image.height, image.rgba))
+                let mut rgba = image.rgba;
+                albumen_thumb::color::to_display(
+                    &mut rgba,
+                    image.icc_profile.as_deref(),
+                    image.color_hint,
+                );
+                Some((image.width, image.height, rgba))
             }
         }
     }
@@ -1122,8 +1135,12 @@ impl LibraryThumbs {
         let bytes = read_local_file(&path, MAX_ORIGINAL_BYTES).ok()??;
         let mut request = DecodeRequest::from_bytes(bytes, format, MAX_ORIGINAL_PIXELS);
         request.short_edge = Some(edge);
-        let image = self.decoders.decode(&request).ok()?;
-        albumen_thumb::upright_cover(image, edge).ok()
+        let mut image = self.decoders.decode(&request).ok()?;
+        let icc = image.icc_profile.take();
+        let hint = std::mem::replace(&mut image.color_hint, model::ColorSpaceHint::Srgb);
+        let (w, h, mut rgba) = albumen_thumb::upright_cover(image, edge).ok()?;
+        albumen_thumb::color::to_display(&mut rgba, icc.as_deref(), hint);
+        Some((w, h, rgba))
     }
 }
 

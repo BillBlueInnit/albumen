@@ -93,7 +93,7 @@ pub struct MetadataSnapshotView {
 }
 
 /// One pending or saved tag edit submitted through [`MetadataService`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MetadataEdit {
     pub tag_id: String,
     pub value: Option<String>,
@@ -570,7 +570,7 @@ impl MetadataService {
     /// Validates edits and routes persistence (preserving `WriteDestination` return type).
     ///
     /// When `req.content_hash` is provided and an in-place write modifies file bytes,
-    /// favorites, albums, overrides, and undo history are automatically re-keyed in
+    /// favorites, overrides, and undo history are automatically re-keyed in
     /// `library.db`. Call [`Self::apply_edits_with_rekey`] when callers need the new
     /// [`ContentHash`] returned explicitly.
     pub fn apply_edits(
@@ -666,6 +666,19 @@ impl MetadataService {
                 None
             };
 
+            // Parse and validate both destinations before modifying either.
+            let prepared_sidecar =
+                if req.write_xmp_sidecar || (sidecar_exists && !sidecar_updates.is_empty()) {
+                    let mut doc = if sidecar_exists {
+                        read_sidecar(req.target, false)?.unwrap_or_default()
+                    } else {
+                        XmpDocument::default()
+                    };
+                    doc.apply_updates(&sidecar_updates);
+                    Some(doc.serialize_packet()?)
+                } else {
+                    None
+                };
             let wrote_file = !exif_edits.is_empty() || updated_xmp_packet.is_some();
             if wrote_file {
                 let write_req = MetadataEditRequest {
@@ -678,24 +691,16 @@ impl MetadataService {
                 keep_time(req.target, time);
             }
 
-            // Update sidecar when explicitly requested OR when an existing sidecar
-            // would otherwise mask the newly written file values.
-            if req.write_xmp_sidecar || (sidecar_exists && !sidecar_updates.is_empty()) {
-                let mut sidecar_doc = if sidecar_exists {
-                    read_sidecar(req.target, false)?.unwrap_or_default()
-                } else {
-                    XmpDocument::default()
-                };
-                sidecar_doc.apply_updates(&sidecar_updates);
-                let sidecar_bytes = sidecar_doc.serialize_packet()?;
-                let _ = write_sidecar_atomic(req.target, &sidecar_bytes, false, hooks)?;
-            }
-
+            // Rekey as soon as the primary file is committed. A failed
+            // secondary write must not detach favorites from the new bytes.
             let new_hash = if wrote_file {
                 rekey_after_in_place_write(req.target, req.content_hash, library)?
             } else {
                 req.content_hash
             };
+            if let Some(bytes) = prepared_sidecar {
+                write_sidecar_atomic(req.target, &bytes, false, hooks)?;
+            }
 
             return Ok((WriteDestination::InPlaceFile, new_hash));
         }
@@ -753,7 +758,7 @@ impl MetadataService {
     /// * Writable formats (JPEG/PNG/WebP): uses single-read
     ///   [`rotate_file_orientation`] against the file's actual orientation,
     ///   clears any stale `ifd0.orientation` override in `library.db`, and
-    ///   re-keys favorites/albums/overrides if the content hash changed.
+    ///   re-keys favorites/overrides if the content hash changed.
     /// * Read-only formats (HEIF/AVIF/GIF/Unknown): persists the composed
     ///   orientation as a `library.db` override.
     #[allow(clippy::too_many_arguments)]
@@ -1031,8 +1036,6 @@ mod tests {
         let old_hash = compute_content_hash(&jpg_path, raw_jpg.len() as u64, false).unwrap();
 
         lib.set_favorite(old_hash, true, 100).unwrap();
-        let album_id = lib.create_album("Favorites", 100).unwrap();
-        lib.add_album_items(album_id, &[old_hash], 100).unwrap();
         lib.upsert_override(old_hash, "ifd0.orientation", r#""8""#, None, 100)
             .unwrap();
 
@@ -1081,7 +1084,6 @@ mod tests {
         let new_hash = new_hash_opt.unwrap();
         assert_ne!(new_hash, old_hash);
         assert!(lib.is_favorite(new_hash).unwrap());
-        assert_eq!(lib.list_album_items(album_id).unwrap(), vec![new_hash]);
         assert!(suppressor.is_suppressed(&jpg_path));
 
         // Second edit without explicit write_xmp_sidecar must still update existing sidecar!

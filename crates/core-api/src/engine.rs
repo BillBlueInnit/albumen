@@ -383,7 +383,12 @@ impl HeadlessEngine {
     /// Finds out which photos and movies are two halves of a Live Photo.
     pub(crate) fn pair_live_photos(&self, volume: VolumeId) -> Result<(), EngineError> {
         let writer = self.writer()?;
-        writer.send(DbWriteCmd::PairLivePhotos(volume))?;
+        let decisions = if albumen_media::playback_supported() {
+            Some(self.read_library(LibraryDb::live_decisions)?)
+        } else {
+            None
+        };
+        writer.send(DbWriteCmd::PairLivePhotos(volume, decisions))?;
         writer.flush()?;
         Ok(())
     }

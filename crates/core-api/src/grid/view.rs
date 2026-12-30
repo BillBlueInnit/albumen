@@ -29,6 +29,9 @@ pub enum Collection {
 /// A group of photos to choose from, with one of them as its picture.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AlbumSummary {
+    pub path: std::path::PathBuf,
+    pub root: std::path::PathBuf,
+    pub offline: bool,
     pub id: i64,
     pub name: String,
     pub count: usize,
@@ -130,6 +133,9 @@ impl Snapshot {
         self.albums
             .iter()
             .map(|album| AlbumSummary {
+                path: album.path.clone(),
+                root: album.root.clone(),
+                offline: album.offline,
                 id: album.id,
                 name: album.name.clone(),
                 count: album.rows.len(),

@@ -18,7 +18,6 @@ fn bench_library_100k() {
     let mut jpeg = make_jpeg(8, 8);
     // JPEG comment with a unique sequence number. Spread times over ten years.
     jpeg.splice(2..2, [0xff, 0xfe, 0, 6, 0, 0, 0, 0]);
-    let mut album = Vec::new();
     let mut favorites = Vec::new();
     for dir in 0..100 {
         let folder = photos.join(format!("year{:02}/trip{dir:02}", dir / 10));
@@ -26,9 +25,6 @@ fn bench_library_100k() {
         for n in 0..1000 {
             let id = dir * 1000 + n;
             jpeg[6..10].copy_from_slice(&(id as u32).to_be_bytes());
-            if id % 10 == 0 {
-                album.push(albumen_scan::hash_bytes(&jpeg));
-            }
             if id % 100 == 0 {
                 favorites.push(albumen_scan::hash_bytes(&jpeg));
             }
@@ -60,8 +56,6 @@ fn bench_library_100k() {
     engine.shutdown().unwrap();
 
     let mut library = LibraryDb::open(&paths.library_db_path(), &paths.backups_dir()).unwrap();
-    let id = library.create_album("Trips", 1).unwrap();
-    library.add_album_items(id, &album, 1).unwrap();
     for hash in favorites {
         library.set_favorite(hash, true, 1).unwrap();
     }
@@ -86,6 +80,7 @@ fn bench_library_100k() {
     assert!(!wait_for_scan(&mut handle, &events));
     eprintln!("open cached library {:?}", start.elapsed());
     assert_eq!(handle.item_count(), COUNT);
+    let id = handle.albums()[0].id;
     let mut open = |label: &str, collection: Collection, count: usize| {
         let mut times = [Duration::ZERO; 31];
         for time in &mut times {
@@ -116,7 +111,7 @@ fn bench_library_100k() {
         COUNT / 10,
     );
     open("favorites", Collection::Favorites, COUNT / 100);
-    open("album", Collection::Album(id), COUNT / 10);
+    open("album", Collection::Album(id), COUNT / 100);
     for (text, count) in [("trip35", 1000), ("IMG", COUNT)] {
         let filter = SearchFilter {
             text: Some(text.into()),

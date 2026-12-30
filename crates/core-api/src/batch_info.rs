@@ -4,6 +4,10 @@
 //! be changed is reported and does not stop the others.
 #![forbid(unsafe_code)]
 
+use albumen_metadata::{MetadataError, sidecar_path_for};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -153,13 +157,111 @@ pub enum InfoProblem {
     Unsupported,
     /// The library could not be written.
     Library,
+    Conflict,
+    Stopped,
+    Partial,
 }
 
-/// What is needed to take a change back.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// The index hash may be sampled. The undo guard always hashes every byte,
+/// including the XMP sidecar, and snapshots overrides separately.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct FileState {
+    hash: [u8; 32],
+    image: [u8; 32],
+    sidecar: Option<[u8; 32]>,
+    overrides: Vec<(String, String, i64)>,
+}
+
+pub(crate) fn digest(path: &Path) -> Result<[u8; 32], InfoProblem> {
+    let mut file = albumen_scan::open_local(path).map_err(|_| InfoProblem::Locked)?;
+    let mut hasher = Sha256::new();
+    use std::io::Read;
+    let mut block = [0u8; 32 * 1024];
+    loop {
+        let n = file.read(&mut block).map_err(|_| InfoProblem::Locked)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&block[..n]);
+    }
+    Ok(hasher.finalize().into())
+}
+
+fn sidecar_digest(path: &Path) -> Result<Option<[u8; 32]>, InfoProblem> {
+    let side = sidecar_path_for(path);
+    match std::fs::symlink_metadata(&side) {
+        Ok(meta) if meta.is_file() => digest(&side).map(Some),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        _ => Err(InfoProblem::Locked),
+    }
+}
+
+impl FileState {
+    fn read(path: &Path, library: &LibraryDb) -> Result<Self, InfoProblem> {
+        let hash = compute_local_content_hash(path, false).map_err(|e| problem_of(&e, path))?;
+        let overrides = library
+            .list_overrides(hash)
+            .map_err(|_| InfoProblem::Library)?
+            .into_iter()
+            .map(|r| (r.field_key, r.value_json, r.updated_at_ms))
+            .collect();
+        Ok(Self {
+            hash: hash.0,
+            image: digest(path)?,
+            sidecar: sidecar_digest(path)?,
+            overrides,
+        })
+    }
+}
+
+struct GuardedWrite<'a> {
+    inner: &'a dyn MetadataHooks,
+    path: &'a Path,
+    expected: &'a FileState,
+    committed: Cell<bool>,
+}
+
+impl MetadataHooks for GuardedWrite<'_> {
+    fn before_replace(&self, path: &Path) -> Result<(), MetadataError> {
+        self.inner.before_replace(path)
+    }
+    fn replace_atomic(&self, path: &Path, staged: &Path) -> Result<(), MetadataError> {
+        let primary = path == self.path;
+        let intact = if primary {
+            digest(path) == Ok(self.expected.image)
+                && sidecar_digest(path) == Ok(self.expected.sidecar)
+        } else {
+            path == sidecar_path_for(self.path)
+                && sidecar_digest(self.path) == Ok(self.expected.sidecar)
+        };
+        if !intact {
+            return Err(MetadataError::new(
+                MetadataErrorCode::HookFailed,
+                "file changed before replace",
+            ));
+        }
+        self.inner.replace_atomic(path, staged)?;
+        if primary {
+            self.committed.set(true);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InfoUndo {
-    item: InfoItem,
+    path: PathBuf,
     edits: Vec<MetadataEdit>,
+    expected: FileState,
+}
+
+pub fn previous_batch(library: &LibraryDb) -> Result<Vec<InfoUndo>, InfoProblem> {
+    library
+        .info_receipts()
+        .map_err(|_| InfoProblem::Library)?
+        .into_iter()
+        .map(|row| serde_json::from_str(&row).map_err(|_| InfoProblem::Library))
+        .collect()
 }
 
 #[derive(Debug, Default)]
@@ -169,11 +271,12 @@ pub struct InfoOutcome {
     pub failed: Vec<(PathBuf, InfoProblem)>,
     /// The user has stopped it. The files up to then stay changed.
     pub stopped: bool,
+    pub retry: Vec<InfoUndo>,
 }
 
 impl InfoOutcome {
     pub fn changed_paths(&self) -> impl Iterator<Item = &Path> {
-        self.changed.iter().map(|undo| undo.item.path.as_path())
+        self.changed.iter().map(|undo| undo.path.as_path())
     }
 }
 
@@ -199,50 +302,110 @@ impl InfoWriter<'_> {
         edit: &InfoEdit,
         on_progress: &mut dyn FnMut(usize),
     ) -> InfoOutcome {
-        self.each(items, on_progress, |writer, mut item| {
-            if item.is_video {
-                return Err((item.path, InfoProblem::Video));
+        let mut outcome = InfoOutcome::default();
+        let mut first = true;
+        for (i, mut item) in items.into_iter().enumerate() {
+            let path = item.path.clone();
+            if self.stop.load(Ordering::Acquire) {
+                outcome.stopped = true;
+                outcome.failed.push((path, InfoProblem::Stopped));
+                continue;
             }
-            let edits = writer.edits_for(&mut item, edit);
-            let edits = edits.map_err(|problem| (item.path.clone(), problem))?;
-            writer.write(item, edits)
-        })
+            let change = (|| {
+                if item.is_video {
+                    return Err(InfoProblem::Video);
+                }
+                if item.is_cloud_placeholder {
+                    return Err(InfoProblem::InCloud);
+                }
+                if path.to_str().is_none() {
+                    return Err(InfoProblem::Unsupported);
+                }
+                let before = FileState::read(&path, self.library)?;
+                if item.content_hash.is_some_and(|hash| hash.0 != before.hash) {
+                    return Err(InfoProblem::Conflict);
+                }
+                item.content_hash = Some(ContentHash(before.hash));
+                let edits = self.edits_for(&mut item, edit)?;
+                if edits.is_empty() {
+                    return Ok(());
+                }
+                let (undo, partial) = self.write(&path, item.format, edits, &before)?;
+                let stored = serde_json::to_string(&undo).ok().is_some_and(|row| {
+                    self.library
+                        .record_info_change(&path.to_string_lossy(), &row, first)
+                        .is_ok()
+                });
+                outcome.changed.push(undo);
+                if stored {
+                    first = false;
+                } else {
+                    self.stop.store(true, Ordering::Release);
+                }
+                if partial || !stored {
+                    return Err(InfoProblem::Partial);
+                }
+                Ok(())
+            })();
+            if let Err(problem) = change {
+                outcome.failed.push((path, problem));
+            }
+            on_progress(i + 1);
+        }
+        outcome
     }
 
-    /// Takes changes back, in a file that was edited since then only for the same fields.
-    /// This is not stopped half-way, because the rest could not be taken back later.
+    /// Remove only receipts for successful reversals. Independent failures
+    /// remain retryable, including after the next launch.
     pub fn undo(
         &mut self,
         changes: Vec<InfoUndo>,
         on_progress: &mut dyn FnMut(usize),
     ) -> InfoOutcome {
-        let writer = &mut InfoWriter {
-            library: &mut *self.library,
-            stop: &AtomicBool::new(false),
-            ..*self
-        };
-        writer.each(changes, on_progress, |writer, change| {
-            writer.write(change.item, change.edits)
-        })
-    }
-
-    fn each<T>(
-        &mut self,
-        work: Vec<T>,
-        on_progress: &mut dyn FnMut(usize),
-        change: impl Fn(&mut Self, T) -> Result<Option<InfoUndo>, (PathBuf, InfoProblem)>,
-    ) -> InfoOutcome {
         let mut outcome = InfoOutcome::default();
-        for (done, work) in work.into_iter().enumerate() {
+        for (i, mut change) in changes.into_iter().enumerate() {
+            let path = change.path.clone();
             if self.stop.load(Ordering::Acquire) {
                 outcome.stopped = true;
-                break;
+                outcome.failed.push((path, InfoProblem::Stopped));
+                outcome.retry.push(change);
+                continue;
             }
-            match change(self, work) {
-                Ok(undo) => outcome.changed.extend(undo),
-                Err(failure) => outcome.failed.push(failure),
+            let result = (|| {
+                let now = FileState::read(&path, self.library)?;
+                if now != change.expected {
+                    return Err(InfoProblem::Conflict);
+                }
+                let snap = MetadataService::load_snapshot(
+                    &path,
+                    ImageFormat::Unknown,
+                    Some(ContentHash(now.hash)),
+                    false,
+                    TagLocale::En,
+                    Some(self.library),
+                )
+                .map_err(|e| problem_of(&e, &path))?;
+                let (done, partial) = self.write(&path, snap.format, change.edits.clone(), &now)?;
+                if partial {
+                    change.expected = done.expected.clone();
+                    if let Ok(row) = serde_json::to_string(&change) {
+                        let _ =
+                            self.library
+                                .record_info_change(&path.to_string_lossy(), &row, false);
+                    }
+                    outcome.changed.push(done);
+                    return Err(InfoProblem::Partial);
+                }
+                outcome.changed.push(done);
+                self.library
+                    .forget_info_change(&path.to_string_lossy())
+                    .map_err(|_| InfoProblem::Library)
+            })();
+            if let Err(problem) = result {
+                outcome.failed.push((path, problem));
+                outcome.retry.push(change);
             }
-            on_progress(done + 1);
+            on_progress(i + 1);
         }
         outcome
     }
@@ -278,39 +441,46 @@ impl InfoWriter<'_> {
 
     fn write(
         &mut self,
-        mut item: InfoItem,
+        path: &Path,
+        format: ImageFormat,
         edits: Vec<MetadataEdit>,
-    ) -> Result<Option<InfoUndo>, (PathBuf, InfoProblem)> {
-        if edits.is_empty() {
-            return Ok(None);
-        }
+        before: &FileState,
+    ) -> Result<(InfoUndo, bool), InfoProblem> {
         let request = ApplyEditsRequest {
-            target: &item.path,
-            format: item.format,
-            is_cloud_placeholder: item.is_cloud_placeholder,
-            content_hash: item.content_hash,
+            target: path,
+            format,
+            is_cloud_placeholder: false,
+            content_hash: Some(ContentHash(before.hash)),
             edits: &edits,
             write_xmp_sidecar: false,
             now_ms: self.now_ms,
         };
-        match MetadataService::apply_edits_with_rekey(&request, self.library, self.hooks) {
-            Ok((_, hash)) => {
-                item.content_hash = hash;
-                let reversed = edits.into_iter().map(|edit| MetadataEdit {
-                    value: edit.prev_value,
-                    prev_value: edit.value,
-                    ..edit
-                });
-                Ok(Some(InfoUndo {
-                    edits: reversed.collect(),
-                    item,
-                }))
-            }
-            Err(error) => {
-                let problem = problem_of(&error, &item.path);
-                Err((item.path, problem))
-            }
+        let hooks = GuardedWrite {
+            inner: self.hooks,
+            path,
+            expected: before,
+            committed: Cell::new(false),
+        };
+        let result = MetadataService::apply_edits_with_rekey(&request, self.library, &hooks);
+        if let Err(ref error) = result
+            && !hooks.committed.get()
+        {
+            return Err(problem_of(error, path));
         }
+        let expected = FileState::read(path, self.library).map_err(|_| InfoProblem::Partial)?;
+        let reversed = edits.into_iter().map(|edit| MetadataEdit {
+            value: edit.prev_value,
+            prev_value: edit.value,
+            ..edit
+        });
+        Ok((
+            InfoUndo {
+                path: path.to_path_buf(),
+                edits: reversed.collect(),
+                expected,
+            },
+            result.is_err(),
+        ))
     }
 }
 
@@ -383,6 +553,59 @@ mod tests {
             let field = snapshot.fields.iter().find(|field| field.tag_id == tag);
             field.unwrap().value.clone()
         })
+    }
+
+    #[test]
+    fn undo_survives_reopen_and_refuses_replacement() {
+        let tmp = TempDir::new().unwrap();
+        let open =
+            || LibraryDb::open(&tmp.path().join("data/library.db"), &tmp.path().join("b")).unwrap();
+        let path = tmp.path().join("photo.jpg");
+        File::create(&path).unwrap().write_all(&jpeg()).unwrap();
+        let hooks = PlatformMetadataHooks::new(Arc::new(SelfWriteSuppressor::new()));
+        let stop = AtomicBool::new(false);
+        let mut db = open();
+        let mut writer = InfoWriter {
+            library: &mut db,
+            hooks: &hooks,
+            now_ms: 1,
+            stop: &stop,
+        };
+        let request = InfoEdit {
+            author: "test".into(),
+            ..InfoEdit::default()
+        };
+        let files = vec![
+            item(&path, ImageFormat::Jpeg),
+            item(&tmp.path().join("later.jpg"), ImageFormat::Jpeg),
+        ];
+        let outcome = writer.apply(files, &request, &mut |_| {
+            stop.store(true, Ordering::Release)
+        });
+        assert_eq!(outcome.changed.len(), 1);
+        assert_eq!(outcome.failed[0].1, InfoProblem::Stopped);
+        drop(db);
+        let mut db = open();
+        let changes = previous_batch(&db).unwrap();
+        assert_eq!(changes.len(), 1);
+        let before = fs::read(&path).unwrap();
+        File::create(&path)
+            .unwrap()
+            .write_all(b"replacement")
+            .unwrap();
+        stop.store(false, Ordering::Release);
+        let mut writer = InfoWriter {
+            library: &mut db,
+            hooks: &hooks,
+            now_ms: 2,
+            stop: &stop,
+        };
+        let out = writer.undo(changes, &mut |_| {});
+        assert_eq!(out.retry.len(), 1);
+        assert_eq!(fs::read(&path).unwrap(), b"replacement");
+        File::create(&path).unwrap().write_all(&before).unwrap();
+        assert_eq!(writer.undo(out.retry, &mut |_| {}).changed.len(), 1);
+        assert!(previous_batch(&db).unwrap().is_empty());
     }
 
     #[test]
@@ -465,7 +688,20 @@ mod tests {
             before
         );
 
-        let undone = writer.undo(outcome.changed, &mut |_| {});
+        let receipts = previous_batch(writer.library).unwrap();
+        assert_eq!(receipts.len(), 2);
+        let sidecar = sidecar_path_for(&items[0].path);
+        File::create(&sidecar)
+            .unwrap()
+            .write_all(b"changed")
+            .unwrap();
+        let blocked = writer.undo(vec![outcome.changed[0].clone()], &mut |_| {});
+        assert_eq!(blocked.failed[0].1, InfoProblem::Conflict);
+        assert_eq!(blocked.retry.len(), 1);
+        assert_eq!(previous_batch(writer.library).unwrap().len(), 2);
+        fs::remove_file(sidecar).unwrap();
+        let undone = writer.undo(receipts, &mut |_| {});
+        assert!(previous_batch(writer.library).unwrap().is_empty());
         assert_eq!((undone.changed.len(), undone.failed.len()), (2, 0));
         assert_eq!(values(&items[0], writer.library), ["", "", "sea"]);
         assert_eq!(values(&items[1], writer.library), ["", "", ""]);
