@@ -1,12 +1,12 @@
 // Finds photos that exist more than once and moves the extra copies to the recycle bin.
 // One copy of every group is always kept.
 import { ListView } from "std-widgets.slint";
-import { Motion } from "motion.slint";
-import { Theme, Metrics, FocusRing } from "theme.slint";
-import { Glyph } from "glyph.slint";
+import { Motion } from "../motion.slint";
+import { Theme, Metrics, FocusRing } from "../theme.slint";
+import { Glyph } from "../widgets/glyph.slint";
 import {
     Button, ButtonKind, IconButton, SegmentBar, Segment, CheckBox, Card, Label, Caption, Badge, Hairline, EmptyState,
-} from "controls.slint";
+} from "../widgets/controls.slint";
 
 export enum DedupeMode { exact, similar }
 

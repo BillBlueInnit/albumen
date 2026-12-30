@@ -19,16 +19,19 @@ use slint::{
     TimerMode, VecModel,
 };
 
+use self::layout::{GridLayout, LayoutMetrics, ScrollAnchor, SectionSpan, VisibleSlice};
+use self::selection::SelectionSet;
+use self::thumb_cache::{ByteLruCache, DEFAULT_THUMB_CACHE_BYTES};
 use crate::format::{
     TileLabelInput, UiLocale, format_day_heading, format_duration, format_header_accessible_label,
     format_item_count, format_scrub_date, format_tile_accessible_label,
 };
-use crate::grid_layout::{GridLayout, LayoutMetrics, ScrollAnchor, SectionSpan, VisibleSlice};
-use crate::selection::SelectionSet;
-use crate::thumb_cache::{ByteLruCache, DEFAULT_THUMB_CACHE_BYTES};
 use crate::{AppWindow, GridState, HeaderData, MediaBadgeKind, Metrics, TileData};
 
+pub(crate) mod layout;
 mod library;
+pub(crate) mod selection;
+pub(crate) mod thumb_cache;
 
 const DENSITY_STEPS_PX: [f64; 4] = [120.0, 160.0, 220.0, 280.0];
 const DEFAULT_DENSITY_INDEX: usize = 1;

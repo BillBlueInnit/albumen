@@ -6,7 +6,7 @@ use albumen_core_api::playback::VideoCommand;
 use slint::ComponentHandle;
 
 use super::with_shell;
-use crate::video_controller::VideoController;
+use crate::controllers::video::VideoController;
 use crate::{AppWindow, ViewerState};
 
 /// Called by the playback worker when a frame or state change is ready.

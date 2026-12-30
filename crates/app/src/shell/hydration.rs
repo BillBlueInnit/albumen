@@ -5,7 +5,7 @@ use albumen_core_api::cloud::{CloudHydrationController, HydrationState};
 use slint::ComponentHandle;
 
 use super::{AppShell, with_shell};
-use crate::cloud_ui::{HydrationUiPhase, map_hydration_state};
+use crate::controllers::cloud::{HydrationUiPhase, map_hydration_state};
 use crate::{AppWindow, CloudState, HydrationOverlayPhase};
 
 impl AppShell {

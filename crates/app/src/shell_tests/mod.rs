@@ -214,6 +214,8 @@ fn library_shell_across_sizes() {
     }
     ui.global::<Theme>().set_high_contrast(false);
     dialogs_answer_the_keyboard(&window, &ui);
+    sidebar_unfolds(&window, &ui);
+    timeline_levels(&window, &ui);
     viewer::exercise(&window, &ui);
     ui.hide().expect("hide");
 }
@@ -248,6 +250,130 @@ fn dialogs_answer_the_keyboard(window: &MinimalSoftwareWindow, ui: &AppWindow) {
     press(window, slint::platform::Key::Return);
     assert_eq!(confirmed.get(), 2);
     show(LibraryDialog::None);
+}
+
+/// Folders unfold below their page, and the labels stay in place while the pane opens.
+fn sidebar_unfolds(window: &MinimalSoftwareWindow, ui: &AppWindow) {
+    let library = ui.global::<Library>();
+    ui.global::<Metrics>().set_reduced_motion(false);
+    ui.global::<Theme>().set_dark(false);
+    window.set_size(LogicalSize::new(1160., 760.));
+    library.invoke_open_view(AppView::Timeline);
+    let opened = Rc::new(Cell::new(-1));
+    let calls = opened.clone();
+    library.on_open_folder(move |index| calls.set(index));
+    let folders = ["2023", "2024", "Camera"].map(|name| crate::NavItem {
+        label: name.into(),
+        count: "1,204".into(),
+        ..Default::default()
+    });
+    library.set_nav_folders(slint::ModelRc::from(folders));
+    library.set_favorites_count("12".into());
+    render(window, "sidebar");
+
+    // The first folder is at this height, or Duplicates once the folders are folded away.
+    let first = 224.;
+    let film = |tag: &str| {
+        for step in 0..10 {
+            save(
+                &draw(window),
+                window.size(),
+                &format!("sidebar-{tag}-{step:02}"),
+            );
+            advance(33);
+        }
+        render(window, &format!("sidebar-{tag}"));
+    };
+    click(window, 100., first);
+    assert_eq!(opened.take(), 0);
+    click(window, 224., 187.);
+    film("fold");
+    click(window, 100., first);
+    assert_eq!(opened.get(), 0, "the folders are gone");
+    assert_eq!(library.get_view(), AppView::Duplicates);
+    click(window, 224., 187.);
+    film("unfold");
+
+    // The narrow pane has no room for them. Clicks go to the page below instead.
+    click(window, 24., 24.);
+    film("close");
+    assert_eq!(ui.get_sidebar_width(), 48.);
+    library.invoke_open_view(AppView::Timeline);
+    click(window, 24., first);
+    assert_eq!(library.get_view(), AppView::Duplicates);
+    click(window, 24., 24.);
+    film("open");
+    opened.set(-1);
+    click(window, 100., first);
+    assert_eq!(opened.get(), 0);
+
+    library.set_nav_folders(Default::default());
+    library.set_favorites_count(Default::default());
+    library.invoke_open_view(AppView::Timeline);
+    ui.global::<Metrics>().set_reduced_motion(true);
+    render(window, "sidebar-end");
+}
+
+/// Years, months and all photos: the switch stays in place, and cards answer clicks and keys.
+fn timeline_levels(window: &MinimalSoftwareWindow, ui: &AppWindow) {
+    use crate::{GridState, PeriodCard, PeriodLevel, Periods};
+    let library = ui.global::<Library>();
+    let state = ui.global::<Periods>();
+    library.invoke_open_view(AppView::Timeline);
+    ui.global::<GridState>().set_item_count(9);
+    let cards = [20., 330., 640.].map(|x| PeriodCard {
+        label: "2024".into(),
+        count: "3".into(),
+        x,
+        y: 8.,
+        ..Default::default()
+    });
+    state.set_cards(slint::ModelRc::from(cards));
+    state.set_card_width(300.);
+    state.set_card_height(180.);
+    state.set_columns(3);
+    state.set_content_height(212.);
+    let weak = ui.as_weak();
+    state.on_choose(move |level| {
+        let ui = weak.unwrap();
+        ui.global::<Periods>().set_level(level);
+        let all = level == PeriodLevel::All;
+        ui.global::<Library>().set_shows_grid(all);
+    });
+    let opened = Rc::new(Cell::new(-1));
+    let calls = opened.clone();
+    state.on_open(move |index| calls.set(index));
+
+    for (width, height) in [(1160., 760.), (360., 400.)] {
+        window.set_size(LogicalSize::new(width, height));
+        render(window, "level-all");
+        // From the right: All, Months, Years, each at the same place on every level.
+        for (from_right, level) in [
+            (157., PeriodLevel::Years),
+            (99., PeriodLevel::Months),
+            (41., PeriodLevel::All),
+            (157., PeriodLevel::Years),
+        ] {
+            click(window, width - from_right, 76.);
+            assert_eq!(state.get_level(), level, "{from_right} at {width}");
+            render(window, "level");
+        }
+        opened.set(-1);
+        let first = ui.get_sidebar_width() + 40.;
+        click(window, first, ui.get_content_top() + 60.);
+        assert_eq!(opened.get(), 0, "a click opens the period at {width}");
+        press(window, slint::platform::Key::Tab);
+        state.set_current(0);
+        draw(window);
+        press(window, slint::platform::Key::RightArrow);
+        draw(window);
+        press(window, slint::platform::Key::Return);
+        assert_eq!(opened.get(), 1, "the arrow keys lead to the next one");
+        state.set_current(-1);
+        state.invoke_choose(PeriodLevel::All);
+        render(window, "level-end");
+    }
+    ui.global::<GridState>().set_item_count(0);
 }
 
 /// Exercise the real popup delegates, including selecting above the current row.

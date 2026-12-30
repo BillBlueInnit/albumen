@@ -82,12 +82,13 @@ flowchart TD
 | Module | Responsibility |
 |--------|----------------|
 | `main.rs` | Slint include and module list only. |
-| `cli.rs`, `launch.rs` | Options, then startup and shutdown in the order that protects cold start. |
+| `launch/` | Startup and shutdown, command-line options (`cli`), smoke tests and the grid benchmark (`harness`), single-instance forwarding (`ipc_client`) and Linux font selection (`fonts`). |
 | `shell/` | `AppShell`, the UI-thread composition root. One submodule per feature wires Slint callbacks, pushes state to the window and receives worker results. |
-| `*_controller.rs` | Feature state and jobs, without Slint window access (the grid and video controllers are the exceptions). |
+| `controllers/` | Each feature has a controller for its state and jobs. Only the grid and video controllers access the Slint window directly. |
+| `chrome.rs` | Connects native frame events, hit testing and appearance changes to the Slint window. |
 | `worker.rs` | The background thread every controller shares. A `JobQueue` sets priority and coalescing. |
 | `event_bridge.rs` | Coalesces `CoreEvent`s into at most one pending UI wakeup. |
-| `harness.rs` | `--smoke-*` and `--bench-grid`. |
+| `shell_tests/` | Exercises the Slint component tree, input handling and layout with a test backend. |
 
 Rules for a new feature:
 

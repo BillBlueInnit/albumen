@@ -239,6 +239,12 @@ msgstr "中性灰"
 msgid "Hidden"
 msgstr "隐藏"
 
+msgid "Hide albums"
+msgstr "收起相册"
+
+msgid "Hide folders"
+msgstr "收起文件夹"
+
 msgid "High contrast"
 msgstr "高对比度"
 
@@ -316,6 +322,9 @@ msgstr "分钟"
 
 msgid "Modified"
 msgstr "已修改"
+
+msgid "Months"
+msgstr "月"
 
 msgid "Move duplicates to Recycle Bin?"
 msgstr "将重复文件移至回收站？"
@@ -554,6 +563,12 @@ msgstr "调整拍摄时间"
 msgid "Show"
 msgstr "显示"
 
+msgid "Show albums"
+msgstr "展开相册"
+
+msgid "Show folders"
+msgstr "展开文件夹"
+
 msgid "Show in Folder"
 msgstr "在文件夹中显示"
 
@@ -685,6 +700,9 @@ msgstr "带时区信息"
 
 msgid "Write changes to an .xmp file"
 msgstr "同时写入 .xmp 文件"
+
+msgid "Years"
+msgstr "年"
 
 msgid "You have unsaved changes."
 msgstr "您有未保存的更改。"

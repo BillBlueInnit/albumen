@@ -1,11 +1,12 @@
 // The bar above the content: where you are, and what can be done here. While photos are
 // selected, it offers what can be done with them instead.
-import { Motion } from "motion.slint";
-import { Theme, Metrics } from "theme.slint";
-import { Glyph } from "glyph.slint";
-import { Label, Caption, Button, ButtonKind, IconButton } from "controls.slint";
-import { Library, AppView, LibraryDialog } from "library.slint";
-import { GridState } from "timeline-grid.slint";
+import { Motion } from "../motion.slint";
+import { Theme, Metrics } from "../theme.slint";
+import { Glyph } from "../widgets/glyph.slint";
+import { Label, Caption, Button, ButtonKind, IconButton, Segment, SegmentBar } from "../widgets/controls.slint";
+import { Periods, PeriodLevel } from "../pages/periods.slint";
+import { Library, AppView, LibraryDialog } from "../pages/library.slint";
+import { GridState } from "../pages/timeline-grid.slint";
 
 component Separator inherits Rectangle {
     width: 9px;
@@ -21,6 +22,8 @@ export component Header inherits Rectangle {
     private property <bool> selecting: Library.shows-grid && GridState.selected-count > 0;
     private property <bool> narrow: root.width < 620px;
     private property <bool> tiny: root.width < 420px;
+    // The timeline can be looked at by year and by month as well.
+    private property <bool> levelled: Library.view == AppView.timeline && GridState.item-count > 0;
 
     accessible-role: region;
     accessible-label: Library.title;
@@ -130,11 +133,13 @@ export component Header inherits Rectangle {
                     clicked => { Library.add-folder(); }
                 }
             }
-            if Library.shows-grid && GridState.item-count > 0 && !root.tiny : Rectangle {
+            // Nothing here moves when the level changes, so the same button stays under the pointer.
+            if (Library.shows-grid || root.levelled) && GridState.item-count > 0 && !root.tiny : Rectangle {
                 width: 68px;
                 IconButton {
                     x: 0px;
                     enabled: root.interactive && !root.selecting;
+                    is-enabled: Library.shows-grid;
                     icon: "minus";
                     label: @tr("Smaller thumbnails");
                     keys: "Ctrl −";
@@ -143,10 +148,37 @@ export component Header inherits Rectangle {
                 IconButton {
                     x: 34px;
                     enabled: root.interactive && !root.selecting;
+                    is-enabled: Library.shows-grid;
                     icon: "plus";
                     label: @tr("Larger thumbnails");
                     keys: "Ctrl +";
                     clicked => { GridState.zoom-density(1); }
+                }
+            }
+            // How closely to look at the timeline.
+            if root.levelled : Rectangle {
+                width: levels.width + 6px;
+                levels := SegmentBar {
+                    x: 6px;
+                    y: (parent.height - self.height) / 2;
+                    Segment {
+                        enabled: root.interactive && !root.selecting;
+                        label: @tr("Years");
+                        active: Periods.level == PeriodLevel.years;
+                        clicked => { Periods.choose(PeriodLevel.years); }
+                    }
+                    Segment {
+                        enabled: root.interactive && !root.selecting;
+                        label: @tr("Months");
+                        active: Periods.level == PeriodLevel.months;
+                        clicked => { Periods.choose(PeriodLevel.months); }
+                    }
+                    Segment {
+                        enabled: root.interactive && !root.selecting;
+                        label: @tr("All");
+                        active: Periods.level == PeriodLevel.all;
+                        clicked => { Periods.choose(PeriodLevel.all); }
+                    }
                 }
             }
         }

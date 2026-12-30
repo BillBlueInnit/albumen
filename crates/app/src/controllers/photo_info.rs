@@ -7,7 +7,7 @@ use albumen_core_api::TimelineItem;
 use albumen_core_api::metadata_api::MetadataSnapshotView;
 use albumen_core_api::model::{ImageFormat, MediaKind};
 
-use crate::dedupe_controller::format_bytes_si;
+use crate::controllers::dedupe::format_bytes_si;
 use crate::format::{UiLocale, format_count_number, format_day_long};
 
 #[derive(Debug, Clone, PartialEq, Eq)]

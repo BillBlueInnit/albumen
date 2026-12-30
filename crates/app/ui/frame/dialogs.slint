@@ -1,13 +1,13 @@
 // Questions and small tasks that need an answer before anything else happens.
-import { Motion } from "motion.slint";
-import { Theme, Metrics } from "theme.slint";
-import { Glyph } from "glyph.slint";
+import { Motion } from "../motion.slint";
+import { Theme, Metrics } from "../theme.slint";
+import { Glyph } from "../widgets/glyph.slint";
 import {
     Dialog, TextField, Button, ButtonKind, IconButton, SegmentBar, Segment, Switch, CheckBox, Label, Caption, Hairline,
     ProgressLine, MenuEntry,
-} from "controls.slint";
-import { Library, LibraryDialog } from "library.slint";
-import { DedupeState } from "dedupe-view.slint";
+} from "../widgets/controls.slint";
+import { Library, LibraryDialog } from "../pages/library.slint";
+import { DedupeState } from "../pages/dedupe-view.slint";
 
 export enum HydrationOverlayPhase { hidden, confirm, downloading, ready, failed, cancelled }
 

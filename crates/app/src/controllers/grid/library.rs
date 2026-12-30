@@ -7,7 +7,7 @@
 use std::path::PathBuf;
 
 use albumen_core_api::model::{FileId, VolumeId};
-use albumen_core_api::{AlbumSummary, Collection, CoreHandle, FolderSummary};
+use albumen_core_api::{AlbumSummary, Collection, CoreHandle, FolderSummary, TimelineSection};
 
 use super::*;
 
@@ -32,6 +32,33 @@ impl GridController {
 
     pub(crate) fn local_path(&self, idx: usize) -> Option<PathBuf> {
         self.core.as_ref()?.local_path(idx)
+    }
+
+    pub(crate) fn item_id(&self, idx: usize) -> Option<FileId> {
+        self.core.as_ref()?.query_item_ids(idx, 1).pop()
+    }
+
+    pub(crate) fn sections(&self) -> Vec<TimelineSection> {
+        let core = self.core.as_ref();
+        core.map_or_else(Vec::new, |core| core.sections().to_vec())
+    }
+
+    /// Year and month of the photos at the top of the view.
+    pub(crate) fn visible_month(&self) -> Option<(i16, u8)> {
+        let item = self.layout.anchor_at(self.scroll_y)?.item;
+        let section = self.layout.section_for_item(item)?.section_index;
+        let sections = self.core.as_ref()?.sections();
+        let section = sections.get(section as usize)?;
+        Some((section.year, section.month))
+    }
+
+    /// Scrolls so that the day of a photo begins at the top of the view.
+    pub(crate) fn show_from(&mut self, idx: usize) {
+        let Some(section) = self.layout.section_for_item(idx) else {
+            return;
+        };
+        let by = section.y_start - self.scroll_y;
+        self.on_scroll_by(by);
     }
 
     pub(crate) fn index_of(&self, id: FileId) -> Option<usize> {

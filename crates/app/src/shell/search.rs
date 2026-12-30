@@ -4,7 +4,7 @@
 use slint::ComponentHandle;
 
 use super::{AppShell, with_shell};
-use crate::search_controller::{SearchInputs, SearchOutcome};
+use crate::controllers::search::{SearchInputs, SearchOutcome};
 use crate::{AppWindow, SearchState};
 
 impl AppShell {

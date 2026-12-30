@@ -5,28 +5,29 @@
 // moves while nothing happens (ADR 0021).
 import { Motion, Page, Entrance } from "motion.slint";
 import { Theme, Metrics, ViewerBackground, DesktopStyle } from "theme.slint";
-import { Tip, IconButton, TextField, EmptyState, Label, Caption, MenuPanel, MenuEntry } from "controls.slint";
-import { TimelineGrid, GridState, TileData, HeaderData, MediaBadgeKind } from "timeline-grid.slint";
-import { Library, LibraryDialog, AppView, CardItem, NavItem, CollectionOverview, FolderStrip } from "library.slint";
-import { TitleBar } from "title-bar.slint";
-import { Pane } from "pane.slint";
-import { Header } from "header.slint";
-import { SearchState, SearchBar, SearchHint } from "search-view.slint";
-import { SettingsState, SettingsView, RootItem } from "settings-view.slint";
-import { DedupeState, DedupeView, DedupeMode, DedupeMemberItem, DedupeGroupItem } from "dedupe-view.slint";
-import { MetaState, MetadataEditor, InfoLine, MetadataFilterMode, MetadataSectionItem, MetadataFieldItem } from "metadata-editor.slint";
-import { ViewerState, PhotoViewer } from "viewer.slint";
-import { StripItem } from "filmstrip.slint";
+import { Tip, IconButton, TextField, EmptyState, Label, Caption, MenuPanel, MenuEntry } from "widgets/controls.slint";
+import { TimelineGrid, GridState, TileData, HeaderData, MediaBadgeKind } from "pages/timeline-grid.slint";
+import { Library, LibraryDialog, AppView, CardItem, NavItem, CollectionOverview, FolderStrip } from "pages/library.slint";
+import { TitleBar, WindowButtons } from "frame/title-bar.slint";
+import { Pane } from "frame/pane.slint";
+import { Header } from "frame/header.slint";
+import { SearchState, SearchBar, SearchHint } from "pages/search-view.slint";
+import { SettingsState, SettingsView, RootItem } from "pages/settings-view.slint";
+import { DedupeState, DedupeView, DedupeMode, DedupeMemberItem, DedupeGroupItem } from "pages/dedupe-view.slint";
+import { MetaState, MetadataEditor, InfoLine, MetadataFilterMode, MetadataSectionItem, MetadataFieldItem } from "viewer/metadata-editor.slint";
+import { ViewerState, PhotoViewer } from "viewer/viewer.slint";
+import { Periods, PeriodLevel, PeriodCard, PeriodHeading, PeriodOverview } from "pages/periods.slint";
+import { StripItem } from "viewer/filmstrip.slint";
 import {
     LibraryDialogs, CloudDialog, CloudState, HydrationOverlayPhase, TimeShiftDialog, TimeShiftState, TimeShiftDiffItem,
     DiagnosticsDialog, DiagnosticsState,
-} from "dialogs.slint";
+} from "frame/dialogs.slint";
 
 export {
     Theme, Metrics, ViewerBackground, DesktopStyle, Library, LibraryDialog, AppView, CardItem, NavItem, GridState,
     TileData, HeaderData, MediaBadgeKind, SearchState, SettingsState, RootItem, DedupeState, DedupeMode,
     DedupeMemberItem, DedupeGroupItem, MetaState, InfoLine, MetadataFilterMode, MetadataSectionItem, MetadataFieldItem,
-    ViewerState, StripItem, CloudState, HydrationOverlayPhase, TimeShiftState, TimeShiftDiffItem, DiagnosticsState,
+    Periods, PeriodLevel, PeriodCard, PeriodHeading, ViewerState, StripItem, CloudState, HydrationOverlayPhase, TimeShiftState, TimeShiftDiffItem, DiagnosticsState,
 }
 
 export component AppWindow inherits Window {
@@ -48,7 +49,6 @@ export component AppWindow inherits Window {
     // Window frame (`src/chrome.rs`).
     in property <int> caption-hover;
     in property <bool> is-maximized;
-    in property <bool> is-fullscreen;
     // Areas of the title bar that take clicks instead of moving the window.
     out property <length> client-left-x: ViewerState.open ? viewer.left-area-x : menu-btn.x;
     out property <length> client-left-w: ViewerState.open ? viewer.left-area-w : menu-btn.width;
@@ -155,12 +155,9 @@ export component AppWindow inherits Window {
 
         title-bar := TitleBar {
             y: 0px;
-            hovered-button: root.caption-hover;
-            maximized: root.is-maximized;
-            show-window-buttons: Metrics.windows-chrome && !root.is-fullscreen;
-            show-name: root.width >= 460px;
+            show-name: root.width >= 460px && Metrics.buttons-left == 0px;
             menu-btn := IconButton {
-                x: 4px;
+                x: Metrics.buttons-left + 4px;
                 size: 40px;
                 icon-size: 18px;
                 icon: "menu";
@@ -201,7 +198,7 @@ export component AppWindow inherits Window {
             search-btn := IconButton {
                 visible: !root.wide-search;
                 enabled: !root.wide-search;
-                x: parent.width - title-bar.buttons-width - self.width - 8px;
+                x: parent.width - Metrics.buttons-right - self.width - 8px;
                 size: 40px;
                 icon-size: 18px;
                 icon: "search";
@@ -290,6 +287,13 @@ export component AppWindow inherits Window {
                 page := Page {
                     active: !Library.shows-grid;
                     enabled: !Library.shows-grid && !root.covered;
+                    if Library.view == AppView.timeline && Periods.level == PeriodLevel.years : PeriodOverview {
+                        large: true;
+                        interactive: page.enabled;
+                    }
+                    if Library.view == AppView.timeline && Periods.level == PeriodLevel.months : PeriodOverview {
+                        interactive: page.enabled;
+                    }
                     if Library.view == AppView.albums : CollectionOverview {
                         empty-icon: "albums";
                         empty-title: @tr("No albums yet");
@@ -349,6 +353,17 @@ export component AppWindow inherits Window {
 
     viewer := PhotoViewer {
         enabled: ViewerState.open && !root.asking;
+        hovered-button: root.caption-hover;
+    }
+    if Metrics.windows-chrome && !ViewerState.fullscreen : WindowButtons {
+        x: parent.width - self.width;
+        y: 0px;
+        visible: self.opacity > 0.01;
+        opacity: viewer.buttons-opacity;
+        hovered-button: root.caption-hover;
+        maximized: root.is-maximized;
+        moved: viewer.buttons-moved;
+        glass: viewer.buttons-glass;
     }
 
     LibraryDialogs { visible: Library.dialog != LibraryDialog.none || DedupeState.confirm-open; }

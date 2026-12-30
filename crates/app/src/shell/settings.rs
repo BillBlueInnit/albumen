@@ -18,8 +18,8 @@ use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use super::{AppShell, on_ui, with_shell};
 use crate::chrome::extract_win32_hwnd;
+use crate::controllers::settings::{AddedRoot, SettingsController, UpdateUiState};
 use crate::format::UiLocale;
-use crate::settings_controller::{AddedRoot, SettingsController, UpdateUiState};
 use crate::{
     AppWindow, DiagnosticsState, Library, RootItem, SettingsState, Theme, ViewerBackground,
     ViewerState,

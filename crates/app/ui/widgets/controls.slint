@@ -1,7 +1,7 @@
 // The controls every page is built from. Shapes and colors follow the desktop through
 // `Theme` and `Metrics`, so no page draws a button of its own.
-import { Motion, Entrance } from "motion.slint";
-import { Theme, Metrics, FocusRing, DesktopStyle } from "theme.slint";
+import { Motion, Entrance } from "../motion.slint";
+import { Theme, Metrics, FocusRing, DesktopStyle } from "../theme.slint";
 import { Glyph } from "glyph.slint";
 
 // The label of an icon button, shown by the window above everything else.
@@ -158,7 +158,8 @@ export component IconButton inherits Pressable {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         name: root.icon;
-        ink: !root.is-enabled ? (root.glass ? Theme.glass-ink-muted.with-alpha(0.35) : Theme.text-disabled)
+        // Above a photo, buttons are only disabled while they fade out with the viewer.
+        ink: !root.is-enabled && !root.glass ? Theme.text-disabled
             : root.glass ? (root.hovered && Theme.high-contrast ? Theme.text-on-hover : Theme.glass-ink)
             : root.hovered || root.active ? (Theme.high-contrast ? Theme.text-on-hover : root.tint) : root.tint;
     }

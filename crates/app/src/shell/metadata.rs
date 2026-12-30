@@ -10,11 +10,11 @@ use albumen_core_api::{ScanScope, TimelineItem};
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
 use super::{AppShell, count_i32, with_shell};
-use crate::format::{UiLocale, format_count_number};
-use crate::metadata_controller::{
+use crate::controllers::metadata::{
     ActiveMetaTarget, MetaWorkerOutcome, MetadataController, PendingMetaAction,
 };
-use crate::photo_info;
+use crate::controllers::photo_info;
+use crate::format::{UiLocale, format_count_number};
 use crate::{
     AppWindow, InfoLine, MetaState, MetadataFieldItem, MetadataFilterMode, MetadataSectionItem,
 };

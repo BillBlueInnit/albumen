@@ -9,7 +9,7 @@ use albumen_core_api::{CoreCommand, LibraryDb};
 use slint::{ComponentHandle, ModelRc, VecModel};
 
 use super::{AppShell, with_shell};
-use crate::batch_time_controller::{
+use crate::controllers::batch_time::{
     BatchTimeController, TimeShiftEntry, run_apply_time_shift_job, run_undo_time_shift_job,
 };
 use crate::{AppWindow, TimeShiftDiffItem, TimeShiftState};

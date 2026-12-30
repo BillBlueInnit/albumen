@@ -1,4 +1,4 @@
-//! Controller backing `crates/app/ui/batch-time-dialog.slint` (M2 Wave 3b).
+//! Controller backing `ui/frame/dialogs.slint` (M2 Wave 3b).
 //!
 //! Computes checked Before -> After previews synchronously (pure math) and runs
 //! `apply_time_shift` / `undo_last` off the UI thread against `library.db`.

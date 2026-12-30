@@ -90,6 +90,27 @@ pub(crate) fn format_section_date(locale: UiLocale, year: i16, month: u8, day: u
     }
 }
 
+pub(crate) fn format_year(locale: UiLocale, year: i16) -> String {
+    match locale {
+        UiLocale::ZhCn => format!("{year}年"),
+        UiLocale::En => year.to_string(),
+    }
+}
+
+/// A month below the name of its year. Photos without one are listed with the year alone.
+pub(crate) fn format_month(locale: UiLocale, year: i16, month: u8) -> String {
+    let Some(name) = usize::from(month)
+        .checked_sub(1)
+        .and_then(|month| EN_MONTHS.get(month))
+    else {
+        return format_year(locale, year);
+    };
+    match locale {
+        UiLocale::ZhCn => format!("{month}月"),
+        UiLocale::En => (*name).to_owned(),
+    }
+}
+
 const EN_MONTHS: [&str; 12] = [
     "January",
     "February",
@@ -342,6 +363,10 @@ mod tests {
 
     #[test]
     fn invalid_months_and_days_fall_back_safely() {
+        assert_eq!(format_month(UiLocale::ZhCn, 2026, 5), "5月");
+        assert_eq!(format_month(UiLocale::En, 2026, 12), "December");
+        assert_eq!(format_month(UiLocale::En, 2026, 0), "2026");
+        assert_eq!(format_month(UiLocale::ZhCn, 2026, 13), "2026年");
         assert_eq!(format_section_date(UiLocale::En, 2026, 0, 15), "2026");
         assert_eq!(format_section_date(UiLocale::En, 2026, 13, 15), "2026");
         assert_eq!(format_section_date(UiLocale::ZhCn, 2026, 0, 15), "2026");

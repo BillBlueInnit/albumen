@@ -8,6 +8,8 @@ pub(super) fn exercise(window: &MinimalSoftwareWindow, ui: &AppWindow) {
     viewer_transition(window, ui);
     interrupt_viewer_with_another_tile(window, ui);
     viewer_navigation_renews_controls(window, ui);
+    window_buttons_join_the_viewer(window, ui);
+    the_top_moves_the_window(window, ui);
 }
 
 const PHOTO: Rgb8Pixel = Rgb8Pixel {
@@ -221,4 +223,186 @@ fn viewer_navigation_renews_controls(window: &MinimalSoftwareWindow, ui: &AppWin
     viewer.set_open(false);
     draw(window);
     advance(500);
+}
+
+/// Pixels of the close button's red in the area where the native frame takes its clicks.
+fn close_button_red(window: &MinimalSoftwareWindow, tag: &str) -> usize {
+    let frame = draw(window);
+    save(&frame, window.size(), tag);
+    let width = frame.width() as usize;
+    let pixels = frame.as_slice().iter().enumerate();
+    let area = pixels.filter(|(i, _)| i % width >= width - 46 && i / width < 48);
+    let red = area.filter(|(_, p)| p.r > 170 && p.g < 80 && p.b < 70);
+    red.count()
+}
+
+/// Windows lets the app draw the buttons of the window. They leave the title bar for the bar
+/// above the photo and stay where the native frame takes the clicks.
+fn window_buttons_join_the_viewer(window: &MinimalSoftwareWindow, ui: &AppWindow) {
+    let metrics = ui.global::<Metrics>();
+    let viewer = ui.global::<ViewerState>();
+    ui.global::<Library>().invoke_open_view(AppView::Timeline);
+    metrics.set_reduced_motion(false);
+    ui.global::<Theme>().set_dark(false);
+    metrics.set_windows_chrome(true);
+    metrics.set_buttons_right(138.);
+    viewer.set_in_library(true);
+    viewer.set_filename("IMG_2041.jpg".into());
+    viewer.set_position("3 / 128".into());
+    viewer.set_zoom_label("100 %".into());
+    for (width, height) in [(1160., 760.), (800., 600.), (500., 400.), (360., 240.)] {
+        window.set_size(LogicalSize::new(width, height));
+        viewer.set_image_x(0.);
+        viewer.set_image_y(0.);
+        viewer.set_image_w(width);
+        viewer.set_image_h(height);
+        render(window, "buttons-rest");
+        ui.set_caption_hover(3);
+        draw(window);
+        advance(500);
+        assert!(close_button_red(window, "buttons-library") > 46 * 48 - 120);
+
+        // On the way there and back, the button is never gone.
+        for (open, tag) in [(true, "buttons-open"), (false, "buttons-close")] {
+            viewer.set_open(open);
+            for step in 0..12 {
+                let red = close_button_red(window, &format!("{tag}-{step:02}"));
+                assert!(red > 700, "{tag} {step}: {red} red pixels at {width}");
+                advance(33);
+            }
+        }
+
+        viewer.set_open(true);
+        draw(window);
+        advance(500);
+        draw(window);
+        let end = ui.get_client_right_x() + ui.get_client_right_w();
+        assert_eq!(
+            end,
+            width - 138.,
+            "the controls end where the buttons begin"
+        );
+        assert!(ui.get_client_left_x() + ui.get_client_left_w() < ui.get_client_right_x());
+
+        // They stay under the pointer, leave with the other controls, and come back as soon as
+        // the native frame reports the pointer again.
+        advance(5_200);
+        draw(window);
+        advance(500);
+        assert!(close_button_red(window, "buttons-kept") > 700);
+        ui.set_caption_hover(0);
+        draw(window);
+        advance(3_000);
+        draw(window);
+        advance(500);
+        draw(window);
+        ui.set_caption_hover(3);
+        assert_eq!(close_button_red(window, "buttons-resting"), 0);
+        advance(500);
+        assert!(close_button_red(window, "buttons-back") > 700);
+        ui.set_caption_hover(0);
+        viewer.set_open(false);
+        draw(window);
+        advance(500);
+    }
+
+    // Full screen has no window buttons, and the native frame leaves the corner alone.
+    window.set_size(LogicalSize::new(1160., 760.));
+    viewer.set_fullscreen(true);
+    viewer.set_open(true);
+    ui.set_caption_hover(3);
+    draw(window);
+    advance(500);
+    assert_eq!(close_button_red(window, "buttons-fullscreen"), 0);
+    let end = ui.get_client_right_x() + ui.get_client_right_w();
+    assert_eq!(end, 1160. - 12.);
+    ui.set_caption_hover(0);
+    viewer.set_fullscreen(false);
+    viewer.set_open(false);
+    draw(window);
+    advance(500);
+
+    // The system draws them on the left (macOS), one on each side (elementary OS), or not
+    // inside the window at all.
+    metrics.set_windows_chrome(false);
+    for (left, right) in [(78., 0.), (46., 46.), (0., 0.)] {
+        metrics.set_buttons_left(left);
+        metrics.set_buttons_right(right);
+        for (width, height) in [(1160., 760.), (641., 400.), (360., 240.)] {
+            window.set_size(LogicalSize::new(width, height));
+            let inside = |margin: f32| {
+                let (x, w) = (ui.get_client_left_x(), ui.get_client_left_w());
+                let (from, to) = (ui.get_client_right_x(), ui.get_client_right_w());
+                assert!(
+                    x >= left.max(margin) && x + w < from,
+                    "{x} {w} {from} at {width}"
+                );
+                assert!(
+                    from + to <= width - right.max(margin),
+                    "{from} {to} at {width}"
+                );
+            };
+            draw(window);
+            inside(0.);
+            viewer.set_open(true);
+            draw(window);
+            advance(100);
+            save(
+                &draw(window),
+                window.size(),
+                &format!("sides-{left}-{right}-half"),
+            );
+            advance(500);
+            save(
+                &draw(window),
+                window.size(),
+                &format!("sides-{left}-{right}"),
+            );
+            inside(12.);
+            viewer.set_open(false);
+            draw(window);
+            advance(500);
+        }
+    }
+    chrome::apply_desktop_style(ui, UiLocale::En);
+}
+
+/// Dragging between the bars belongs to the window, everywhere else to the photo.
+fn the_top_moves_the_window(window: &MinimalSoftwareWindow, ui: &AppWindow) {
+    let viewer = ui.global::<ViewerState>();
+    let moved = Rc::new(Cell::new(0));
+    let calls = moved.clone();
+    viewer.on_pan_by(move |_, _| calls.set(calls.get() + 1));
+    let drag = |y: f32| {
+        let button = PointerEventButton::Left;
+        let at = |x| LogicalPosition::new(x, y);
+        window.dispatch_event(WindowEvent::PointerPressed {
+            position: at(560.),
+            button,
+        });
+        for x in [570., 590., 620.] {
+            window.dispatch_event(WindowEvent::PointerMoved { position: at(x) });
+        }
+        window.dispatch_event(WindowEvent::PointerReleased {
+            position: at(620.),
+            button,
+        });
+        moved.take() > 0
+    };
+    ui.global::<Metrics>().set_windows_chrome(false);
+    window.set_size(LogicalSize::new(1160., 760.));
+    viewer.set_open(true);
+    draw(window);
+    advance(500);
+    draw(window);
+    assert!(!drag(24.), "the window moves, not the photo");
+    assert!(drag(60.), "the photo moves below the bars");
+    viewer.set_fullscreen(true);
+    draw(window);
+    assert!(drag(24.), "a full screen stays where it is");
+    viewer.set_fullscreen(false);
+    viewer.set_open(false);
+    draw(window);
+    advance(500);
+    chrome::apply_desktop_style(ui, UiLocale::En);
 }

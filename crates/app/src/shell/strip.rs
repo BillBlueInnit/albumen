@@ -10,7 +10,7 @@ use albumen_core_api::{CoreCommand, STRIP_GENERATION, ThumbnailPixels};
 use slint::{ComponentHandle, Image, Model, ModelRc, VecModel};
 
 use super::{AppShell, count_i32, with_shell};
-use crate::grid_controller::{GridController, image_from_pixels};
+use crate::controllers::grid::{GridController, image_from_pixels};
 use crate::{AppWindow, StripItem, ViewerState};
 
 /// Pictures on each side of the open photo. More than fit, so that none is missing while

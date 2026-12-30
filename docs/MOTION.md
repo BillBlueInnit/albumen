@@ -33,6 +33,15 @@ menu travels while it fades in.
 
 - **Opening a photo.** The photo grows out of its tile and returns to the tile of the photo
   that is shown last. Decoding starts when the mouse button goes down.
+- **Buttons of the window.** Where the app draws them (Windows), there is one set. When a photo
+  opens, it moves from the title bar into the glass bar above the photo, which unfolds from
+  behind it, and closing plays the same way back. The colors change over while the backdrop is
+  halfway, so the symbols stay readable on both. The buttons never leave the areas in which
+  the system takes the clicks.
+- **The sidebar.** Its edge uncovers what is written there, so nothing is laid out again on the
+  way. Folders and albums unfold below their page and push the rest along.
+- **Years and months.** Going closer, the periods grow a little while they fade in. Going back,
+  they shrink. The switch itself never moves.
 - **A new layout.** Tiles slide to their new place when their size changes, a panel opens or
   photos are deleted. While the edge of the window is dragged, they follow without delay.
 - **Other photos.** Switching to another page, folder or album fades the new photos in while

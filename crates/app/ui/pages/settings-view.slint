@@ -1,13 +1,13 @@
 // Settings as one page of cards. Everything is visible at once, so nothing has to be
 // searched for behind a heading.
-import { ViewerState } from "viewer.slint";
-import { Filmstrip } from "filmstrip.slint";
-import { Motion } from "motion.slint";
-import { Theme, Metrics } from "theme.slint";
-import { Glyph } from "glyph.slint";
+import { ViewerState } from "../viewer/viewer.slint";
+import { Filmstrip } from "../viewer/filmstrip.slint";
+import { Motion } from "../motion.slint";
+import { Theme, Metrics } from "../theme.slint";
+import { Glyph } from "../widgets/glyph.slint";
 import {
     Button, ButtonKind, IconButton, Choice, Switch, Card, Hairline, Label, Caption, ProgressLine, Badge,
-} from "controls.slint";
+} from "../widgets/controls.slint";
 import { Library } from "library.slint";
 
 export struct RootItem {
@@ -427,7 +427,7 @@ export component SettingsView inherits Flickable {
                 HorizontalLayout {
                     padding: 16px;
                     spacing: 16px;
-                    Image { width: 56px; height: 56px; source: @image-url("../assets/albumen.svg"); }
+                    Image { width: 56px; height: 56px; source: @image-url("../../assets/albumen.svg"); }
                     VerticalLayout {
                         horizontal-stretch: 1;
                         alignment: center;

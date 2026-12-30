@@ -11,12 +11,12 @@ use albumen_core_api::{LibraryEdit, ScanScope};
 use slint::{ComponentHandle, Image, SharedString, TimerMode};
 
 use super::{AppShell, on_ui, with_shell};
-use crate::format::UiLocale;
-use crate::metadata_controller::PendingMetaAction;
-use crate::viewer_controller::{
+use crate::controllers::metadata::PendingMetaAction;
+use crate::controllers::viewer::{
     NavigateAction, SourceRect, ViewerController, WorkerDoneCallback, WorkerResult,
     format_viewer_error,
 };
+use crate::format::UiLocale;
 use crate::{AppWindow, Metrics, ViewerState};
 
 /// Longer than the closing spring takes to settle (`Motion.spatial`).

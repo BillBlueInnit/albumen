@@ -4,7 +4,7 @@
 use slint::ComponentHandle;
 
 use super::{AppShell, with_shell};
-use crate::grid_controller::GridController;
+use crate::controllers::grid::GridController;
 use crate::{AppWindow, GridState};
 
 impl AppShell {

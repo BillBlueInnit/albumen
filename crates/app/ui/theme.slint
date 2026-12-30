@@ -154,6 +154,9 @@ export global Theme {
     out property <color> placeholder: high-contrast ? hc-button-face
         : dark ? #383838 : #e8e8e8;
     out property <color> tile-shade: #00000066;
+    // Behind words on a picture, which may be white.
+    out property <color> cover-shade: high-contrast ? hc-window : #000000b8;
+    out property <color> cover-ink: high-contrast ? hc-window-text : #ffffff;
     out property <color> tile-hover: high-contrast ? hc-highlight.with-alpha(0.20)
         : dark ? #ffffff18 : #00000010;
     out property <color> badge-background: high-contrast ? hc-window
@@ -213,6 +216,11 @@ export global Theme {
 export global Metrics {
     in-out property <string> symbol-font: "Segoe Fluent Icons";
     in-out property <bool> windows-chrome: true;
+    // Room that the title bar leaves for the buttons of the window. Each desktop has its own
+    // order: all on the right (Windows), all on the left (macOS), or one on each side
+    // (elementary OS). Zero where the desktop draws a frame around the window, or none at all.
+    in-out property <length> buttons-left: 0px;
+    in-out property <length> buttons-right: root.windows-chrome ? 138px : 0px;
     // Typography (Win11 Fluent 2 epx; avoid overuse of bold, prefer semibold).
     // Slint accepts a single font family. AppChrome supplies the platform and locale choice.
     in-out property <string> font-family: "Microsoft YaHei UI";

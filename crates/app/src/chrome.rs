@@ -69,8 +69,10 @@ fn default_accent() -> [u8; 4] {
 
 /// Default title bar height in logical pixels (matches `Metrics.toolbar-height`).
 pub(crate) const TITLEBAR_HEIGHT_PX: f32 = 48.0;
-/// Default Win11 caption button width in logical pixels (matches `slint-borderless`).
-pub(crate) const CAPTION_BUTTON_WIDTH_PX: f32 = 46.0;
+/// Default Win11 caption button width in logical pixels (matches `WindowButtons` in
+/// `title-bar.slint`).
+#[cfg(windows)]
+const CAPTION_BUTTON_WIDTH_PX: f32 = 46.0;
 
 /// Interactive client-area rectangle inside the custom title bar (logical pixels,
 /// measured from the left edge of the window).
@@ -115,6 +117,7 @@ pub(crate) struct AppChrome {
     want_mica: Cell<bool>,
     hwnd: Cell<Option<isize>>,
     live_chrome: RefCell<Option<WindowChrome>>,
+    fullscreen: Cell<bool>,
     last_appearance: Rc<Cell<PlatformAppearance>>,
     mica_active: Cell<bool>,
 }
@@ -176,6 +179,7 @@ impl AppChrome {
             want_mica: Cell::new(want_mica),
             hwnd: Cell::new(None),
             live_chrome: RefCell::new(None),
+            fullscreen: Cell::new(false),
             last_appearance,
             mica_active: Cell::new(false),
         });
@@ -187,6 +191,12 @@ impl AppChrome {
             ctrl.on_event(move |event| match event {
                 FrameEvent::Installed => {
                     if let (Some(chrome), Some(ui)) = (weak_self.upgrade(), weak_ui.upgrade()) {
+                        // The listener may have been there first. Windows asks the one that
+                        // was installed last, which has to be ours in full screen.
+                        let earlier = chrome.live_chrome.borrow_mut().take();
+                        if let Some(earlier) = earlier {
+                            earlier.detach();
+                        }
                         let _ = chrome.try_attach_native_theme(&ui);
                     }
                 }
@@ -258,8 +268,17 @@ impl AppChrome {
         }
         self.hwnd.set(Some(hwnd));
         self.mica_active.set(status.mica_active);
+        chrome.set_fullscreen(self.fullscreen.get());
         *self.live_chrome.borrow_mut() = Some(chrome);
         status
+    }
+
+    /// In full screen, the corner with the buttons of the window belongs to the viewer.
+    pub(crate) fn set_fullscreen(&self, fullscreen: bool) {
+        self.fullscreen.set(fullscreen);
+        if let Some(chrome) = &*self.live_chrome.borrow() {
+            chrome.set_fullscreen(fullscreen);
+        }
     }
 
     /// Updates interactive Slint control rectangles inside the custom title bar.

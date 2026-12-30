@@ -138,14 +138,7 @@ jobs:
         shell: pwsh
         run: |
           Expand-Archive -LiteralPath "out/albumen-${{ needs.verify-tag.outputs.version }}-windows-${{ matrix.arch }}.zip" -DestinationPath portable
-          ./portable/albumen.exe --smoke-test
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          ./portable/albumen.exe --smoke-test --renderer software
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $bench = ./portable/albumen.exe --bench-grid 2>&1
-          if ($LASTEXITCODE) { throw "Grid benchmark failed. $bench" }
-          $bench | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
-          $bench | Write-Output
+          ./scripts/test_windows.ps1 -Executable ./portable/albumen.exe -Benchmark
 
       - uses: actions/upload-artifact@v7
         with:
@@ -198,7 +191,7 @@ jobs:
         id: cliff
         uses: orhun/git-cliff-action@v4
         with:
-          config: cliff.toml
+          config: .github/cliff.toml
           args: --current --strip all
         env:
           OUTPUT: RELEASE_NOTES.md

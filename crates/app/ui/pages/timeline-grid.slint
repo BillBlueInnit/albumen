@@ -1,8 +1,8 @@
 // The photo grid. Rust places a fixed set of reused tiles, so its cost does not depend on
-// the size of the library (`src/grid_controller.rs`).
-import { Motion } from "motion.slint";
-import { Theme, Metrics, FocusRing } from "theme.slint";
-import { Glyph } from "glyph.slint";
+// the size of the library (`src/controllers/grid/mod.rs`).
+import { Motion } from "../motion.slint";
+import { Theme, Metrics, FocusRing } from "../theme.slint";
+import { Glyph } from "../widgets/glyph.slint";
 
 export enum MediaBadgeKind {
     none,

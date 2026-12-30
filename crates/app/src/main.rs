@@ -1,32 +1,16 @@
 //! Albumen desktop app. See ARCHITECTURE.md for how these modules fit together.
 #![deny(unsafe_code)]
+// Without this, Windows opens a console next to the window. Debug builds keep it for messages.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod batch_time_controller;
 mod chrome;
-mod cli;
-mod cloud_ui;
-mod dedupe_controller;
-mod diag_ui;
+mod controllers;
 mod event_bridge;
-#[cfg(target_os = "linux")]
-mod fonts;
 mod format;
-mod grid_controller;
-mod grid_layout;
-mod harness;
-mod ipc_client;
 mod launch;
-mod metadata_controller;
-mod photo_info;
-mod search_controller;
-mod selection;
-mod settings_controller;
 mod shell;
 #[cfg(test)]
 mod shell_tests;
-mod thumb_cache;
-mod video_controller;
-mod viewer_controller;
 mod worker;
 
 #[allow(

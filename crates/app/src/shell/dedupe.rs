@@ -7,7 +7,7 @@ use albumen_core_api::model::FileId;
 use slint::{ComponentHandle, Image, Model, ModelRc, VecModel};
 
 use super::{AppShell, with_shell};
-use crate::dedupe_controller::{
+use crate::controllers::dedupe::{
     DedupeController, DedupeGroupDto, DedupeMemberDto, DedupeTabMode, DedupeWorkerOutcome,
 };
 use crate::format::UiLocale;

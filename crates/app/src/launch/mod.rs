@@ -3,6 +3,12 @@
 //! then touch the databases (ADR 0021).
 #![forbid(unsafe_code)]
 
+pub(crate) mod cli;
+#[cfg(target_os = "linux")]
+mod fonts;
+mod harness;
+pub(crate) mod ipc_client;
+
 use std::process::{Command, ExitCode};
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
@@ -13,20 +19,19 @@ use albumen_core_api::ipc::SingleInstanceServer;
 use albumen_core_api::paths::AppPaths;
 use albumen_core_api::settings::load_settings;
 use albumen_core_api::viewer::is_video;
-use albumen_core_api::{CoreHandle, SyntheticConfig, diagnostics, updater};
+use albumen_core_api::{CoreHandle, SyntheticConfig, diagnostics, shell_integration, updater};
 use slint::ComponentHandle;
 
 use crate::chrome::{self, AppChrome};
-use crate::cli::{self, CliOptions, RendererChoice, ThemePreset};
+use crate::controllers::grid::GridController;
+use crate::controllers::settings::SettingsController;
+use crate::controllers::viewer::{SourceRect, ViewerController};
 use crate::event_bridge::EventBridge;
 use crate::format::UiLocale;
-use crate::grid_controller::GridController;
-use crate::harness::{GridStats, Harness};
-use crate::ipc_client;
-use crate::settings_controller::SettingsController;
 use crate::shell::{self, AppShell, ShellInit, with_shell};
-use crate::viewer_controller::{SourceRect, ViewerController};
 use crate::{AppWindow, Metrics, Theme};
+use cli::{CliOptions, RendererChoice, ThemePreset};
+use harness::{GridStats, Harness};
 
 pub(crate) const DEFAULT_WINDOW_WIDTH_PX: f64 = 1160.0;
 pub(crate) const DEFAULT_WINDOW_HEIGHT_PX: f64 = 760.0;
@@ -34,6 +39,9 @@ const MIN_WINDOW_SIZE_PX: (f32, f32) = (360.0, 240.0);
 
 pub(crate) fn run() -> ExitCode {
     let started = Instant::now();
+    if std::env::args_os().len() > 1 {
+        shell_integration::attach_parent_console();
+    }
     let opts = match CliOptions::parse() {
         Ok(opts) => opts,
         Err(msg) => {
@@ -66,7 +74,7 @@ pub(crate) fn run() -> ExitCode {
     #[cfg(target_os = "linux")]
     {
         let _ = slint::set_xdg_app_id(albumen_core_api::shell_integration::APP_ID);
-        crate::fonts::use_sans_serif();
+        fonts::use_sans_serif();
     }
     let _diagnostics = paths
         .as_ref()

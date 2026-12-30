@@ -8,13 +8,30 @@ The same task should be in the same place on each desktop. Use one Slint compone
 
 | Region | Shared behavior | Design references |
 | --- | --- | --- |
-| Leading pane | Keep Timeline, Albums, Folders and Duplicates in that order. Keep Settings at the bottom. Show folders and albums one level deep. Put deeper paths in breadcrumbs. Collapse to icons and then an on-demand pane. Preserve the selected item and scroll position. | [Windows NavigationView](https://learn.microsoft.com/en-us/windows/apps/develop/ui/controls/navigationview), [Apple sidebars](https://developer.apple.com/design/human-interface-guidelines/sidebars), [GNOME navigation](https://developer.gnome.org/hig/guidelines/navigation.html), [KDE layout](https://develop.kde.org/hig/layout_and_nav/) |
+| Leading pane | Keep Timeline, Albums, Folders and Duplicates in that order. Keep Settings at the bottom. Show folders and albums one level deep, and leave out a root folder that is the only one. Put deeper paths in breadcrumbs. Collapse to icons and then an on-demand pane. Preserve the selected item and scroll position. | [Windows NavigationView](https://learn.microsoft.com/en-us/windows/apps/develop/ui/controls/navigationview), [Apple sidebars](https://developer.apple.com/design/human-interface-guidelines/sidebars), [GNOME navigation](https://developer.gnome.org/hig/guidelines/navigation.html), [KDE layout](https://develop.kde.org/hig/layout_and_nav/) |
 | Top search | Keep a single query across widths. A search button reveals the field on small windows. Start with the entire library, update results as the query changes, and reveal filters on demand. Distinguish zero matches from an indexing failure. | [Apple search fields](https://developer.apple.com/design/human-interface-guidelines/search-fields), [GNOME search](https://developer.gnome.org/hig/patterns/nav/search.html), [KDE input](https://develop.kde.org/hig/getting_input/) |
+| Timeline levels | Years, months and all photos, switched at the right end of the header. A year leads to its months and a month to its photos. Changing the level keeps the date that is in view. | [Apple Photos](https://support.apple.com/guide/photos/browse-your-photo-library-pht53854a251/mac) |
 | Main area | Keep photos in a regular grid, grouped by date. Use a list for textual folder paths and settings. Anchor the visible item when changing density. Keep action labels and cache diagnostics off thumbnails. | [Windows ItemsView](https://learn.microsoft.com/en-us/windows/apps/develop/ui/controls/itemsview), [Apple collections](https://developer.apple.com/design/human-interface-guidelines/collections), [GNOME grid views](https://developer.gnome.org/hig/patterns/containers/grid-views.html), [KDE content](https://develop.kde.org/hig/displaying_content/) |
 | Selection and viewer | A click selects. Double-click or Enter opens. Distinguish selection from keyboard focus with a checkmark and a separate focus ring. Keep photo details on the trailing side and playback controls below the picture. Escape dismisses the innermost active layer first. | [Windows grid interaction](https://learn.microsoft.com/en-us/windows/apps/develop/ui/controls/listview-and-gridview), [GNOME selection](https://developer.gnome.org/hig/patterns/containers/selection-mode.html), [Apple split views](https://developer.apple.com/design/human-interface-guidelines/split-views) |
 | Empty library | Give one direct Add Folder action. Replace it with progress during indexing. Keep an unavailable drive distinct from an empty local folder. No welcome tour, example library or permanent footer. | [GNOME placeholder pages](https://developer.gnome.org/hig/patterns/feedback/placeholders.html), [KDE simplicity](https://develop.kde.org/hig/simple_by_default/) |
 
 These are Albumen decisions. Use [WCAG focus visibility](https://www.w3.org/WAI/WCAG22/Understanding/focus-not-obscured-minimum.html), [non-text contrast](https://www.w3.org/WAI/WCAG22/Understanding/non-text-contrast.html) and [target sizing](https://www.w3.org/WAI/WCAG22/Understanding/target-size-minimum.html) as cross-platform review aids. Verify native desktop accessibility separately. Check the full hit area, including padding, and make every action usable without hover.
+
+### Buttons of the window
+
+Their place and look belong to the desktop, so the app draws them only where nobody else does.
+
+| Desktop | Who draws them | What Albumen does |
+| --- | --- | --- |
+| Windows | Albumen, all on the right. The native frame takes the clicks. | `WindowButtons` in the title bar. They join the glass bar while a photo is open. |
+| macOS (planned) | The system, at the top left. | Set `Metrics.buttons-left` to the room they need. The left glass bar unfolds behind them. |
+| KDE Plasma and others with server-side frames | The compositor, with the user's theme and order. | Nothing. |
+| GNOME, elementary OS | The frame that comes with winit, in the order of the desktop's `button-layout`: right, left or one on each side. | Nothing. |
+| Tiling compositors | Nobody, if the compositor takes over the frame and draws none. | Nothing, for tiled and floating windows alike. An app is not told which of them it is, and buttons that come and go would move the controls next to them. |
+
+The empty part of the title bar moves the window on every desktop, and so does the space between the two bars above an open photo. Windows does this in the native frame, the others use `WindowMoveArea`.
+
+`Metrics.buttons-left` and `Metrics.buttons-right` reserve room on each side separately. Both are zero when the frame is outside of the content.
 
 ## Windows 10 and 11
 
@@ -50,11 +67,11 @@ Use the [KDE HIG](https://develop.kde.org/hig/), [Kirigami components](https://d
 
 ## Implementation boundaries
 
-- [AppWindow](../crates/app/ui/app-window.slint) owns the adaptive layout and state. The [desktop adapter](../crates/app/src/chrome.rs), [theme](../crates/app/ui/theme.slint) and [symbol component](../crates/app/ui/glyph.slint) supply platform presentation. Keep platform checks out of the feature pages.
+- [AppWindow](../crates/app/ui/app-window.slint) owns the adaptive layout and state. The [desktop adapter](../crates/app/src/chrome.rs), [theme](../crates/app/ui/theme.slint) and [symbol component](../crates/app/ui/widgets/glyph.slint) supply platform presentation. Keep platform checks out of the feature pages.
 - The [build script](../crates/app/build.rs) selects Fluent on every platform, because Slint has announced that its [other styles will be deprecated](https://slint.dev/blog/default-native-style-change) and the style cannot change at run time. The theme supplies what differs between platforms. Non-Windows builds leave system captions to the window manager and have a vector icon fallback.
 - Linux takes the color scheme, accent color, contrast and reduced motion from the desktop portal and follows changes while running ([ADR 0024](adr/0024-linux-desktop-backend.md)). Native macOS integration and testing on real GNOME and KDE desktops are pending.
 - GNOME recommends a [dark default for apps that show images or video](https://developer.gnome.org/hig/guidelines/ui-styling.html). The viewer backdrop is dark on every platform, and the library follows the desktop.
-- Run `cargo test -p albumen library_shell_across_sizes` for the [offscreen regression test](../crates/app/src/shell_tests.rs). It simulates clicks and typing without opening a folder or reading any photos.
+- Run `cargo test -p albumen library_shell_across_sizes` for the [offscreen regression test](../crates/app/src/shell_tests/mod.rs). It simulates clicks and typing without opening a folder or reading any photos.
 
 ## Review a Windows change
 

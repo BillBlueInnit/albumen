@@ -1,4 +1,4 @@
-//! UI-thread controller backing `crates/app/ui/dedupe-view.slint` (M3 Wave 2c).
+//! UI-thread controller backing `ui/pages/dedupe-view.slint` (M3 Wave 2c).
 //!
 //! * Lazy-spawns a single persistent `albumen-dedupe-worker` thread on the first
 //!   scan/preview/recycle action (never spawned during `--smoke-test` / `--bench-grid`).

@@ -239,6 +239,12 @@ msgstr "Grey"
 msgid "Hidden"
 msgstr "Hidden"
 
+msgid "Hide albums"
+msgstr "Hide albums"
+
+msgid "Hide folders"
+msgstr "Hide folders"
+
 msgid "High contrast"
 msgstr "High contrast"
 
@@ -316,6 +322,9 @@ msgstr "Minutes"
 
 msgid "Modified"
 msgstr "Modified"
+
+msgid "Months"
+msgstr "Months"
 
 msgid "Move duplicates to Recycle Bin?"
 msgstr "Move duplicates to Recycle Bin?"
@@ -554,6 +563,12 @@ msgstr "Shift capture time"
 msgid "Show"
 msgstr "Show"
 
+msgid "Show albums"
+msgstr "Show albums"
+
+msgid "Show folders"
+msgstr "Show folders"
+
 msgid "Show in Folder"
 msgstr "Show in Folder"
 
@@ -685,6 +700,9 @@ msgstr "With time zone"
 
 msgid "Write changes to an .xmp file"
 msgstr "Write changes to an .xmp file"
+
+msgid "Years"
+msgstr "Years"
 
 msgid "You have unsaved changes."
 msgstr "You have unsaved changes."

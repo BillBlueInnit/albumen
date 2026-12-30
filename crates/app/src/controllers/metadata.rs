@@ -1,4 +1,4 @@
-//! Controller backing `crates/app/ui/metadata-editor.slint` (both full-view
+//! Controller backing `ui/viewer/metadata-editor.slint` (both full-view
 //! editor and `PhotoViewer` slide-over inspector drawer) — M2 Wave 3b.
 //!
 //! * Lazy-spawns a single persistent `albumen-meta-worker` thread on first

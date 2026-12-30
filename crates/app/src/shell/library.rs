@@ -10,7 +10,7 @@ use albumen_core_api::{
 use slint::{ComponentHandle, SharedString, Timer, TimerMode};
 
 use super::{AppShell, with_shell};
-use crate::dedupe_controller::DedupeController;
+use crate::controllers::dedupe::DedupeController;
 use crate::format::{UiLocale, format_count_number};
 use crate::{AppView, Library};
 
@@ -186,7 +186,7 @@ impl AppShell {
             grid.apply_events(events);
         }
         if library_changed {
-            self.show_place();
+            self.show_changed_library();
         }
         if finished {
             self.report_asked_scan();

@@ -1,12 +1,12 @@
 // What a photo knows about itself, and a way to correct it. Shown next to the photo grid
 // and next to an open photo. The first page answers the usual questions at a glance, the
 // second has every field and can grow over the whole window for editing.
-import { Motion } from "motion.slint";
-import { Theme, Metrics, FocusRing } from "theme.slint";
-import { Glyph } from "glyph.slint";
+import { Motion } from "../motion.slint";
+import { Theme, Metrics, FocusRing } from "../theme.slint";
+import { Glyph } from "../widgets/glyph.slint";
 import {
     Button, ButtonKind, IconButton, TextField, Segment, SegmentBar, Choice, Label, Caption, Hairline, Switch, EmptyState,
-} from "controls.slint";
+} from "../widgets/controls.slint";
 
 export enum MetadataFilterMode { all, populated, modified }
 

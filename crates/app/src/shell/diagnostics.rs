@@ -7,7 +7,7 @@ use albumen_core_api::shell_integration::open_folder;
 use slint::ComponentHandle;
 
 use super::{AppShell, with_shell};
-use crate::diag_ui::DiagnosticsController;
+use crate::controllers::diagnostics::DiagnosticsController;
 use crate::{AppWindow, DiagnosticsState};
 
 impl AppShell {

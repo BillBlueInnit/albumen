@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 use albumen_core_api::viewer::is_video;
 use slint::{ComponentHandle, LogicalSize, RenderingState, Timer, TimerMode};
 
-use crate::cli::CliOptions;
-use crate::grid_controller::{ControllerMetrics, GridController};
+use crate::controllers::grid::{ControllerMetrics, GridController};
+use crate::launch::cli::CliOptions;
 use crate::launch::{DEFAULT_WINDOW_HEIGHT_PX, DEFAULT_WINDOW_WIDTH_PX};
 use crate::{AppWindow, ViewerState};
 

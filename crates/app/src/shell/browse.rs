@@ -15,10 +15,12 @@ use albumen_core_api::{
 use slint::{ComponentHandle, Image, Model, ModelRc, SharedString, VecModel};
 
 use super::{AppShell, count_i32, with_shell};
-use crate::dedupe_controller::DedupeController;
+use crate::controllers::dedupe::DedupeController;
+use crate::controllers::grid::image_from_pixels;
 use crate::format::{UiLocale, format_count_number, format_item_count};
-use crate::grid_controller::image_from_pixels;
-use crate::{AppView, AppWindow, CardItem, GridState, Library, LibraryDialog, NavItem};
+use crate::{
+    AppView, AppWindow, CardItem, GridState, Library, LibraryDialog, NavItem, PeriodLevel,
+};
 
 /// Covers that stay loaded. More than any page shows at once.
 /// About 30 MB of pictures.
@@ -26,6 +28,8 @@ const MAX_COVERS: usize = 150;
 /// Width of an album card in a window of the usual size.
 const COVER_SIZE: f32 = 204.0;
 const MAX_HISTORY: usize = 50;
+/// Subfolders in the navigation. The page of the folder offers all of them.
+const MAX_NAV_FOLDERS: usize = 40;
 
 /// What a card on an overview page opens.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,6 +44,8 @@ struct Spot {
     view: AppView,
     album: Option<i64>,
     folder: Option<(VolumeId, String)>,
+    /// How closely the timeline is looked at.
+    level: PeriodLevel,
 }
 
 impl Spot {
@@ -48,6 +54,7 @@ impl Spot {
             view,
             album: None,
             folder: None,
+            level: PeriodLevel::All,
         }
     }
 }
@@ -60,6 +67,8 @@ pub(super) struct Browse {
     found: RefCell<Vec<FileId>>,
     albums: RefCell<Vec<AlbumSummary>>,
     roots: RefCell<Vec<FolderSummary>>,
+    /// Subfolders of the only root, until the library changes.
+    subfolders: RefCell<Option<Vec<FolderSummary>>>,
     /// What the cards on screen open, and the photo each of them shows.
     targets: RefCell<Vec<(Target, Option<FileId>)>>,
     cards: Rc<VecModel<CardItem>>,
@@ -92,6 +101,7 @@ impl Default for Browse {
             found: RefCell::default(),
             albums: RefCell::default(),
             roots: RefCell::default(),
+            subfolders: RefCell::default(),
             targets: RefCell::default(),
             cards: Rc::default(),
             covers: RefCell::default(),
@@ -140,6 +150,17 @@ impl AppShell {
             folder: Some((root, dir)),
             ..Spot::page(AppView::Folders)
         });
+    }
+
+    /// Looks at the timeline by year, by month or at every photo, around the given month.
+    pub(super) fn open_level(&self, level: PeriodLevel, at: Option<(i16, u8)>) {
+        self.go_to(Spot {
+            level,
+            ..Spot::page(AppView::Timeline)
+        });
+        if let Some(at) = at.filter(|_| level != PeriodLevel::All) {
+            self.go_to_period(at);
+        }
     }
 
     fn go_to(&self, spot: Spot) {
@@ -237,6 +258,26 @@ impl AppShell {
         }
     }
 
+    /// The folders in the navigation: those that were added or, if it is only one, what is
+    /// in it. A level with a single entry would be in the way.
+    fn nav_folders(&self, roots: &[FolderSummary]) -> Vec<FolderSummary> {
+        let [root] = roots else {
+            return roots.to_vec();
+        };
+        let mut known = self.browse.subfolders.borrow_mut();
+        let subfolders = known.get_or_insert_with(|| {
+            let grid = self.grid.try_borrow();
+            grid.map_or_else(|_| Vec::new(), |grid| grid.subfolders(root.root, ""))
+        });
+        subfolders.iter().take(MAX_NAV_FOLDERS).cloned().collect()
+    }
+
+    /// Shows the library after it changed.
+    pub(super) fn show_changed_library(&self) {
+        self.browse.subfolders.take();
+        self.show_place();
+    }
+
     /// Shows the current place, after moving there or after the library changed.
     pub(super) fn show_place(&self) {
         let Ok(mut grid) = self.grid.try_borrow_mut() else {
@@ -253,9 +294,20 @@ impl AppShell {
             .map_or_else(Vec::new, |(root, dir)| grid.subfolders(*root, dir));
         let photos = grid.item_count();
         let favorites = grid.favorites_count();
-        drop(grid);
-
         let view = self.browse.view();
+        // Without photos there is nothing to sum up.
+        let level = match self.browse.spot.borrow().level {
+            level if view == AppView::Timeline && photos > 0 => level,
+            _ => PeriodLevel::All,
+        };
+        let sections = if level == PeriodLevel::All {
+            Vec::new()
+        } else {
+            grid.sections()
+        };
+        drop(grid);
+        self.show_periods(level, &sections);
+
         // An album that was deleted elsewhere is left.
         if let Some(open) = self.browse.album()
             && !albums.iter().any(|album| album.id == open)
@@ -273,7 +325,7 @@ impl AppShell {
             }
             _ => Vec::new(),
         };
-        let shows_grid = collection.is_some();
+        let shows_grid = collection.is_some() && level == PeriodLevel::All;
         let place = Place {
             view,
             shows_grid,
@@ -355,22 +407,24 @@ impl AppShell {
                 selected: self.browse.album() == Some(album.id),
             })
             .collect();
-        let nav_roots: Vec<NavItem> = self
-            .browse
-            .roots
-            .borrow()
+        let roots = self.browse.roots.borrow();
+        let nav_folders: Vec<NavItem> = self
+            .nav_folders(&roots)
             .iter()
-            .map(|root| NavItem {
-                label: root.name.as_str().into(),
-                count: format_count_number(root.count as u64).into(),
-                is_offline: root.is_offline,
+            .map(|folder| NavItem {
+                label: folder.name.as_str().into(),
+                count: format_count_number(folder.count as u64).into(),
+                is_offline: folder.is_offline,
                 selected: open_folder
                     .as_ref()
-                    .is_some_and(|(open, _)| *open == root.root),
+                    .is_some_and(|(root, dir)| *root == folder.root && contains(&folder.dir, dir)),
             })
             .collect();
+        library.set_in_nav_folder(nav_folders.iter().any(|folder| folder.selected));
+        library.set_folders_offline(matches!(roots.as_slice(), [only] if only.is_offline));
+        drop(roots);
         library.set_nav_albums(ModelRc::new(VecModel::from(nav_albums)));
-        library.set_nav_roots(ModelRc::new(VecModel::from(nav_roots)));
+        library.set_nav_folders(ModelRc::new(VecModel::from(nav_folders)));
         library.set_favorites_count(count_label(place.favorites).into());
         library.set_title(place.title.into());
         library.set_crumbs(strings(place.crumbs));
@@ -471,6 +525,9 @@ impl AppShell {
     }
 
     pub(super) fn cover_loaded(&self, pixels: &ThumbnailPixels) {
+        if self.period_cover_loaded(pixels) {
+            return;
+        }
         let Some(image) = image_from_pixels(pixels) else {
             return;
         };
@@ -774,6 +831,14 @@ struct Place {
     crumbs: Vec<String>,
 }
 
+/// Whether `dir` is `folder` or somewhere below it. The root contains everything.
+fn contains(folder: &str, dir: &str) -> bool {
+    folder.is_empty()
+        || dir
+            .strip_prefix(folder)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
 fn root_name(roots: &[FolderSummary], root: VolumeId) -> String {
     let found = roots.iter().find(|folder| folder.root == root);
     found.map_or_else(String::new, |folder| folder.name.clone())
@@ -801,13 +866,12 @@ pub(super) fn wire(ui: &AppWindow) {
             }
         });
     });
-    library.on_open_root(|index| {
+    library.on_open_folder(|index| {
         with_shell(|shell| {
-            let root = usize::try_from(index)
-                .ok()
-                .and_then(|index| Some(shell.browse.roots.borrow().get(index)?.root));
-            if let Some(root) = root {
-                shell.open_folder(root, String::new());
+            let folders = shell.nav_folders(&shell.browse.roots.borrow());
+            let folder = usize::try_from(index).ok().and_then(|i| folders.get(i));
+            if let Some(folder) = folder {
+                shell.open_folder(folder.root, folder.dir.clone());
             }
         });
     });
@@ -850,4 +914,18 @@ pub(super) fn wire(ui: &AppWindow) {
         });
     });
     library.on_confirm_dialog(|| with_shell(AppShell::confirm_dialog));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::contains;
+
+    #[test]
+    fn a_folder_contains_itself_and_what_is_below() {
+        assert!(contains("2024", "2024"));
+        assert!(contains("2024", "2024/Rome"));
+        assert!(contains("", "2024"));
+        assert!(!contains("2024", "2024-05"));
+        assert!(!contains("2024/Rome", "2024"));
+    }
 }

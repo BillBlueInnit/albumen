@@ -14,6 +14,7 @@ mod diagnostics;
 mod hydration;
 mod library;
 mod metadata;
+mod periods;
 mod search;
 mod settings;
 mod strip;
@@ -37,18 +38,18 @@ use albumen_core_api::paths::AppPaths;
 use slint::{SharedString, Timer};
 
 use crate::AppWindow;
-use crate::batch_time_controller::BatchTimeController;
 use crate::chrome::AppChrome;
-use crate::dedupe_controller::DedupeController;
-use crate::diag_ui::DiagnosticsController;
+use crate::controllers::batch_time::BatchTimeController;
+use crate::controllers::dedupe::DedupeController;
+use crate::controllers::diagnostics::DiagnosticsController;
+use crate::controllers::grid::GridController;
+use crate::controllers::metadata::MetadataController;
+use crate::controllers::search::SearchController;
+use crate::controllers::settings::SettingsController;
+use crate::controllers::video::VideoController;
+use crate::controllers::viewer::ViewerController;
 use crate::event_bridge::EventBridge;
 use crate::format::UiLocale;
-use crate::grid_controller::GridController;
-use crate::metadata_controller::MetadataController;
-use crate::search_controller::SearchController;
-use crate::settings_controller::SettingsController;
-use crate::video_controller::VideoController;
-use crate::viewer_controller::ViewerController;
 
 pub(crate) use settings::{backdrop_to_slint, theme_mode};
 pub(crate) use viewer::decode_done;
@@ -100,6 +101,7 @@ pub(crate) struct AppShell {
     library_events: RefCell<Option<JoinHandle<()>>>,
     scan: RefCell<library::ScanReport>,
     browse: browse::Browse,
+    periods: periods::PeriodView,
 
     viewer: RefCell<ViewerController>,
     video: VideoController,
@@ -177,6 +179,7 @@ impl AppShell {
             library_events: RefCell::new(None),
             scan: RefCell::default(),
             browse: browse::Browse::default(),
+            periods: periods::PeriodView::default(),
             viewer: RefCell::new(viewer),
             video: VideoController::new(journal, video::wake_ui),
             viewer_items: RefCell::default(),
@@ -286,6 +289,7 @@ fn wire(ui: &AppWindow) {
     window::wire(ui);
     timeline::wire(ui);
     browse::wire(ui);
+    periods::wire(ui);
     settings::wire(ui);
     diagnostics::wire(ui);
     strip::wire(ui);

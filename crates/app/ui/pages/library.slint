@@ -1,9 +1,9 @@
 // What the library shows and what can be done with it. Rust owns the state
 // (`src/shell/library.rs`, `src/shell/browse.rs`), the pages only present it.
-import { Motion } from "motion.slint";
-import { Theme, Metrics, FocusRing } from "theme.slint";
-import { Glyph } from "glyph.slint";
-import { Label, Caption, Badge, EmptyState } from "controls.slint";
+import { Motion } from "../motion.slint";
+import { Theme, Metrics, FocusRing } from "../theme.slint";
+import { Glyph } from "../widgets/glyph.slint";
+import { Label, Caption, Badge, EmptyState } from "../widgets/controls.slint";
 
 export enum AppView { timeline, favorites, albums, folders, duplicates, search, settings }
 
@@ -38,7 +38,12 @@ export global Library {
     in property <[string]> crumbs;
     in property <[CardItem]> cards;
     in property <[NavItem]> nav-albums;
-    in property <[NavItem]> nav-roots;
+    // The added folders. With only one, that level is left out and its subfolders are here.
+    in property <[NavItem]> nav-folders;
+    // One of `nav-folders` or a folder below it is open.
+    in property <bool> in-nav-folder;
+    // The only added folder is on a drive that is not there.
+    in property <bool> folders-offline;
     in property <string> favorites-count;
     // Folders are configured. Without any, the app asks for the first one.
     in property <bool> has-folders;
@@ -63,7 +68,7 @@ export global Library {
 
     callback open-view(AppView);
     callback open-album(int);
-    callback open-root(int);
+    callback open-folder(int);
     callback open-card(int);
     callback open-crumb(int);
     callback go-back();

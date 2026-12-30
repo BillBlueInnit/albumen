@@ -4,8 +4,8 @@
 use slint::ComponentHandle;
 
 use super::{AppShell, with_shell};
-use crate::chrome::{AppChrome, CAPTION_BUTTON_WIDTH_PX, TITLEBAR_HEIGHT_PX, TitleBarClientRect};
-use crate::ipc_client::LaunchRequest;
+use crate::chrome::{AppChrome, TITLEBAR_HEIGHT_PX, TitleBarClientRect};
+use crate::launch::ipc_client::LaunchRequest;
 use crate::{AppWindow, ViewerState};
 
 impl AppShell {
@@ -13,14 +13,8 @@ impl AppShell {
     /// spans reported by `AppWindow` (`UX-01` / `arch C-01`).
     pub(super) fn sync_client_areas(&self, ui: &AppWindow) {
         let fullscreen = ui.window().is_fullscreen();
-        ui.set_is_fullscreen(fullscreen);
         ui.global::<ViewerState>().set_fullscreen(fullscreen);
-        ui.global::<ViewerState>()
-            .set_caption_inset(if cfg!(windows) && !fullscreen {
-                3.0 * CAPTION_BUTTON_WIDTH_PX
-            } else {
-                0.0
-            });
+        self.chrome.set_fullscreen(fullscreen);
         set_client_areas(
             &self.chrome,
             [

@@ -63,10 +63,8 @@ jobs:
           if-no-files-found: error
 
       - name: App starts
-        run: |
-          ./target/${{ matrix.target }}/release/albumen.exe --smoke-test
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          ./target/${{ matrix.target }}/release/albumen.exe --smoke-test --renderer software
+        shell: pwsh
+        run: ./scripts/test_windows.ps1 -Executable ./target/${{ matrix.target }}/release/albumen.exe
 
   linux:
     name: Linux x64
