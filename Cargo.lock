@@ -293,6 +293,7 @@ name = "albumen-platform-mac"
 version = "0.0.1-beta.3"
 dependencies = [
  "dispatch2",
+ "libc",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-av-foundation",

@@ -111,11 +111,18 @@ fn is_gone(entry: &io::Result<RawDirEntry>) -> bool {
 fn raw_entry(entry: &fs::DirEntry) -> io::Result<RawDirEntry> {
     let kind = entry.file_type()?;
     let meta = entry.metadata()?;
+    #[cfg(target_os = "macos")]
+    let offline = {
+        use std::os::macos::fs::MetadataExt;
+        meta.st_flags() & 0x4000_0000 != 0 // UF_DATALESS
+    };
+    #[cfg(not(target_os = "macos"))]
+    let offline = false;
     Ok(RawDirEntry {
         name: entry.file_name(),
         is_dir: kind.is_dir(),
         is_symlink_or_junction: kind.is_symlink(),
-        is_cloud_placeholder: false,
+        is_cloud_placeholder: offline,
         file_size: if kind.is_dir() { 0 } else { meta.len() },
         mtime_ns: meta
             .modified()

@@ -776,6 +776,37 @@ pub fn pictures_dir() -> Option<PathBuf> {
     None
 }
 
+/// Include mounted fixed and removable drives, deduplicating drive letters
+/// by volume identity. Reject UNC, optical, RAM and disconnected roots.
+#[cfg(windows)]
+pub fn local_drives() -> Vec<PathBuf> {
+    use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
+    use windows::core::PCWSTR;
+    // SAFETY: GetLogicalDrives takes no arguments.
+    let mask = unsafe { GetLogicalDrives() };
+    let mut seen = std::collections::HashSet::new();
+    let mut drives = Vec::new();
+    for n in 0..26u8 {
+        if mask & (1u32 << n) == 0 {
+            continue;
+        }
+        let letter = b'A' + n;
+        let wide = [u16::from(letter), 58, 92, 0];
+        // SAFETY: a NUL-terminated drive root with a trailing separator.
+        if !matches!(unsafe { GetDriveTypeW(PCWSTR(wide.as_ptr())) }, 2 | 3) {
+            continue;
+        }
+        let path = PathBuf::from(format!("{}:\\", char::from(letter)));
+        if let Ok(v) = resolve_volume(&path)
+            && !v.is_network
+            && seen.insert(v.volume_key)
+        {
+            drives.push(path);
+        }
+    }
+    drives
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

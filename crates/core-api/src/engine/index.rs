@@ -12,7 +12,7 @@ use std::sync::atomic::AtomicBool;
 use albumen_db::DbWriteCmd;
 use albumen_jobs::{PoisonKey, compact_journal};
 use albumen_model::{FileStatus, ItemRecord, VolumeId};
-use albumen_scan::{PlatformDirReader, ScanOptions, ScanStats, VolumeTracker, scan_root_with_stop};
+use albumen_scan::{DirReader, ScanOptions, ScanStats, VolumeTracker, scan_root_with_stop};
 
 use super::{EngineError, HeadlessEngine, current_unix_ms};
 use crate::capture_time::file_time;
@@ -45,6 +45,7 @@ impl HeadlessEngine {
         root: &Path,
         scope: &ScanScope,
         stop: &AtomicBool,
+        reader: &dyn DirReader,
     ) -> Result<IndexedRoot, EngineError> {
         let writer = self.writer()?;
         let resolved = VolumeTracker::resolve_root(root)?;
@@ -80,7 +81,7 @@ impl HeadlessEngine {
                 full_rescan: scope.full,
                 compute_hashes: false,
             },
-            &PlatformDirReader,
+            reader,
             stop,
         )
         .ok_or_else(|| io::Error::from(io::ErrorKind::Interrupted))?;

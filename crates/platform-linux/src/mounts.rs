@@ -98,6 +98,86 @@ pub fn available_bytes(dir: &Path) -> Option<u64> {
     stat.f_bavail.checked_mul(stat.f_frsize)
 }
 
+/// Physical filesystems only. Every mount point, including networking,
+/// bind aliases and pseudo filesystems, is a boundary for its parent walk.
+pub fn local_drives() -> (Vec<PathBuf>, Vec<PathBuf>) {
+    fs::read_to_string("/proc/self/mountinfo")
+        .map(|s| discover(&s))
+        .unwrap_or_default()
+}
+
+fn discover(s: &str) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let mut by_mount = std::collections::HashMap::new();
+    for line in s.lines() {
+        if let Some(m) = parse_mount(line) {
+            by_mount.insert(m.mount_point.clone(), m);
+        }
+    }
+    let boundaries = by_mount.keys().cloned().collect();
+    let mut volumes: Vec<_> = by_mount
+        .into_values()
+        .filter(|m| {
+            m.source.starts_with("/dev/")
+                && !m.source.starts_with("/dev/loop")
+                && !m.source.starts_with("/dev/ram")
+                && matches!(
+                    m.fs_type.as_str(),
+                    "ext2"
+                        | "ext3"
+                        | "ext4"
+                        | "btrfs"
+                        | "xfs"
+                        | "vfat"
+                        | "exfat"
+                        | "ntfs"
+                        | "ntfs3"
+                        | "fuseblk"
+                        | "f2fs"
+                        | "hfsplus"
+                        | "jfs"
+                        | "reiserfs"
+                        | "bcachefs"
+                )
+                && !m.mount_point.starts_with("/boot")
+        })
+        .collect();
+    volumes.sort_by_key(|m| {
+        (
+            m.root.components().count(),
+            m.mount_point.components().count(),
+            m.mount_point.clone(),
+        )
+    });
+    let mut chosen: Vec<Mount> = Vec::new();
+    for m in volumes {
+        if !chosen
+            .iter()
+            .any(|v| v.source == m.source && m.root.starts_with(&v.root))
+        {
+            chosen.push(m);
+        }
+    }
+    (
+        chosen.into_iter().map(|m| m.mount_point).collect(),
+        boundaries,
+    )
+}
+
+#[test]
+fn disk_discovery_excludes_remote_virtual_and_bind_duplicates() {
+    let s = "1 0 8:1 / / rw - ext4 /dev/sda1 rw\n2 1 8:1 /home /mnt/bind rw - ext4 /dev/sda1 rw\n3 1 0:5 / /mnt/remote rw - nfs host:/photos rw\n4 1 8:2 / /media/Camera rw - exfat /dev/sdb1 rw\n5 1 0:6 / /run rw - tmpfs tmpfs rw";
+    let (roots, boundaries) = discover(s);
+    assert_eq!(
+        roots,
+        vec![PathBuf::from("/"), PathBuf::from("/media/Camera")]
+    );
+    assert_eq!(boundaries.len(), 5);
+    assert_eq!(
+        discover(s.lines().take(3).collect::<Vec<_>>().join("\n").as_str()).0,
+        vec![PathBuf::from("/")]
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

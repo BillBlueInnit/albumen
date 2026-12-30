@@ -108,6 +108,7 @@ impl Work {
 
 impl Service {
     pub(super) fn run(mut self, inbox: &Receiver<Request>) {
+        self.resolve_disks();
         if self.show_last_known().is_err() {
             self.emit(CoreEvent::LibraryFailed);
         }
@@ -126,8 +127,10 @@ impl Service {
                 self.shared
                     .interrupt
                     .store(self.shutting_down(), Ordering::Release);
-                let same_roots = folders.roots == self.folders.roots;
-                self.folders = folders;
+                let previous = std::mem::replace(&mut self.folders, folders);
+                self.resolve_disks();
+                let same_roots = previous.roots == self.folders.roots
+                    && previous.all_local_disks == self.folders.all_local_disks;
                 drop(watchers);
                 watchers = self.watch();
                 if same_roots && !work.asked && self.folders.auto_scan == AutoScanSetting::Off {
@@ -139,13 +142,38 @@ impl Service {
                 drop(watchers);
                 watchers = self.watch();
             }
+            self.resolve_disks();
             self.scan(&work.scope, work.asked);
+        }
+    }
+
+    fn resolve_disks(&mut self) {
+        if self.folders.all_local_disks {
+            self.folders.roots = crate::disks::Disks::discover().roots;
         }
     }
 
     /// Waits for something to do. Nothing announces that a drive was plugged in again or
     /// that a server can be reached, so folders that are gone are looked for.
     fn next(&self, inbox: &Receiver<Request>) -> Option<Request> {
+        if self.folders.all_local_disks && self.folders.auto_scan == AutoScanSetting::Live {
+            // Never attach recursive watchers above protected or network
+            // mount boundaries. Watch mount changes and periodically reconcile.
+            let started = Instant::now();
+            loop {
+                match inbox.recv_timeout(Duration::from_secs(30)) {
+                    Ok(request) => return Some(request),
+                    Err(RecvTimeoutError::Disconnected) => return None,
+                    Err(RecvTimeoutError::Timeout) => {
+                        if started.elapsed() >= Duration::from_secs(600)
+                            || crate::disks::Disks::discover().roots != self.folders.roots
+                        {
+                            return Some(Request::Returned);
+                        }
+                    }
+                }
+            }
+        }
         loop {
             if self.away().is_empty() {
                 return inbox.recv().ok();
@@ -168,7 +196,7 @@ impl Service {
 
     fn watch(&self) -> Vec<DirectoryWatcher> {
         self.away().clear();
-        if self.folders.auto_scan != AutoScanSetting::Live {
+        if self.folders.all_local_disks || self.folders.auto_scan != AutoScanSetting::Live {
             return Vec::new();
         }
         let start = |root: &PathBuf| {
@@ -274,11 +302,29 @@ impl Service {
         let stop = &self.shared.interrupt;
         let mut incomplete = false;
         let mut roots = Vec::new();
+        let disks = self
+            .folders
+            .all_local_disks
+            .then(crate::disks::Disks::discover);
+        if disks.is_some() && self.folders.roots.is_empty() {
+            incomplete = true;
+        }
         for root in &self.folders.roots {
+            if let Some(disks) = &disks
+                && !disks.roots.contains(root)
+            {
+                incomplete = true;
+                continue;
+            }
+            let reader = disks.as_ref().map(|d| d.reader(root, &self.paths));
+            let reader = reader
+                .as_ref()
+                .map(|r| r as &dyn albumen_scan::DirReader)
+                .unwrap_or(&albumen_scan::PlatformDirReader);
             let usable = root.is_absolute()
                 && root.is_dir()
                 && crate::albums::safe_ancestors(&root.join("entry"));
-            match usable.then(|| engine.index_root(root, scope, stop)) {
+            match usable.then(|| engine.index_root(root, scope, stop, reader)) {
                 Some(Ok(indexed)) => {
                     incomplete |= indexed.stats.dirs_errored != 0;
                     roots.push(indexed);
@@ -293,7 +339,8 @@ impl Service {
         let configured = self.configured();
         for volume in engine.read_index(|reader| reader.list_volumes())? {
             if !online.contains(&volume.id) {
-                let removed = !configured.contains(&PathBuf::from(volume.mount_point));
+                let removed = !self.folders.all_local_disks
+                    && !configured.contains(&PathBuf::from(volume.mount_point));
                 engine.deactivate_root(volume.id, removed)?;
             }
         }

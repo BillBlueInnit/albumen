@@ -9,6 +9,7 @@
 pub mod dialog;
 pub mod finder;
 pub mod image;
+pub mod mounts;
 pub mod open_files;
 pub mod playback;
 pub mod trash;

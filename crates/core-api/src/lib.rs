@@ -22,6 +22,7 @@ pub mod cloud;
 pub mod dedupe;
 pub mod diag_bundle;
 pub mod diagnostics;
+mod disks;
 pub mod editor;
 pub mod engine;
 pub mod grid;
