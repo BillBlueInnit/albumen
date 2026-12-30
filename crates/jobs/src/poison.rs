@@ -13,7 +13,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -136,7 +136,10 @@ struct JournalState {
 
 impl JournalState {
     fn append(&mut self, bytes: &[u8]) -> io::Result<()> {
-        self.file.write_all(bytes)?;
+        #[cfg(windows)]
+        append_windows(&self.file, bytes)?;
+        #[cfg(not(windows))]
+        io::Write::write_all(&mut self.file, bytes)?;
         self.len += bytes.len() as u64;
         Ok(())
     }
@@ -155,6 +158,25 @@ impl JournalState {
         self.append(&records)?;
         self.file.sync_data()
     }
+}
+
+/// Rust's Windows append handles lack FILE_WRITE_DATA, which set_len needs
+/// during rotation. Use a writable handle and request append on each write.
+/// The all-ones offset is Windows' FILE_WRITE_TO_END_OF_FILE sentinel. Seeking
+/// first would race a viewer or playback handle writing to the same journal.
+#[cfg(windows)]
+fn append_windows(file: &File, mut bytes: &[u8]) -> io::Result<()> {
+    use std::os::windows::fs::FileExt;
+
+    while !bytes.is_empty() {
+        match file.seek_write(bytes, u64::MAX) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(n) => bytes = &bytes[n..],
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(())
 }
 
 /// Thread-safe handle to an append-only `poison.journal` file.
@@ -176,7 +198,12 @@ impl PoisonJournal {
         {
             fs::create_dir_all(parent)?;
         }
-        let file = OpenOptions::new().create(true).append(true).open(&path)?;
+        let mut options = OpenOptions::new();
+        #[cfg(windows)]
+        options.write(true).truncate(false);
+        #[cfg(not(windows))]
+        options.append(true);
+        let file = options.create(true).open(&path)?;
         let len = file.metadata()?.len();
         Ok(Self {
             path,
@@ -714,6 +741,7 @@ fn rename_with_retry(src: &Path, dst: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
 
     fn format_v1_line(op: &str, key: PoisonKey) -> String {
         format!(
@@ -965,6 +993,23 @@ mod tests {
         assert!(
             matches!(parse_record(text), Some(ParsedRecord::BeginV2(u64::MAX, parsed)) if parsed == key)
         );
+    }
+
+    #[test]
+    fn separate_handles_append_without_overwriting_each_other() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("poison.journal");
+        let scan = PoisonJournal::open(&path).unwrap();
+        let viewer = PoisonJournal::open(&path).unwrap();
+        let a = PoisonKey::from_volume_and_path("vol", "a.heic", 1, 1);
+        let b = PoisonKey::from_volume_and_path("vol", "b.heic", 2, 1);
+        let first = scan.guard_without_sync(a).unwrap();
+        let second = viewer.guard_without_sync(b).unwrap();
+        assert_eq!(read_unmatched_begins(&path).unwrap(), [a, b]);
+        first.finish().unwrap();
+        assert_eq!(read_unmatched_begins(&path).unwrap(), [b]);
+        second.finish().unwrap();
+        assert!(read_unmatched_begins(&path).unwrap().is_empty());
     }
 
     #[test]
