@@ -129,15 +129,10 @@ impl Pixels {
     /// Black without a soft edge, and `margin` larger than asked for on every side.
     fn cover(&mut self, corners: [Point; 4], margin: f32) {
         let mut area = corners.map(|p| self.at(p));
-        let signed: f32 = (0..4)
-            .map(|i| {
-                let (a, b) = (area[i], area[(i + 1) % 4]);
-                a[0] * b[1] - b[0] * a[1]
-            })
-            .sum();
-        if signed < 0. {
-            area.reverse();
-        }
+        // Around their middle, so the area has no gap in whatever order the corners come.
+        let middle = [0, 1].map(|axis| area.iter().map(|p| p[axis]).sum::<f32>() / 4.);
+        let angle = |p: &Point| (p[1] - middle[1]).atan2(p[0] - middle[0]);
+        area.sort_by(|a, b| angle(a).total_cmp(&angle(b)));
         let edge = |axis: usize, pick: fn(f32, f32) -> f32| {
             area.iter().map(|p| p[axis]).reduce(pick).unwrap_or(0.)
         };

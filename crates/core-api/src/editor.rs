@@ -34,6 +34,8 @@ pub type Point = [f32; 2];
 /// Longer side of the copy that is shown while editing.
 const PROXY: u32 = 2048;
 const MOST_STEPS: usize = 256;
+const MOST_SIDE: u32 = 65_535;
+const MOST_PIXELS: u64 = 80_000_000;
 
 #[derive(Debug, Clone)]
 pub struct Pixels {
@@ -96,7 +98,11 @@ fn invalid() -> io::Error {
     )
 }
 fn valid((w, h): Size) -> bool {
-    w != 0 && h != 0 && w.max(h) <= 65535 && u64::from(w) * u64::from(h) <= 80_000_000
+    w != 0 && h != 0 && w.max(h) <= MOST_SIDE && u64::from(w) * u64::from(h) <= MOST_PIXELS
+}
+/// The side to compare two sizes of a photo by. The other one of a narrow photo is rounded.
+fn longer((w, h): Size) -> f32 {
+    w.max(h) as f32
 }
 fn small((w, h): Size) -> Size {
     let n = f64::from(w.max(h).max(PROXY)) / f64::from(PROXY);
@@ -232,9 +238,19 @@ impl Editor {
     pub const fn frame(&self) -> &Frame {
         &self.state.frame
     }
-    /// Size of the photo that would be saved.
+    /// Size of the photo that would be saved. The kept part can grow after a size was chosen
+    /// for it, and the result stops at the largest that can be saved.
     pub fn size(&self) -> Size {
-        self.scaled(self.state.scale)
+        let (w, h) = self.scaled(self.state.scale);
+        if valid((w, h)) {
+            return (w, h);
+        }
+        let (w, h) = (f64::from(w), f64::from(h));
+        let most = (MOST_PIXELS as f64 / (w * h))
+            .sqrt()
+            .min(f64::from(MOST_SIDE) / w.max(h));
+        let side = |v: f64| (v * most).floor().max(1.) as u32;
+        (side(w), side(h))
     }
     fn scaled(&self, scale: f64) -> Size {
         let (w, h) = self.state.frame.size();
@@ -366,15 +382,15 @@ impl Editor {
         Canvas {
             proxy: Arc::clone(&self.proxy),
             marks: self.state.marks.clone(),
-            scale: self.proxy.size.0 as f32 / self.original.0 as f32,
+            scale: longer(self.proxy.size) / longer(self.original),
         }
     }
     /// `picture`, a render of the canvas, as it lies behind the frame, and its size in pixels
     /// of the original. For renderers that cannot turn a picture.
     pub fn turned(&self, picture: &Pixels, most: u32) -> (Pixels, [f32; 2]) {
         let (pixels, size) = picture.turned(&self.state.frame, most);
-        let by = f64::from(self.original.0) / f64::from(picture.size.0);
-        (pixels, size.map(|v| (v * by) as f32))
+        let by = longer(self.original) / longer(picture.size);
+        (pixels, size.map(|v| v as f32 * by))
     }
 
     fn render(&self, mut pixels: Pixels) -> io::Result<Pixels> {
@@ -603,6 +619,8 @@ fn with_tags(path: &Path, source: ImageFormat, target: ImageFormat, bytes: Vec<u
     apply_metadata_edits_to_bytes(&bytes, target, &request).unwrap_or(bytes)
 }
 
+#[cfg(test)]
+mod audit_tests;
 mod frame;
 mod histogram;
 mod marks;
