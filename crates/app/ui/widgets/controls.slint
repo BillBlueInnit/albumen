@@ -662,6 +662,8 @@ export component Dialog inherits FocusScope {
     in property <string> title;
     in property <string> message;
     in property <string> confirm;
+    in property <string> alternative;
+    callback alternative-chosen();
     in property <string> cancel: @tr("Cancel");
     in property <bool> danger;
     in property <bool> can-confirm: true;
@@ -747,19 +749,25 @@ export component Dialog inherits FocusScope {
                     Hairline { y: 0px; }
                     HorizontalLayout {
                         padding: 20px;
-                        padding-left: 24px;
-                        padding-right: 24px;
-                        spacing: 8px;
+                        padding-left: root.alternative != "" && parent.width < 400px ? 6px : 24px;
+                        padding-right: root.alternative != "" && parent.width < 400px ? 6px : 24px;
+                        spacing: root.alternative != "" && parent.width < 400px ? 4px : 8px;
                         alignment: end;
+                        if root.alternative != "" : Button {
+                            label: root.alternative;
+                            is-enabled: root.can-confirm;
+                            least-width: 72px;
+                            clicked => { root.alternative-chosen(); }
+                        }
                         cancel-btn := Button {
                             is-enabled: !root.busy;
                             label: root.cancel;
-                            least-width: 96px;
+                            least-width: root.alternative == "" ? 96px : 64px;
                             clicked => { root.dismissed(); }
                         }
                         if root.confirm != "" : Button {
                             label: root.confirm;
-                            least-width: 96px;
+                            least-width: root.alternative == "" ? 96px : 72px;
                             kind: root.danger ? ButtonKind.danger : ButtonKind.accent;
                             is-enabled: root.can-confirm;
                             clicked => { root.confirmed(); }

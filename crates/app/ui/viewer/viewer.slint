@@ -116,7 +116,7 @@ export global ViewerState {
 // A group of controls on top of the photo.
 component Glass inherits Rectangle {
     height: 40px;
-    border-radius: Metrics.radius-overlay + 2px;
+    border-radius: Metrics.radius-overlay;
     background: Theme.glass;
     border-width: 1px;
     border-color: Theme.glass-border;
@@ -843,7 +843,8 @@ export component PhotoViewer inherits FocusScope {
                     if !ViewerState.is-video : IconButton {
                         glass: true;
                         is-enabled: ViewerState.open && ViewerState.has-image;
-                        icon: "edit";
+                        icon: "edit-photo";
+                        icon-size: 19px;
                         label: @tr("Edit photo");
                         clicked => { EditState.begin(); }
                     }
@@ -979,7 +980,7 @@ export component PhotoViewer inherits FocusScope {
             height: max(0px, parent.height - self.y - root.info-margin);
             visible: ViewerState.open && self.out > 0.001;
             opacity: root.shown;
-            border-radius: Metrics.radius-overlay + 2px;
+            border-radius: Metrics.radius-overlay;
             background: Theme.glass-sheet;
             border-width: 1px;
             border-color: Theme.dark ? Theme.glass-border : Theme.subtle-border;

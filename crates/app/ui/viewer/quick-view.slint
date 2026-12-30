@@ -1,7 +1,7 @@
 // Temporary preview. The grid stays in place and the full viewer owns decoding and playback.
 import { Motion } from "../motion.slint";
 import { Theme, Metrics } from "../theme.slint";
-import { IconButton, Label } from "../widgets/controls.slint";
+import { Label } from "../widgets/controls.slint";
 import { ViewerState } from "viewer.slint";
 
 export component QuickView inherits FocusScope {
@@ -49,7 +49,7 @@ export component QuickView inherits FocusScope {
         width: max(1px, ViewerState.source-w + (root.target-w - ViewerState.source-w) * root.motion);
         height: max(1px, ViewerState.source-h + (root.target-h - ViewerState.source-h) * root.motion);
         opacity: root.shade;
-        border-radius: Metrics.radius-tile + root.motion * 8px;
+        border-radius: Metrics.radius-overlay;
         background: Theme.viewer;
         drop-shadow-blur: 28px;
         drop-shadow-offset-y: 8px;
@@ -74,25 +74,15 @@ export component QuickView inherits FocusScope {
             TouchArea { enabled: root.enabled; scroll-event(event) => { EventResult.accept } }
             Rectangle {
                 x: 10px; y: 10px;
-                width: min(max(32px, parent.width - 20px), title.preferred-width + 48px);
+                width: min(max(24px, parent.width - 20px), title.preferred-width + 24px);
                 height: 32px;
-                border-radius: 16px;
+                border-radius: Metrics.radius-overlay;
                 background: Theme.glass;
                 border-color: Theme.glass-border;
                 border-width: 1px;
-                IconButton {
-                    x: 0px;
-                    glass: true;
-                    round: true;
-                    icon: "close";
-                    label: @tr("Close viewer");
-                    keys: "Esc";
-                    is-enabled: root.open;
-                    clicked => { ViewerState.close(); }
-                }
                 title := Label {
-                    x: 34px;
-                    width: max(0px, parent.width - 46px);
+                    x: 12px;
+                    width: max(0px, parent.width - 24px);
                     height: parent.height;
                     font-weight: 600;
                     color: Theme.glass-ink;

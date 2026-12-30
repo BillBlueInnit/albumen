@@ -17,8 +17,8 @@ pub(super) struct Session {
 pub(super) fn graph(bytes: &[u8]) -> Image {
     Image::from_rgba8(SharedPixelBuffer::clone_from_slice(
         &histogram(bytes),
-        256,
-        80,
+        512,
+        200,
     ))
 }
 fn preview(ui: &AppWindow, editor: &Editor, p: Pixels) {
@@ -26,7 +26,6 @@ fn preview(ui: &AppWindow, editor: &Editor, p: Pixels) {
     state.set_preview(Image::from_rgba8(SharedPixelBuffer::clone_from_slice(
         &p.bytes, p.size.0, p.size.1,
     )));
-    state.set_graph(graph(&p.bytes));
     state.set_ready(true);
     let (w, h) = editor.size();
     state.set_pixel_width(w.to_string().into());
@@ -124,7 +123,6 @@ impl AppShell {
             state.set_active(false);
             state.set_busy(false);
             state.set_preview(Image::default());
-            state.set_graph(Image::default());
         });
     }
     fn save_edit(&self, replace: bool) {
@@ -163,6 +161,12 @@ pub(super) fn wire(ui: &AppWindow) {
     state.on_begin(|| with_shell(AppShell::begin_edit));
     state.on_close(|| with_shell(AppShell::close_edit));
     state.on_save(|replace| with_shell(|s| s.save_edit(replace)));
+    state.on_straighten(|angle| {
+        with_shell(|s| s.change_edit(|e| e.push(Change::Straighten(angle))))
+    });
+    state.on_turn(|clockwise| {
+        with_shell(|s| s.change_edit(|e| e.push(Change::QuarterTurn { clockwise })))
+    });
     state.on_change(|id| {
         with_shell(|s| {
             s.with_ui(|s, ui| {

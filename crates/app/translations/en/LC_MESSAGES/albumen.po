@@ -860,6 +860,21 @@ msgstr "Unpair"
 msgid "Pair as Live Photo"
 msgstr "Pair as Live Photo"
 
+msgid "Straighten"
+msgstr "Straighten"
+
+msgid "Save photo"
+msgstr "Save photo"
+
+msgid "Save a new copy and keep the original unchanged."
+msgstr "Save a new copy and keep the original unchanged."
+
+msgid "Drag a rectangle to cover sensitive details."
+msgstr "Drag a rectangle to cover sensitive details."
+
+msgid "Drag on the photo to draw."
+msgstr "Drag on the photo to draw."
+
 msgid "Edit photo"
 msgstr "Edit photo"
 

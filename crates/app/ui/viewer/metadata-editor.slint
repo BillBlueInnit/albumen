@@ -330,12 +330,29 @@ export component MetadataEditor inherits FocusScope {
                     padding-top: 6px;
                     padding-bottom: 12px;
                     alignment: start;
-                    if root.show-graph : VerticalLayout {
-                        padding-left: root.pad; padding-right: root.pad; spacing: 6px;
-                        Caption { text: @tr("RGB and luminance"); }
-                        Image { source: MetaState.graph; height: 80px; image-fit: fill; }
-                    }
                     for line in MetaState.lines : InfoRow { line: line; }
+                    if root.show-graph && MetaState.graph.width > 0 : VerticalLayout {
+                        padding-left: root.pad;
+                        padding-right: root.pad;
+                        padding-top: 18px;
+                        spacing: 12px;
+                        Caption { text: @tr("RGB and luminance"); }
+                        Rectangle {
+                            height: clamp(root.height * 0.23, 96px, 162px);
+                            clip: true;
+                            accessible-role: image;
+                            accessible-label: @tr("RGB and luminance");
+                            for i in [1,2,3] : Rectangle {
+                                x: parent.width * i / 4;
+                                width: 1px; background: Theme.subtle-border;
+                            }
+                            for i in [1,2,3,4] : Rectangle {
+                                y: (parent.height - 1px) * i / 4;
+                                height: 1px; background: Theme.subtle-border;
+                            }
+                            Image { source: MetaState.graph; width: parent.width; height: parent.height; image-fit: fill; }
+                        }
+                    }
                     if MetaState.is-many : HorizontalLayout {
                         padding: root.pad;
                         alignment: start;

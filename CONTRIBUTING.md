@@ -28,7 +28,7 @@ Thanks for your interest in contributing to **Albumen**! Because photo libraries
 Keep the UI behind `albumen-core-api`. Pure Rust EXIF/XMP readers and writers
 live in `albumen-metadata`. Only its separate FFI crate owns C pointers. Run
 `bash scripts/test_metadata.sh` on Linux to build both libraries and exercise
-the C99 and C++17 consumers. See [ADR 0009](docs/adr/0009-safe-tiered-metadata-writing.md).
+the C99 and C++17 consumers. On Windows use the same command in Git Bash with MSVC x64 installed. It builds the C consumer in C11 mode against the DLL and links the C++17 consumer statically. See [ADR 0009](docs/adr/0009-safe-tiered-metadata-writing.md).
 
 ## 3. Architectural & Coding Red Lines
 

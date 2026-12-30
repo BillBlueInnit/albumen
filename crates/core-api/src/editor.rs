@@ -22,6 +22,8 @@ type Size = (u32, u32);
 pub type Point = [f32; 2];
 #[derive(Clone, Debug)]
 pub enum Change {
+    QuarterTurn { clockwise: bool },
+    Straighten(f32),
     Draw(Vec<Point>),
     Redact(Point, Point),
     Crop(Point, Point),
@@ -74,6 +76,7 @@ fn bounds((w, h): Size, a: Point, b: Point) -> [u32; 4] {
 impl Change {
     fn size(&self, s: Size) -> Size {
         match self {
+            Self::QuarterTurn { .. } => (s.1, s.0),
             Self::Crop(a, b) => {
                 let [_, _, w, h] = bounds(s, *a, *b);
                 (w, h)
@@ -85,6 +88,8 @@ impl Change {
     fn valid(&self) -> bool {
         let ok = |a: &Point| a.iter().all(|x| (0.0..=1.0).contains(x));
         match self {
+            Self::Straighten(degrees) => (-45.0..=45.0).contains(degrees),
+            Self::QuarterTurn { .. } => true,
             Self::Draw(points) => {
                 !points.is_empty() && points.len() <= 8192 && points.iter().all(ok)
             }
@@ -176,6 +181,16 @@ impl Pixels {
     fn apply(&mut self, c: &Change, size: Size) -> io::Result<()> {
         let (w, h) = self.size;
         match c {
+            Change::QuarterTurn { clockwise } => {
+                let rotation =
+                    albumen_model::Orientation::from_exif(if *clockwise { 6 } else { 8 });
+                let (w, h, bytes) =
+                    apply_orientation_rgba_owned(w, h, std::mem::take(&mut self.bytes), rotation)
+                        .map_err(|_| invalid())?;
+                self.size = (w, h);
+                self.bytes = bytes;
+            }
+            Change::Straighten(degrees) => self.straighten(*degrees),
             Change::Crop(a, b) => self.resize(bounds(self.size, *a, *b), size)?,
             Change::Resize(..) => self.resize([0, 0, w, h], size)?,
             Change::Draw(points) => self.draw(points),
@@ -492,47 +507,9 @@ fn with_tags(path: &Path, source: ImageFormat, target: ImageFormat, bytes: Vec<u
     apply_metadata_edits_to_bytes(&bytes, target, &request).unwrap_or(bytes)
 }
 
-/// RGB bars and a white luminance trace. Ignore transparent pixels.
-pub fn histogram(bytes: &[u8]) -> Vec<u8> {
-    let mut bins = [[0u32; 4]; 256];
-    let step = (bytes.len() / 4).div_ceil(250_000).max(1);
-    for p in bytes
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .step_by(step)
-        .filter(|p| p[3] > 0)
-    {
-        let [r, g, b] = [p[0] as usize, p[1] as usize, p[2] as usize];
-        for (i, v) in [r, g, b, (54 * r + 183 * g + 19 * b + 128) / 256]
-            .into_iter()
-            .enumerate()
-        {
-            bins[v][i] += 1;
-        }
-    }
-    let peak = f64::from(*bins.iter().flatten().max().unwrap_or(&0))
-        .ln_1p()
-        .max(0.01);
-    let mut out = [22, 24, 28, 255].repeat(256 * 80);
-    for (x, bin) in bins.iter().enumerate() {
-        for (i, n) in bin.iter().enumerate() {
-            if *n == 0 {
-                continue;
-            }
-            let h = (f64::from(*n).ln_1p() * 79. / peak).ceil() as usize;
-            if i == 3 {
-                let off = ((79 - h) * 256 + x) * 4;
-                out[off..off + 3].fill(255)
-            } else {
-                for y in 80 - h..80 {
-                    out[(y * 256 + x) * 4 + i] = 210
-                }
-            }
-        }
-    }
-    out
-}
+mod histogram;
+pub use histogram::histogram;
+mod rotate;
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -125,7 +125,10 @@ impl ViewerSnapshot {
         let state = ui.global::<ViewerState>();
         match result {
             Ok(image) => {
-                if let Some(bytes) = image.to_rgba8() {
+                if state.get_info_open()
+                    && !state.get_quick()
+                    && let Some(bytes) = image.to_rgba8()
+                {
                     ui.global::<crate::MetaState>()
                         .set_graph(super::editor::graph(bytes.as_bytes()));
                 }
@@ -891,7 +894,17 @@ pub(super) fn wire(ui: &AppWindow) {
         with_shell(|shell| {
             let open = shell.viewer.try_borrow_mut().map(|mut v| v.toggle_info());
             if let Ok(open) = open {
-                shell.with_ui(|_, ui| ui.global::<ViewerState>().set_info_open(open));
+                shell.with_ui(|_, ui| {
+                    let state = ui.global::<ViewerState>();
+                    state.set_info_open(open);
+                    if open
+                        && state.get_has_image()
+                        && let Some(bytes) = state.get_image().to_rgba8()
+                    {
+                        ui.global::<crate::MetaState>()
+                            .set_graph(super::editor::graph(bytes.as_bytes()));
+                    }
+                });
             }
         });
     });

@@ -860,6 +860,21 @@ msgstr "解除配对"
 msgid "Pair as Live Photo"
 msgstr "配对为实况照片"
 
+msgid "Straighten"
+msgstr "校正角度"
+
+msgid "Save photo"
+msgstr "保存照片"
+
+msgid "Save a new copy and keep the original unchanged."
+msgstr "另存一份新照片，保留原图。"
+
+msgid "Drag a rectangle to cover sensitive details."
+msgstr "拖出矩形，遮住敏感内容。"
+
+msgid "Drag on the photo to draw."
+msgstr "在照片上拖动即可涂鸦。"
+
 msgid "Edit photo"
 msgstr "编辑照片"
 

@@ -10,7 +10,7 @@
 
 ---
 
-For desktop UI changes, follow the [design principles, platform references and review checklist](docs/NATIVE-UI.md).
+For desktop UI changes, follow the [design principles, platform references and review checklist](docs/NATIVE-UI.md). Start with the [Beta 3 UI handoff](docs/NATIVE-UI.md#beta-3-ui-handoff) for the implemented components, interaction rules, tuning points and regression tests. Update the handoff and roadmap whenever these behaviors change.
 
 ## 2. Continuing development
 
@@ -24,6 +24,7 @@ Use the [contributor setup and safety guide](CONTRIBUTING.md) for the developmen
 - One frozen list of local file identities drives viewer titles, positions, thumbnails and pixels. Arrow keys advance one item per event. Dragging can jump. Test rapid reversals, a refreshed grid with missing rows, slow decoders, focus loss and interrupted motion on numbered fixtures. Never log personal paths.
 - In the grid, Space over a photo opens Quick View without changing the selection. Live Photos and videos play automatically there. Space or Escape dismisses it and releases playback. Preserve Space selection elsewhere. In the full viewer hold Space for Live playback, release for the cover, or click to play once. Video retains play/pause.
 - Ignore vertical trackpad scrolling over photos. Keep pinch zoom, controlled horizontal paging and mouse wheel zoom distinct. Fade controls sooner on first open than after interaction. Align the scan control, Duplicates and Settings in the collapsed pane. Use one visual language for Quick View, viewer and editor. Follow [the motion references](docs/NATIVE-UI.md#motion), test reduced motion and inspect actual light/dark captures.
+- Follow the Windows Photos editing flow. A pencil-in-a-square opens a full-page canvas with crop handles, a draggable straighten ruler and icon tools for drawing and opaque redaction. Save offers a new file first and a separate confirmed overwrite where safe. Redaction always exports a fresh flattened copy. Keep the read-only RGB/luminance overlay below Info details, off the edit canvas. Quick View has no close button. Use the shared glass opacity and overlay radius. Every transition must be interruptible and nonlinear.
 - Test with synthetic media and isolated settings. Empty roots require explicit local-disk consent. Never scan system, network, cache or cloud-only content. Report real hardware, native codec and software checks separately. A successful build, an 8-bit preview or a simulated input sequence alone cannot certify a release.
 
 ## 3. Non-Negotiable Red Lines (Automated & Manual)

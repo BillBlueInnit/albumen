@@ -23,8 +23,8 @@ The same task should be in the same place on each desktop. Use one Slint compone
 | Top search | Keep a single query across widths. A search button reveals the field on small windows. Start with the entire library, update results as the query changes, and reveal filters on demand. Distinguish zero matches from an indexing failure. | [Apple search fields](https://developer.apple.com/design/human-interface-guidelines/search-fields), [GNOME search](https://developer.gnome.org/hig/patterns/nav/search.html), [KDE input](https://develop.kde.org/hig/getting_input/) |
 | Timeline levels | Years, months and all photos, switched at the right end of the header. A year leads to its months and a month to its photos. Changing the level keeps the date that is in view. | [Apple Photos](https://support.apple.com/guide/photos/browse-your-photo-library-pht53854a251/mac) |
 | Main area | Keep photos in a regular grid, grouped by date. Use a list for textual folder paths and settings. Anchor the visible item when changing density. Keep action labels and cache diagnostics off thumbnails. | [Windows ItemsView](https://learn.microsoft.com/en-us/windows/apps/develop/ui/controls/itemsview), [Apple collections](https://developer.apple.com/design/human-interface-guidelines/collections), [GNOME grid views](https://developer.gnome.org/hig/patterns/containers/grid-views.html), [KDE content](https://develop.kde.org/hig/displaying_content/) |
-| Selection and viewer | A click selects. Double-click or Enter opens. In the viewer, hold a button or an arrow key, or pull the filmstrip, to go through many photos. Distinguish selection from keyboard focus with a checkmark and a separate focus ring. Keep photo details on the trailing side and playback controls below the picture. With several photos selected, the pencil edits the information of all of them. Escape dismisses the innermost active layer first. | [Windows grid interaction](https://learn.microsoft.com/en-us/windows/apps/develop/ui/controls/listview-and-gridview), [GNOME selection](https://developer.gnome.org/hig/patterns/containers/selection-mode.html), [Apple split views](https://developer.apple.com/design/human-interface-guidelines/split-views) |
-| Empty library | On a normal first launch explain the scope of the local scan and suggest Pictures. Scan only after explicit confirmation. Allow choosing another disk or directory, deferring the decision and pausing the scan. Skip this prompt for file opens and existing libraries. After deferral the empty timeline and albums offer Index photos, which reopens the prompt. Only Settings has an Add Folder action. Replace it with progress during indexing. Keep an unavailable drive distinct from an empty local folder. No welcome tour, example library or permanent footer. | [GNOME placeholder pages](https://developer.gnome.org/hig/patterns/feedback/placeholders.html), [KDE simplicity](https://develop.kde.org/hig/simple_by_default/) |
+| Selection and viewer | Click or Enter opens. Ctrl/Cmd, Shift and selection mode select items. Space over a tile opens Quick View. Elsewhere in the grid Space toggles the focused selection. Distinguish keyboard focus and selection. Escape dismisses the innermost active layer first. | [Windows grid interaction](https://learn.microsoft.com/en-us/windows/apps/develop/ui/controls/listview-and-gridview), [GNOME selection](https://developer.gnome.org/hig/patterns/containers/selection-mode.html), [Apple split views](https://developer.apple.com/design/human-interface-guidelines/split-views) |
+| Empty library | Start with an empty timeline. Only Start indexing opens the local disk confirmation. Cancel leaves the app unconfigured. Only Settings offers Add Folder. Keep an unavailable drive distinct from an empty folder. | [GNOME placeholder pages](https://developer.gnome.org/hig/patterns/feedback/placeholders.html), [KDE simplicity](https://develop.kde.org/hig/simple_by_default/) |
 
 These are Albumen decisions. Use [WCAG focus visibility](https://www.w3.org/WAI/WCAG22/Understanding/focus-not-obscured-minimum.html), [non-text contrast](https://www.w3.org/WAI/WCAG22/Understanding/non-text-contrast.html) and [target sizing](https://www.w3.org/WAI/WCAG22/Understanding/target-size-minimum.html) as cross-platform review aids. Verify native desktop accessibility separately. Check the full hit area, including padding, and make every action usable without hover.
 
@@ -93,12 +93,31 @@ Use the [KDE HIG](https://develop.kde.org/hig/), [Kirigami components](https://d
 
 ## Review a Windows change
 
-1. Exercise the empty library, indexing, unavailable folder, populated timeline and empty search. The first local-folder action should open the picker directly. Cancel leaves the library unchanged.
+1. Exercise the empty library, indexing, unavailable folder, populated timeline and empty search. Start indexing opens a confirmation. Add Folder in Settings opens the picker directly. Cancel leaves the library unchanged.
 2. Resize through 360 × 240, 800 × 500 and 1080 × 700 logical pixels. Check 100%, 150% and 200% scaling, English and Simplified Chinese, light, dark, high contrast and reduced motion.
 3. On Windows, run `cargo run -p albumen -- --smoke-resize --items 0 --renderer software` and repeat with `--items 100000 --renderer femtovg`. On a desktop large enough for the initial 1080 × 680 window, this checks requested logical size, native client pixels, Slint surface size and navigation width through resize, maximize and restore. At 150% scaling the initial client should be 1620 × 1020. Winit and the frame subclass must agree on borderless sizing before first paint.
 4. Check caption hit targets, drag space, Snap Layouts and moving between monitors on Windows. Offscreen tests cover layout and callbacks only.
 5. Check Ctrl+F, Tab, arrow keys, Enter, Escape, and accessible names. Check that opening a photo and returning preserves the tile origin and scroll position.
 6. Keep benchmark counters in the benchmark output. Compare frame time, idle redraw and memory against [the release checklist](RELEASE.md).
+
+## Beta 3 UI handoff
+
+以下是 `feat/beta3` 的界面实现和后续修改入口。验收进度见[路线图](ROADMAP.md)，测试环境及发布条件见[发布检查](RELEASE.md)。文件路径以 `crates/app/` 为起点。
+
+| 区域 | 已做的交互和布局 | 修改位置 |
+| --- | --- | --- |
+| 首页与索引 | 空图库显示「建立照片索引」。点「开始索引」才出现「扫描本地磁盘？」。取消不保存；只在设置中添加目录。收起侧栏时，扫描、查重、设置三行的图标沿 48 px 栏的中线对齐。查重紧邻设置上方。 | [窗口](../crates/app/ui/app-window.slint)、[侧栏](../crates/app/ui/frame/pane.slint)、[标题栏](../crates/app/ui/frame/header.slint)、[设置](../crates/app/ui/pages/settings-view.slint) |
+| 图库和速览 | 悬停的图块由 `GridState.hovered-index` 标识。按空格从原位置弹出，保留底图、选择和滚动位置。速览无关闭按钮。再次空格、Esc 或点外侧收起。视频与已配对的实况自动播放，退出释放播放器。文字输入框保留空格输入。 | [网格](../crates/app/ui/pages/timeline-grid.slint)、[速览](../crates/app/ui/viewer/quick-view.slint)、[网格回调](../crates/app/src/shell/timeline.rs)、[播放](../crates/app/src/shell/video.rs) |
+| 查看器 | 首次打开 1.2 秒后淡出控件，操作后延长到 3 秒。指针停在控件上时不隐藏。实况播放键用圆环、播放或停止标记及「实况」文字，窄窗隐藏文字。点一次播放一遍，空格按住播放、松开还原封面。单独播放视频时空格仍为暂停或继续。 | [查看器和 LiveButton](../crates/app/ui/viewer/viewer.slint)、[视频控制器](../crates/app/src/controllers/video.rs) |
+| 翻页与手势 | 普通键、系统重复键和屏幕按钮都按相邻项目翻页。主图、序号和胶片条使用同一序列。拖动胶片条允许跨图。双指横滑按速度加速，首段和反向不继承增益。忽略连续纵向触控板滚动，保留捏合和鼠标刻度滚轮。 | [胶片条](../crates/app/ui/viewer/filmstrip.slint)、[位置和预览](../crates/app/src/shell/strip.rs)、[手势阈值](../crates/app/src/shell/viewer/gestures.rs)、[解码和代次](../crates/app/src/controllers/viewer.rs) |
+| 编辑 | 方框铅笔进入整页编辑，左上返回、文件名和像素尺寸，右上撤销、重做和保存。默认裁剪，底部依次为裁剪、涂鸦、打码、调整尺寸图标。裁剪框可拖边角、整体移动或重新框选；校正标尺在两侧 90° 旋转键之间，范围 ±45°。点保存才选择保存副本或覆盖，覆盖还要确认。打码只另存扁平 PNG，实况也禁止覆盖。 | [编辑页](../crates/app/ui/viewer/photo-editor.slint)、[裁剪框和标尺](../crates/app/ui/viewer/crop.slint)、[矢量图标](../crates/app/ui/widgets/glyph.slint)、[编辑回调](../crates/app/src/shell/editor.rs)、[像素处理](../crates/core-api/src/editor.rs) |
+| 详情 | RGB 与亮度叠加显示在信息行下方。图层只读，透明底加细网格。编辑器不显示直方图。当前统计的是查看器预览像素，不能用它测量原片 HDR 亮度。 | [信息布局](../crates/app/ui/viewer/metadata-editor.slint)、[直方图](../crates/core-api/src/editor/histogram.rs) |
+
+### 调整样式和验证
+
+- 在 [theme.slint](../crates/app/ui/theme.slint) 调整 `Theme.glass-opacity` 和 `Metrics.radius-overlay`。玻璃统一使用 0.76 透明通道值，明暗模式允许底色不同，高对比度优先保证可读性。Windows 悬浮面板、菜单和弹窗统一 8 个逻辑像素。圆形播放和翻页按钮保留圆形。
+- 在 [motion.slint](../crates/app/ui/motion.slint) 调整共用动效。移动和大小用空间弹簧，透明度和颜色用不越界的效果曲线。关闭、重开、反向都应从当前画面继续。手指拖动时直接跟随，不排队播放旧动画。减少动态效果时移除位移。参考下方 Apple 和 Google 文档。
+- 调整布局后运行 `cargo test -p albumen --locked`。检查 `library_shell_across_sizes`、`space_previews_the_hovered_tile_without_disturbing_selection`、`large_photo_switches_between_overview_and_detail` 和 `navigation_tests`。设置 `ALBUMEN_TEST_FRAMES` 为已有空目录可保留离屏输出。用 [Windows 真窗口测试](../crates/app/src/launch/harness/navigation.rs) 复查 150% 缩放。离屏测试和自动注入按键不能代替实体触控板、硬件 HDR 或真机编解码验证。
 
 ## Motion
 
@@ -133,6 +152,8 @@ menu travels while it fades in.
 
 ### Patterns
 
+- **Editing.** Follow [Microsoft Photos](https://support.microsoft.com/en-us/windows/apps/photos/edit-photos-and-videos-in-windows) for crop handles and straightening. Use the whole page. Keep the save choice behind one action and require confirmation before replacing an eligible original. The RGB and luminance plot belongs below the Info rows. It is read-only.
+- **Surface geometry.** Share one opacity for viewer glass and one radius for all overlays. [DWM exposes a corner preference](https://learn.microsoft.com/en-us/windows/win32/api/dwmapi/ne-dwmapi-dwm_window_corner_preference). Use [Windows 11's 8 logical pixel radius](https://learn.microsoft.com/en-us/windows/apps/design/signature-experiences/geometry) for dialogs, viewer panels and Quick View on Windows. Leave top-level maximized window clipping to the system.
 - **Quick View.** Space over a grid tile opens a temporary preview. Keep the selection and scroll position. Start the movie of a Live Photo or video automatically and stop it on dismissal. Space, Escape and a click outside return to the grid. Start at the tile and let the transition reverse mid-flight. Use the spatial spring for bounds, a non-overshooting effects curve for the backdrop, and only a fade with reduced motion. See [Apple, Animate with springs](https://developer.apple.com/videos/play/wwdc2023/10158/) and [Google, Material 3 MotionScheme](https://developer.android.com/reference/kotlin/androidx/compose/material3/MotionScheme).
 - **Opening a photo.** The photo grows out of its tile and returns to the tile of the photo
   that is shown last. Decoding starts when the mouse button goes down.

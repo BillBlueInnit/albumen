@@ -181,8 +181,7 @@ fn large_photo_switches_between_overview_and_detail() {
     let image = slint::Image::from_rgb8(sample);
     let graph = albumen_core_api::editor::histogram(image.to_rgba8().unwrap().as_bytes());
     let plot =
-        slint::Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(&graph, 256, 80));
-    edit.set_graph(plot.clone());
+        slint::Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(&graph, 512, 200));
     edit.set_preview(image.clone());
     edit.set_active(true);
     edit.set_pixel_width("640".into());
@@ -195,6 +194,27 @@ fn large_photo_switches_between_overview_and_detail() {
         }
     });
     render(&window, "editor");
+    edit.set_can_undo(true);
+    edit.set_can_replace(true);
+    let wrote = Rc::new(Cell::new(false));
+    let copy = wrote.clone();
+    edit.on_save(move |_| copy.set(true));
+    click(
+        &window,
+        800. - ui.global::<Metrics>().get_buttons_right() - 44.,
+        24.,
+    );
+    render(&window, "save-choice");
+    assert!(edit.get_choosing_save());
+    assert!(!wrote.get());
+    press(&window, slint::platform::Key::Escape);
+    advance(300);
+    assert!(!edit.get_choosing_save() && !wrote.get());
+    edit.set_can_undo(false);
+    // Crop is the initial tool. Choose the third tool, Redact.
+    click(&window, 425., 507.);
+    advance(300);
+    draw(&window);
     let button = PointerEventButton::Left;
     window.dispatch_event(WindowEvent::PointerPressed {
         position: LogicalPosition::new(315., 240.),

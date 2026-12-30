@@ -4,14 +4,17 @@
 
 [![CI](https://github.com/BillBlueInnit/albumen/actions/workflows/ci.yml/badge.svg)](https://github.com/BillBlueInnit/albumen/actions/workflows/ci.yml) [![MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-A lightweight, local photo library and fast image viewer built with Rust and Slint. Albumen indexes the folders you choose, leaves originals in place, and works offline without an account. No telemetry. Confirm the folder before the first scan or choose Later.
+A local photo library and viewer built with Rust and Slint. Albumen works offline without an account or telemetry. Indexing leaves originals in place.
+
+On first launch the timeline is empty. **Start indexing** asks for permission to scan local disks, including connected removable drives. Cancel leaves the configuration untouched. To limit scanning to selected folders, add them in Settings. Removing the last folder requires confirmation before the scope expands.
 
 ## Features
 
 - Timeline, search, favorites and albums that map directly to folders on disk. Renaming an album renames its folder.
-- Fast browsing and zooming for high-resolution photos, embedded color profiles and SDR display conversion.
+- Click to open a photo. Use Ctrl/Cmd or selection mode for multiple items. Press Space over a thumbnail for Quick View and press Space or Escape to return. Videos and Live Photos start automatically in Quick View.
+- Use the arrow keys or swipe horizontally to browse. Pinch to zoom. In the full viewer hold Space to play a Live Photo or click its play button once. Release Space to return to the still.
 - Image viewing and video playback, Live Photos with reliable pairing and manual review, exact and similar duplicate detection.
-- EXIF/XMP metadata editing, batch edits with undo, and basic photo editing including crop, resize, draw and permanent redaction. Save a copy by default.
+- EXIF/XMP editing and batch undo. Info shows a read-only RGB and luminance histogram. Crop, straighten, rotate, resize, draw or redact in the editor. Save a copy or explicitly confirm replacement when available. Redaction exports a flattened PNG copy.
 - Portable mode, offline drive support and cloud placeholders that are not downloaded during indexing.
 
 ## Download
@@ -26,7 +29,7 @@ Early beta. Windows is the primary platform. Linux is supported, and macOS remai
 
 Get the package for your system from [Releases](https://github.com/BillBlueInnit/albumen/releases). On Windows, extract and run `albumen.exe`. On macOS, move `Albumen.app` to Applications. The app is not notarized and may need approval in Privacy & Security.
 
-JPEG, PNG, WebP and GIF use Rust decoders. HEIF/HEIC and AVIF use OS codecs (optional libheif on Linux). Video plays inside Albumen through Media Foundation (Windows), GStreamer (Linux) or AVFoundation (macOS). No bundled FFmpeg. AVFoundation is experimental. The shared viewer currently outputs SDR, including on HDR displays.
+JPEG, PNG, WebP and GIF use Rust decoders. HEIF/HEIC and AVIF use OS codecs (optional libheif on Linux). Playback uses Media Foundation on Windows, GStreamer on Linux and experimental AVFoundation on macOS. Native codecs determine H.264 and HEVC availability. No FFmpeg or libmpv is bundled. The shared 8-bit viewer can convert ICC profiles for SDR. It outputs SDR even on HDR displays.
 
 ## Build
 

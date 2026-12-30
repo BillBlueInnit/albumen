@@ -168,7 +168,9 @@ On Linux, `data/` is `~/.local/share/albumen` and `cache/` is `~/.cache/albumen`
 
 ### Timeline and search
 
-Normal first launch suggests Pictures and waits for explicit consent. Deferring persists the decision without adding roots. File opens, existing roots and smoke runs skip setup. Indexing reads directories without moving media. Each immediate parent with media is one album. Explicitly renaming it requests a non-replacing directory rename and updates descendant paths. Favorites remain a separate content-based view.
+First launch shows an empty timeline. Start indexing requests explicit local disk consent. An empty scope without that grant starts no scan. Cancel writes nothing. Custom folders narrow the scope and revoke disk authorization. Removing the last one asks again. Indexing reads directories without moving media. Each immediate parent with media is one album. Explicitly renaming it requests a non-replacing directory rename and updates descendant paths. Favorites remain a separate content-based view.
+
+Opening a grid item freezes the nearby local paths and their file IDs. The viewer, strip, previews and position label use the same filtered sequence. Later grid queries supply favorite state by ID. Button and keyboard events request relative steps. A drag may choose an absolute offset. Only an explicitly adopted in-flight prefetch for the previous generation can satisfy a new request. Quick View uses a one-item session with the same player and leaves grid selection and focus unchanged.
 
 The library worker reads 1,024 records per page in file ID order within one SQLite read transaction. Once the transaction ends it sorts the snapshot by day, time and ID. The UI selects a collection from that snapshot without opening SQLite. Search uses parameterized substring matches against file paths and metadata, then maps the resulting IDs back to timeline order.
 

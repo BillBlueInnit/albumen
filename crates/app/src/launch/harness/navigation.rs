@@ -46,6 +46,12 @@ pub(super) fn exercise(ui: &AppWindow, grid: Grid, out: PathBuf, passed: Rc<Cell
             return quit();
         }
         let numbered = |i| format!("Albumen-{:02}.jpg", i + 1);
+        // The desktop can deactivate a smoke window between ticks. Send
+        // activation to this test instance only, along with its synthetic keys.
+        if matches!(stage, 4 | 5 | 8) {
+            ui.window()
+                .dispatch_event(WindowEvent::WindowActiveChanged(true));
+        }
         match stage {
             0 if ready && grid.borrow().item_count() == 24 => {
                 if !(0..24).all(|i| grid.borrow().item_filename(i) == Some(numbered(i))) {
@@ -84,17 +90,31 @@ pub(super) fn exercise(ui: &AppWindow, grid: Grid, out: PathBuf, passed: Rc<Cell
                     .dispatch_event(WindowEvent::PointerMoved { position });
             }
             4 if ready => {
+                // A real cursor move can interleave with the synthetic hover.
+                // Drive the key only once the expected tile has the pointer.
+                if ui.global::<crate::GridState>().get_hovered_index() != 0 {
+                    ui.window()
+                        .dispatch_event(WindowEvent::PointerMoved { position });
+                    return;
+                }
                 ui.window().dispatch_event(WindowEvent::KeyPressed {
                     text: Key::Space.into(),
                 });
                 ui.window().dispatch_event(WindowEvent::KeyReleased {
                     text: Key::Space.into(),
                 });
+                eprintln!(
+                    "albumen: hover={}, quick={}, open={}",
+                    ui.global::<crate::GridState>().get_hovered_index(),
+                    viewer.get_quick(),
+                    viewer.get_open()
+                );
             }
             5 if ready && viewer.get_quick() && viewer.get_has_image() => {
                 if viewer.get_filename() != numbered(0).as_str()
                     || !capture(&ui, &out, "quick-view")
                 {
+                    eprintln!("albumen: quick view did not capture the first tile");
                     return quit();
                 }
                 ui.window().dispatch_event(WindowEvent::KeyPressed {
@@ -159,10 +179,63 @@ pub(super) fn exercise(ui: &AppWindow, grid: Grid, out: PathBuf, passed: Rc<Cell
                 if viewer.get_filename() != numbered(at).as_str() || !capture(&ui, &out, "viewer") {
                     return quit();
                 }
+                viewer.invoke_toggle_info();
+            }
+            10 if ready && viewer.get_info_open() => {
+                if !capture(&ui, &out, "info") {
+                    return quit();
+                }
+                viewer.invoke_toggle_info();
                 edit.invoke_begin();
             }
-            10 if ready && edit.get_ready() => {
-                passed.set(capture(&ui, &out, "editor"));
+            11 if ready && edit.get_ready() => {
+                if !capture(&ui, &out, "editor") {
+                    return quit();
+                }
+                edit.invoke_stroke(1, 0.06, 0.76, false);
+                edit.invoke_stroke(1, 0.19, 0.925, true);
+            }
+            12 if ready && edit.get_can_undo() && !edit.get_busy() => {
+                if !edit.get_redacted() || edit.get_can_replace() || !capture(&ui, &out, "redacted")
+                {
+                    return quit();
+                }
+                edit.invoke_change(0);
+            }
+            13 if ready && edit.get_can_redo() && !edit.get_busy() => {
+                if edit.get_redacted() || edit.get_can_undo() {
+                    return quit();
+                }
+                let y = ui.get_layout_height() - 84.;
+                let x = ui.get_layout_width() / 2.;
+                ui.window().dispatch_event(WindowEvent::PointerPressed {
+                    position: LogicalPosition::new(x, y),
+                    button: PointerEventButton::Left,
+                });
+                let end = LogicalPosition::new(x - 40., y);
+                ui.window()
+                    .dispatch_event(WindowEvent::PointerMoved { position: end });
+                ui.window().dispatch_event(WindowEvent::PointerReleased {
+                    position: end,
+                    button: PointerEventButton::Left,
+                });
+            }
+            14 if ready && edit.get_can_undo() && !edit.get_busy() => {
+                if !capture(&ui, &out, "straightened") {
+                    return quit();
+                }
+                let position = LogicalPosition::new(
+                    ui.get_layout_width() - ui.global::<crate::Metrics>().get_buttons_right() - 44.,
+                    24.,
+                );
+                let button = PointerEventButton::Left;
+                ui.window()
+                    .dispatch_event(WindowEvent::PointerPressed { position, button });
+                ui.window()
+                    .dispatch_event(WindowEvent::PointerReleased { position, button });
+            }
+            15 if ready => {
+                passed.set(edit.get_choosing_save() && capture(&ui, &out, "save-choice"));
                 return quit();
             }
             _ => return,

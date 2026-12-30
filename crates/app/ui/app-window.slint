@@ -55,10 +55,12 @@ export component AppWindow inherits Window {
     in property <int> caption-hover;
     in property <bool> is-maximized;
     // Areas of the title bar that take clicks instead of moving the window.
-    out property <length> client-left-x: ViewerState.full-view ? viewer.left-area-x : menu-btn.x;
-    out property <length> client-left-w: ViewerState.full-view ? viewer.left-area-w : menu-btn.width;
-    out property <length> client-right-x: ViewerState.full-view ? viewer.right-area-x : root.wide-search ? search-field.x : search-btn.x;
-    out property <length> client-right-w: ViewerState.full-view ? viewer.right-area-w : root.wide-search ? search-field.width : search-btn.width;
+    private property <bool> edit-bar: EditState.active && root.width >= 640px;
+    private property <length> edit-end: root.width - max(16px, Metrics.buttons-right + 12px);
+    out property <length> client-left-x: root.edit-bar ? 16px : ViewerState.full-view ? viewer.left-area-x : menu-btn.x;
+    out property <length> client-left-w: root.edit-bar ? 32px : ViewerState.full-view ? viewer.left-area-w : menu-btn.width;
+    out property <length> client-right-x: root.edit-bar ? root.edit-end - 254px : ViewerState.full-view ? viewer.right-area-x : root.wide-search ? search-field.x : search-btn.x;
+    out property <length> client-right-w: root.edit-bar ? 254px : ViewerState.full-view ? viewer.right-area-w : root.wide-search ? search-field.width : search-btn.width;
     callback client-areas-changed();
     changed client-left-x => { root.client-areas-changed(); }
     changed client-left-w => { root.client-areas-changed(); }
@@ -367,7 +369,11 @@ export component AppWindow inherits Window {
         changed covers-library => { if self.covers-library { Theme.above-photo = true; } }
     }
     quick := QuickView { enabled: ViewerState.open && ViewerState.quick && !root.asking; }
-    if EditState.active : PhotoEditor { live: ViewerState.is-live; }
+    if EditState.active : PhotoEditor {
+        live: ViewerState.is-live;
+        filename: ViewerState.filename;
+        fullscreen: ViewerState.fullscreen;
+    }
     if Metrics.windows-chrome && !ViewerState.fullscreen : WindowButtons {
         x: parent.width - self.width;
         y: 0px;
