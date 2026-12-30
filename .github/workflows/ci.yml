@@ -87,10 +87,43 @@ jobs:
 
       - name: System libraries
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends dbus gstreamer1.0-plugins-base gstreamer1.0-plugins-good libfontconfig1-dev libgstreamer-plugins-base1.0-0 libssl-dev libwayland-client0 libheif1
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends dbus ffmpeg xvfb xauth gstreamer1.0-plugins-bad gstreamer1.0-libav gstreamer1.0-plugins-base gstreamer1.0-plugins-good libfontconfig1-dev libgstreamer-plugins-base1.0-0 libssl-dev libwayland-client0 libheif1
+
+      - name: Synthetic frame directory
+        shell: bash
+        run: mkdir -p "$RUNNER_TEMP/frames"
 
       - name: Tests
+        env:
+          ALBUMEN_TEST_FRAMES: ${{ runner.temp }}/frames
         run: cargo test --workspace --locked
+
+      - name: Save software-rendered interaction frames
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: frames-${{ matrix.name }}
+          path: ${{ runner.temp }}/frames/*.rgb
+          retention-days: 7
+
+      - name: Large photos and real video codecs
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          export ALBUMEN_SYNTHETIC="$RUNNER_TEMP/synthetic"
+          mkdir -p "$ALBUMEN_SYNTHETIC"
+          echo "ALBUMEN_SYNTHETIC=$ALBUMEN_SYNTHETIC" >> "$GITHUB_ENV"
+          for shape in 6944x9280 9280x6944; do
+            ffmpeg -loglevel error -f lavfi -i "color=c=orange:s=$shape:d=1:r=1" -frames:v 1 -q:v 3 -threads 2 -update 1 "$ALBUMEN_SYNTHETIC/$shape.jpg"
+          done
+          for codec in 264 265; do
+            ffmpeg -loglevel error -f lavfi -i testsrc2=size=320x180:rate=24:duration=2 -c:v "libx$codec" -threads 2 -pix_fmt yuv420p "$ALBUMEN_SYNTHETIC/h$codec.mp4"
+          done
+          cargo test --workspace --locked -- --ignored synthetic_sensor_zoom_and_pan
+          cargo build --locked -p albumen
+          for file in "$ALBUMEN_SYNTHETIC"/*.mp4; do
+            xvfb-run -a target/debug/albumen --renderer software --smoke-test "$file"
+          done
 
       # A private session bus with a mock portal, an in-process compositor, and movies that
       # the test makes itself.

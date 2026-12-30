@@ -45,7 +45,7 @@ jobs:
 
       # What only a Mac can tell: its codecs, the trash and watching folders.
       - name: Tests of the system services
-        run: cargo test --release --locked -p albumen-platform-mac -p albumen-scan
+        run: cargo test --release --locked -p albumen-platform-mac -p albumen-scan -p albumen
 
       - name: Build
         run: cargo build --release --locked -p albumen
