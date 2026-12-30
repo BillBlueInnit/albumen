@@ -1,0 +1,466 @@
+// What a photo knows about itself, and a way to correct it. Shown next to the photo grid
+// and next to an open photo. The first page answers the usual questions at a glance, the
+// second has every field and can grow over the whole window for editing.
+import { Motion } from "../motion.slint";
+import { Theme, Metrics, FocusRing } from "../theme.slint";
+import { Glyph } from "../widgets/glyph.slint";
+import {
+    Button, ButtonKind, IconButton, TextField, Segment, SegmentBar, Choice, Label, Caption, Hairline, Switch, EmptyState,
+} from "../widgets/controls.slint";
+
+export enum MetadataFilterMode { all, populated, modified }
+
+export struct InfoLine {
+    icon: string,
+    title: string,
+    note: string,
+}
+
+export struct MetadataSectionItem {
+    key: string,
+    label: string,
+    count: int,
+    collapsed: bool,
+    y: length,
+}
+
+export struct MetadataFieldItem {
+    tag-id: string,
+    label: string,
+    english-name: string,
+    ifd-path: string,
+    category: string,
+    value: string,
+    placeholder: string,
+    is-read-only: bool,
+    is-dirty: bool,
+    validation-error: string,
+    is-enum: bool,
+    column: int,
+    y: length,
+}
+
+export global MetaState {
+    in-out property <string> search-query;
+    in property <MetadataFilterMode> filter-mode;
+    in property <string> title;
+    in property <[InfoLine]> lines;
+    // Several photos are selected, so there is only a summary.
+    in property <bool> is-many;
+    in-out property <bool> shows-all;
+    in-out property <bool> expanded;
+    // Fields are placed by Rust in as many columns as there is room for.
+    in property <length> fields-height;
+    callback columns-changed(int);
+    in property <bool> has-target;
+    in property <bool> is-format-read-only;
+    in property <bool> sidecar-present;
+    in property <bool> write-sidecar: true;
+    in property <bool> unsaved-prompt-open;
+    in property <[MetadataSectionItem]> sections;
+    in property <[MetadataFieldItem]> fields;
+    in property <int> dirty-count;
+    in property <bool> has-errors;
+    in property <bool> saving;
+    in property <string> status;
+    in property <bool> status-is-error;
+
+    callback search-changed(string);
+    callback filter-changed(MetadataFilterMode);
+    callback toggle-section(string);
+    callback field-edited(string, string);
+    callback reset-field(string);
+    callback set-write-sidecar(bool);
+    callback rotate-left();
+    callback rotate-right();
+    callback shift-time();
+    callback save();
+    callback discard();
+    callback save-and-continue();
+    callback discard-and-continue();
+    callback keep-editing();
+}
+
+component FieldRow inherits Rectangle {
+    in property <MetadataFieldItem> field;
+    private property <string> draft: root.field.value;
+    changed field => { if self.draft != self.field.value { self.draft = self.field.value; } }
+    height: 60px;
+    if root.field.is-dirty : Rectangle {
+        x: 0px;
+        y: 7px;
+        width: 6px;
+        height: 6px;
+        border-radius: 3px;
+        background: Theme.accent;
+    }
+    Caption {
+        x: root.field.is-dirty ? 12px : 0px;
+        y: 0px;
+        width: parent.width - self.x - (root.field.is-dirty ? 26px : 0px);
+        height: 20px;
+        text: root.field.validation-error != "" ? root.field.validation-error : root.field.label;
+        color: root.field.validation-error != "" ? Theme.status-error : Theme.text-secondary;
+        accessible-live-region: root.field.validation-error != "" ? polite : off;
+    }
+    if root.field.is-dirty && !root.field.is-read-only : IconButton {
+        x: parent.width - 20px;
+        y: 0px;
+        size: 20px;
+        icon-size: 12px;
+        icon: "undo";
+        label: @tr("Reset field");
+        clicked => { MetaState.reset-field(root.field.tag-id); }
+    }
+    // Values that cannot be changed look like text, not like a field.
+    if root.field.is-read-only : Text {
+        y: 22px;
+        height: 30px;
+        width: parent.width;
+        text: root.field.value == "" ? "—" : root.field.value;
+        color: root.field.value == "" ? Theme.text-disabled : Theme.text-primary;
+        font-family: Metrics.font-family;
+        font-size: Metrics.font-size-body;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    if !root.field.is-read-only : TextField {
+        y: 22px;
+        height: 30px;
+        width: parent.width;
+        text <=> root.draft;
+        // An example next to real values would look like one of them.
+        placeholder: self.editing ? root.field.placeholder : "";
+        name: root.field.is-dirty ? root.field.label + " (" + @tr("Modified") + ")" : root.field.label;
+        has-error: root.field.validation-error != "";
+        edited(value) => { MetaState.field-edited(root.field.tag-id, value); }
+    }
+}
+
+component InfoRow inherits Rectangle {
+    in property <InfoLine> line;
+    height: max(48px, texts.preferred-height + 12px);
+    accessible-role: text;
+    accessible-label: root.line.note == "" ? root.line.title : root.line.title + ", " + root.line.note;
+    Glyph {
+        x: 18px;
+        y: 12px;
+        width: 18px;
+        height: 18px;
+        name: root.line.icon;
+        ink: Theme.text-secondary;
+    }
+    texts := VerticalLayout {
+        x: 52px;
+        width: parent.width - 52px - 16px;
+        y: (parent.height - self.preferred-height) / 2;
+        height: self.preferred-height;
+        spacing: 1px;
+        Text {
+            text: root.line.title;
+            color: Theme.text-primary;
+            font-family: Metrics.font-family;
+            font-size: Metrics.font-size-body;
+            wrap: word-wrap;
+        }
+        if root.line.note != "" : Text {
+            text: root.line.note;
+            color: Theme.text-secondary;
+            font-family: Metrics.font-family;
+            font-size: Metrics.font-size-caption;
+            wrap: word-wrap;
+        }
+    }
+}
+
+component SectionHeader inherits FocusScope {
+    in property <MetadataSectionItem> section;
+    height: 40px;
+    accessible-role: button;
+    accessible-expanded: !root.section.collapsed;
+    accessible-label: root.section.label + " (" + root.section.count + ")";
+    accessible-action-default => { MetaState.toggle-section(root.section.key); }
+    key-pressed(event) => {
+        if event.text == Key.Return || event.text == Key.Space {
+            MetaState.toggle-section(root.section.key);
+            return EventResult.accept;
+        }
+        EventResult.reject
+    }
+    Rectangle {
+        x: 6px;
+        width: parent.width - 12px;
+        height: 34px;
+        border-radius: Metrics.radius-control;
+        background: touch.has-hover ? Theme.surface-hover : transparent;
+        animate background { duration: Motion.effects-fast; easing: Motion.effects-curve; }
+        Label {
+            x: 10px;
+            width: parent.width - 80px;
+            text: root.section.label;
+            font-weight: 600;
+            color: touch.has-hover ? Theme.text-on-hover : Theme.text-primary;
+        }
+        Caption {
+            x: parent.width - 76px;
+            width: 44px;
+            horizontal-alignment: right;
+            text: root.section.count;
+        }
+        Glyph {
+            x: parent.width - 22px;
+            width: 12px;
+            height: 12px;
+            name: root.section.collapsed ? "down" : "up";
+            ink: touch.has-hover ? Theme.text-on-hover : Theme.text-secondary;
+        }
+    }
+    if root.has-focus : FocusRing {}
+    touch := TouchArea { clicked => { MetaState.toggle-section(root.section.key); } }
+}
+
+export component MetadataEditor inherits FocusScope {
+    callback close-requested();
+    private property <bool> fields-shown: MetaState.has-target && MetaState.shows-all;
+    private property <length> pad: 16px;
+    private property <int> columns: max(1, floor((root.width - 2 * root.pad + 16px) / 276px));
+    private property <length> column-width: (root.width - 2 * root.pad - (root.columns - 1) * 16px) / root.columns;
+    private property <int> asked-columns: root.enabled ? root.columns : 0;
+    changed asked-columns => { if self.asked-columns > 0 { MetaState.columns-changed(self.asked-columns); } }
+
+    accessible-role: region;
+    accessible-label: @tr("Info");
+
+    function leave() {
+        if MetaState.expanded { MetaState.expanded = false; } else { root.close-requested(); }
+    }
+    key-pressed(event) => {
+        if event.text == Key.Escape && MetaState.unsaved-prompt-open {
+            MetaState.keep-editing();
+            return EventResult.accept;
+        }
+        if event.text == Key.Escape {
+            root.leave();
+            return EventResult.accept;
+        }
+        if event.text == Key.F2 || (event.modifiers.control && (event.text == "i" || event.text == "I")) {
+            MetaState.expanded = false;
+            root.close-requested();
+            return EventResult.accept;
+        }
+        if event.modifiers.control && (event.text == "s" || event.text == "S") {
+            if MetaState.dirty-count > 0 && !MetaState.has-errors && !MetaState.saving { MetaState.save(); }
+            return EventResult.accept;
+        }
+        EventResult.reject
+    }
+
+    Rectangle {
+        background: Theme.sidebar-background;
+        clip: true;
+        VerticalLayout {
+            Rectangle {
+                height: 52px;
+                Label {
+                    x: root.pad;
+                    width: parent.width - self.x - 46px;
+                    height: parent.height;
+                    text: MetaState.title != "" ? MetaState.title : @tr("Info");
+                    font-size: 16px;
+                    font-weight: 600;
+                }
+                IconButton {
+                    x: parent.width - 42px;
+                    y: (parent.height - self.height) / 2;
+                    icon: "close";
+                    icon-size: 14px;
+                    label: @tr("Close");
+                    keys: "F2";
+                    clicked => { MetaState.expanded = false; root.close-requested(); }
+                }
+            }
+
+            if !MetaState.has-target && !MetaState.is-many : EmptyState {
+                vertical-stretch: 1;
+                icon: "info";
+                title: @tr("No photo selected");
+                message: @tr("Select a photo to see when, where and how it was taken.");
+            }
+
+            if MetaState.has-target : Rectangle {
+                height: 44px;
+                SegmentBar {
+                    x: root.pad;
+                    y: 0px;
+                    Segment { label: @tr("Info"); active: !MetaState.shows-all; clicked => { MetaState.shows-all = false; MetaState.expanded = false; } }
+                    Segment { label: @tr("All"); active: MetaState.shows-all; clicked => { MetaState.shows-all = true; } }
+                }
+                if !MetaState.shows-all : Rectangle {
+                    x: parent.width - 110px;
+                    y: 0px;
+                    width: 102px;
+                    height: 34px;
+                    IconButton { x: 0px; icon: "rotate-left"; label: @tr("Rotate left 90°"); clicked => { MetaState.rotate-left(); } }
+                    IconButton { x: 34px; icon: "rotate-right"; label: @tr("Rotate right 90°"); clicked => { MetaState.rotate-right(); } }
+                    IconButton { x: 68px; icon: "clock"; label: @tr("Shift capture time"); clicked => { MetaState.shift-time(); } }
+                }
+                if MetaState.shows-all : IconButton {
+                    x: parent.width - 42px;
+                    y: 0px;
+                    icon: MetaState.expanded ? "shrink" : "fullscreen";
+                    label: MetaState.expanded ? @tr("Make smaller") : @tr("Edit in a large view");
+                    clicked => { MetaState.expanded = !MetaState.expanded; }
+                }
+            }
+
+            // The usual questions, on one page.
+            if !root.fields-shown && (MetaState.has-target || MetaState.is-many) : Flickable {
+                vertical-stretch: 1;
+                min-height: 0px;
+                content-width: self.width;
+                content-height: summary.preferred-height;
+                summary := VerticalLayout {
+                    width: parent.width;
+                    padding-top: 6px;
+                    padding-bottom: 12px;
+                    alignment: start;
+                    for line in MetaState.lines : InfoRow { line: line; }
+                    if MetaState.is-many : HorizontalLayout {
+                        padding: root.pad;
+                        alignment: start;
+                        Button { icon: "clock"; label: @tr("Shift capture time"); clicked => { MetaState.shift-time(); } }
+                    }
+                }
+            }
+
+            if root.fields-shown : VerticalLayout {
+                vertical-stretch: 1;
+                HorizontalLayout {
+                    padding-left: root.pad;
+                    padding-right: root.pad;
+                    padding-bottom: 10px;
+                    spacing: 10px;
+                    TextField {
+                        horizontal-stretch: 1;
+                        min-width: 60px;
+                        icon: "search";
+                        clearable: true;
+                        text <=> MetaState.search-query;
+                        placeholder: @tr("Search fields");
+                        edited(q) => { MetaState.search-changed(q); }
+                    }
+                    Choice {
+                        width: 112px;
+                        label: @tr("Show");
+                        options: [@tr("All fields"), @tr("Populated"), @tr("Modified")];
+                        current: MetaState.filter-mode == MetadataFilterMode.all ? 0 : MetaState.filter-mode == MetadataFilterMode.populated ? 1 : 2;
+                        chosen(index) => { MetaState.filter-changed(index == 0 ? MetadataFilterMode.all : index == 1 ? MetadataFilterMode.populated : MetadataFilterMode.modified); }
+                    }
+                }
+                Hairline {}
+                if MetaState.is-format-read-only || MetaState.sidecar-present : HorizontalLayout {
+                    padding: 10px;
+                    padding-left: root.pad;
+                    padding-right: root.pad;
+                    spacing: 12px;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        spacing: 2px;
+                        Text {
+                            text: @tr("Write changes to an .xmp file");
+                            color: Theme.text-primary;
+                            font-family: Metrics.font-family;
+                            font-size: 13px;
+                            wrap: word-wrap;
+                        }
+                        if MetaState.is-format-read-only : Text {
+                            text: @tr("This format is never changed. Your edits are kept in the library.");
+                            color: Theme.text-secondary;
+                            font-family: Metrics.font-family;
+                            font-size: Metrics.font-size-caption;
+                            wrap: word-wrap;
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Switch {
+                            name: @tr("Write changes to an .xmp file");
+                            checked: MetaState.write-sidecar;
+                            clicked => { MetaState.set-write-sidecar(!MetaState.write-sidecar); }
+                        }
+                    }
+                }
+                if MetaState.fields.length == 0 && MetaState.sections.length == 0 : Rectangle {
+                    height: 72px;
+                    Caption { text: @tr("No metadata fields match the current filter."); horizontal-alignment: center; }
+                }
+                Flickable {
+                    vertical-stretch: 1;
+                    min-height: 0px;
+                    content-width: self.width;
+                    content-height: MetaState.fields-height;
+                    for section in MetaState.sections : SectionHeader {
+                        section: section;
+                        x: 0px;
+                        y: section.y;
+                        width: root.width;
+                    }
+                    for field in MetaState.fields : FieldRow {
+                        field: field;
+                        x: root.pad + field.column * (root.column-width + 16px);
+                        y: field.y;
+                        width: root.column-width;
+                    }
+                }
+            }
+
+            // Appears with the first change.
+            if MetaState.unsaved-prompt-open || MetaState.dirty-count > 0 || MetaState.status != "" : Rectangle {
+                background: Theme.surface;
+                height: footer.preferred-height;
+                Hairline { y: 0px; }
+                footer := VerticalLayout {
+                    padding: 12px;
+                    padding-left: 16px;
+                    padding-right: 16px;
+                    spacing: 10px;
+                    Text {
+                        text: MetaState.unsaved-prompt-open ? @tr("You have unsaved changes.")
+                            : MetaState.has-errors ? @tr("Fix invalid fields before saving")
+                            : MetaState.status != "" ? MetaState.status
+                            : @tr("{} unsaved change(s)", MetaState.dirty-count);
+                        color: MetaState.unsaved-prompt-open ? Theme.status-warning
+                            : MetaState.has-errors || MetaState.status-is-error ? Theme.status-error
+                            : MetaState.status != "" ? Theme.status-success : Theme.text-secondary;
+                        font-family: Metrics.font-family;
+                        font-size: 13px;
+                        wrap: word-wrap;
+                        accessible-role: text;
+                        accessible-live-region: polite;
+                    }
+                    if MetaState.unsaved-prompt-open || MetaState.dirty-count > 0 : HorizontalLayout {
+                        spacing: 8px;
+                        alignment: end;
+                        if MetaState.unsaved-prompt-open : Button { kind: ButtonKind.subtle; label: @tr("Keep Editing"); clicked => { MetaState.keep-editing(); } }
+                        Button {
+                            label: @tr("Discard");
+                            is-enabled: !MetaState.saving;
+                            clicked => {
+                                if MetaState.unsaved-prompt-open { MetaState.discard-and-continue(); } else { MetaState.discard(); }
+                            }
+                        }
+                        Button {
+                            label: MetaState.saving ? @tr("Saving…") : @tr("Save");
+                            kind: ButtonKind.accent;
+                            is-enabled: !MetaState.has-errors && !MetaState.saving;
+                            clicked => {
+                                if MetaState.unsaved-prompt-open { MetaState.save-and-continue(); } else { MetaState.save(); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

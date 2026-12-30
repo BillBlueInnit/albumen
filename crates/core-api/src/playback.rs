@@ -1,0 +1,304 @@
+//! One on-demand playback thread owns the native player. Commands and UI
+//! notifications are coalesced so neither scrubbing nor slow rendering can
+//! queue an unbounded number of frames.
+#![forbid(unsafe_code)]
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use albumen_jobs::PoisonJournal;
+pub use albumen_media::{PlaybackError, VideoSnapshot};
+use albumen_media::{VideoBackend, open_video};
+
+use crate::metadata_api::probe_is_cloud_placeholder;
+use crate::viewer::{is_video, load_poisoned_keys, viewer_poison_key};
+
+#[derive(Clone, Copy, Debug)]
+pub enum VideoCommand {
+    Playing(bool),
+    Seek(u64),
+    Volume(f64),
+    Muted(bool),
+    Looping(bool),
+}
+
+#[derive(Default, Debug)]
+struct Commands {
+    playing: Option<bool>,
+    seek: Option<u64>,
+    volume: Option<f64>,
+    muted: Option<bool>,
+    looping: Option<bool>,
+}
+
+impl Commands {
+    fn push(&mut self, command: VideoCommand) {
+        match command {
+            VideoCommand::Playing(value) => self.playing = Some(value),
+            VideoCommand::Seek(ms) => self.seek = Some(ms),
+            VideoCommand::Volume(v) if v.is_finite() => self.volume = Some(v.clamp(0., 1.)),
+            VideoCommand::Volume(_) => {}
+            VideoCommand::Muted(value) => self.muted = Some(value),
+            VideoCommand::Looping(value) => self.looping = Some(value),
+        }
+    }
+
+    fn apply(self, player: &mut dyn VideoBackend) -> Result<(), PlaybackError> {
+        if let Some(volume) = self.volume {
+            player.set_volume(volume)?;
+        }
+        if let Some(muted) = self.muted {
+            player.set_muted(muted)?;
+        }
+        if let Some(looping) = self.looping {
+            player.set_looping(looping)?;
+        }
+        if let Some(ms) = self.seek {
+            player.seek(ms)?;
+        }
+        match self.playing {
+            Some(true) => player.play(),
+            Some(false) => player.pause(),
+            None => Ok(()),
+        }
+    }
+}
+
+type Update = Result<VideoSnapshot, PlaybackError>;
+
+#[derive(Default, Debug)]
+struct Mailbox {
+    shutdown: bool,
+    replace: bool,
+    next: Option<PathBuf>,
+    commands: Commands,
+    update: Option<Update>,
+}
+
+impl Mailbox {
+    fn replace(&mut self, next: Option<PathBuf>) {
+        self.replace = true;
+        self.commands = Commands {
+            playing: next.as_ref().map(|_| true),
+            ..Commands::default()
+        };
+        self.next = next;
+        self.update = None;
+    }
+
+    /// Discard results from an engine being replaced. Position-only updates
+    /// must not overwrite a decoded frame waiting for the UI.
+    fn publish(&mut self, mut next: Update) -> bool {
+        if self.replace || self.shutdown {
+            return false;
+        }
+        if let (Ok(state), Some(Ok(old))) = (&mut next, &mut self.update)
+            && state.frame.is_none()
+        {
+            state.frame = old.frame.take();
+        }
+        self.update.replace(next).is_none()
+    }
+}
+
+#[derive(Debug)]
+pub struct Playback {
+    mailbox: Arc<Mutex<Mailbox>>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl Playback {
+    /// The wake callback should schedule one call to `take_update` on the UI thread.
+    pub fn new(journal: Option<PathBuf>, wake: fn()) -> std::io::Result<Self> {
+        let mailbox = Arc::new(Mutex::new(Mailbox::default()));
+        let shared = Arc::clone(&mailbox);
+        let worker = thread::Builder::new()
+            .name("albumen-video".into())
+            .spawn(move || {
+                loop {
+                    let path = {
+                        let mut state = shared.lock().expect("video mailbox");
+                        if state.shutdown {
+                            return;
+                        }
+                        state.replace = false;
+                        state.next.take()
+                    };
+                    let Some(path) = path else {
+                        thread::park();
+                        continue;
+                    };
+                    if run_session(&path, journal.as_deref(), &shared, wake).is_err()
+                        && shared
+                            .lock()
+                            .expect("video mailbox")
+                            .publish(Err(PlaybackError))
+                    {
+                        wake();
+                    }
+                }
+            })?;
+        Ok(Self {
+            mailbox,
+            worker: Some(worker),
+        })
+    }
+
+    pub fn open(&self, path: &Path, volume: f64, muted: bool, looping: bool) {
+        self.change(|m| {
+            m.replace(Some(path.to_owned()));
+            m.commands.push(VideoCommand::Volume(volume));
+            m.commands.push(VideoCommand::Muted(muted));
+            m.commands.push(VideoCommand::Looping(looping));
+        });
+    }
+
+    pub fn close(&self) {
+        self.change(|m| m.replace(None));
+    }
+
+    pub fn send(&self, cmd: VideoCommand) {
+        self.change(|m| m.commands.push(cmd));
+    }
+
+    fn change(&self, f: impl FnOnce(&mut Mailbox)) {
+        f(&mut self.mailbox.lock().expect("video mailbox"));
+        if let Some(worker) = &self.worker {
+            worker.thread().unpark();
+        }
+    }
+
+    pub fn take_update(&self) -> Option<Update> {
+        self.mailbox.lock().expect("video mailbox").update.take()
+    }
+}
+
+impl Drop for Playback {
+    fn drop(&mut self) {
+        self.change(|m| m.shutdown = true);
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+fn run_session(
+    path: &Path,
+    journal_path: Option<&Path>,
+    shared: &Mutex<Mailbox>,
+    wake: fn(),
+) -> Result<(), PlaybackError> {
+    if !is_video(path) || !matches!(probe_is_cloud_placeholder(path), Ok(false)) {
+        return Err(PlaybackError);
+    }
+    let key = viewer_poison_key(path).ok_or(PlaybackError)?;
+    if load_poisoned_keys(journal_path).contains(&key) {
+        return Err(PlaybackError);
+    }
+    let journal = journal_path
+        .map(PoisonJournal::open)
+        .transpose()
+        .map_err(|_| PlaybackError)?;
+    let _guard = journal
+        .as_ref()
+        .map(|j| j.guard(key))
+        .transpose()
+        .map_err(|_| PlaybackError)?;
+    let mut player = open_video(path)?;
+    let mut settle_until = Instant::now();
+    let mut last = None;
+    loop {
+        let commands = {
+            let mut state = shared.lock().expect("video mailbox");
+            if state.replace || state.shutdown {
+                return Ok(());
+            }
+            std::mem::take(&mut state.commands)
+        };
+        // The OS completes paused seeks asynchronously. Let the new frame
+        // arrive, then sleep indefinitely until the next command.
+        if commands.seek.is_some() || commands.playing.is_some() {
+            settle_until = Instant::now() + Duration::from_millis(750);
+        }
+        commands.apply(player.as_mut())?;
+        let state = player.poll()?;
+        let ended = state.ended;
+        let active = state.playing && !ended;
+        let stamp = (state.position_ms / 100, state.duration_ms, active, ended);
+        if state.frame.is_some() || last != Some(stamp) {
+            last = Some(stamp);
+            if shared.lock().expect("video mailbox").publish(Ok(state)) {
+                wake();
+            }
+        }
+        if active || Instant::now() < settle_until {
+            thread::park_timeout(Duration::from_millis(12));
+        } else {
+            thread::park();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use albumen_media::VideoFrame;
+
+    #[test]
+    fn coalesces_updates_and_drops_late_frames_on_navigation() {
+        let mut mailbox = Mailbox::default();
+        let frame = VideoFrame {
+            width: 1,
+            height: 1,
+            rgba: vec![42; 4],
+        };
+        assert!(mailbox.publish(Ok(VideoSnapshot {
+            frame: Some(frame),
+            ..Default::default()
+        })));
+        assert!(!mailbox.publish(Ok(VideoSnapshot {
+            position_ms: 100,
+            ..Default::default()
+        })));
+        let Some(Ok(update)) = mailbox.update.take() else {
+            panic!("missing update")
+        };
+        assert_eq!(update.position_ms, 100);
+        assert_eq!(update.frame.expect("retained frame").rgba, vec![42; 4]);
+        mailbox.replace(Some("next.mov".into()));
+        assert!(!mailbox.publish(Err(PlaybackError)));
+        assert!(mailbox.update.is_none());
+    }
+
+    #[test]
+    fn poisoned_video_is_rejected_before_a_new_decode_attempt() {
+        let dir = tempfile::tempdir().expect("test directory");
+        let movie = dir.path().join("crash.mov");
+        std::fs::File::create(&movie).expect("test file");
+        let journal = dir.path().join("poison.journal");
+        let key = viewer_poison_key(&movie).expect("movie key");
+        PoisonJournal::open(&journal)
+            .expect("journal")
+            .begin(key)
+            .expect("record crash");
+        let before = std::fs::read(&journal).expect("before");
+        assert!(run_session(&movie, Some(&journal), &Mutex::default(), || {}).is_err());
+        assert_eq!(std::fs::read(&journal).expect("after"), before);
+    }
+
+    #[test]
+    fn scrubbing_is_bounded_and_old_commands_do_not_leak() {
+        let mut m = Mailbox::default();
+        for ms in 0..1000 {
+            m.commands.push(VideoCommand::Seek(ms));
+        }
+        m.commands.push(VideoCommand::Volume(1.5));
+        m.commands.push(VideoCommand::Volume(f64::NAN));
+        assert_eq!(m.commands.seek, Some(999));
+        assert_eq!(m.commands.volume, Some(1.));
+        m.replace(None);
+        assert!(m.commands.seek.is_none() && m.commands.volume.is_none());
+    }
+}

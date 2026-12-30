@@ -10,6 +10,8 @@ Thanks for your interest in contributing to **Albumen**! Because photo libraries
 
 - **Supported Windows Baseline:** Windows 10 22H2 (build 19045+) or Windows 11 (`x86_64` and `aarch64`).
 - **Rust Toolchain:** Managed automatically via [`rust-toolchain.toml`](rust-toolchain.toml). Install [rustup](https://rustup.rs/) and Cargo will pick the exact pinned compiler, `rustfmt`, and `clippy`.
+- **Linux:** a C compiler, `pkg-config`, and the fontconfig and OpenSSL headers. `libheif` is optional at run time. On Arch and CachyOS: `sudo pacman -S --needed base-devel fontconfig openssl libheif`.
+  Two tests need a session bus or Wayland and are ignored by default. Run them with `dbus-run-session -- cargo test -p albumen-platform-linux -- --ignored portal compositor`.
 - **Fast Linking & Builds:**
   - `.cargo/config.toml` configures `rust-lld.exe` for fast linking. Slint UI hot-reload (`SLINT_LIVE_PREVIEW=1`) is **opt-in** (commented out in `.cargo/config.toml` because `slint-build` emits `live_preview` glue whenever the env var is set); run:
     ```powershell
@@ -34,7 +36,9 @@ crates/
 ├── metadata/       # EXIF/XMP parsing & verified atomic file write-back
 ├── thumb/          # ICC -> sRGB (`moxcms`), orientation, scaling, 256 MB pack files, LRU caches
 ├── media/          # VideoBackend (Media Foundation IMFMediaEngine) + Live/Motion Photos
-└── platform-win/   # ONLY crate allowed to use `unsafe`: safe wrappers over Win32 / COM
+├── platform-win/   # `unsafe` allowed: safe wrappers over Win32 / COM
+├── platform-linux/ # `unsafe` allowed in two modules: libheif, portals, single instance, trash
+└── metadata-ffi/   # `unsafe` allowed: C ABI over `metadata`
 xtask/              # `cargo xtask lint` architectural & repository invariant checks
 ```
 
@@ -45,7 +49,7 @@ xtask/              # `cargo xtask lint` architectural & repository invariant ch
 `cargo xtask lint`, `clippy.toml`, and `deny.toml` check these in CI on every Pull Request:
 
 1. **`unsafe` Quarantine:**
-   - Only `crates/platform-win` (and future platform crates) may contain `unsafe`. All other crates must begin with `#![forbid(unsafe_code)]`, with **one** narrow exception: `crates/app/src/main.rs` uses `#![deny(unsafe_code)]` solely to attach a single `#[allow(unsafe_code, ..., reason = "...")]` on `mod slint_ui { slint::include_modules!(); }` because Slint `1.19.1`'s `ItemTreeVTable_static!` macro expansion emits `#[allow(unsafe_code)]`. All other modules and `build.rs` in `crates/app` keep `#![forbid(unsafe_code)]`, and `cargo xtask lint` enforces the exact lint allowlist and forbids `unsafe` items.
+   - Only `crates/platform-win`, `crates/platform-linux` and `crates/metadata-ffi` (and future platform crates) may contain `unsafe`. All other crates must begin with `#![forbid(unsafe_code)]`, with **one** narrow exception: `crates/app/src/main.rs` uses `#![deny(unsafe_code)]` solely to attach a single `#[allow(unsafe_code, ..., reason = "...")]` on `mod slint_ui { slint::include_modules!(); }` because Slint `1.19.1`'s `ItemTreeVTable_static!` macro expansion emits `#[allow(unsafe_code)]`. All other modules and `build.rs` in `crates/app` keep `#![forbid(unsafe_code)]`, and `cargo xtask lint` enforces the exact lint allowlist and forbids `unsafe` items.
    - Every `unsafe` block in `platform-win` requires a `// SAFETY:` comment explaining why all preconditions hold, `crates/platform-win/src/lib.rs` enforces `#![deny(unsafe_op_in_unsafe_fn)]`, and its public API must be 100 % safe Rust.
 2. **Narrow-Waist UI Boundary:**
    - `crates/app` must depend **only** on `albumen-core-api` among workspace crates — never directly on `albumen-db`, `albumen-scan`, `albumen-platform-win`, etc.
@@ -96,6 +100,7 @@ cargo deny check
 ## 5. Pull Requests & Commit Style
 
 - Branch off `main` and submit focused Pull Requests (merged via **Squash Merge**).
+- Commits, PRs, tags and release notes carry no AI or agent attribution: no `Co-Authored-By:` or "Generated with ..." lines for tools.
 - Use **Conventional Commits** for PR titles and commits:
   - `feat(thumb): ...`
   - `fix(metadata): ...`

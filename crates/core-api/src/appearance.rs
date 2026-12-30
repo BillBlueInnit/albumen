@@ -4,7 +4,15 @@
 //! Keeps Win32/DWM/registry types completely out of `crates/app`.
 #![forbid(unsafe_code)]
 
-use crate::{HighContrastPalette, PlatformAppearance};
+#[cfg(target_os = "linux")]
+mod desktop;
+
+#[cfg(target_os = "linux")]
+pub use desktop::{on_change as on_desktop_change, query_os_appearance};
+
+#[cfg(any(windows, test))]
+use crate::HighContrastPalette;
+use crate::PlatformAppearance;
 
 /// User-selected application theme mode (ADR 0015).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -77,17 +85,32 @@ fn relative_luminance(rgba: [u8; 4]) -> f64 {
     0.2126 * channel(rgba[0]) + 0.7152 * channel(rgba[1]) + 0.0722 * channel(rgba[2])
 }
 
+/// Preferred display language as a locale tag, when available.
+pub fn user_ui_language() -> Option<String> {
+    #[cfg(windows)]
+    {
+        albumen_platform_win::window::user_ui_language()
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
 /// Queries the current OS appearance snapshot (safe defaults on non-Windows).
 #[cfg(windows)]
 pub fn query_os_appearance() -> PlatformAppearance {
     map_os_appearance(albumen_platform_win::window::query_os_appearance())
 }
 
-/// Non-Windows OS appearance stub.
-#[cfg(not(windows))]
+/// Fallback for platforms without an appearance backend.
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn query_os_appearance() -> PlatformAppearance {
     PlatformAppearance::default()
 }
+
+#[cfg(windows)]
+pub use albumen_platform_win::window::client_size;
 
 /// Returns `true` when the native window identified by `hwnd` is maximized.
 #[cfg(windows)]
@@ -187,6 +210,17 @@ impl WindowChrome {
         false
     }
 
+    /// Routes the entire fullscreen surface to the viewer on Windows.
+    /// Call after attaching the native frame and on each fullscreen change.
+    pub fn set_fullscreen(&self, fullscreen: bool) {
+        #[cfg(windows)]
+        if let Some(guard) = &self.guard {
+            guard.set_fullscreen(fullscreen);
+        }
+        #[cfg(not(windows))]
+        let _ = fullscreen;
+    }
+
     /// Detaches the live listener before drop.
     #[cfg(windows)]
     pub fn detach(&self) {
@@ -282,6 +316,8 @@ mod tests {
         let _os = query_os_appearance();
         assert!(!is_window_maximized(0));
         let (chrome, status) = WindowChrome::attach(0, PlatformAppearance::default(), true, |_| {});
+        chrome.set_fullscreen(true);
+        chrome.set_fullscreen(false);
         assert!(!chrome.is_listening());
         assert!(!status.dark_mode_applied);
         assert!(!status.mica_active);

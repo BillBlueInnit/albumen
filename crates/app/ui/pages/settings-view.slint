@@ -1,0 +1,463 @@
+// Settings as one page of cards. Everything is visible at once, so nothing has to be
+// searched for behind a heading.
+import { ViewerState } from "../viewer/viewer.slint";
+import { Filmstrip } from "../viewer/filmstrip.slint";
+import { Motion } from "../motion.slint";
+import { Theme, Metrics } from "../theme.slint";
+import { Glyph } from "../widgets/glyph.slint";
+import {
+    Button, ButtonKind, IconButton, Choice, Switch, Card, Hairline, Label, Caption, ProgressLine, Badge,
+} from "../widgets/controls.slint";
+import { Library } from "library.slint";
+
+export struct RootItem {
+    name: string,
+    path: string,
+}
+
+export global SettingsState {
+    in property <string> app-version;
+    in property <string> data-dir;
+    in property <string> cache-dir;
+    in property <bool> is-portable;
+    in property <bool> read-only;
+    in property <string> warning;
+
+    in property <int> theme-mode; // system, light, dark
+    in property <int> viewer-backdrop; // dark, black, grey, theme
+    in property <int> auto-scan; // live, startup, off
+    in property <int> animations;
+    in property <[RootItem]> roots;
+
+    in property <bool> integration-supported: true;
+    in property <bool> integration-enabled;
+    in property <string> stale-exe-warning;
+
+    in property <bool> updates-supported: true;
+    in property <bool> check-on-startup: true;
+    in property <int> update-channel; // stable, beta
+    in property <string> update-status;
+    in property <bool> update-checking;
+    in property <bool> update-available;
+    in property <string> update-version;
+    in property <string> update-notes;
+    in property <bool> update-ready;
+
+    callback set-theme-mode(int);
+    callback set-viewer-backdrop(int);
+    callback set-auto-scan(int);
+    callback set-animations(int);
+    callback set-filmstrip(int);
+    callback toggle-high-contrast();
+    callback remove-folder(int);
+    callback enable-integration();
+    callback remove-integration();
+    callback open-default-apps();
+    callback toggle-check-on-startup();
+    callback set-update-channel(int);
+    callback check-updates();
+    callback download-update();
+    callback dismiss-update();
+    callback restart-to-update();
+    callback open-diagnostics();
+}
+
+component Section inherits VerticalLayout {
+    in property <string> title;
+    spacing: 8px;
+    Text {
+        text: root.title;
+        color: Theme.text-primary;
+        font-family: Metrics.font-family;
+        font-size: Metrics.font-size-body;
+        font-weight: 600;
+        accessible-role: text;
+    }
+    Card {
+        VerticalLayout { @children }
+    }
+}
+
+component Row inherits Rectangle {
+    in property <string> icon;
+    in property <string> title;
+    in property <string> description;
+    in property <color> tone: Theme.text-secondary;
+    in property <bool> first;
+    in property <bool> elide-start;
+    min-height: 60px;
+    if !root.first : Hairline { x: 1px; y: 0px; width: parent.width - 2px; }
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        padding-top: 10px;
+        padding-bottom: 10px;
+        spacing: 16px;
+        if root.icon != "" : Rectangle {
+            width: 20px;
+            Glyph { width: 20px; height: 20px; name: root.icon; }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            min-width: 60px;
+            Text {
+                text: root.title;
+                color: Theme.text-primary;
+                font-family: Metrics.font-family;
+                font-size: Metrics.font-size-body;
+                wrap: word-wrap;
+            }
+            if root.description != "" : Text {
+                text: root.description;
+                color: root.tone;
+                font-family: Metrics.font-family;
+                font-size: Metrics.font-size-caption;
+                wrap: word-wrap;
+                accessible-live-region: polite;
+            }
+        }
+        @children
+    }
+}
+
+// Centers a control in a row without stretching it.
+component StripPreview inherits Rectangle {
+    private property <int> tried;
+    private property <float> shown: ViewerState.strip-size > 0 ? 1 : 0;
+    animate shown { duration: Motion.spatial; easing: Motion.effects-curve; }
+    height: 106px * self.shown;
+    clip: true;
+    Rectangle {
+        x: 16px;
+        y: 0px;
+        width: parent.width - 32px;
+        height: 92px;
+        border-radius: Metrics.radius-overlay;
+        background: Theme.viewer;
+        opacity: root.shown;
+        clip: true;
+        Filmstrip {
+            width: parent.width - 24px;
+            y: (parent.height - self.height) / 2;
+            items: ViewerState.strip;
+            size-step: ViewerState.strip-size;
+            current: ViewerState.strip-place + root.tried;
+            glides: true;
+            chosen(at) => { root.tried = clamp(at - ViewerState.strip-place, -8, 8); }
+            step(by) => { root.tried = clamp(root.tried + by, -8, 8); }
+        }
+    }
+}
+
+component Trailing inherits VerticalLayout { alignment: center; @children }
+
+export component SettingsView inherits Flickable {
+    callback clicked-empty();
+    private property <length> pad: root.width < 520px ? 12px : 20px;
+    private property <length> choice-width: root.width < 460px ? 124px : 176px;
+    content-width: self.width;
+    content-height: page.preferred-height;
+
+    page := VerticalLayout {
+        // In line with the title above.
+        x: 0px;
+        width: min(920px, root.width);
+        padding: root.pad;
+        padding-top: 4px;
+        padding-bottom: 32px;
+        spacing: 24px;
+        alignment: start;
+
+        if SettingsState.warning != "" : Card {
+            Row {
+                first: true;
+                icon: "warning";
+                title: SettingsState.warning;
+            }
+        }
+
+        Section {
+            title: @tr("Library");
+            for folder[index] in SettingsState.roots : Row {
+                first: index == 0;
+                icon: "folder";
+                title: folder.name;
+                description: folder.path;
+                Trailing {
+                    IconButton {
+                        icon: "close";
+                        icon-size: 13px;
+                        is-enabled: !SettingsState.read-only;
+                        label: @tr("Remove {}", folder.name);
+                        clicked => { SettingsState.remove-folder(index); }
+                    }
+                }
+            }
+            Row {
+                first: SettingsState.roots.length == 0;
+                icon: "add-folder";
+                title: SettingsState.roots.length == 0 ? @tr("No folders configured yet") : @tr("Add more photos");
+                description: @tr("Photos stay where they are. Nothing is copied or moved.");
+                Trailing {
+                    Button {
+                        label: @tr("Add Folder");
+                        is-enabled: !SettingsState.read-only;
+                        kind: SettingsState.roots.length == 0 ? ButtonKind.accent : ButtonKind.standard;
+                        clicked => { Library.add-folder(); }
+                    }
+                }
+            }
+            Row {
+                icon: "clock";
+                title: @tr("Look for new photos automatically");
+                description: SettingsState.auto-scan == 0 ? @tr("At startup and as soon as something changes in your folders")
+                    : SettingsState.auto-scan == 1 ? @tr("Each time Albumen starts")
+                    : @tr("Only when you ask for it");
+                Trailing {
+                    Choice {
+                        width: root.choice-width;
+                        label: @tr("Look for new photos automatically");
+                        is-enabled: !SettingsState.read-only;
+                        options: [@tr("Always"), @tr("At startup"), @tr("Never")];
+                        current: SettingsState.auto-scan;
+                        chosen(index) => { SettingsState.set-auto-scan(index); }
+                    }
+                }
+            }
+            Row {
+                icon: "refresh";
+                title: Library.scan-active ? Library.scan-status : @tr("Scan the library");
+                description: Library.scan-active ? "" : Library.scan-status;
+                if Library.scan-active : Trailing {
+                    ProgressLine { width: root.choice-width; ratio: Library.scan-ratio; }
+                }
+                if !Library.scan-active : Trailing {
+                    Button {
+                        label: @tr("Scan now");
+                        is-enabled: SettingsState.roots.length > 0;
+                        clicked => { Library.scan-now(); }
+                    }
+                }
+            }
+        }
+
+        Section {
+            title: @tr("Appearance");
+            Row {
+                first: true;
+                icon: "contrast";
+                title: @tr("Theme");
+                Trailing {
+                    Choice {
+                        width: root.choice-width;
+                        label: @tr("Theme");
+                        is-enabled: !SettingsState.read-only;
+                        options: [@tr("Follow System"), @tr("Light"), @tr("Dark")];
+                        current: SettingsState.theme-mode;
+                        chosen(index) => { SettingsState.set-theme-mode(index); }
+                    }
+                }
+            }
+            Row {
+                icon: "play";
+                title: @tr("Animations");
+                description: SettingsState.animations == 0 && Metrics.reduced-motion
+                    ? @tr("Turned off in the system settings") : "";
+                Trailing {
+                    Choice {
+                        width: root.choice-width;
+                        label: @tr("Animations");
+                        is-enabled: !SettingsState.read-only;
+                        options: [@tr("Follow System"), @tr("On"), @tr("Reduced")];
+                        current: SettingsState.animations;
+                        chosen(index) => { SettingsState.set-animations(index); }
+                    }
+                }
+            }
+            Row {
+                icon: "timeline";
+                title: @tr("Viewer Backdrop");
+                description: @tr("The color around a photo that is open");
+                Trailing {
+                    Choice {
+                        width: root.choice-width;
+                        label: @tr("Viewer Backdrop");
+                        is-enabled: !SettingsState.read-only;
+                        options: [@tr("Dark"), @tr("Black"), @tr("Grey"), @tr("Follow Theme")];
+                        current: SettingsState.viewer-backdrop;
+                        chosen(index) => { SettingsState.set-viewer-backdrop(index); }
+                    }
+                }
+            }
+            Row {
+                icon: "albums";
+                title: @tr("Photo Strip");
+                description: @tr("Small pictures below an open photo, for going through photos quickly");
+                Trailing {
+                    Choice {
+                        width: root.choice-width;
+                        label: @tr("Photo Strip");
+                        is-enabled: !SettingsState.read-only;
+                        options: [@tr("Hidden"), @tr("Small"), @tr("Medium"), @tr("Large")];
+                        current: ViewerState.strip-size;
+                        chosen(index) => { SettingsState.set-filmstrip(index); }
+                    }
+                }
+            }
+            // What it will look like, with real photos. It can be tried out, too.
+            if ViewerState.has-strip : StripPreview {}
+            Row {
+                icon: "general";
+                title: @tr("High contrast");
+                description: @tr("Until Albumen is closed. The system setting is followed as well.");
+                Trailing {
+                    Switch {
+                        name: @tr("High contrast");
+                        checked: Theme.high-contrast;
+                        clicked => { SettingsState.toggle-high-contrast(); }
+                    }
+                }
+            }
+        }
+
+        if SettingsState.integration-supported : Section {
+            title: @tr("System Integration");
+            Row {
+                first: true;
+                icon: "system";
+                title: @tr("Open photos with Albumen");
+                description: SettingsState.is-portable
+                    ? @tr("Portable mode: file associations are off, so no stale entries are left behind.")
+                    : SettingsState.stale-exe-warning != "" ? SettingsState.stale-exe-warning
+                    : SettingsState.integration-enabled ? @tr("Albumen is offered in “Open with”.")
+                    : @tr("Offers Albumen in “Open with” for photos and videos.");
+                tone: SettingsState.stale-exe-warning != "" && !SettingsState.is-portable ? Theme.status-warning : Theme.text-secondary;
+                Trailing {
+                    Switch {
+                        name: @tr("Open photos with Albumen");
+                        checked: SettingsState.integration-enabled && !SettingsState.is-portable;
+                        is-enabled: !SettingsState.is-portable && !SettingsState.read-only;
+                        clicked => {
+                            if SettingsState.integration-enabled { SettingsState.remove-integration(); }
+                            else { SettingsState.enable-integration(); }
+                        }
+                    }
+                }
+            }
+            Row {
+                icon: "check";
+                title: @tr("Default photo viewer");
+                description: @tr("Opens photos in Albumen when you double-click them.");
+                Trailing {
+                    Button {
+                        label: @tr("Set Default");
+                        is-enabled: SettingsState.integration-enabled || !SettingsState.is-portable;
+                        clicked => { SettingsState.open-default-apps(); }
+                    }
+                }
+            }
+        }
+
+        Section {
+            title: @tr("Updates");
+            if !SettingsState.updates-supported : Row {
+                first: true;
+                icon: "refresh";
+                title: @tr("Updates come from where you installed Albumen");
+                description: @tr("This build does not update itself. Install a newer version to update.");
+            }
+            if SettingsState.updates-supported : Row {
+                first: true;
+                icon: "refresh";
+                title: SettingsState.update-available ? @tr("Albumen {} is available", SettingsState.update-version) : @tr("Check for updates");
+                description: SettingsState.update-status;
+                Trailing {
+                    Button {
+                        label: SettingsState.update-ready ? @tr("Restart to finish")
+                            : SettingsState.update-available ? @tr("Update Now") : @tr("Check Now");
+                        kind: SettingsState.update-ready || SettingsState.update-available ? ButtonKind.accent : ButtonKind.standard;
+                        is-enabled: !SettingsState.update-checking;
+                        clicked => {
+                            if SettingsState.update-ready { SettingsState.restart-to-update(); }
+                            else if SettingsState.update-available { SettingsState.download-update(); }
+                            else { SettingsState.check-updates(); }
+                        }
+                    }
+                }
+            }
+            if SettingsState.updates-supported && SettingsState.update-available && SettingsState.update-notes != "" : Row {
+                title: @tr("What is new");
+                description: SettingsState.update-notes;
+                Trailing { Button { kind: ButtonKind.subtle; label: @tr("Later"); clicked => { SettingsState.dismiss-update(); } } }
+            }
+            if SettingsState.updates-supported : Row {
+                icon: "clock";
+                title: @tr("Check at startup");
+                Trailing {
+                    Switch {
+                        name: @tr("Check at startup");
+                        checked: SettingsState.check-on-startup;
+                        is-enabled: !SettingsState.read-only;
+                        clicked => { SettingsState.toggle-check-on-startup(); }
+                    }
+                }
+            }
+            if SettingsState.updates-supported : Row {
+                icon: "general";
+                title: @tr("Release channel");
+                Trailing {
+                    Choice {
+                        width: root.choice-width;
+                        label: @tr("Release channel");
+                        is-enabled: !SettingsState.read-only;
+                        options: [@tr("Stable"), @tr("Beta")];
+                        current: SettingsState.update-channel;
+                        chosen(index) => { SettingsState.set-update-channel(index); }
+                    }
+                }
+            }
+        }
+
+        Section {
+            title: @tr("About");
+            Rectangle {
+                height: 88px;
+                HorizontalLayout {
+                    padding: 16px;
+                    spacing: 16px;
+                    Image { width: 56px; height: 56px; source: @image-url("../../assets/albumen.svg"); }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        spacing: 2px;
+                        Text {
+                            text: @tr("Albumen");
+                            color: Theme.text-primary;
+                            font-family: Metrics.font-family;
+                            font-size: 18px;
+                            font-weight: 600;
+                        }
+                        Caption { text: @tr("Version {}", SettingsState.app-version) + " · " + @tr("Made with Slint"); }
+                    }
+                }
+            }
+            Row {
+                icon: "folder";
+                title: SettingsState.is-portable
+                    ? @tr("Storage mode: Portable (portable.txt detected)")
+                    : @tr("Storage mode: Standard (your user folder)");
+                description: SettingsState.data-dir + "\n" + SettingsState.cache-dir;
+            }
+            Row {
+                icon: "info";
+                title: @tr("Diagnostics");
+                description: @tr("Zero telemetry. Logs redact paths and exclude GPS.");
+                Trailing {
+                    Button { label: @tr("Open"); clicked => { SettingsState.open-diagnostics(); } }
+                }
+            }
+        }
+    }
+}

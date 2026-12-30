@@ -30,6 +30,10 @@ tracing-subscriber.workspace = true
 ureq.workspace = true
 zip.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+albumen-platform-linux.workspace = true
+raw-window-handle.workspace = true
+
 [target.'cfg(windows)'.dependencies]
 albumen-platform-win.workspace = true
 

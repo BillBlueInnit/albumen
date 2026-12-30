@@ -23,11 +23,11 @@ use albumen_metadata::writer::{
 };
 use albumen_metadata::xmp::{XmpDocument, parse_xmp_packet, read_sidecar, write_sidecar_atomic};
 use albumen_metadata::{
-    MetadataError, MetadataHooks, TAG_CATALOG, TagDef, TagValue, find_tag_by_id,
+    MetadataError, MetadataHooks, MetadataSnapshot, TAG_CATALOG, TagDef, TagValue, find_tag_by_id,
     is_safe_editable_user_comment, read_file_metadata, rotate_orientation, search_tags_with_values,
     sidecar_path_for, supports_in_place_write, tags_by_category, validate_tag_value,
 };
-use albumen_model::{ContentHash, DualTime, ImageFormat, Orientation, TimeSource};
+use albumen_model::{ContentHash, DualTime, ImageFormat, Orientation};
 use albumen_scan::{SelfWriteSuppressor, compute_content_hash};
 use thiserror::Error;
 
@@ -87,6 +87,8 @@ pub struct MetadataSnapshotView {
     pub height: Option<u32>,
     pub orientation: Orientation,
     pub image_data_hash: Option<[u8; 32]>,
+    /// Size of the file in bytes.
+    pub file_size: Option<u64>,
     pub fields: Vec<MetadataFieldView>,
 }
 
@@ -221,7 +223,14 @@ fn replace_atomic_impl(target: &Path, staged: &Path) -> Result<(), MetadataError
 
 #[cfg(not(windows))]
 fn replace_atomic_impl(target: &Path, staged: &Path) -> Result<(), MetadataError> {
-    fs::rename(staged, target)
+    // `ReplaceFileW` keeps the original's permissions. `rename` keeps the new file's.
+    fs::metadata(target)
+        .and_then(|original| fs::set_permissions(staged, original.permissions()))
+        .or_else(|err| match err.kind() {
+            ErrorKind::NotFound => Ok(()),
+            _ => Err(err),
+        })
+        .and_then(|()| fs::rename(staged, target))
         .map_err(|err| MetadataError::new(MetadataErrorCode::Io, format!("rename failed: {err}")))
 }
 
@@ -283,104 +292,20 @@ pub fn compute_local_content_hash(
     })
 }
 
-/// Extracts the real capture [`DualTime`] from a loaded snapshot (`DateTimeOriginal`
-/// and optional `OffsetTimeOriginal`), falling back to filesystem `mtime` (never
-/// `SystemTime::now()`).
+/// When the photo behind a loaded snapshot was taken, resolved like in the index.
+/// `None` if nothing states it and the file is gone.
 pub fn resolve_snapshot_dual_time(snap: &MetadataSnapshotView, path: &Path) -> Option<DualTime> {
-    let raw_dt = snap
-        .fields
-        .iter()
-        .find(|f| f.tag_id == "exif.date_time_original")
-        .map(|f| f.value.trim())
-        .filter(|v| !v.is_empty());
-    if let Some(dt_str) = raw_dt
-        && let Some(civil) = parse_exif_civil_datetime(dt_str)
-    {
-        let raw_off = snap
-            .fields
-            .iter()
-            .find(|f| f.tag_id == "exif.offset_time_original")
-            .map(|f| f.value.trim())
-            .filter(|v| !v.is_empty());
-        if let Some(off_str) = raw_off
-            && let Some(off_min) = parse_exif_offset_minutes(off_str)
-            && let Some(dual) = albumen_metadata::time::civil_with_offset_to_dual(
-                civil,
-                off_min,
-                TimeSource::ExifWithOffset,
-            )
-        {
-            return Some(dual);
-        }
-        let (y, mo, d, h, mi, s) = civil;
-        if let Some(wall_ms) = albumen_metadata::time::civil_to_wall_ms(y, mo, d, h, mi, s) {
-            return Some(DualTime {
-                local_wall_ms: wall_ms,
-                utc_sort_ms: wall_ms,
-                tz_offset_min: None,
-                source: TimeSource::ExifLocalOnly,
-            });
-        }
-    }
-    let mtime = fs::symlink_metadata(path).ok()?.modified().ok()?;
-    let mtime_ms = i64::try_from(
-        mtime
-            .duration_since(std::time::UNIX_EPOCH)
-            .ok()?
-            .as_millis(),
-    )
-    .ok()?;
-    Some(DualTime {
-        local_wall_ms: mtime_ms,
-        utc_sort_ms: mtime_ms,
-        tz_offset_min: None,
-        source: TimeSource::FileMtime,
-    })
-}
-
-fn parse_exif_civil_datetime(raw: &str) -> Option<(i16, u8, u8, u8, u8, u8)> {
-    let trimmed = raw.trim();
-    if trimmed.len() < 19 {
-        return None;
-    }
-    let bytes = trimmed.as_bytes();
-    let sep_date = bytes[4] == b':' || bytes[4] == b'-';
-    let sep_date2 = bytes[7] == b':' || bytes[7] == b'-';
-    let sep_mid = bytes[10] == b' ' || bytes[10] == b'T';
-    if !(sep_date && sep_date2 && sep_mid && bytes[13] == b':' && bytes[16] == b':') {
-        return None;
-    }
-    let y = trimmed.get(0..4)?.parse::<i16>().ok()?;
-    let mo = trimmed.get(5..7)?.parse::<u8>().ok()?;
-    let d = trimmed.get(8..10)?.parse::<u8>().ok()?;
-    let h = trimmed.get(11..13)?.parse::<u8>().ok()?;
-    let mi = trimmed.get(14..16)?.parse::<u8>().ok()?;
-    let s = trimmed.get(17..19)?.parse::<u8>().ok()?;
-    Some((y, mo, d, h, mi, s))
-}
-
-fn parse_exif_offset_minutes(raw: &str) -> Option<i16> {
-    let t = raw.trim();
-    if t.eq_ignore_ascii_case("Z") {
-        return Some(0);
-    }
-    let (sign, rest) = if let Some(r) = t.strip_prefix('+') {
-        (1i32, r)
-    } else {
-        let r = t.strip_prefix('-')?;
-        (-1i32, r)
+    let field = |id: &str| {
+        let value = snap.fields.iter().find(|f| f.tag_id == id)?.value.trim();
+        (!value.is_empty()).then_some(value)
     };
-    let (h_s, m_s) = rest.split_once(':')?;
-    let h = h_s.parse::<i32>().ok()?;
-    let m = m_s.parse::<i32>().ok()?;
-    if !(0..=14).contains(&h) || !(0..60).contains(&m) {
-        return None;
-    }
-    let total = sign.checked_mul(h.checked_mul(60)?.checked_add(m)?)?;
-    if !(-840..=840).contains(&total) {
-        return None;
-    }
-    i16::try_from(total).ok()
+    let modified = fs::symlink_metadata(path).ok()?.modified().ok()?;
+    let mtime_ms = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some(crate::capture_time::capture_time(
+        field,
+        path.file_name().and_then(|name| name.to_str()),
+        i64::try_from(mtime_ms.as_millis()).ok()?,
+    ))
 }
 
 /// Maps a [`TagCategory`] to the stable section slug used by `metadata-editor.slint`.
@@ -430,29 +355,21 @@ fn check_sidecar_safe(media_path: &Path) -> Result<bool, MetadataApiError> {
     Ok(true)
 }
 
-/// Extract only indexable fields, without constructing the editor's localized catalog.
-/// Sidecar and embedded parsing failures are independent, and never block thumbnails.
-pub(crate) fn search_metadata(path: &Path, size: u64) -> albumen_db::ItemSearchMeta {
-    // The editor reads the whole file. Bound extra memory per background worker.
-    let embedded = (size <= 32 * 1024 * 1024)
-        .then(|| read_file_metadata(path, false).ok())
-        .flatten();
+/// Collects the searchable fields. A sidecar written by the user wins over the file.
+pub(crate) fn search_metadata(
+    path: &Path,
+    embedded: Option<&MetadataSnapshot>,
+) -> albumen_db::ItemSearchMeta {
     let sidecar = check_sidecar_safe(path)
-        .ok()
-        .filter(|ok| *ok)
-        .and_then(|_| read_sidecar(path, false).ok().flatten());
+        .is_ok_and(|exists| exists)
+        .then(|| read_sidecar(path, false).ok().flatten())
+        .flatten();
     let field = |id: &str| {
         let key = xmp_key_for_tag_id(id).or_else(|| sidecar_mirror_xmp_key(id));
         key.and_then(|k| sidecar.as_ref()?.property(k))
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .or_else(|| {
-                embedded
-                    .as_ref()?
-                    .get(id)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-            })
+            .or_else(|| embedded?.get(id).map(str::trim).filter(|s| !s.is_empty()))
             .map(|s| s[..s.floor_char_boundary(4096)].to_owned())
     };
     albumen_db::ItemSearchMeta {
@@ -615,6 +532,7 @@ impl MetadataService {
             height: snap.height,
             orientation,
             image_data_hash: snap.image_data_hash,
+            file_size: std::fs::metadata(path).ok().map(|file| file.len()),
             fields,
         })
     }
@@ -974,7 +892,7 @@ fn sidecar_mirror_xmp_key(tag_id: &str) -> Option<&'static str> {
     }
 }
 
-fn decode_override_value(value_json: &str) -> String {
+pub(crate) fn decode_override_value(value_json: &str) -> String {
     if value_json.trim() == "null" {
         return String::new();
     }

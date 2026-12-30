@@ -110,6 +110,7 @@ fn decode_stream<R: BufRead + Seek>(
     Ok(DecodedImage {
         width: out.width,
         height: out.height,
+        source_size: (out.width, out.height),
         rgba,
         orientation,
         icc_profile,

@@ -1,0 +1,71 @@
+// The top of the window: navigation, the name of the app and search. On Windows it is
+// also the title bar, where the system draws nothing of its own.
+import { Motion } from "../motion.slint";
+import { Theme, Metrics } from "../theme.slint";
+import { Glyph } from "../widgets/glyph.slint";
+
+// Minimize, maximize and close, in a window that the app draws the frame of. There is one set
+// for the whole app. It belongs to the title bar, and while a photo is open it moves over to
+// the glass bar above the photo.
+//
+// The native side (`slint-borderless`) takes the clicks, in three areas of 46 x 48 px in the
+// top right corner of the window. Every button stays inside its own area on the way.
+export component WindowButtons inherits Rectangle {
+    // 0 none, 1 minimize, 2 maximize, 3 close.
+    in property <int> hovered-button;
+    in property <bool> maximized;
+    // From the title bar (0) to the glass bar (1): the place, and the colors.
+    in property <float> moved;
+    in property <float> glass;
+    // The backdrop turns from light to dark. Changing over in the middle keeps the contrast.
+    private property <float> on-dark: clamp(root.glass * 3 - 1, 0, 1);
+
+    width: 138px;
+    height: Metrics.toolbar-height;
+    for name[index] in ["minimize", root.maximized ? "restore" : "maximize", "close"] : Rectangle {
+        private property <bool> hovered: root.hovered-button == index + 1;
+        x: 46px * index + (12px - 5px * index) * root.moved;
+        y: 12px * root.moved;
+        width: 46px - 14px * root.moved;
+        height: root.height - 16px * root.moved;
+        border-radius: Metrics.radius-control * root.moved;
+        background: !self.hovered ? transparent : index == 2 ? Theme.caption-close-hover
+            : Theme.glass-hover.mix(Theme.caption-hover, root.on-dark);
+        Glyph {
+            width: 10px;
+            height: 10px;
+            name: name;
+            ink: parent.hovered && (index == 2 || Theme.high-contrast) ? Theme.caption-close-foreground
+                : Theme.glass-ink.mix(Theme.text-primary, root.on-dark);
+        }
+    }
+}
+
+export component TitleBar inherits Rectangle {
+    in property <bool> show-name: true;
+
+    height: Metrics.toolbar-height;
+    background: transparent;
+
+    // Whatever is not a control moves the window. On Windows the native frame does this.
+    WindowMoveArea { enabled: !Metrics.windows-chrome; }
+
+    if root.show-name : HorizontalLayout {
+        x: 52px;
+        width: self.preferred-width;
+        spacing: 10px;
+        Rectangle {
+            width: 20px;
+            Image { width: 20px; height: 20px; source: @image-url("../../assets/albumen.svg"); }
+        }
+        Text {
+            text: @tr("Albumen");
+            color: Theme.text-primary;
+            font-family: Metrics.font-family;
+            font-size: 13px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+    @children
+}

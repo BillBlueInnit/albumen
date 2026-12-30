@@ -1,0 +1,283 @@
+//! Keeps the library up to date on a thread of its own.
+//!
+//! The last known library is shown at once. Scans replace it step by step, so photos
+//! appear while the rest is still being read. Between scans the thread sleeps, and with
+//! it the index is closed.
+#![forbid(unsafe_code)]
+
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+use std::sync::mpsc::{Receiver, Sender, SyncSender};
+use std::sync::{Arc, PoisonError};
+use std::time::{Duration, Instant};
+
+use albumen_model::VolumeId;
+use albumen_scan::{DirectoryWatcher, DirtyNotification, SelfWriteSuppressor};
+
+use super::snapshot::reachable_volumes;
+use super::{CoreEvent, SharedState};
+use crate::engine::{BuildCounts, Pace, ScanScope};
+use crate::settings::AutoScanSetting;
+use crate::{EngineConfig, EngineError, EnginePaths, HeadlessEngine};
+
+/// Changes that arrive within this time are handled by one scan.
+const WATCH_DEBOUNCE: Duration = Duration::from_millis(700);
+/// The first pictures of a scan appear quickly, later ones in larger steps.
+const FIRST_UPDATE: Duration = Duration::from_millis(400);
+const UPDATE_INTERVAL: Duration = Duration::from_millis(1500);
+/// A few new files are read quietly. For more, somebody is likely waiting.
+const QUIET_FILES: usize = 64;
+
+/// Where a library is stored and which folders it shows.
+#[derive(Debug, Clone)]
+pub struct LibraryConfig {
+    pub paths: EnginePaths,
+    pub folders: LibraryFolders,
+}
+
+/// The folders of a library and how it follows changes in them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LibraryFolders {
+    pub roots: Vec<PathBuf>,
+    pub auto_scan: AutoScanSetting,
+}
+
+#[derive(Debug)]
+pub(super) enum Request {
+    /// The user asked for it.
+    Scan(ScanScope),
+    /// Something changed in a watched folder.
+    Changed(ScanScope),
+    Configure(LibraryFolders),
+    Stop,
+}
+
+pub(super) struct Service {
+    pub(super) paths: EnginePaths,
+    pub(super) folders: LibraryFolders,
+    pub(super) shared: Arc<SharedState>,
+    pub(super) events: SyncSender<CoreEvent>,
+    pub(super) requests: Sender<Request>,
+}
+
+/// Requests that arrived together and are answered by one scan.
+#[derive(Default)]
+struct Work {
+    scope: ScanScope,
+    /// The user is waiting for the result.
+    asked: bool,
+    folders: Option<LibraryFolders>,
+}
+
+impl Work {
+    /// Returns `None` when the library closes.
+    fn collect(first: Request, inbox: &Receiver<Request>) -> Option<Self> {
+        let mut work = Self::default();
+        let mut next = Some(first);
+        while let Some(request) = next {
+            match request {
+                Request::Scan(scope) => {
+                    work.asked = true;
+                    work.add(scope);
+                }
+                Request::Changed(scope) => work.add(scope),
+                Request::Configure(folders) => work.folders = Some(folders),
+                Request::Stop => return None,
+            }
+            next = inbox.try_recv().ok();
+        }
+        Some(work)
+    }
+
+    fn add(&mut self, scope: ScanScope) {
+        self.scope.full |= scope.full;
+        self.scope.changed.extend(scope.changed);
+    }
+}
+
+impl Service {
+    pub(super) fn run(mut self, inbox: &Receiver<Request>) {
+        if self.show_last_known().is_err() {
+            self.emit(CoreEvent::LibraryFailed);
+        }
+        // Watch first, so that changes during the first scan are not missed.
+        let mut watchers = self.watch();
+        if self.folders.auto_scan == AutoScanSetting::Off {
+            self.emit(CoreEvent::ScanFinished { incomplete: false });
+        } else {
+            self.scan(&ScanScope::default(), true);
+        }
+        while let Ok(request) = inbox.recv() {
+            let Some(mut work) = Work::collect(request, inbox) else {
+                return;
+            };
+            if let Some(folders) = work.folders.take() {
+                self.shared
+                    .interrupt
+                    .store(self.shutting_down(), Ordering::Release);
+                let same_roots = folders.roots == self.folders.roots;
+                self.folders = folders;
+                drop(watchers);
+                watchers = self.watch();
+                let idle = work.scope == ScanScope::default() && !work.asked;
+                if same_roots && idle && self.folders.auto_scan == AutoScanSetting::Off {
+                    self.emit(CoreEvent::ScanFinished { incomplete: false });
+                    continue;
+                }
+                work.asked = true;
+            }
+            self.scan(&work.scope, work.asked);
+        }
+    }
+
+    fn watch(&self) -> Vec<DirectoryWatcher> {
+        if self.folders.auto_scan != AutoScanSetting::Live {
+            return Vec::new();
+        }
+        let start = |root: &PathBuf| {
+            let requests = self.requests.clone();
+            let suppressor = Arc::new(SelfWriteSuppressor::new());
+            DirectoryWatcher::start(root, suppressor, WATCH_DEBOUNCE, move |change| {
+                let mut scope = ScanScope::default();
+                match change {
+                    DirtyNotification::Paths(paths) => {
+                        for path in paths {
+                            scope.changed.extend(path.parent().map(PathBuf::from));
+                            scope.changed.insert(path);
+                        }
+                    }
+                    DirtyNotification::OverflowFullRescan => scope.full = true,
+                    DirtyNotification::RootOffline => {}
+                }
+                let _ = requests.send(Request::Changed(scope));
+            })
+            .ok()
+        };
+        self.folders.roots.iter().filter_map(start).collect()
+    }
+
+    fn shutting_down(&self) -> bool {
+        self.shared.shutdown_flag.load(Ordering::Acquire)
+    }
+
+    /// Whether the running scan was overtaken by a request that needs another one.
+    fn stopping(&self) -> bool {
+        self.shared.interrupt.load(Ordering::Acquire)
+    }
+
+    fn emit(&self, event: CoreEvent) {
+        self.shared.emit(&self.events, event, None);
+    }
+
+    fn open_engine(&self) -> Result<HeadlessEngine, EngineError> {
+        HeadlessEngine::open(EngineConfig::new(self.paths.clone()))
+    }
+
+    fn configured(&self) -> HashSet<PathBuf> {
+        self.folders.roots.iter().cloned().collect()
+    }
+
+    /// Publishes what the index says without looking at the folders.
+    fn show_last_known(&self) -> Result<(), EngineError> {
+        let engine = self.open_engine()?;
+        let configured = self.configured();
+        let online = engine.read_index(|index| reachable_volumes(index, &configured))?;
+        self.publish(&engine, &online)?;
+        engine.shutdown()
+    }
+
+    fn publish(
+        &self,
+        engine: &HeadlessEngine,
+        online: &HashSet<VolumeId>,
+    ) -> Result<(), EngineError> {
+        let mut visible = self
+            .shared
+            .visible
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        visible.online.clone_from(online);
+        visible.configured = self.configured();
+        let changed = engine.read_index(|index| {
+            engine
+                .read_library(|library| Ok(self.shared.publish(&visible, index, library)))
+                .unwrap_or(Ok(false))
+        })?;
+        drop(visible);
+        if changed {
+            self.emit(CoreEvent::LibraryChanged);
+        }
+        Ok(())
+    }
+
+    fn scan(&self, scope: &ScanScope, asked: bool) {
+        if self.stopping() {
+            return;
+        }
+        self.emit(CoreEvent::ScanProgress { done: 0, total: 0 });
+        match self.try_scan(scope, asked) {
+            Ok(incomplete) => self.emit(CoreEvent::ScanFinished { incomplete }),
+            Err(_) if self.stopping() => {}
+            Err(_) => self.emit(CoreEvent::LibraryFailed),
+        }
+    }
+
+    /// Returns whether some folders could not be read.
+    fn try_scan(&self, scope: &ScanScope, asked: bool) -> Result<bool, EngineError> {
+        let engine = self.open_engine()?;
+        let stop = &self.shared.interrupt;
+        let mut incomplete = false;
+        let mut roots = Vec::new();
+        for root in &self.folders.roots {
+            let usable = root.is_absolute()
+                && root.is_dir()
+                && crate::albums::safe_ancestors(&root.join("entry"));
+            match usable.then(|| engine.index_root(root, scope, stop)) {
+                Some(Ok(indexed)) => {
+                    incomplete |= indexed.stats.dirs_errored != 0;
+                    roots.push(indexed);
+                }
+                _ => incomplete = true,
+            }
+            if self.stopping() {
+                return engine.shutdown().map(|()| incomplete);
+            }
+        }
+        let online: HashSet<VolumeId> = roots.iter().map(|root| root.volume_id).collect();
+        let configured = self.configured();
+        for volume in engine.read_index(|reader| reader.list_volumes())? {
+            if !online.contains(&volume.id) {
+                let removed = !configured.contains(&PathBuf::from(volume.mount_point));
+                engine.deactivate_root(volume.id, removed)?;
+            }
+        }
+        self.publish(&engine, &online)?;
+
+        let mut pending = 0;
+        for root in &roots {
+            pending += engine.read_index(|reader| reader.pending_count(root.volume_id))?;
+        }
+        let pace = if asked || pending > QUIET_FILES {
+            Pace::Fast
+        } else {
+            Pace::Quiet
+        };
+        let mut next_update = Instant::now() + FIRST_UPDATE;
+        engine.build_pending(&roots, pace, stop, &mut |counts: &BuildCounts| {
+            self.emit(CoreEvent::ScanProgress {
+                done: counts.done(),
+                total: counts.total,
+            });
+            let started = Instant::now();
+            if started >= next_update && counts.done() < counts.total {
+                let _ = self.publish(&engine, &online);
+                // Stay well below the cost of the scan, however large the library is.
+                next_update = Instant::now() + UPDATE_INTERVAL.max(started.elapsed() * 8);
+            }
+        })?;
+        self.publish(&engine, &online)?;
+        engine.shutdown()?;
+        Ok(incomplete)
+    }
+}

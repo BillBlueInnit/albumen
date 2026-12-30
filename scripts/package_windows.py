@@ -23,6 +23,9 @@ def inspect_pe(image, expected):
     if (image[pe:pe + 4] != b"PE\0\0" or machine != expected
             or image[header:header + 2] != b"\x0b\x02"):
         raise ValueError("Unexpected PE architecture or format")
+    # IMAGE_OPTIONAL_HEADER64.Subsystem must be IMAGE_SUBSYSTEM_WINDOWS_GUI.
+    if struct.unpack_from("<H", image, header + 68)[0] != 2:
+        raise ValueError("Expected a Windows GUI executable without a console window")
     table = header + struct.unpack_from("<H", image, pe + 20)[0]
     sections = {}
     ranges = []

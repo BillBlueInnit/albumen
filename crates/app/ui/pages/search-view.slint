@@ -1,0 +1,204 @@
+// The search page: a field where the title bar has none, filters, and above the results
+// what they are filtered by. The results themselves are shown by the photo grid.
+import { Motion } from "../motion.slint";
+import { Theme, Metrics } from "../theme.slint";
+import { Glyph } from "../widgets/glyph.slint";
+import {
+    Button, ButtonKind, Chip, Choice, CheckBox, TextField, Card, Caption, IconButton, EmptyState,
+} from "../widgets/controls.slint";
+import { GridState } from "timeline-grid.slint";
+
+export global SearchState {
+    in-out property <string> query;
+    in-out property <bool> filters-open;
+    in-out property <string> date-from;
+    in-out property <string> date-to;
+    in-out property <string> camera;
+    in-out property <string> lens;
+    in-out property <string> folder;
+    in-out property <int> min-rating; // 0 = any
+    in-out property <int> media-kind; // any, photos, videos, live photos
+    in-out property <int> time-trust; // any, from the camera, with time zone
+    in-out property <bool> include-offline: true;
+
+    in property <int> filter-count;
+    in property <bool> searching;
+    // There is something to search for.
+    in property <bool> active;
+    in property <string> error;
+
+    callback query-changed(string);
+    callback filters-changed();
+    callback clear-filters();
+}
+
+component Field inherits VerticalLayout {
+    in property <string> caption;
+    spacing: 4px;
+    Caption { text: root.caption; height: 18px; }
+    @children
+}
+
+component FilterPanel inherits Card {
+    private property <bool> stacked: root.width < 560px;
+    private property <int> columns: root.width < 380px ? 1 : root.stacked ? 2 : 3;
+    private property <length> cell: (root.width - 32px - (root.columns - 1) * 12px) / root.columns;
+    private property <length> line: 66px;
+    function place-x(index: int) -> length { 16px + mod(index, root.columns) * (root.cell + 12px) }
+    function place-y(index: int) -> length { 12px + floor(index / root.columns) * root.line }
+    height: 12px + ceil(8 / root.columns) * root.line + 52px;
+
+    Field {
+        x: root.place-x(0); y: root.place-y(0); width: root.cell; height: 54px;
+        caption: @tr("From");
+        TextField { placeholder: "2026-01-31"; name: @tr("From"); text <=> SearchState.date-from; edited => { SearchState.filters-changed(); } }
+    }
+    Field {
+        x: root.place-x(1); y: root.place-y(1); width: root.cell; height: 54px;
+        caption: @tr("To");
+        TextField { placeholder: "2026-12-31"; name: @tr("To"); text <=> SearchState.date-to; edited => { SearchState.filters-changed(); } }
+    }
+    Field {
+        x: root.place-x(2); y: root.place-y(2); width: root.cell; height: 54px;
+        caption: @tr("Media type");
+        Choice {
+            width: parent.width;
+            label: @tr("Media type");
+            options: [@tr("All"), @tr("Photos"), @tr("Videos"), @tr("Live Photos")];
+            current: SearchState.media-kind;
+            chosen(index) => { SearchState.media-kind = index; SearchState.filters-changed(); }
+        }
+    }
+    Field {
+        x: root.place-x(3); y: root.place-y(3); width: root.cell; height: 54px;
+        caption: @tr("Camera");
+        TextField { name: @tr("Camera"); text <=> SearchState.camera; edited => { SearchState.filters-changed(); } }
+    }
+    Field {
+        x: root.place-x(4); y: root.place-y(4); width: root.cell; height: 54px;
+        caption: @tr("Lens");
+        TextField { name: @tr("Lens"); text <=> SearchState.lens; edited => { SearchState.filters-changed(); } }
+    }
+    Field {
+        x: root.place-x(5); y: root.place-y(5); width: root.cell; height: 54px;
+        caption: @tr("Folder");
+        TextField { name: @tr("Folder"); text <=> SearchState.folder; edited => { SearchState.filters-changed(); } }
+    }
+    Field {
+        x: root.place-x(6); y: root.place-y(6); width: root.cell; height: 54px;
+        caption: @tr("Rating");
+        HorizontalLayout {
+            spacing: 0px;
+            alignment: start;
+            for star in 5 : IconButton {
+                size: 28px;
+                height: 32px;
+                icon: star < SearchState.min-rating ? "star-filled" : "star";
+                tint: star < SearchState.min-rating ? Theme.accent-text : Theme.text-secondary;
+                label: @tr("{} or more stars", star + 1);
+                clicked => {
+                    SearchState.min-rating = SearchState.min-rating == star + 1 ? 0 : star + 1;
+                    SearchState.filters-changed();
+                }
+            }
+        }
+    }
+    Field {
+        x: root.place-x(7); y: root.place-y(7); width: root.cell; height: 54px;
+        caption: @tr("Capture time");
+        Choice {
+            width: parent.width;
+            label: @tr("Capture time");
+            options: [@tr("Any source"), @tr("From the camera"), @tr("With time zone")];
+            current: SearchState.time-trust;
+            chosen(index) => { SearchState.time-trust = index; SearchState.filters-changed(); }
+        }
+    }
+    CheckBox {
+        x: 10px;
+        y: parent.height - 44px;
+        label: @tr("Include offline drives");
+        checked: SearchState.include-offline;
+        clicked => { SearchState.include-offline = !SearchState.include-offline; SearchState.filters-changed(); }
+    }
+    Button {
+        x: parent.width - self.width - 16px;
+        y: parent.height - 44px;
+        kind: ButtonKind.subtle;
+        label: @tr("Reset");
+        is-enabled: SearchState.filter-count > 0;
+        clicked => { SearchState.clear-filters(); }
+    }
+}
+
+export component SearchBar inherits Rectangle {
+    // The title bar has a search field, so this page needs none.
+    in property <bool> external-field;
+    out property <length> needed-height: rows.preferred-height;
+    public function focus-field() { field.focus(); }
+    rows := VerticalLayout {
+        padding-left: Metrics.grid-padding-x;
+        padding-right: Metrics.grid-padding-x;
+        padding-bottom: 12px;
+        spacing: 10px;
+        alignment: start;
+        field := TextField {
+            visible: !root.external-field;
+            height: root.external-field ? 0px : 36px;
+            is-enabled: !root.external-field;
+            icon: "search";
+            round: true;
+            clearable: true;
+            placeholder: @tr("Search photos");
+            text <=> SearchState.query;
+            edited(q) => { SearchState.query-changed(q); }
+        }
+        chips := Flickable {
+            height: 32px;
+            content-width: max(self.width, chip-row.preferred-width);
+            content-height: self.height;
+            chip-row := HorizontalLayout {
+                x: 0px;
+                width: self.preferred-width;
+                spacing: 8px;
+                Chip {
+                    icon: "filter";
+                    label: SearchState.filter-count > 0 ? @tr("Filters") + " · " + SearchState.filter-count : @tr("Filters");
+                    active: SearchState.filters-open;
+                    clicked => { SearchState.filters-open = !SearchState.filters-open; }
+                }
+                Chip {
+                    label: @tr("Photos");
+                    active: SearchState.media-kind == 1;
+                    clicked => { SearchState.media-kind = SearchState.media-kind == 1 ? 0 : 1; SearchState.filters-changed(); }
+                }
+                Chip {
+                    label: @tr("Videos");
+                    active: SearchState.media-kind == 2;
+                    clicked => { SearchState.media-kind = SearchState.media-kind == 2 ? 0 : 2; SearchState.filters-changed(); }
+                }
+                Chip {
+                    label: @tr("4 or more stars");
+                    active: SearchState.min-rating == 4;
+                    clicked => { SearchState.min-rating = SearchState.min-rating == 4 ? 0 : 4; SearchState.filters-changed(); }
+                }
+                if SearchState.filter-count > 0 : Button {
+                    kind: ButtonKind.subtle;
+                    label: @tr("Reset");
+                    clicked => { SearchState.clear-filters(); }
+                }
+            }
+        }
+        if SearchState.filters-open : FilterPanel {}
+    }
+}
+
+export component SearchHint inherits EmptyState {
+    icon: "search";
+    title: SearchState.error != "" ? SearchState.error
+        : !SearchState.active ? @tr("Find a photo")
+        : SearchState.searching ? @tr("Searching…") : @tr("No photos match");
+    message: SearchState.error != "" ? ""
+        : !SearchState.active ? @tr("Search for names, folders, cameras, lenses, titles and keywords.")
+        : SearchState.searching ? "" : @tr("Try fewer or other words, or reset the filters.");
+}

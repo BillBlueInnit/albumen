@@ -36,4 +36,12 @@ Development builds such as `release-fast` do not qualify for release size report
 
 ## Mixed-library regression fixture
 
-Create a disposable portable directory and put a local 320×180, two-second H.264 MP4 in its test folder. Set `ALBUMEN_VIDEO_FIXTURE` to the absolute movie path. Run `cargo test -p albumen-platform-win local_video_fixture -- --ignored` to verify Media Foundation reads the duration and a correctly cropped frame. Use `--smoke-library` on both renderers and check the video has a cached poster. Never include the fixture, portable configuration, or personal photos in a release archive.
+Create a disposable portable directory and put a local 320×180, two-second H.264 MP4 in its test folder. Set `ALBUMEN_VIDEO_FIXTURE` to the absolute movie path. Check the duration, poster, playback controls and frame delivery through both renderers.
+
+```powershell
+cargo test -p albumen-platform-win local_video_fixture -- --ignored
+cargo run -p albumen -- --smoke-test --renderer femtovg "$env:ALBUMEN_VIDEO_FIXTURE"
+cargo run -p albumen -- --smoke-test --renderer software "$env:ALBUMEN_VIDEO_FIXTURE"
+```
+
+The video smoke test requires a decoded frame and a moving playhead within 20 seconds. Use `--smoke-library` on both renderers and check the video has a cached poster. Open a local clip with audio to check audible volume changes, mute, looping and silence on navigation or close. Never include the fixture, portable configuration, or personal photos in a release archive.

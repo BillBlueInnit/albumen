@@ -1,0 +1,95 @@
+// The photos around the open one, for going to another one quickly. Looks like the other
+// controls above a photo and leaves together with them.
+import { Motion } from "../motion.slint";
+import { Theme, Metrics } from "../theme.slint";
+import { Glyph } from "../widgets/glyph.slint";
+
+export struct StripItem {
+    valid: bool,
+    // Distance from the photo that was opened first.
+    at: int,
+    has-image: bool,
+    image: image,
+    is-video: bool,
+    label: string,
+}
+
+export component Filmstrip inherits TouchArea {
+    in property <[StripItem]> items;
+    // The open photo.
+    in property <int> current;
+    in property <bool> glides;
+    // Size of the open photo's picture: 0 for none, then small, medium and large.
+    in property <int> size-step: 1;
+    out property <length> full-height: root.size-step == 0 ? 0px : root.picture + 14px;
+    callback chosen(int);
+    callback step(int);
+
+    private property <float> place: root.current;
+    animate place { duration: root.glides ? Motion.spatial : 0ms; easing: Motion.effects-curve; }
+    private property <length> picture: root.size-step <= 1 ? 40px : root.size-step == 2 ? 52px : 64px;
+    animate picture { duration: Motion.spatial; easing: Motion.effects-curve; }
+    private property <length> others: root.picture * 0.76;
+    private property <length> pitch: root.others + 4px;
+
+    height: root.picture + 14px;
+    accessible-role: list;
+    accessible-label: @tr("Photos nearby");
+    scroll-event(event) => {
+        if event.delta-y != 0px { root.step(event.delta-y > 0px ? -1 : 1); }
+        else if event.delta-x != 0px { root.step(event.delta-x > 0px ? -1 : 1); }
+        EventResult.accept
+    }
+
+    Rectangle {
+        border-radius: Metrics.radius-overlay + 2px;
+        background: Theme.glass;
+        border-width: 1px;
+        border-color: Theme.glass-border;
+        drop-shadow-blur: 12px;
+        drop-shadow-offset-y: 3px;
+        drop-shadow-color: Theme.shadow;
+    }
+    Rectangle {
+        x: 8px;
+        width: parent.width - 16px;
+        clip: true;
+        for item in root.items : Rectangle {
+            private property <float> away: item.at - root.place;
+            // 1 for the open photo, which is larger and has more room around it.
+            private property <float> near: max(0, 1 - abs(self.away));
+            private property <length> size: root.others + (root.picture - root.others) * self.near;
+            visible: item.valid && abs(self.away) * root.pitch < root.width;
+            x: parent.width / 2 + self.away * root.pitch + clamp(self.away, -1, 1) * (root.picture - root.others) * 0.8 - self.size / 2;
+            y: (parent.height - self.size) / 2;
+            width: self.size;
+            height: self.size;
+            border-radius: Metrics.radius-tile;
+            clip: true;
+            background: Theme.glass-active;
+            accessible-role: list-item;
+            accessible-label: item.label;
+            accessible-item-selectable: true;
+            accessible-item-selected: item.at == root.current;
+            accessible-action-default => { root.chosen(item.at); }
+            Image {
+                width: parent.width;
+                height: parent.height;
+                source: item.image;
+                image-fit: cover;
+                opacity: item.has-image ? (item.at == root.current || touch.has-hover ? 1 : 0.65) : 0;
+                animate opacity { duration: Motion.effects-fast; easing: Motion.effects-curve; }
+            }
+            if item.is-video : Glyph { width: 14px; height: 14px; name: "play"; ink: Theme.glass-ink; }
+            if item.at == root.current : Rectangle {
+                border-radius: parent.border-radius;
+                border-width: 2px;
+                border-color: Theme.glass-ink;
+            }
+            touch := TouchArea {
+                enabled: root.enabled;
+                clicked => { if item.at != root.current { root.chosen(item.at); } }
+            }
+        }
+    }
+}

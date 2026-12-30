@@ -49,6 +49,17 @@ impl VolumeTracker {
                 root_path: abs,
             })
         }
+        #[cfg(target_os = "linux")]
+        if let Some(location) = albumen_platform_linux::mounts::locate(&abs) {
+            let suffix = blake3::hash(location.path_in_fs.as_os_str().as_encoded_bytes());
+            return Ok(ResolvedRoot {
+                volume_key: format!("{}:root:{}", location.fs_key, suffix.to_hex()),
+                mount_point,
+                fs_type: Some(location.fs_type),
+                is_network: location.is_network,
+                root_path: abs,
+            });
+        }
         #[cfg(not(windows))]
         {
             let volume_key = format!("path:{}", abs.display());

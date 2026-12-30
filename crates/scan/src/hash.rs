@@ -1,5 +1,4 @@
 use std::cell::RefCell;
-#[cfg(not(windows))]
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
@@ -74,18 +73,7 @@ pub fn compute_content_hash_with_buf(
         return Err(ScanError::CloudPlaceholderBlocked(redact_path_tag(path)));
     }
 
-    #[cfg(windows)]
-    let mut file = match albumen_platform_win::fs::open_local_readonly_no_recall(path) {
-        Ok(file) => file,
-        // `open_local_readonly_no_recall` uses `io::Error::new(Unsupported, ..)`
-        // (no raw OS error) when the opened handle has cloud/offline attributes.
-        Err(err) if err.kind() == io::ErrorKind::Unsupported && err.raw_os_error().is_none() => {
-            return Err(ScanError::CloudPlaceholderBlocked(redact_path_tag(path)));
-        }
-        Err(err) => return Err(ScanError::Io(err)),
-    };
-    #[cfg(not(windows))]
-    let mut file = File::open(path)?;
+    let mut file = open_local(path)?;
 
     let actual_size = file.metadata()?.len();
     if actual_size > FULL_HASH_THRESHOLD {
@@ -121,6 +109,52 @@ pub fn compute_content_hash_with_buf(
     }
 
     Ok(ContentHash(*hasher.finalize().as_bytes()))
+}
+
+/// Opens a file for reading without downloading it. On Windows this also closes the gap
+/// between listing a folder and opening its files (SAFE-02).
+fn open_local(path: &Path) -> Result<File, ScanError> {
+    #[cfg(windows)]
+    return match albumen_platform_win::fs::open_local_readonly_no_recall(path) {
+        Ok(file) => Ok(file),
+        // `open_local_readonly_no_recall` uses `io::Error::new(Unsupported, ..)`
+        // (no raw OS error) when the opened handle has cloud/offline attributes.
+        Err(err) if err.kind() == io::ErrorKind::Unsupported && err.raw_os_error().is_none() => {
+            Err(ScanError::CloudPlaceholderBlocked(redact_path_tag(path)))
+        }
+        Err(err) => Err(ScanError::Io(err)),
+    };
+    #[cfg(not(windows))]
+    Ok(File::open(path)?)
+}
+
+/// Reads a whole local file, so that hashing, metadata and decoding share one read.
+/// Returns `None` if it has more than `max_len` bytes.
+pub fn read_local_file(path: &Path, max_len: u64) -> Result<Option<Vec<u8>>, ScanError> {
+    let file = open_local(path)?;
+    let len = file.metadata()?.len();
+    if len > max_len {
+        return Ok(None);
+    }
+    let mut bytes = Vec::with_capacity(usize::try_from(len).unwrap_or(0).saturating_add(1));
+    file.take(max_len.saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    Ok((bytes.len() as u64 <= max_len).then_some(bytes))
+}
+
+/// The [`compute_content_hash`] of a file with exactly these bytes.
+pub fn hash_bytes(bytes: &[u8]) -> ContentHash {
+    let len = bytes.len() as u64;
+    if len <= FULL_HASH_THRESHOLD {
+        return ContentHash(*blake3::hash(bytes).as_bytes());
+    }
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(&len.to_le_bytes());
+    let middle = (bytes.len() / 2).saturating_sub(SAMPLE_CHUNK_BYTES / 2);
+    for start in [0, middle, bytes.len() - SAMPLE_CHUNK_BYTES] {
+        hasher.update(&bytes[start..start + SAMPLE_CHUNK_BYTES]);
+    }
+    ContentHash(*hasher.finalize().as_bytes())
 }
 
 pub(crate) fn hash_sampled_reader<R: Read + Seek>(
@@ -159,4 +193,31 @@ fn read_up_to<R: Read>(reader: &mut R, buf: &mut [u8]) -> io::Result<usize> {
         filled += n;
     }
     Ok(filled)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hashing_in_memory_matches_hashing_the_file() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let threshold = usize::try_from(FULL_HASH_THRESHOLD).expect("size");
+        for len in [0, 1, threshold, threshold + 1, threshold + 12_345] {
+            let bytes: Vec<u8> = (0..len).map(|i| (i * 31 / 7) as u8).collect();
+            let path = tmp.path().join(len.to_string());
+            std::io::Write::write_all(&mut File::create(&path).expect("create"), &bytes)
+                .expect("write");
+            let read = read_local_file(&path, len as u64)
+                .expect("read")
+                .expect("fits");
+            assert_eq!(read, bytes);
+            assert_eq!(
+                hash_bytes(&read),
+                compute_content_hash(&path, len as u64, false).expect("hash")
+            );
+        }
+        let small = tmp.path().join("1");
+        assert!(read_local_file(&small, 0).expect("read").is_none());
+    }
 }

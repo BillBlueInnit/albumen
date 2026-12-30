@@ -11,13 +11,13 @@
 ## Decision
 Define an OS-agnostic `Decoder` trait in `crates/decode` with format-dispatched backends:
 1. **Pure-Rust SIMD Decoders (Cross-Platform Identical, Memory-Safe):**
-   - **JPEG:** `zune-jpeg` (SIMD-accelerated, supports downscaled IDCT / fast decode paths where applicable).
+   - **JPEG:** `zune-jpeg` decodes full images. For in-memory requests with a short-edge hint, `jpeg-decoder` can decode at 1/8, 1/4 or 1/2 resolution. Unsupported variants fall back to full decoding. The grid targets a 384 px short edge, caps panoramas at 1536 px and accepts a short edge of 352 px during decoding. A 4000×3000 JPEG can therefore decode directly to 500×375.
    - **PNG:** `png` or `zune-png`.
    - **WebP:** `image-webp` (static + animated frames).
    - **GIF:** `gif` (static + animated frames).
 2. **OS Native Codecs (Hardware-Accelerated, Zero Patent/Compile Burden):**
    - **HEIF / HEIC & AVIF (& initial RAW fallback):** Windows Imaging Component (**WIC**, `IWICImagingFactory` in `crates/platform-win`), which delegates to Media Foundation / Microsoft HEVC & AV1 Video Extensions (using GPU hardware decode when available).
-   - Future macOS: `ImageIO`. Future Linux: runtime dynamic loading (`libloading`) of system-installed `libheif.so` if present.
+   - Future macOS: `ImageIO`. Linux loads the system’s `libheif.so.1` at runtime (ADR 0024).
 3. **Extensibility:** Pure-Rust `rawler` (camera RAW) and `jxl-oxide` (JPEG XL) can be registered behind the same `Decoder` trait in future releases without architectural changes.
 4. **Process-Boundary Readiness:** `Decoder` inputs (file handle / byte slice + target max dimensions) and outputs (planar/RGBA buffer + extracted ICC bytes + orientation) are plain value structs so WIC calls can move out-of-process later if needed (ADR 0012).
 

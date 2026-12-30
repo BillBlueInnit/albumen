@@ -11,14 +11,14 @@
 ## Decision
 1. **Two SQLite Databases (`rusqlite`, WAL mode, `synchronous = NORMAL`, hand-written SQL, zero ORM):**
    - **`data/library.db` (Precious):** Manual albums, album items, favorites, user tags, user time/metadata overrides, watched root configurations. Automatically snapshotted to `data/backups/` before every schema migration; never auto-deleted.
-   - **`cache/index.db` (Rebuildable):** Volume table, discovered file paths, `(size, mtime)`, `ContentHash`, extracted EXIF columns, FTS5 search index, perceptual hashes, and thumbnail pack pointers `(pack_id, offset, byte_len)`. Can be `ATTACH`ed read-only to `library.db` for joined timeline/album queries, and dropped + rebuilt cleanly if corrupted.
+   - **`cache/index.db` (Rebuildable):** Volume table, discovered file paths, `(size, mtime)`, `ContentHash`, extracted EXIF and search columns, perceptual hashes, and thumbnail pack pointers `(pack_id, offset, byte_len)`. Can be `ATTACH`ed read-only to `library.db` for joined timeline/album queries, and dropped + rebuilt cleanly if corrupted.
 2. **Two-Level Photo Identity:**
    - **Fast path check:** `(volume_id, relative_path, file_size, mtime_ns)` avoids re-reading unchanged files on rescan.
    - **Stable content identity (`ContentHash`):** 32-byte **BLAKE3** hash (computed on full content for files <= 16 MB, or deterministic head/middle/tail chunks + byte length for huge videos, documented clearly; exact-duplicate finder in M3 verifies full-file BLAKE3 when chunk hashes collide). `library.db` binds favorites/albums to `ContentHash` so moving or renaming files preserves curation.
 3. **Append-Only Thumbnail Pack Files (`crates/thumb`):**
-   - Two tiers: **Grid** (~320 px long edge) and **Preview** (~1600 px long edge, shown instantly before full-res decode finishes), encoded as sRGB JPEG or WebP.
+   - **Grid** stores upright sRGB JPEGs with a target short edge of 384 px and a 1536 px long-edge cap (ADR 0008). The viewer can use the existing grid image until the requested decode arrives. The 1600 px **Preview** tier is reserved.
    - Packed into append-only files (`grid-0001.pack`, `prev-0001.pack`) capped at **~256 MB** each, with a simple magic header + per-record framing (`content_hash`, `tier`, `len`, `crc32`, `payload`) so packs can even re-index themselves if `index.db` is rebuilt.
-   - Read zero-copy via memory mapping (`memmap2` — keep safety wrapper inside an isolated module or use safe pread `FileExt::seek_read` on Windows if `#![forbid(unsafe_code)]` is kept strict in `thumb`, routing any `MapViewOfFile` through `platform-win`!). *Note: routing `mmap` or `ReadFile` overlapped offset reads (`FileExt::seek_read`) avoids `unsafe` in `albumen-thumb` completely; benchmark `seek_read` vs `platform-win` mmap in M0.*
+   - Pack readers use safe positioned reads (`FileExt::seek_read` on Windows and `FileExt::read_at` on Unix). Search uses bound `LIKE` patterns for substrings, including text without word boundaries.
    - Background compaction rewrites a pack file during idle time only when stale/orphaned bytes exceed ~30 %.
 
 ## Consequences

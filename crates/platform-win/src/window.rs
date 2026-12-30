@@ -91,6 +91,40 @@ pub fn is_theme_setting_param(name: &str) -> bool {
         || name.eq_ignore_ascii_case("WindowsThemeElement")
 }
 
+/// Windows display language, independent of the user's regional date format.
+#[cfg(windows)]
+pub fn user_ui_language() -> Option<String> {
+    windows_core::link!("kernel32.dll" "system" fn GetUserDefaultUILanguage() -> u16);
+    // SAFETY: The system function has no arguments or thread prerequisites.
+    locale_name(unsafe { GetUserDefaultUILanguage() })
+}
+
+#[cfg(windows)]
+fn locale_name(language: u16) -> Option<String> {
+    use windows::core::PWSTR;
+
+    windows_core::link!("kernel32.dll" "system" fn LCIDToLocaleName(
+        locale: u32, name: PWSTR, capacity: i32, flags: u32
+    ) -> i32);
+    const LOCALE_NAME_MAX_LENGTH: usize = 85;
+    let mut name = [0u16; LOCALE_NAME_MAX_LENGTH];
+    // SAFETY: Zero-extending a LANGID gives the default-sort LCID. The
+    // writable UTF-16 buffer remains valid for the entire synchronous call.
+    let count = unsafe {
+        LCIDToLocaleName(
+            u32::from(language),
+            PWSTR(name.as_mut_ptr()),
+            name.len() as i32,
+            0,
+        )
+    };
+    // The returned character count includes the terminating NUL.
+    if count <= 1 {
+        return None;
+    }
+    String::from_utf16(name.get(..count as usize - 1)?).ok()
+}
+
 /// Queries the live OS appearance settings.
 #[cfg(windows)]
 pub fn query_os_appearance() -> OsAppearance {
@@ -238,6 +272,20 @@ pub fn apply_window_chrome(
     }
 }
 
+/// Actual drawable client extent in physical pixels for the calling UI thread.
+/// A minimized window has no drawable area.
+#[cfg(windows)]
+pub fn client_size(hwnd: isize) -> Option<(u32, u32)> {
+    use windows::Win32::Foundation::{HWND, RECT};
+    use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
+
+    let mut rect = RECT::default();
+    // SAFETY: GetClientRect validates the opaque HWND and writes only the
+    // caller-owned RECT. The pointer remains valid until the call returns.
+    unsafe { GetClientRect(HWND(hwnd as *mut _), &mut rect).ok()? };
+    (rect.right > 0 && rect.bottom > 0).then_some((rect.right as u32, rect.bottom as u32))
+}
+
 /// Returns `true` when `hwnd` is currently maximized (`IsZoomed`).
 #[cfg(windows)]
 pub fn is_window_maximized(hwnd: isize) -> bool {
@@ -346,6 +394,14 @@ impl WindowThemeGuard {
         false
     }
 
+    /// In fullscreen the entire window belongs to the viewer, including the
+    /// resize borders and the area normally reserved for caption buttons.
+    /// Install this guard after the frame subclass so it receives hit tests first.
+    #[cfg(windows)]
+    pub fn set_fullscreen(&self, fullscreen: bool) {
+        self.state.fullscreen.set(fullscreen);
+    }
+
     /// Explicitly removes the subclass listener before dropping the guard.
     #[cfg(windows)]
     pub fn detach(&self) {
@@ -398,8 +454,9 @@ mod win_subclass {
     use windows::Win32::System::Threading::GetCurrentThreadId;
     use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetWindowThreadProcessId, IsWindow, IsZoomed, SIZE_MAXIMIZED, SIZE_RESTORED,
-        SPI_SETCLIENTAREAANIMATION, WM_NCDESTROY, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOLORCHANGE,
+        GetWindowThreadProcessId, HTCLIENT, IsWindow, IsZoomed, SIZE_MAXIMIZED, SIZE_RESTORED,
+        SPI_SETCLIENTAREAANIMATION, WM_NCDESTROY, WM_NCHITTEST, WM_SETTINGCHANGE, WM_SIZE,
+        WM_SYSCOLORCHANGE,
     };
 
     use super::{OsAppearance, THEME_SUBCLASS_ID, is_theme_setting_param, query_os_appearance};
@@ -413,6 +470,7 @@ mod win_subclass {
     pub(super) struct SubclassState {
         hwnd: isize,
         pub(super) installed: Cell<bool>,
+        pub(super) fullscreen: Cell<bool>,
         raw_self: Cell<*const SubclassState>,
         on_change: Box<dyn Fn(OsAppearance)>,
         on_maximized: Option<Box<dyn Fn(bool)>>,
@@ -447,6 +505,7 @@ mod win_subclass {
         let state = Rc::new(SubclassState {
             hwnd,
             installed: Cell::new(false),
+            fullscreen: Cell::new(false),
             raw_self: Cell::new(std::ptr::null()),
             on_change,
             on_maximized,
@@ -529,6 +588,10 @@ mod win_subclass {
             let borrowed = ManuallyDrop::new(unsafe { Rc::from_raw(state_ptr) });
             Rc::clone(&borrowed)
         };
+
+        if msg == WM_NCHITTEST && state.fullscreen.get() {
+            return LRESULT(HTCLIENT as isize);
+        }
 
         let should_notify = match msg {
             WM_SYSCOLORCHANGE => true,
@@ -780,6 +843,77 @@ fn query_rtl_build_number() -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn fullscreen_overrides_an_earlier_frame_subclass_until_restored() {
+        use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+        use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, HTCLIENT, HTCLOSE, HTLEFT, HWND_MESSAGE, SendMessageW,
+            WM_NCHITTEST,
+        };
+        use windows::core::w;
+
+        unsafe extern "system" fn frame(
+            hwnd: HWND,
+            msg: u32,
+            wparam: WPARAM,
+            lparam: LPARAM,
+            _: usize,
+            _: usize,
+        ) -> LRESULT {
+            if msg == WM_NCHITTEST {
+                let hit = if lparam.0 == 0 { HTLEFT } else { HTCLOSE };
+                return LRESULT(hit as isize);
+            }
+            // SAFETY: Forward the unchanged arguments from the active subclass.
+            unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+        }
+
+        // SAFETY: STATIC is a predefined class. Both strings are NUL-terminated
+        // and the message-only window is created and destroyed on this thread.
+        let hwnd = unsafe {
+            CreateWindowExW(
+                Default::default(),
+                w!("STATIC"),
+                w!(""),
+                Default::default(),
+                0,
+                0,
+                0,
+                0,
+                Some(HWND_MESSAGE),
+                None,
+                None,
+                None,
+            )
+        }
+        .expect("test window");
+        // SAFETY: The test owns hwnd and the callback has no borrowed state.
+        assert!(unsafe { SetWindowSubclass(hwnd, Some(frame), 1, 0) }.as_bool());
+        let guard = WindowThemeGuard::attach(hwnd.0 as isize, |_| {}).expect("viewer subclass");
+        let hit = |point| {
+            // SAFETY: WM_NCHITTEST carries coordinates by value to our live window.
+            unsafe { SendMessageW(hwnd, WM_NCHITTEST, None, Some(LPARAM(point))) }.0 as u32
+        };
+        assert_eq!((hit(0), hit(1)), (HTLEFT, HTCLOSE));
+        guard.set_fullscreen(true);
+        assert_eq!((hit(0), hit(1)), (HTCLIENT, HTCLIENT));
+        guard.set_fullscreen(false);
+        assert_eq!((hit(0), hit(1)), (HTLEFT, HTCLOSE));
+        // SAFETY: The window is still live and belongs to the calling thread.
+        unsafe { DestroyWindow(hwnd) }.expect("destroy window");
+        assert!(!guard.is_active());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn converts_display_language_ids_to_locale_tags() {
+        assert_eq!(locale_name(0x0804).as_deref(), Some("zh-CN"));
+        assert_eq!(locale_name(0x1004).as_deref(), Some("zh-SG"));
+        assert_eq!(locale_name(0x0409).as_deref(), Some("en-US"));
+    }
 
     #[test]
     fn converts_win32_color_formats_to_rgba() {

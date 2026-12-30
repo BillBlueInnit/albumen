@@ -31,8 +31,12 @@ impl UiLocale {
         }
     }
 
-    /// Detects locale from standard environment variables (safe read-only).
+    /// Prefer the desktop display language. On Windows a shell can set
+    /// `LC_ALL=C.UTF-8` even when the entire desktop uses Simplified Chinese.
     pub(crate) fn detect() -> Self {
+        if let Some(tag) = albumen_core_api::appearance::user_ui_language() {
+            return Self::from_tag(&tag);
+        }
         for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
             if let Ok(val) = std::env::var(key)
                 && !val.is_empty()
@@ -41,6 +45,14 @@ impl UiLocale {
             }
         }
         Self::En
+    }
+
+    /// Selects the string for this locale.
+    pub(crate) const fn pick(self, en: &'static str, zh_cn: &'static str) -> &'static str {
+        match self {
+            Self::En => en,
+            Self::ZhCn => zh_cn,
+        }
     }
 
     /// Slint bundled-translation directory name (`translations/<id>/`).
@@ -75,6 +87,107 @@ pub(crate) fn format_section_date(locale: UiLocale, year: i16, month: u8, day: u
         UiLocale::ZhCn => format!("{year}年{month}月"),
         UiLocale::En if (1..=31).contains(&day) => format!("{en_month} {day}, {year}"),
         UiLocale::En => format!("{en_month} {year}"),
+    }
+}
+
+pub(crate) fn format_year(locale: UiLocale, year: i16) -> String {
+    match locale {
+        UiLocale::ZhCn => format!("{year}年"),
+        UiLocale::En => year.to_string(),
+    }
+}
+
+/// A month below the name of its year. Photos without one are listed with the year alone.
+pub(crate) fn format_month(locale: UiLocale, year: i16, month: u8) -> String {
+    let Some(name) = usize::from(month)
+        .checked_sub(1)
+        .and_then(|month| EN_MONTHS.get(month))
+    else {
+        return format_year(locale, year);
+    };
+    match locale {
+        UiLocale::ZhCn => format!("{month}月"),
+        UiLocale::En => (*name).to_owned(),
+    }
+}
+
+const EN_MONTHS: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+const EN_WEEKDAYS: [&str; 7] = [
+    "Sunday",
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+];
+const ZH_WEEKDAYS: [&str; 7] = ["日", "一", "二", "三", "四", "五", "六"];
+
+/// Days since 1970-01-01, which was a Thursday.
+fn day_number((year, month, day): (i16, u8, u8)) -> i64 {
+    let shifted = i64::from(year) - i64::from(month <= 2);
+    let era = shifted.div_euclid(400);
+    let year_of_era = shifted.rem_euclid(400);
+    let month = (i64::from(month) + 9) % 12;
+    let day_of_year = (153 * month + 2) / 5 + i64::from(day) - 1;
+    era * 146_097 + year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year - 719_468
+}
+
+/// A day with its year and day of the week.
+pub(crate) fn format_day_long(locale: UiLocale, year: i16, month: u8, day: u8) -> String {
+    format_day_heading(locale, (year, month, day), (0, 1, 1))
+}
+
+/// Heading of a day in the timeline. Recent days have a name, and the year is left out as
+/// long as it is the current one.
+pub(crate) fn format_day_heading(
+    locale: UiLocale,
+    date: (i16, u8, u8),
+    today: (i16, u8, u8),
+) -> String {
+    let (year, month, day) = date;
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return format_section_date(locale, year, month, day);
+    }
+    let number = day_number(date);
+    match day_number(today) - number {
+        0 => return locale.pick("Today", "今天").to_owned(),
+        1 => return locale.pick("Yesterday", "昨天").to_owned(),
+        _ => {}
+    }
+    let weekday = usize::try_from((number + 4).rem_euclid(7)).unwrap_or(0);
+    let same_year = year == today.0;
+    match locale {
+        UiLocale::ZhCn => {
+            let weekday = ZH_WEEKDAYS[weekday];
+            if same_year {
+                format!("{month}月{day}日 星期{weekday}")
+            } else {
+                format!("{year}年{month}月{day}日 星期{weekday}")
+            }
+        }
+        UiLocale::En => {
+            let weekday = EN_WEEKDAYS[weekday];
+            let month = EN_MONTHS[usize::from(month - 1)];
+            if same_year {
+                format!("{weekday}, {month} {day}")
+            } else {
+                format!("{weekday}, {month} {day}, {year}")
+            }
+        }
     }
 }
 
@@ -116,6 +229,10 @@ pub(crate) fn format_item_count(locale: UiLocale, count: u32) -> String {
 
 /// Formats a video duration badge (`"0:15"`, `"3:04"`, `"1:02:05"`).
 pub(crate) fn format_duration(duration_ms: u32) -> String {
+    format_playback_time(duration_ms.into())
+}
+
+pub(crate) fn format_playback_time(duration_ms: u64) -> String {
     let total_sec = duration_ms / 1000;
     let sec = total_sec % 60;
     let min = (total_sec / 60) % 60;
@@ -246,6 +363,10 @@ mod tests {
 
     #[test]
     fn invalid_months_and_days_fall_back_safely() {
+        assert_eq!(format_month(UiLocale::ZhCn, 2026, 5), "5月");
+        assert_eq!(format_month(UiLocale::En, 2026, 12), "December");
+        assert_eq!(format_month(UiLocale::En, 2026, 0), "2026");
+        assert_eq!(format_month(UiLocale::ZhCn, 2026, 13), "2026年");
         assert_eq!(format_section_date(UiLocale::En, 2026, 0, 15), "2026");
         assert_eq!(format_section_date(UiLocale::En, 2026, 13, 15), "2026");
         assert_eq!(format_section_date(UiLocale::ZhCn, 2026, 0, 15), "2026");
@@ -256,6 +377,20 @@ mod tests {
             format_section_date(UiLocale::ZhCn, 2026, 5, 42),
             "2026年5月"
         );
+    }
+
+    #[test]
+    fn day_headings_name_recent_days_and_drop_the_current_year() {
+        let today = (2026, 3, 1);
+        let zh = |date| format_day_heading(UiLocale::ZhCn, date, today);
+        let en = |date| format_day_heading(UiLocale::En, date, today);
+        assert_eq!(zh((2026, 3, 1)), "今天");
+        assert_eq!(en((2026, 2, 28)), "Yesterday");
+        assert_eq!(zh((2026, 2, 27)), "2月27日 星期五");
+        assert_eq!(en((2026, 1, 1)), "Thursday, January 1");
+        assert_eq!(zh((2024, 2, 29)), "2024年2月29日 星期四");
+        assert_eq!(en((1969, 7, 20)), "Sunday, July 20, 1969");
+        assert_eq!(en((2026, 0, 3)), "2026");
     }
 
     #[test]

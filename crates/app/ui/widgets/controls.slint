@@ -1,0 +1,751 @@
+// The controls every page is built from. Shapes and colors follow the desktop through
+// `Theme` and `Metrics`, so no page draws a button of its own.
+import { Motion, Entrance } from "../motion.slint";
+import { Theme, Metrics, FocusRing, DesktopStyle } from "../theme.slint";
+import { Glyph } from "glyph.slint";
+
+// The label of an icon button, shown by the window above everything else.
+export global Tip {
+    in-out property <string> text;
+    in-out property <string> keys;
+    in-out property <length> x;
+    in-out property <length> y;
+}
+
+export enum ButtonKind { standard, accent, subtle, danger }
+
+export component Label inherits Text {
+    color: Theme.text-primary;
+    font-family: Metrics.font-family;
+    font-size: Metrics.font-size-body;
+    vertical-alignment: center;
+    overflow: elide;
+}
+
+export component Caption inherits Text {
+    color: Theme.text-secondary;
+    font-family: Metrics.font-family;
+    font-size: Metrics.font-size-caption;
+    vertical-alignment: center;
+    overflow: elide;
+}
+
+export component Hairline inherits Rectangle {
+    height: 1px;
+    background: Theme.subtle-border;
+}
+
+// Keyboard, pointer and accessibility behaviour shared by everything that is clicked.
+component Pressable inherits FocusScope {
+    in property <string> name;
+    in property <bool> is-enabled: true;
+    in property <length> ring-radius: Metrics.radius-control;
+    out property <bool> hovered: hit.has-hover;
+    out property <bool> pressed: hit.pressed;
+    callback clicked();
+
+    enabled: root.is-enabled;
+    accessible-role: button;
+    accessible-label: root.name;
+    accessible-enabled: root.is-enabled;
+    accessible-action-default => { if root.is-enabled { root.clicked(); } }
+    key-pressed(event) => {
+        if root.is-enabled && (event.text == Key.Return || event.text == Key.Space) {
+            root.clicked();
+            return EventResult.accept;
+        }
+        EventResult.reject
+    }
+    @children
+    hit := TouchArea {
+        enabled: root.is-enabled;
+        clicked => { root.clicked(); }
+    }
+    if root.has-focus && root.is-enabled : FocusRing { ring-radius: root.ring-radius; }
+}
+
+export component Button inherits Pressable {
+    in property <string> label;
+    in property <string> icon;
+    in property <ButtonKind> kind: ButtonKind.standard;
+    in property <bool> active;
+    in property <bool> checkable;
+    in property <length> least-width: 64px;
+    out property <length> natural-width: row.preferred-width;
+
+    name: root.label;
+    accessible-checkable: root.checkable;
+    accessible-checked: root.checkable && root.active;
+    height: Metrics.control-height;
+    width: max(root.least-width, root.natural-width);
+
+    private property <bool> filled: root.kind == ButtonKind.accent
+        || (root.kind == ButtonKind.danger && !Theme.high-contrast);
+    private property <color> fill: root.kind == ButtonKind.danger && !Theme.high-contrast
+        ? Theme.danger : Theme.brand;
+    private property <color> ink: !root.is-enabled ? Theme.text-disabled
+        : root.kind == ButtonKind.danger && !Theme.high-contrast ? Theme.danger-ink
+        : root.filled ? Theme.brand-ink
+        : root.hovered || root.active ? Theme.text-on-hover : Theme.text-primary;
+
+    Rectangle {
+        border-radius: Metrics.radius-control;
+        background: !root.is-enabled ? (root.kind == ButtonKind.subtle ? transparent : Theme.track)
+            : root.filled ? (root.pressed && !Theme.high-contrast ? root.fill.darker(16%)
+                : root.hovered && !Theme.high-contrast ? root.fill.darker(7%) : root.fill)
+            : root.active ? Theme.nav-selected
+            : root.kind == ButtonKind.subtle
+                ? (root.pressed ? Theme.nav-selected : root.hovered ? Theme.surface-hover : transparent)
+            : root.pressed ? Theme.control-pressed
+            : root.hovered ? Theme.control-hover : Theme.control;
+        border-width: root.filled || root.kind == ButtonKind.subtle ? 0px : 1px;
+        border-color: Theme.control-outline;
+        animate background { duration: Motion.effects-fast; easing: Motion.effects-curve; }
+    }
+    row := HorizontalLayout {
+        padding-left: root.icon != "" ? 11px : 16px;
+        padding-right: 16px;
+        spacing: 8px;
+        alignment: center;
+        if root.icon != "" : Rectangle {
+            width: 16px;
+            Glyph { y: (parent.height - self.height) / 2; width: 16px; height: 16px; name: root.icon; ink: root.ink; }
+        }
+        Text {
+            text: root.label;
+            color: root.ink;
+            font-family: Metrics.font-family;
+            font-size: Metrics.font-size-body;
+            font-weight: Theme.style == DesktopStyle.gnome ? 600 : 400;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component IconButton inherits Pressable {
+    in property <string> icon;
+    in property <string> label;
+    // Keys that do the same, shown next to the label.
+    in property <string> keys;
+    in property <bool> active;
+    in property <bool> checkable;
+    in property <length> size: Metrics.control-height;
+    in property <length> icon-size: 16px;
+    in property <color> tint: Theme.text-primary;
+    // On top of a photo.
+    in property <bool> glass;
+    in property <bool> round;
+    in property <bool> tip-above;
+
+    name: root.label;
+    accessible-checkable: root.checkable;
+    accessible-checked: root.checkable && root.active;
+    width: root.size;
+    height: root.size;
+    ring-radius: root.round ? root.size / 2 : Metrics.radius-control;
+
+    Rectangle {
+        border-radius: root.ring-radius;
+        background: root.active ? (root.glass ? Theme.glass-active : Theme.nav-selected)
+            : root.hovered ? (root.glass ? Theme.glass-hover : Theme.surface-hover) : transparent;
+        animate background { duration: Motion.effects-fast; easing: Motion.effects-curve; }
+    }
+    Glyph {
+        private property <length> shown-size: root.pressed ? root.icon-size * 0.9 : root.icon-size;
+        animate shown-size { duration: Motion.effects-fast; easing: Motion.effects-curve; }
+        width: self.shown-size;
+        height: self.shown-size;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        name: root.icon;
+        // Above a photo, buttons are only disabled while they fade out with the viewer.
+        ink: !root.is-enabled && !root.glass ? Theme.text-disabled
+            : root.glass ? (root.hovered && Theme.high-contrast ? Theme.text-on-hover : Theme.glass-ink)
+            : root.hovered || root.active ? (Theme.high-contrast ? Theme.text-on-hover : root.tint) : root.tint;
+    }
+    Timer {
+        interval: 500ms;
+        running: root.hovered && !root.pressed && Tip.text != root.label;
+        triggered => {
+            Tip.x = root.absolute-position.x + root.width / 2;
+            Tip.y = root.tip-above ? root.absolute-position.y - 38px
+                : root.absolute-position.y + root.height + 6px;
+            Tip.keys = root.keys;
+            Tip.text = root.label;
+        }
+    }
+    changed hovered => { if !self.hovered && Tip.text == self.label { Tip.text = ""; } }
+    changed pressed => { if self.pressed { Tip.text = ""; } }
+}
+
+// Two or more views of the same thing, of which one is shown.
+export component Segment inherits Pressable {
+    in property <string> label;
+    in property <bool> active;
+    accessible-role: tab;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.active;
+    name: root.label;
+    height: 28px;
+    width: max(56px, caption.preferred-width + 24px);
+    ring-radius: Metrics.radius-control - 1px;
+    Rectangle {
+        border-radius: Metrics.radius-control - 1px;
+        background: root.active ? (Theme.high-contrast ? Theme.accent : Theme.dark ? Theme.track : Theme.surface)
+            : root.hovered ? Theme.surface-hover : transparent;
+        drop-shadow-blur: root.active && !Theme.dark ? 3px : 0px;
+        drop-shadow-offset-y: 1px;
+        drop-shadow-color: root.active && !Theme.dark ? Theme.subtle-border : transparent;
+        animate background { duration: Motion.effects-fast; easing: Motion.effects-curve; }
+    }
+    caption := Text {
+        text: root.label;
+        color: (root.active || root.hovered) && Theme.high-contrast ? Theme.text-on-hover : Theme.text-primary;
+        font-family: Metrics.font-family;
+        font-size: 13px;
+        font-weight: root.active ? 600 : 400;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+export component SegmentBar inherits Rectangle {
+    background: Theme.high-contrast ? transparent : Theme.nav-selected;
+    border-radius: Metrics.radius-control + 1px;
+    border-width: Theme.high-contrast ? 1px : 0px;
+    border-color: Theme.control-outline;
+    height: 34px;
+    width: row.preferred-width;
+    row := HorizontalLayout {
+        padding: 3px;
+        spacing: 2px;
+        accessible-role: tab-list;
+        @children
+    }
+}
+
+// A filter that is either on or off.
+export component Chip inherits Pressable {
+    in property <string> label;
+    in property <string> icon;
+    in property <bool> active;
+    name: root.label;
+    accessible-checkable: true;
+    accessible-checked: root.active;
+    height: 32px;
+    width: row.preferred-width;
+    ring-radius: self.height / 2;
+    private property <color> ink: root.active ? Theme.brand-ink
+        : root.hovered ? Theme.text-on-hover : Theme.text-primary;
+    Rectangle {
+        border-radius: self.height / 2;
+        background: root.active ? Theme.brand : root.hovered ? Theme.surface-hover : transparent;
+        border-width: root.active ? 0px : 1px;
+        border-color: Theme.high-contrast ? Theme.control-outline : Theme.track;
+        animate background { duration: Motion.effects-fast; easing: Motion.effects-curve; }
+    }
+    row := HorizontalLayout {
+        padding-left: root.icon != "" ? 10px : 14px;
+        padding-right: 14px;
+        spacing: 6px;
+        if root.icon != "" : Rectangle {
+            width: 14px;
+            Glyph { y: (parent.height - self.height) / 2; width: 14px; height: 14px; name: root.icon; ink: root.ink; }
+        }
+        Text {
+            text: root.label;
+            color: root.ink;
+            font-family: Metrics.font-family;
+            font-size: 13px;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component Switch inherits Pressable {
+    in property <bool> checked;
+    accessible-role: switch;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    width: 44px;
+    height: 24px;
+    ring-radius: 12px;
+    Rectangle {
+        border-radius: self.height / 2;
+        background: !root.is-enabled ? Theme.track
+            : root.checked ? Theme.brand : Theme.high-contrast ? Theme.control : Theme.track;
+        border-width: root.checked ? 0px : 1px;
+        border-color: Theme.high-contrast ? Theme.control-outline
+            : Theme.style == DesktopStyle.gnome ? transparent : Theme.control-border;
+        animate background { duration: Motion.effects; easing: Motion.effects-curve; }
+        Rectangle {
+            private property <length> size: Theme.style == DesktopStyle.gnome ? 20px
+                : root.hovered ? 14px : 12px;
+            animate size { duration: Motion.effects-fast; easing: Motion.effects-curve; }
+            width: self.size;
+            height: self.size;
+            border-radius: self.size / 2;
+            private property <float> place: root.checked ? 1 : 0;
+            animate place { duration: Motion.spatial-fast; easing: Motion.spatial-curve; }
+            x: 12px - self.size / 2 + self.place * (parent.width - 24px);
+            y: (parent.height - self.height) / 2;
+            background: root.checked ? Theme.brand-ink
+                : Theme.style == DesktopStyle.gnome ? Theme.knob : Theme.control-border;
+        }
+    }
+}
+
+export component CheckMark inherits Rectangle {
+    in property <bool> checked;
+    in property <bool> is-enabled: true;
+    width: 18px;
+    height: 18px;
+    border-radius: 4px;
+    background: root.checked ? (root.is-enabled ? Theme.brand : Theme.track) : Theme.field;
+    border-width: root.checked ? 0px : 1px;
+    border-color: root.is-enabled ? Theme.control-border : Theme.track;
+    if root.checked : Glyph {
+        x: 2px;
+        y: 2px;
+        width: 14px;
+        height: 14px;
+        name: "check";
+        ink: root.is-enabled ? Theme.brand-ink : Theme.text-disabled;
+    }
+}
+
+export component CheckBox inherits Pressable {
+    in property <string> label;
+    in property <bool> checked;
+    accessible-role: checkbox;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    name: root.label;
+    height: 32px;
+    width: row.preferred-width;
+    row := HorizontalLayout {
+        padding-left: 6px;
+        padding-right: 8px;
+        spacing: 8px;
+        Rectangle {
+            width: 18px;
+            CheckMark { y: (parent.height - self.height) / 2; checked: root.checked; is-enabled: root.is-enabled; }
+        }
+        Label { text: root.label; color: root.is-enabled ? Theme.text-primary : Theme.text-disabled; }
+    }
+}
+
+export component MenuSurface inherits Rectangle {
+    background: Theme.surface;
+    border-radius: Metrics.radius-overlay;
+    border-width: 1px;
+    border-color: Theme.subtle-border;
+    drop-shadow-blur: 16px;
+    drop-shadow-offset-y: 6px;
+    drop-shadow-color: Theme.shadow;
+}
+
+// Menus unfold from where they were opened.
+export component MenuPanel inherits Rectangle {
+    entrance := Entrance {}
+    opacity: entrance.progress;
+    y: (1 - entrance.progress) * -8px;
+    MenuSurface {}
+    @children
+}
+
+export component MenuEntry inherits Pressable {
+    in property <string> label;
+    in property <string> icon;
+    in property <string> hint;
+    in property <bool> danger;
+    // Leaves room for an icon that only some of the items have.
+    in property <bool> indented;
+    accessible-role: button;
+    name: root.label;
+    height: 36px;
+    private property <color> ink: !root.is-enabled ? Theme.text-disabled
+        : root.hovered && Theme.high-contrast ? Theme.text-on-hover
+        : root.danger ? Theme.status-error : Theme.text-primary;
+    Rectangle {
+        border-radius: Metrics.radius-control;
+        background: root.hovered ? Theme.surface-hover : transparent;
+    }
+    if root.icon != "" : Glyph { x: 11px; y: (parent.height - 16px) / 2; width: 16px; height: 16px; name: root.icon; ink: root.ink; }
+    Label {
+        x: root.icon != "" || root.indented ? 38px : 12px;
+        width: max(0px, parent.width - self.x - (root.hint == "" ? 12px : 64px));
+        text: root.label;
+        color: root.ink;
+    }
+    if root.hint != "" : Caption {
+        x: parent.width - 64px;
+        width: 52px;
+        horizontal-alignment: right;
+        text: root.hint;
+    }
+}
+
+// Shows the chosen option and opens a list of all of them.
+export component Choice inherits Pressable {
+    in property <string> label;
+    in property <[string]> options;
+    in property <int> current;
+    callback chosen(int);
+    accessible-role: combobox;
+    accessible-value: root.options[root.current];
+    accessible-expanded: false;
+    name: root.label;
+    height: Metrics.control-height;
+    width: 176px;
+    clicked => { list.show(); }
+    Rectangle {
+        border-radius: Metrics.radius-control;
+        background: root.hovered ? Theme.control-hover : Theme.control;
+        border-width: 1px;
+        border-color: Theme.control-outline;
+        animate background { duration: Motion.effects-fast; easing: Motion.effects-curve; }
+    }
+    private property <color> ink: root.hovered ? Theme.text-on-hover : Theme.text-primary;
+    Label {
+        x: 12px;
+        width: parent.width - 44px;
+        text: root.options[root.current];
+        color: root.ink;
+    }
+    Glyph { x: parent.width - 26px; y: (parent.height - 12px) / 2; width: 12px; height: 12px; name: "down"; ink: root.ink; }
+    list := PopupWindow {
+        close-policy: PopupClosePolicy.close-on-click-outside;
+        x: 0px;
+        y: -(root.current * 36px) - 4px;
+        width: root.width;
+        height: root.options.length * 36px + 8px;
+        MenuPanel {
+            width: list.width;
+            height: list.height;
+            for option[index] in root.options : MenuEntry {
+                x: 4px;
+                y: 4px + index * 36px;
+                width: parent.width - 8px;
+                label: option;
+                icon: index == root.current ? "check" : "";
+                indented: true;
+                // The popup owns the repeated row and its index until close().
+                clicked => { root.chosen(index); list.close(); }
+            }
+        }
+    }
+}
+
+export component TextField inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder;
+    in property <string> name;
+    in property <string> icon;
+    in property <bool> clearable;
+    in property <bool> is-enabled: true;
+    in property <bool> read-only;
+    in property <bool> has-error;
+    in property <bool> round;
+    in property <length> font-size: Metrics.font-size-body;
+    out property <bool> editing: input.has-focus;
+    callback edited(string);
+    callback accepted(string);
+    public function select-all() { input.select-all(); }
+
+    forward-focus: input;
+    height: Metrics.control-height;
+    border-radius: root.round ? self.height / 2 : Metrics.radius-control;
+    background: root.read-only ? transparent : Theme.field;
+    border-width: root.has-error || (input.has-focus && Theme.style != DesktopStyle.windows) ? 2px : 1px;
+    border-color: root.has-error ? Theme.status-error
+        : input.has-focus && Theme.style != DesktopStyle.windows ? Theme.accent
+        : Theme.control-outline;
+    clip: true;
+
+    // Windows marks the field with a line at its lower edge.
+    if Theme.style == DesktopStyle.windows && !root.read-only : Rectangle {
+        y: parent.height - self.height;
+        height: input.has-focus ? 2px : 1px;
+        background: root.has-error ? Theme.status-error : input.has-focus ? Theme.accent : Theme.control-border;
+    }
+    if root.icon != "" : Glyph {
+        x: 11px;
+        y: (parent.height - 16px) / 2;
+        width: 16px;
+        height: 16px;
+        name: root.icon;
+        ink: Theme.text-secondary;
+    }
+    if root.text == "" && input.preedit-text == "" : Caption {
+        x: input.x;
+        width: input.width;
+        height: parent.height;
+        text: root.placeholder;
+        font-size: root.font-size;
+    }
+    input := TextInput {
+        x: root.icon != "" ? 36px : 11px;
+        width: max(0px, parent.width - self.x - (root.clearable && root.text != "" ? 34px : 11px));
+        height: parent.height;
+        text <=> root.text;
+        enabled: root.is-enabled;
+        read-only: root.read-only;
+        color: root.read-only ? Theme.text-secondary : Theme.text-primary;
+        selection-background-color: Theme.accent;
+        selection-foreground-color: Theme.text-on-accent;
+        font-family: Metrics.font-family;
+        font-size: root.font-size;
+        vertical-alignment: center;
+        single-line: true;
+        accessible-role: text-input;
+        accessible-label: root.name != "" ? root.name : root.placeholder;
+        accessible-read-only: root.read-only;
+        edited => { root.edited(self.text); }
+        accepted => { root.accepted(self.text); }
+    }
+    if root.clearable && root.text != "" : IconButton {
+        x: parent.width - 30px;
+        y: (parent.height - self.height) / 2;
+        size: 26px;
+        icon-size: 12px;
+        round: true;
+        icon: "close";
+        label: @tr("Clear");
+        clicked => { root.text = ""; root.edited(""); input.focus(); }
+    }
+}
+
+// Progress of work that is running. `ratio` below zero means that its size is unknown.
+export component ProgressLine inherits Rectangle {
+    in property <float> ratio;
+    height: 4px;
+    border-radius: 2px;
+    background: Theme.track;
+    clip: true;
+    accessible-role: progress-indicator;
+    accessible-value: root.ratio < 0 ? "" : Math.round(root.ratio * 100);
+    if root.ratio >= 0 : Rectangle {
+        x: 0px;
+        width: parent.width * clamp(root.ratio, 0, 1);
+        border-radius: 2px;
+        background: Theme.accent;
+        animate width { duration: Motion.spatial-slow; easing: Motion.effects-curve; }
+    }
+    // Runs only while the work does, so an idle window draws nothing.
+    if root.ratio < 0 : Rectangle {
+        private property <float> phase: Metrics.reduced-motion ? 0.35 : mod(animation-tick(), 1400ms) / 1400ms;
+        x: parent.width * (self.phase * 1.4 - 0.4);
+        width: parent.width * 0.4;
+        border-radius: 2px;
+        background: Theme.accent;
+    }
+}
+
+export component Badge inherits Rectangle {
+    in property <string> label;
+    in property <color> ink: Theme.text-secondary;
+    height: 20px;
+    width: caption.preferred-width + 14px;
+    border-radius: 10px;
+    background: Theme.high-contrast ? transparent : Theme.nav-selected;
+    border-width: Theme.high-contrast ? 1px : 0px;
+    border-color: root.ink;
+    caption := Text {
+        text: root.label;
+        color: root.ink;
+        font-family: Metrics.font-family;
+        font-size: Metrics.font-size-caption;
+        vertical-alignment: center;
+        horizontal-alignment: center;
+    }
+}
+
+export component Card inherits Rectangle {
+    background: Theme.card;
+    border-radius: Metrics.radius-overlay;
+    border-width: 1px;
+    border-color: Theme.subtle-border;
+}
+
+// What a page shows when there is nothing to show, and how to change that.
+export component EmptyState inherits Rectangle {
+    in property <string> icon;
+    in property <string> title;
+    in property <string> message;
+    in property <string> action;
+    in property <string> action-icon;
+    in property <string> second-action;
+    in property <bool> busy;
+    in property <float> ratio: -1;
+    callback clicked();
+    callback second-clicked();
+    private property <bool> roomy: root.height >= 260px;
+
+    stack := VerticalLayout {
+        width: min(420px, parent.width - 32px);
+        height: self.preferred-height;
+        x: (parent.width - self.width) / 2;
+        y: max(8px, (parent.height - self.height) / 2 - (root.roomy ? 24px : 0px));
+        spacing: root.roomy ? 8px : 4px;
+        if root.roomy : Rectangle {
+            height: 104px;
+            Rectangle {
+                width: 88px;
+                height: 88px;
+                y: 0px;
+                border-radius: 44px;
+                background: Theme.high-contrast ? transparent : Theme.accent.with-alpha(Theme.dark ? 0.18 : 0.10);
+                Glyph {
+                    width: 40px;
+                    height: 40px;
+                    name: root.icon;
+                    ink: Theme.accent-text;
+                }
+            }
+        }
+        Text {
+            text: root.title;
+            color: Theme.text-primary;
+            font-family: Metrics.font-family;
+            font-size: root.roomy ? Metrics.font-size-subtitle : 16px;
+            font-weight: 600;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+            accessible-role: text;
+            accessible-live-region: polite;
+        }
+        if root.message != "" : Text {
+            text: root.message;
+            color: Theme.text-secondary;
+            font-family: Metrics.font-family;
+            font-size: Metrics.font-size-body;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+        if root.busy : Rectangle {
+            height: 20px;
+            ProgressLine { width: min(240px, parent.width); ratio: root.ratio; }
+        }
+        if root.action != "" : Rectangle {
+            height: root.roomy ? 48px : 36px;
+            Button {
+                y: parent.height - self.height;
+                kind: ButtonKind.accent;
+                icon: root.action-icon;
+                label: root.action;
+                clicked => { root.clicked(); }
+            }
+        }
+        if root.second-action != "" : Rectangle {
+            height: 36px;
+            Button {
+                y: parent.height - self.height;
+                kind: ButtonKind.subtle;
+                label: root.second-action;
+                clicked => { root.second-clicked(); }
+            }
+        }
+    }
+}
+
+// Asks before something happens that cannot be undone with a click.
+export component Dialog inherits FocusScope {
+    in property <string> title;
+    in property <string> message;
+    in property <string> confirm;
+    in property <string> cancel: @tr("Cancel");
+    in property <bool> danger;
+    in property <bool> can-confirm: true;
+    in property <length> card-width: 440px;
+    // Focus goes to the content instead of a button.
+    in property <bool> has-input;
+    // Return confirms. Only for what can be taken back.
+    in property <bool> prefer-confirm;
+    callback confirmed();
+    callback dismissed();
+
+    accessible-role: region;
+    accessible-label: root.title;
+    init => { if root.prefer-confirm { root.focus(); } else if !root.has-input { cancel-btn.focus(); } }
+    key-pressed(event) => {
+        if event.text == Key.Escape {
+            root.dismissed();
+            return EventResult.accept;
+        }
+        if event.text == Key.Return && root.prefer-confirm && root.can-confirm {
+            root.confirmed();
+            return EventResult.accept;
+        }
+        // Nothing behind the dialog reacts to keys.
+        event.text == Key.Tab || event.text == Key.Backtab ? EventResult.reject : EventResult.accept
+    }
+    entrance := Entrance {}
+    Rectangle { background: Theme.scrim; opacity: entrance.progress; }
+    TouchArea { scroll-event(event) => { EventResult.accept } }
+    Rectangle {
+        width: min(root.card-width, parent.width - 24px);
+        height: min(card.preferred-height, parent.height - 24px);
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2 + (1 - entrance.progress) * Motion.rise;
+        opacity: entrance.progress;
+        background: Theme.surface;
+        border-radius: Metrics.radius-overlay;
+        border-width: 1px;
+        border-color: Theme.subtle-border;
+        drop-shadow-blur: 32px;
+        drop-shadow-offset-y: 12px;
+        drop-shadow-color: Theme.shadow;
+        Rectangle {
+            clip: true;
+            border-radius: parent.border-radius;
+            card := VerticalLayout {
+                VerticalLayout {
+                    padding: 24px;
+                    spacing: 12px;
+                    vertical-stretch: 1;
+                    Text {
+                        text: root.title;
+                        color: Theme.text-primary;
+                        font-family: Metrics.font-family;
+                        font-size: Metrics.font-size-subtitle;
+                        font-weight: 600;
+                        wrap: word-wrap;
+                    }
+                    if root.message != "" : Text {
+                        text: root.message;
+                        color: Theme.text-secondary;
+                        font-family: Metrics.font-family;
+                        font-size: Metrics.font-size-body;
+                        wrap: word-wrap;
+                    }
+                    @children
+                }
+                Rectangle {
+                    background: Theme.surface-footer;
+                    height: 72px;
+                    Hairline { y: 0px; }
+                    HorizontalLayout {
+                        padding: 20px;
+                        padding-left: 24px;
+                        padding-right: 24px;
+                        spacing: 8px;
+                        alignment: end;
+                        cancel-btn := Button {
+                            label: root.cancel;
+                            least-width: 96px;
+                            clicked => { root.dismissed(); }
+                        }
+                        if root.confirm != "" : Button {
+                            label: root.confirm;
+                            least-width: 96px;
+                            kind: root.danger ? ButtonKind.danger : ButtonKind.accent;
+                            is-enabled: root.can-confirm;
+                            clicked => { root.confirmed(); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

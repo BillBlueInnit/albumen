@@ -63,10 +63,33 @@ jobs:
           if-no-files-found: error
 
       - name: App starts
-        run: |
-          ./target/${{ matrix.target }}/release/albumen.exe --smoke-test
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          ./target/${{ matrix.target }}/release/albumen.exe --smoke-test --renderer software
+        shell: pwsh
+        run: ./scripts/test_windows.ps1 -Executable ./target/${{ matrix.target }}/release/albumen.exe
+
+  linux:
+    name: Linux x64
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          cache: false
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: System libraries
+        run: sudo apt-get update && sudo apt-get install -y dbus libfontconfig1-dev libssl-dev libwayland-client0 libheif1
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Tests
+        run: cargo test --workspace --locked
+
+      # A private session bus with a mock portal, and an in-process compositor.
+      - name: Desktop integration tests
+        run: dbus-run-session -- cargo test -p albumen-platform-linux --locked -- --ignored portal compositor
 
   deny:
     name: Licenses and advisories

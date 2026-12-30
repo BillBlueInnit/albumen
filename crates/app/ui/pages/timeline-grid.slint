@@ -1,0 +1,602 @@
+// The photo grid. Rust places a fixed set of reused tiles, so its cost does not depend on
+// the size of the library (`src/controllers/grid/mod.rs`).
+import { Motion } from "../motion.slint";
+import { Theme, Metrics, FocusRing } from "../theme.slint";
+import { Glyph } from "../widgets/glyph.slint";
+
+export enum MediaBadgeKind {
+    none,
+    video,
+    live-photo,
+}
+
+export struct TileData {
+    valid: bool,
+    item-index: int,
+    x: length,
+    // Relative to the sliding `origin_y` maintained in Rust so f32 never
+    // collapses at 8-10M px virtual scroll heights.
+    y: length,
+    // The photo was visible before and slides to its new place.
+    moves: bool,
+    has-image: bool,
+    image: image,
+    selected: bool,
+    focused: bool,
+    is-favorite: bool,
+    is-offline: bool,
+    is-cloud: bool,
+    media-badge: MediaBadgeKind,
+    duration-label: string,
+    accessible-label: string,
+}
+
+export struct HeaderData {
+    valid: bool,
+    // Relative to `origin_y` for in-flow headers; push-up offset (<= 0px) for sticky header.
+    y: length,
+    title: string,
+    count-label: string,
+    accessible-label: string,
+}
+
+export global GridState {
+    // Slot-reused pools populated by Rust.
+    in property <[TileData]> tiles;
+    in property <[HeaderData]> headers;
+    in property <HeaderData> sticky-header;
+    in property <bool> show-sticky-header;
+    // Offset of the whole content (`origin_y - scroll_y`), so scrolling moves one element.
+    in property <length> shift-y;
+    in property <length> tile-size: 160px;
+    // Changes when other photos are shown than before.
+    in property <int> place;
+    in property <int> item-count;
+    in property <int> selected-count;
+
+    // Virtual scrollbar (0 to 1, computed in f64 by Rust).
+    in property <float> scroll-ratio;
+    in property <float> thumb-ratio: 1;
+    in property <bool> scrollbar-needed;
+    in property <bool> is-scrubbing;
+    in property <string> scrub-date-label;
+
+    // Positive scrolls down.
+    callback scroll-by(length);
+    // The wheel moves in steps. The grid glides through them, one call per frame.
+    callback wheel(length);
+    in property <bool> gliding;
+    callback glide();
+    callback viewport-resized(length, length);
+    callback scrub-to(float);
+    callback scrub-state-changed(bool);
+    // A plain click opens a photo. With Ctrl or Shift, or while others are selected, it
+    // selects instead.
+    callback tile-clicked(int /* item */, bool /* ctrl */, bool /* shift */);
+    // The button went down, so the photo will probably open.
+    callback tile-pressed(int);
+    // Prepares the menu of a photo, or of the selection if the photo belongs to it.
+    callback prepare-menu(int);
+    callback go-back();
+    callback move-focus(int /* dx */, int /* dy */, bool /* ctrl */, bool /* shift */);
+    callback page-focus(int /* direction */, bool /* ctrl */, bool /* shift */);
+    callback home-focus(bool /* ctrl */, bool /* shift */);
+    callback end-focus(bool /* ctrl */, bool /* shift */);
+    callback activate-focused();
+    callback toggle-select-focused();
+    callback select-all();
+    callback clear-selection();
+    callback zoom-density(int /* -1 smaller, +1 larger */);
+}
+
+component GridHeader inherits Rectangle {
+    in property <HeaderData> header;
+    in property <bool> is-sticky;
+
+    height: Metrics.section-header-height;
+    background: is-sticky ? Theme.header-background : transparent;
+    accessible-role: text;
+    accessible-label: header.accessible-label;
+
+    HorizontalLayout {
+        padding-left: Metrics.grid-padding-x;
+        padding-right: Metrics.grid-padding-x;
+        padding-bottom: 2px;
+        spacing: 10px;
+        alignment: start;
+        title := Text {
+            text: header.title;
+            color: Theme.text-primary;
+            font-family: Metrics.font-family;
+            font-size: 16px;
+            font-weight: Metrics.font-weight-semibold;
+            vertical-alignment: center;
+        }
+        Text {
+            text: header.count-label;
+            color: Theme.text-secondary;
+            font-family: Metrics.font-family;
+            font-size: Metrics.font-size-caption;
+            vertical-alignment: center;
+        }
+    }
+    if is-sticky : TouchArea {}
+    if is-sticky && GridState.scroll-ratio > 0 : Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: Theme.subtle-border;
+    }
+}
+
+// Small marks on a photo. The shade behind them keeps them readable on bright photos.
+component TileMark inherits Rectangle {
+    in property <string> icon;
+    in property <string> label;
+    in property <color> ink: Theme.badge-foreground;
+    height: 22px;
+    width: row.preferred-width;
+    border-radius: 11px;
+    background: Theme.badge-background;
+    border-width: Theme.high-contrast ? 1px : 0px;
+    border-color: Theme.divider;
+    row := HorizontalLayout {
+        padding-left: root.label != "" && root.icon == "" ? 8px : 5px;
+        padding-right: root.label != "" ? 8px : 5px;
+        spacing: 3px;
+        if root.icon != "" : Rectangle {
+            width: 12px;
+            Glyph { y: (parent.height - 12px) / 2; width: 12px; height: 12px; name: root.icon; ink: root.ink; }
+        }
+        if root.label != "" : Text {
+            text: root.label;
+            color: Theme.badge-foreground;
+            font-family: Metrics.font-family;
+            font-size: 11px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+}
+
+component GridTile inherits Rectangle {
+    in property <TileData> tile;
+    in property <bool> grid-has-focus: true;
+    callback pressed();
+    callback menu-requested(length, length);
+    private property <bool> pending-ctrl;
+    private property <bool> pending-shift;
+    private property <bool> hovered: touch.has-hover || check-touch.has-hover;
+    // A selected photo steps back inside its tile, so the selection reads at a glance.
+    private property <float> picked: tile.selected ? 1 : 0;
+    animate picked { duration: Motion.spatial-fast; easing: Motion.spatial-curve; }
+    private property <length> inset: max(0px, root.picked * root.size * 0.07);
+    private property <length> size: GridState.tile-size;
+    private property <duration> travel: tile.moves ? Motion.spatial : 0ms;
+    animate size { duration: root.travel; easing: Motion.effects-curve; }
+
+    x: tile.x;
+    y: tile.y;
+    animate x, y { duration: root.travel; easing: Motion.effects-curve; }
+    width: root.size;
+    height: root.size;
+    border-radius: Metrics.radius-tile;
+    background: tile.selected ? Theme.selection : transparent;
+
+    accessible-role: list-item;
+    accessible-label: tile.accessible-label;
+    accessible-item-index: tile.item-index;
+    accessible-item-selectable: true;
+    accessible-item-selected: tile.selected;
+    accessible-action-default => { GridState.tile-clicked(tile.item-index, false, false); }
+
+    touch := TouchArea {
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                root.pending-ctrl = event.modifiers.control;
+                root.pending-shift = event.modifiers.shift;
+                root.pressed();
+                if !event.modifiers.control && !event.modifiers.shift { GridState.tile-pressed(tile.item-index); }
+            } else if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
+                root.pressed();
+                GridState.prepare-menu(tile.item-index);
+                root.menu-requested(root.absolute-position.x + self.mouse-x, root.absolute-position.y + self.mouse-y);
+            } else if event.kind == PointerEventKind.down && event.button == PointerEventButton.back {
+                GridState.go-back();
+            }
+        }
+        clicked => { GridState.tile-clicked(tile.item-index, root.pending-ctrl, root.pending-shift); }
+    }
+
+    Rectangle {
+        x: root.inset;
+        y: root.inset;
+        width: parent.width - 2 * root.inset;
+        height: parent.height - 2 * root.inset;
+        border-radius: Metrics.radius-tile;
+        clip: true;
+        background: Theme.placeholder;
+
+        // A thumbnail that arrives late fades in. A recycled tile must not fade out.
+        Image {
+            visible: tile.has-image;
+            source: tile.image;
+            width: parent.width;
+            height: parent.height;
+            image-fit: cover;
+            opacity: tile.has-image ? 1 : 0;
+            animate opacity { duration: tile.has-image ? Motion.effects : 0ms; easing: Motion.effects-curve; }
+        }
+        if !tile.has-image && (tile.is-offline || tile.is-cloud || tile.media-badge == MediaBadgeKind.video) : Glyph {
+            width: 28px;
+            height: 28px;
+            name: tile.is-offline ? "offline" : tile.is-cloud ? "cloud" : "play";
+            ink: Theme.text-disabled;
+        }
+        // Shade at the top, behind the selection mark.
+        Rectangle {
+            y: 0px;
+            height: 48px;
+            background: @linear-gradient(180deg, Theme.tile-shade 0%, Theme.tile-shade.with-alpha(0) 100%);
+            opacity: root.hovered && !tile.selected && tile.has-image ? 1 : 0;
+            animate opacity { duration: Motion.effects-fast; easing: Motion.effects-curve; }
+        }
+        if tile.is-offline || tile.is-cloud : TileMark {
+            x: parent.width - self.width - 6px;
+            y: parent.height - self.height - 6px;
+            icon: tile.is-offline ? "offline" : "cloud";
+        }
+        if tile.media-badge != MediaBadgeKind.none : TileMark {
+            x: parent.width - self.width - 6px;
+            y: 6px;
+            icon: tile.media-badge == MediaBadgeKind.video ? "play" : "live";
+            label: GridState.tile-size < 110px ? "" : tile.duration-label;
+        }
+        if tile.is-favorite : Glyph {
+            x: 8px;
+            y: parent.height - self.height - 8px;
+            width: 16px;
+            height: 16px;
+            name: "heart-filled";
+            ink: Theme.high-contrast ? Theme.favorite : Theme.badge-foreground;
+        }
+    }
+
+    // Appears under the pointer and stays while the photo is selected.
+    if root.hovered || tile.selected : Rectangle {
+        private property <length> size: 22px;
+        x: 7px;
+        y: 7px;
+        width: self.size;
+        height: self.size;
+        border-radius: self.size / 2;
+        background: tile.selected ? Theme.accent : check-touch.has-hover ? Theme.glass-active : transparent;
+        border-width: tile.selected ? 0px : 2px;
+        border-color: Theme.badge-foreground;
+        animate background { duration: Motion.effects-fast; easing: Motion.effects-curve; }
+        if tile.selected : Glyph { width: 14px; height: 14px; name: "check"; ink: Theme.text-on-accent; }
+    }
+    check-touch := TouchArea {
+        x: 0px;
+        y: 0px;
+        width: 34px;
+        height: 34px;
+        clicked => { GridState.tile-clicked(tile.item-index, true, false); }
+    }
+    if Theme.high-contrast : Rectangle {
+        border-radius: Metrics.radius-tile;
+        border-width: tile.selected ? 2px : 1px;
+        border-color: tile.selected ? Theme.selection-border : Theme.divider;
+    }
+    // Only while the keyboard moves the focus, so there is never a second ring.
+    if tile.focused && root.grid-has-focus : FocusRing { ring-radius: Metrics.radius-tile; }
+}
+
+export component TimelineGrid inherits FocusScope {
+    private property <length> thumb-height: max(
+        Metrics.scrollbar-thumb-min-height,
+        min(root.height, root.height * clamp(GridState.thumb-ratio, 0.0, 1.0))
+    );
+    private property <length> max-thumb-y: max(0px, root.height - root.thumb-height);
+    private property <length> thumb-y: root.max-thumb-y * clamp(GridState.scroll-ratio, 0.0, 1.0);
+    private property <string> last-scrub-date-label;
+    // Other photos fade in while they settle into place.
+    private property <bool> arrived: true;
+    private property <float> settled: root.arrived ? 1 : 0;
+    animate settled { duration: root.arrived ? Motion.effects : 0ms; easing: Motion.effects-curve; }
+    private property <int> place: GridState.place;
+    changed place => { root.arrived = false; arrival.start(); }
+    arrival := Timer { interval: 10ms; running: false; triggered => { self.stop(); root.arrived = true; } }
+
+    private property <duration> frame: GridState.gliding ? animation-tick() : 0ms;
+    changed frame => { if GridState.gliding { GridState.glide(); } }
+
+    private property <string> scrub-date-label: GridState.scrub-date-label;
+    changed scrub-date-label => {
+        if self.scrub-date-label != "" { self.last-scrub-date-label = self.scrub-date-label; }
+    }
+
+    // Position in the window.
+    callback menu-requested(length, length);
+
+    // The focus ring appears once a key was used and goes away with the next click.
+    private property <bool> keyboard;
+
+    accessible-role: list;
+    accessible-label: @tr("Timeline grid");
+
+    changed width => {
+        GridState.viewport-resized(self.width, self.height);
+    }
+    changed height => {
+        GridState.viewport-resized(self.width, self.height);
+    }
+
+    init => {
+        GridState.viewport-resized(self.width, self.height);
+    }
+
+    key-pressed(event) => {
+        root.keyboard = true;
+        if event.modifiers.control && (event.text == "a" || event.text == "A") {
+            GridState.select-all();
+            return EventResult.accept;
+        }
+        if event.text == Key.LeftArrow {
+            GridState.move-focus(-1, 0, event.modifiers.control, event.modifiers.shift);
+            return EventResult.accept;
+        }
+        if event.text == Key.RightArrow {
+            GridState.move-focus(1, 0, event.modifiers.control, event.modifiers.shift);
+            return EventResult.accept;
+        }
+        if event.text == Key.UpArrow {
+            GridState.move-focus(0, -1, event.modifiers.control, event.modifiers.shift);
+            return EventResult.accept;
+        }
+        if event.text == Key.DownArrow {
+            GridState.move-focus(0, 1, event.modifiers.control, event.modifiers.shift);
+            return EventResult.accept;
+        }
+        if event.text == Key.PageUp {
+            GridState.page-focus(-1, event.modifiers.control, event.modifiers.shift);
+            return EventResult.accept;
+        }
+        if event.text == Key.PageDown {
+            GridState.page-focus(1, event.modifiers.control, event.modifiers.shift);
+            return EventResult.accept;
+        }
+        if event.text == Key.Home {
+            GridState.home-focus(event.modifiers.control, event.modifiers.shift);
+            return EventResult.accept;
+        }
+        if event.text == Key.End {
+            GridState.end-focus(event.modifiers.control, event.modifiers.shift);
+            return EventResult.accept;
+        }
+        if event.text == Key.Return {
+            GridState.activate-focused();
+            return EventResult.accept;
+        }
+        if event.text == Key.Space {
+            GridState.toggle-select-focused();
+            return EventResult.accept;
+        }
+        if event.text == Key.Escape && GridState.selected-count > 0 {
+            GridState.clear-selection();
+            return EventResult.accept;
+        }
+        if event.modifiers.control && (event.text == "+" || event.text == "=") {
+            GridState.zoom-density(1);
+            return EventResult.accept;
+        }
+        if event.modifiers.control && (event.text == "-" || event.text == "_") {
+            GridState.zoom-density(-1);
+            return EventResult.accept;
+        }
+        EventResult.reject
+    }
+
+    // Viewport clip wrapper (`clip` applies to Rectangle/Path, not FocusScope).
+    Rectangle {
+        width: parent.width;
+        height: parent.height;
+        clip: true;
+        background: transparent;
+
+    // Full-viewport wheel listener sits behind tiles so tiles still receive clicks,
+    // and Slint bubbles unhandled wheel events from tiles right here.
+    TouchArea {
+        width: parent.width;
+        height: parent.height;
+        scroll-event(event) => {
+            if event.modifiers.control && event.delta-y != 0px {
+                GridState.zoom-density(event.delta-y > 0px ? 1 : -1);
+                return EventResult.accept;
+            }
+            if event.delta-y != 0px {
+                // Negate so scrolling wheel down yields a positive downward delta.
+                // Wheels report whole steps, touchpads follow the finger already.
+                if abs(event.delta-y) >= 40px && !Metrics.reduced-motion { GridState.wheel(-event.delta-y); }
+                else { GridState.scroll-by(-event.delta-y); }
+                return EventResult.accept;
+            }
+            EventResult.reject
+        }
+        clicked => {
+            root.keyboard = false;
+            root.focus();
+            GridState.clear-selection();
+        }
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down {
+                root.keyboard = false;
+                root.focus();
+                if event.button == PointerEventButton.back { GridState.go-back(); }
+            }
+        }
+    }
+
+    // Sliding content layer: wheel ticks within a row only mutate `viewport-shift-y`.
+    Rectangle {
+        x: 0px;
+        y: GridState.shift-y + (1 - root.settled) * Motion.rise;
+        width: root.width;
+        height: root.settled < 1 ? root.height : 0px;
+        opacity: root.settled;
+        background: transparent;
+
+        for header in GridState.headers : GridHeader {
+            visible: header.valid;
+            x: 0px;
+            y: header.y;
+            width: root.width;
+            header: header;
+            is-sticky: false;
+        }
+
+        for tile in GridState.tiles : GridTile {
+            visible: tile.valid;
+            grid-has-focus: root.keyboard && root.has-focus;
+            tile: tile;
+            pressed => { root.keyboard = false; root.focus(); }
+            menu-requested(x, y) => { root.menu-requested(x, y); }
+        }
+    }
+
+    // Solid pinned section header (pushes smoothly upward via `sticky-header.y <= 0px`).
+    if GridState.show-sticky-header && GridState.sticky-header.valid : GridHeader {
+        x: 0px;
+        y: GridState.sticky-header.y;
+        width: root.width;
+        header: GridState.sticky-header;
+        is-sticky: true;
+    }
+
+    // Floating date scrubber pill sliding 8px from the scrollbar edge while dragging.
+    // Kept mounted while `scrollbar-needed` so exit fade+slide plays cleanly; hidden at rest.
+    if GridState.scrollbar-needed : Rectangle {
+        private property <bool> pill-shown: GridState.is-scrubbing && GridState.scrub-date-label != "";
+        private property <length> slide-x: Metrics.reduced-motion ? 0px : Metrics.spacing-sm;
+
+        visible: self.opacity > 0.01;
+        opacity: 0.0;
+        x: max(
+            Metrics.spacing-sm,
+            root.width - Metrics.scrollbar-hit-width - Metrics.spacing-sm - self.width
+        ) + self.slide-x;
+        y: clamp(
+            root.thumb-y + (root.thumb-height - self.height) / 2,
+            Metrics.spacing-sm,
+            max(Metrics.spacing-sm, root.height - self.height - Metrics.spacing-sm)
+        );
+        width: scrub-pill-text.preferred-width + Metrics.spacing-lg * 2;
+        height: scrub-pill-text.preferred-height + Metrics.spacing-sm * 2;
+        background: Theme.tooltip-background;
+        border-color: Theme.tooltip-border;
+        border-width: Metrics.border-hairline;
+        border-radius: Metrics.radius-overlay;
+
+        scrub-pill-text := Text {
+            text: GridState.scrub-date-label != "" ? GridState.scrub-date-label : root.last-scrub-date-label;
+            color: Theme.tooltip-text;
+            font-family: Metrics.font-family;
+            font-size: Metrics.font-size-subtitle;
+            font-weight: Metrics.font-weight-semibold;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+
+        states [
+            shown when self.pill-shown : {
+                opacity: 1.0;
+                slide-x: 0px;
+                in {
+                    animate opacity, slide-x { duration: Motion.spatial-fast; easing: Motion.spatial-curve; }
+                }
+                out {
+                    animate opacity, slide-x { duration: Motion.spatial-fast; easing: Motion.spatial-curve; }
+                }
+            }
+        ]
+    }
+
+    // Virtual scrollbar with >=16px hit target and Fluent 2px -> 6px thumb expansion.
+    if GridState.scrollbar-needed : Rectangle {
+        private property <bool> thumb-expanded: scrollbar-touch.has-hover || GridState.is-scrubbing;
+
+        x: root.width - Metrics.scrollbar-hit-width;
+        y: 0px;
+        width: Metrics.scrollbar-hit-width;
+        height: root.height;
+        background: Theme.scrollbar-track;
+
+        accessible-role: slider;
+        accessible-label: @tr("Timeline scroll");
+        accessible-value-minimum: 0;
+        accessible-value-maximum: 100;
+        accessible-value-step: 5;
+        accessible-value: Math.round(clamp(GridState.scroll-ratio, 0.0, 1.0) * 100);
+        accessible-action-increment => {
+            GridState.scrub-to(clamp(GridState.scroll-ratio + 0.05, 0.0, 1.0));
+        }
+        accessible-action-decrement => {
+            GridState.scrub-to(clamp(GridState.scroll-ratio - 0.05, 0.0, 1.0));
+        }
+        accessible-action-set-value(val) => {
+            if val.is-float() {
+                GridState.scrub-to(clamp(val.to-float() / 100.0, 0.0, 1.0));
+            }
+        }
+
+        thumb-bar := Rectangle {
+            x: parent.width - self.width - Metrics.scrollbar-edge-inset;
+            y: root.thumb-y;
+            width: Metrics.scrollbar-indicator-width;
+            height: root.thumb-height;
+            border-radius: Metrics.radius-pill;
+            background: Theme.scrollbar-thumb;
+        }
+
+        states [
+            expanded when self.thumb-expanded : {
+                thumb-bar.width: Metrics.scrollbar-thumb-width;
+                thumb-bar.background: Theme.scrollbar-thumb-hover;
+                in {
+                    animate thumb-bar.width, thumb-bar.background { duration: Motion.spatial-fast; easing: Motion.spatial-curve; }
+                }
+                out {
+                    animate thumb-bar.width, thumb-bar.background { duration: Motion.spatial; easing: Motion.spatial-curve; }
+                }
+            }
+        ]
+
+        scrollbar-touch := TouchArea {
+            width: parent.width;
+            height: parent.height;
+
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                    GridState.scrub-state-changed(true);
+                    if root.max-thumb-y > 0px {
+                        GridState.scrub-to(clamp((self.mouse-y - root.thumb-height / 2) / root.max-thumb-y, 0.0, 1.0));
+                    } else {
+                        GridState.scrub-to(0.0);
+                    }
+                } else if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel {
+                    GridState.scrub-state-changed(false);
+                }
+            }
+
+            moved => {
+                if self.pressed {
+                    if root.max-thumb-y > 0px {
+                        GridState.scrub-to(clamp((self.mouse-y - root.thumb-height / 2) / root.max-thumb-y, 0.0, 1.0));
+                    } else {
+                        GridState.scrub-to(0.0);
+                    }
+                }
+            }
+        }
+    }
+    }
+}

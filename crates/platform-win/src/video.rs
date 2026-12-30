@@ -21,7 +21,7 @@ pub struct VideoInfo {
     pub poster: Option<Vec<u8>>,
 }
 
-// Media Foundation is optional on Windows N. Resolve only the five required
+// Media Foundation is optional on Windows N. Resolve only the required
 // exports so a missing media feature pack cannot prevent photo browsing.
 type Out = *mut *mut c_void;
 type Startup = unsafe extern "system" fn(u32, u32) -> HRESULT;
@@ -29,12 +29,16 @@ type Shutdown = unsafe extern "system" fn() -> HRESULT;
 type Attributes = unsafe extern "system" fn(Out, u32) -> HRESULT;
 type MediaType = unsafe extern "system" fn(Out) -> HRESULT;
 type SourceReader = unsafe extern "system" fn(PCWSTR, *mut c_void, Out) -> HRESULT;
+type DeviceManager = unsafe extern "system" fn(*mut u32, Out) -> HRESULT;
+type ByteStream = unsafe extern "system" fn(*mut c_void, Out) -> HRESULT;
 struct Api {
     startup: Startup,
     shutdown: Shutdown,
     attributes: Attributes,
     media_type: MediaType,
     reader: SourceReader,
+    device_manager: DeviceManager,
+    byte_stream: ByteStream,
 }
 
 fn api() -> Option<&'static Api> {
@@ -69,18 +73,75 @@ fn api() -> Option<&'static Api> {
                     rw,
                     PCSTR(c"MFCreateSourceReaderFromURL".as_ptr().cast()),
                 )?),
+                device_manager: std::mem::transmute::<Proc, DeviceManager>(GetProcAddress(
+                    plat,
+                    PCSTR(c"MFCreateDXGIDeviceManager".as_ptr().cast()),
+                )?),
+                byte_stream: std::mem::transmute::<Proc, ByteStream>(GetProcAddress(
+                    plat,
+                    PCSTR(c"MFCreateMFByteStreamOnStream".as_ptr().cast()),
+                )?),
             })
         }
     })
     .as_ref()
 }
 
-struct Runtime(Shutdown);
+pub(super) struct Runtime(&'static Api);
+impl Runtime {
+    pub(super) fn start() -> Option<Self> {
+        let api = api()?;
+        // SAFETY: The resolved function has the SDK ABI. Each successful
+        // startup owns one matching shutdown through this guard.
+        unsafe { (api.startup)(MF_VERSION, MFSTARTUP_NOSOCKET).ok().ok()? };
+        Some(Self(api))
+    }
+
+    pub(super) fn attributes(&self, count: u32) -> Option<IMFAttributes> {
+        let mut ptr = std::ptr::null_mut();
+        // SAFETY: MF is started, and a successful call transfers one owned reference.
+        unsafe {
+            (self.0.attributes)(&mut ptr, count).ok().ok()?;
+            Some(IMFAttributes::from_raw(
+                std::ptr::NonNull::new(ptr)?.as_ptr(),
+            ))
+        }
+    }
+
+    pub(super) fn device_manager(&self) -> Option<(IMFDXGIDeviceManager, u32)> {
+        let mut token = 0;
+        let mut ptr = std::ptr::null_mut();
+        // SAFETY: MF is started. Both out pointers are live and the returned COM
+        // reference belongs to the caller along with its matching reset token.
+        unsafe {
+            (self.0.device_manager)(&mut token, &mut ptr).ok().ok()?;
+            Some((
+                IMFDXGIDeviceManager::from_raw(std::ptr::NonNull::new(ptr)?.as_ptr()),
+                token,
+            ))
+        }
+    }
+
+    pub(super) fn byte_stream(
+        &self,
+        stream: &windows::Win32::System::Com::IStream,
+    ) -> Option<IMFByteStream> {
+        let mut ptr = std::ptr::null_mut();
+        // SAFETY: MF retains the live IStream and transfers one reference on success.
+        unsafe {
+            (self.0.byte_stream)(stream.as_raw(), &mut ptr).ok().ok()?;
+            Some(IMFByteStream::from_raw(
+                std::ptr::NonNull::new(ptr)?.as_ptr(),
+            ))
+        }
+    }
+}
+
 impl Drop for Runtime {
     fn drop(&mut self) {
         // SAFETY: Constructed only after successful startup, dropped after all MF interfaces.
         unsafe {
-            let _ = (self.0)();
+            let _ = (self.0.shutdown)();
         }
     }
 }
@@ -97,20 +158,16 @@ pub fn probe(path: &Path) -> Option<VideoInfo> {
     }
     wide.push(0);
     let _com = crate::wic::ComGuard::new_mta().ok()?;
-    let api = api()?;
+    let runtime = Runtime::start()?;
+    let attrs = runtime.attributes(1)?;
     // SAFETY: COM is initialized. The NUL-terminated path lives through reader creation.
     // All interface outputs are owned locally, released before MFShutdown and CoUninitialize.
     unsafe {
-        (api.startup)(MF_VERSION, MFSTARTUP_NOSOCKET).ok().ok()?;
-        let _runtime = Runtime(api.shutdown);
-        let mut ptr = std::ptr::null_mut();
-        (api.attributes)(&mut ptr, 1).ok().ok()?;
-        let attrs = IMFAttributes::from_raw(std::ptr::NonNull::new(ptr)?.as_ptr());
         attrs
             .SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1)
             .ok()?;
         let mut ptr = std::ptr::null_mut();
-        (api.reader)(PCWSTR(wide.as_ptr()), attrs.as_raw(), &mut ptr)
+        (runtime.0.reader)(PCWSTR(wide.as_ptr()), attrs.as_raw(), &mut ptr)
             .ok()
             .ok()?;
         let reader = IMFSourceReader::from_raw(std::ptr::NonNull::new(ptr)?.as_ptr());

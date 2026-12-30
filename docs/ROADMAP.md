@@ -4,14 +4,18 @@
 
 M1–M3 have landed on the main branch. The normal Windows launch indexes configured folders. The synthetic timeline remains available through `--items`, `--smoke-test` and `--bench-grid`. See the [build instructions](../README.md) and [release checklist](RELEASE.md).
 
-M4 starts with MP4, MOV and M4V discovery, Windows Media Foundation indexing and cached video posters. Playback controls, Apple pairing and embedded motion clips are still pending. Use a disposable portable directory with `portable.txt`, a `data/config.toml` listing test folders, and `albumen.exe --smoke-library` for local integration tests. Keep test assets and personal paths outside Git.
+M4 supports MP4, MOV and M4V discovery, Media Foundation indexing, cached video posters and local playback on Windows. Apple pairing and embedded motion clips are pending. Use a disposable portable directory with `portable.txt`, a `data/config.toml` listing test folders, and `albumen.exe --smoke-library` for local integration tests. Keep test assets and personal paths outside Git.
 
 The milestone lists below describe planned scope. Check the source and tests before treating an unchecked item as missing.
 
+### Linux
+
+The library, viewer (including HEIF and AVIF through the system's `libheif`), albums, search and metadata editing run on Linux. [ADR 0024](adr/0024-linux-desktop-backend.md) lists the decisions and what is missing. Live folder watching uses inotify. Video through GStreamer and an Arch package are pending. Test on real GNOME and KDE sessions, because so far only Xvfb and headless Weston were used.
+
 ### Resume M4
 
-- Start in [the media crate](../crates/media/src/lib.rs) and [Windows video reader](../crates/platform-win/src/video.rs). The current reader produces metadata and a single poster. Next implement the playback backend described by [ADR 0013](adr/0013-video-and-live-photo-os-media-backend.md).
-- [The indexing worker](../crates/core-api/src/engine.rs) protects video probing with the poison journal. [The timeline](../crates/core-api/src/grid/live.rs) reads durations and cached thumbnails. Version 3 of the rebuildable index adds video fields. Keep the precious library database independent.
+- Next implement Live Photo pairing and Motion Photo detection in [the media crate](../crates/media/src/lib.rs) following [ADR 0013](adr/0013-video-and-live-photo-os-media-backend.md). The [playback worker](../crates/core-api/src/playback.rs) opens one local movie at a time. Extend the [read-only stream](../crates/platform-win/src/playback/stream.rs) with checked byte ranges for embedded clips.
+- [The indexing worker](../crates/core-api/src/engine.rs) protects video probing with the poison journal. [The timeline](../crates/core-api/src/grid/snapshot.rs) reads durations and cached thumbnails. Version 3 of the rebuildable index adds video fields. Keep the precious library database independent.
 - For a new machine, install the pinned Rust toolchain and MSVC build tools, run the checks in [CONTRIBUTING.md](../CONTRIBUTING.md), then add a disposable folder through Settings. Run the optional local video fixture test in [RELEASE.md](RELEASE.md).
 
 > Estimated for a solo developer at **10–20 hours/week** (~8–10 months to `v1.0.0`).
@@ -26,7 +30,7 @@ flowchart LR
     M0["M0: Skeleton & 100k Grid Spike<br/>(3–4 wks) — GO / NO-GO GATE"]
     M1["M1 / v0.1: Fast Viewer & Timeline<br/>(6–8 wks)"]
     M2["M2 / v0.2: EXIF Write, Time & Albums<br/>(6–8 wks)"]
-    M3["M3 / v0.3: FTS5 Search & Dedupe<br/>(4–6 wks)"]
+    M3["M3 / v0.3: Search & Dedupe<br/>(4–6 wks)"]
     M4["M4 / v0.4: Video & Live/Motion Photo<br/>(6–8 wks)"]
     V1["v1.0: Hardening & Polish<br/>(3–4 wks)"]
     V1X["v1.x+: NTFS MFT Service, macOS, Linux"]
@@ -53,7 +57,7 @@ flowchart LR
   - `albumen-scan`: Windows `FindFirstFileExW` parallel walk, directory-mtime pruning, volume GUID/serial tracking, OneDrive/cloud placeholder detection (`RECALL_ON_DATA_ACCESS` / `RECALL_ON_OPEN` / `OFFLINE`).
   - `albumen-decode` + `albumen-thumb`: `zune-jpeg`, `png`, `image-webp`, `gif`, plus `platform-win` WIC decoder for HEIF/AVIF; `moxcms` ICC -> sRGB; `mozjpeg-rs` encoding; 256 MB pack writer/reader; `jobs` 3-lane scheduler + `poison.journal`.
   - `albumen-metadata` foundation: 102-tag catalog, validators, and `MetadataHooks` contract (Option A **`albumen-metadata-ffi`** C ABI + header-only C++ RAII wrapper planned).
-- [x] Release workflow (`.github/workflows/release.yml`) modeled on BoxPilot (`v*` tag -> x64 + arm64 `.zip` + archived `.pdb` -> GitHub Release) and `git-cliff` config (`cliff.toml`). *(Files added; live tag run verification pending.)*
+- [x] Release workflow (`.github/workflows/release.yml`) modeled on BoxPilot (`v*` tag -> x64 + arm64 `.zip` + archived `.pdb` -> GitHub Release) and `git-cliff` config (`.github/cliff.toml`). *(Files added; live tag run verification pending.)*
 
 ---
 
@@ -94,9 +98,9 @@ flowchart LR
 **Goal:** Help users find anything instantly and clean up sprawling libraries.
 
 ### Deliverables
-- [ ] **Instant Search (SQLite FTS5 + structured filters):** Filter by date/range, camera/lens model, filename, folder, tags/keywords, rating, media kind, time-source confidence, or offline status.
+- [ ] **Instant Search (substring search and structured filters):** Filter by date/range, camera/lens model, filename, folder, tags/keywords, rating, media kind, time-source confidence, or offline status.
 - [ ] **Exact Duplicate Finder:** Group items sharing identical file size + full `ContentHash` (BLAKE3), with safe "keep best path / move others to Recycle Bin" comparison UI (preserving album links).
-- [ ] **Visually Similar Photo Finder:** Compute compact perceptual hashes (dHash / pHash on the 320 px sRGB thumbnail during background indexing) and cluster burst/near-duplicate shots with adjustable threshold.
+- [ ] **Visually Similar Photo Finder:** Compute compact perceptual hashes (dHash / pHash on the sRGB grid thumbnail during background indexing) and cluster burst/near-duplicate shots with adjustable threshold.
 
 ---
 
@@ -106,7 +110,7 @@ flowchart LR
 
 ### Deliverables
 - [ ] **Video indexing & thumbnails:** Extract container duration, UTC creation time, dimensions, codec, and poster frame via Media Foundation (`IMFSourceReader` / `IShellItemImageFactory` fallback for placeholders), protected by `poison.journal`.
-- [ ] **In-app Video Playback (`albumen-media`):** `VideoBackend` on Windows `IMFMediaEngine` (hardware decode to D3D11 texture -> CPU RGBA upload to Slint in v1; play/pause, scrub, volume/mute, loop).
+- [x] **In-app Video Playback (`albumen-media`):** `VideoBackend` on Windows `IMFMediaEngine` (D3D11 texture -> CPU RGBA upload to Slint, play/pause, scrub, volume/mute, loop).
 - [ ] **Live Photo & Motion Photo support:**
   - Auto-pair Apple `.heic` + `.mov` (`ContentIdentifier`) into a single timeline card with a Live badge.
   - Detect Google/Samsung Motion Photos (XMP `Container` / `MicroVideoOffset`) and play the embedded MP4 slice via a custom byte-range `IMFByteStream` without temp files.
@@ -126,5 +130,5 @@ flowchart LR
 
 - **`v1.1` — Optional NTFS Acceleration Service (`crates/accel-service`):** Opt-in minimal Windows service enumerating MFT and reading USN Journal for watched roots over a DACL-restricted named pipe (ADR 0006 Tier 1).
 - **`v1.2` — GPU Zero-Copy Video & Wide-Gamut Display:** `WGL_NV_DX_interop2` (or Slint `wgpu` texture import once mature) + monitor ICC profile output; direct HEIF EXIF write-back (`iloc` box rewriter).
-- **`v1.3+` — Cross-Platform Bring-up:** `crates/platform-mac` (ImageIO, AVFoundation, FSEvents, `.app`/`.dmg` packaging) -> `crates/platform-linux` (dynamic `libheif`, GStreamer, inotify, `.deb`/`.rpm`/Arch packaging as in BoxPilot).
+- **`v1.3+` — Cross-Platform Bring-up:** `crates/platform-mac` (ImageIO, AVFoundation, FSEvents, `.app`/`.dmg` packaging). `crates/platform-linux` exists since ADR 0024 and still needs GStreamer and `.deb`/`.rpm`/Arch packages as in BoxPilot.
 - **`v2.0` — Optional Add-ons:** Offline map view (privacy-preserving tiles + GCJ-02 handling), non-destructive crop/adjustments, optional downloadable local AI plugin (ONNX Runtime + DirectML/NPU for face clustering & semantic search), HDR / Ultra HDR gain-map rendering.

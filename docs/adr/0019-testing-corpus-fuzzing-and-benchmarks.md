@@ -20,7 +20,7 @@ Use a **five-layer automated testing pyramid**:
 4. **Scheduled Fuzzing (`cargo-fuzz`):**
    - Fuzz targets on EXIF/XMP parsers & writers, filename/container parsers, and pack-file readers; run on a scheduled nightly/weekly GitHub Actions workflow and for 72 hours pre-`v1.0`.
 5. **100k Synthetic Library Benchmarks + `--smoke-test`:**
-   - Deterministic generator creates a synthetic 100,000-entry SQLite + pack dataset to benchmark timeline paging, FTS5 search, and incremental directory diffing (`divan` or `criterion`), alerting on > 15 % regression.
+   - `cargo test --locked --profile release-fast -p albumen-core-api bench_library_100k -- --ignored --nocapture` creates a temporary library of 100,000 generated JPEGs and measures indexing, unchanged scans, snapshot loading, substring search and collection changes. Linux also reports process memory and idle CPU ticks. Use `--bench-grid` separately for UI rendering.
    - GUI verification uses `./albumen.exe --smoke-test` in CI on both `x64` and `arm64` (starts window, initializes renderer/fallback, exits 0), paired with a short manual pre-release checklist.
 
 ## Consequences

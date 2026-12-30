@@ -183,32 +183,18 @@ impl Drop for ComGuard {
     }
 }
 
-/// Computes aspect-preserving target dimensions capped at `max_edge`.
-///
-/// Images already within `max_edge` (or when `max_edge` is `None`/`Some(0)`) are
-/// returned unchanged.
-pub fn compute_scaled_size(src_w: u32, src_h: u32, max_edge: Option<u32>) -> (u32, u32) {
-    let Some(limit) = max_edge else {
+/// Scales a size down until its shorter side has `short_edge` pixels. Smaller images, and
+/// all without `short_edge`, keep their size.
+pub fn compute_scaled_size(src_w: u32, src_h: u32, short_edge: Option<u32>) -> (u32, u32) {
+    let short = src_w.min(src_h);
+    let Some(edge) = short_edge.filter(|&edge| edge > 0 && edge < short) else {
         return (src_w, src_h);
     };
-    if limit == 0 {
-        return (src_w, src_h);
-    }
-    let long = src_w.max(src_h);
-    if long <= limit {
-        return (src_w, src_h);
-    }
-    if src_w >= src_h {
-        let h = ((u64::from(src_h) * u64::from(limit)) / u64::from(src_w))
-            .max(1)
-            .min(u64::from(limit)) as u32;
-        (limit, h)
-    } else {
-        let w = ((u64::from(src_w) * u64::from(limit)) / u64::from(src_h))
-            .max(1)
-            .min(u64::from(limit)) as u32;
-        (w, limit)
-    }
+    let scaled = |side: u32| {
+        let side = u64::from(side) * u64::from(edge) / u64::from(short);
+        u32::try_from(side).unwrap_or(u32::MAX)
+    };
+    (scaled(src_w), scaled(src_h))
 }
 
 #[cfg(windows)]
@@ -259,7 +245,7 @@ fn with_thread_factory<R>(
 #[cfg(windows)]
 pub fn decode_file_wic(
     path: &Path,
-    max_edge: Option<u32>,
+    short_edge: Option<u32>,
     max_pixels: u64,
 ) -> Result<WicDecodedImage, WicError> {
     use std::os::windows::io::AsRawHandle;
@@ -319,7 +305,7 @@ pub fn decode_file_wic(
         let orientation = read_orientation(&frame, &decoder);
         let (icc_profile, exif_color_space) = read_color_metadata(factory, &frame);
 
-        let (dst_w, dst_h) = compute_scaled_size(src_w, src_h, max_edge);
+        let (dst_w, dst_h) = compute_scaled_size(src_w, src_h, short_edge);
 
         let source: IWICBitmapSource = if (dst_w, dst_h) != (src_w, src_h) {
             // Try fast path (scaler on raw frame -> format converter). If the codec's
@@ -453,7 +439,7 @@ pub fn decode_file_wic(
 #[cfg(not(windows))]
 pub fn decode_file_wic(
     _path: &Path,
-    _max_edge: Option<u32>,
+    _short_edge: Option<u32>,
     _max_pixels: u64,
 ) -> Result<WicDecodedImage, WicError> {
     Err(WicError::UnsupportedPlatform)
@@ -639,10 +625,10 @@ mod tests {
         assert_eq!(compute_scaled_size(100, 50, None), (100, 50));
         assert_eq!(compute_scaled_size(100, 50, Some(0)), (100, 50));
         assert_eq!(compute_scaled_size(100, 50, Some(200)), (100, 50));
-        assert_eq!(compute_scaled_size(4000, 2000, Some(320)), (320, 160));
-        assert_eq!(compute_scaled_size(2000, 4000, Some(320)), (160, 320));
-        assert_eq!(compute_scaled_size(4000, 1, Some(320)), (320, 1));
-        assert_eq!(compute_scaled_size(1, 4000, Some(320)), (1, 320));
+        assert_eq!(compute_scaled_size(4000, 2000, Some(320)), (640, 320));
+        assert_eq!(compute_scaled_size(2000, 4000, Some(320)), (320, 640));
+        assert_eq!(compute_scaled_size(4000, 1, Some(320)), (4000, 1));
+        assert_eq!(compute_scaled_size(1, 4000, Some(320)), (1, 4000));
     }
 
     #[cfg(windows)]
@@ -767,15 +753,20 @@ mod tests {
             assert_eq!(full.rgba8.len(), 4 * 2 * 4);
             assert_eq!(&full.rgba8[0..4], &[0x10, 0x80, 0xE0, 0xFF]);
 
-            // Second decode reuses thread-local COM + WIC factory cleanly.
-            let scaled = decode_file_wic(&tmp.0, Some(2), 100).expect("decode scaled");
+            // The hint is the short edge. Requesting the original short edge
+            // keeps both dimensions and reuses the thread-local WIC factory.
+            let same = decode_file_wic(&tmp.0, Some(2), 100).expect("decode at source size");
+            assert_eq!(same, full);
+
+            let scaled = decode_file_wic(&tmp.0, Some(1), 100).expect("decode scaled");
             assert_eq!(scaled.source_width, 4);
             assert_eq!(scaled.source_height, 2);
             assert_eq!(scaled.width, 2);
             assert_eq!(scaled.height, 1);
             assert_eq!(scaled.rgba8.len(), 2 * 4);
 
-            let bomb = decode_file_wic(&tmp.0, Some(2), 7);
+            // The pixel limit applies to the original, even when scaling to 2×1.
+            let bomb = decode_file_wic(&tmp.0, Some(1), 7);
             assert!(matches!(
                 bomb,
                 Err(WicError::PixelLimitExceeded {

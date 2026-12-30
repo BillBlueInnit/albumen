@@ -13,13 +13,14 @@
 //!   metadata lookup, ICC profile extraction, optional scaling, and RGBA8 output.
 //! * `power` — `THREAD_MODE_BACKGROUND_BEGIN` and Windows 11 EcoQoS
 //!   (`ThreadPowerThrottling`) RAII guard with graceful Win10 fallback.
+//! * `clock` — the user's time zone.
+//! * `playback` — `IMFMediaEngine` playback into D3D11 textures.
 //!
 //! Planned modules (add as milestones need them):
 //! * `shell`  — `IShellItemImageFactory` thumbnails (cloud placeholders),
 //!   HKCU file-association registration / unregistration.
 //! * `window` — DWM dark title bar (`DWMWA_USE_IMMERSIVE_DARK_MODE`), Mica,
 //!   accent color, `WM_SETTINGCHANGE`/`ImmersiveColorSet`, high contrast.
-//! * `media`  — `IMFMediaEngine` playback into D3D11 textures.
 //! * `ipc`    — single-instance named pipe with a restrictive DACL.
 //!
 //! COM threading: the UI thread is STA; pool threads initialize MTA before
@@ -30,11 +31,24 @@
 //! `Unsupported` error stubs.
 
 #![deny(unsafe_op_in_unsafe_fn)]
+#![cfg_attr(
+    not(windows),
+    allow(
+        dead_code,
+        unused_imports,
+        unused_mut,
+        clippy::drop_non_drop,
+        reason = "helpers of the Windows implementation are only used there"
+    )
+)]
 
+pub mod clock;
 pub mod crash;
 pub mod file_ops;
 pub mod fs;
 pub mod ipc;
+#[cfg(windows)]
+pub mod playback;
 pub mod power;
 pub mod shell_reg;
 pub mod shell_thumb;
@@ -43,3 +57,21 @@ pub mod video;
 pub mod watch;
 pub mod wic;
 pub mod window;
+
+/// Connect a GUI-subsystem executable to its invoking terminal, if any.
+/// Call before the first diagnostic. Leave inherited pipes and files alone.
+#[cfg(windows)]
+pub fn attach_parent_console() {
+    use windows::Win32::System::Console::{
+        ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE,
+    };
+
+    // SAFETY: GetStdHandle borrows the process handles. We only check their
+    // validity. AttachConsole accepts the parent sentinel and creates no console
+    // if the parent has none (for example, when launched from Explorer).
+    unsafe {
+        if GetStdHandle(STD_ERROR_HANDLE).is_err() && GetStdHandle(STD_OUTPUT_HANDLE).is_err() {
+            let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+        }
+    }
+}

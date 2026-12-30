@@ -30,3 +30,4 @@
 | [0021](0021-performance-budgets-and-ecoqos.md) | Quantified Resource Budgets (< 300 ms, ~0 % Idle, < 200 MB) & Background EcoQoS | Accepted | Benchmark gates |
 | [0022](0022-unsafe-isolation-and-windows-target-baseline.md) | `unsafe` Isolated to `platform-win` & Win10 22H2+ / Win11 (x64 + ARM64) Baseline | Accepted | `xtask lint`, `Cargo.toml` lints |
 | [0023](0023-localization-and-accessibility.md) | Localization via Slint `@tr()` + `.po` (No ICU4X) & AccessKit UIA Rules | Accepted | Code review |
+| [0024](0024-linux-desktop-backend.md) | Linux: System `libheif`, XDG Portals, Single Instance & File Associations | Accepted | `xtask lint`, CI (Ubuntu) |

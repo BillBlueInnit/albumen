@@ -19,8 +19,8 @@ Enforce concrete **Resource & Latency Budgets**:
    - Keep timeline rows in SQLite and fetch only lightweight group headers (`(day, count, offset)`) + active viewport pages (~200 items).
    - Enforce explicit byte-capped **LRU budgets** (configurable in `config.toml`): e.g., **64 MB** for decoded RAM thumbnails and **96 MB** for uploaded GPU `slint::Image` textures, evicting off-screen tiles outside `viewport ± 3 screens`.
 4. **Good-Citizen Background Indexing (`crates/platform-win::power`):**
-   - Apply `SetThreadPriority(THREAD_MODE_BACKGROUND_BEGIN)` (lowers CPU, I/O, and memory page priority) and Windows 11 **EcoQoS** (`SetThreadInformation` `ThreadPowerThrottling` -> schedules onto E-cores) strictly to **`Background`-lane** worker threads (never to `Visible` or `Prefetch` lanes!).
-   - Detect battery / power-saver mode (`GetSystemPowerStatus`) and active foreground full-screen apps (`SHQueryUserNotificationState`) to automatically reduce background worker concurrency (e.g., down to 1–2 threads).
+   - Startup, manual scans and batches over 64 pending files use the fast pool (by default all but one logical CPU, minimum one). Smaller automatic updates use a quarter of that pool, clamped to one through four workers. On Windows fast workers use below-normal priority and quiet workers request background mode and EcoQoS. On Linux both use `nice(10)`.
+   - Further throttling on battery or while a foreground application is full-screen is a future option.
 
 ## Consequences
 - Albumen feels instantaneous in the foreground while staying silent and invisible during multi-hour initial indexing on laptops.

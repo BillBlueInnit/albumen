@@ -1,0 +1,173 @@
+// The timeline from further away: a picture for every year, or for every month. Rust finds
+// the periods and lays them out (`src/shell/periods.rs`), this only shows them.
+import { Motion, Entrance } from "../motion.slint";
+import { Theme, Metrics, FocusRing } from "../theme.slint";
+import { Glyph } from "../widgets/glyph.slint";
+import { Label } from "../widgets/controls.slint";
+
+export enum PeriodLevel { years, months, all }
+
+export struct PeriodCard {
+    label: string,
+    count: string,
+    x: length,
+    y: length,
+    has-cover: bool,
+    cover: image,
+}
+
+export struct PeriodHeading {
+    label: string,
+    y: length,
+}
+
+export global Periods {
+    in property <PeriodLevel> level: PeriodLevel.all;
+    // Coming from the level above, which had fewer and larger periods.
+    in property <bool> closer;
+    in property <[PeriodCard]> cards;
+    in property <[PeriodHeading]> headings;
+    in property <length> card-width;
+    in property <length> card-height;
+    in property <int> columns: 1;
+    in property <length> content-height;
+    // Where to go, each time `jumps` changes.
+    in property <length> target-y;
+    in property <int> jumps;
+    // The card that the arrow keys lead to.
+    in-out property <int> current: -1;
+
+    callback choose(PeriodLevel);
+    callback open(int);
+    callback resized(length, length);
+    callback scrolled(length);
+}
+
+component PeriodTile inherits FocusScope {
+    in property <PeriodCard> card;
+    in property <bool> large;
+    in property <bool> is-current;
+    callback clicked();
+    callback step(int);
+
+    accessible-role: button;
+    accessible-label: card.label + ", " + card.count;
+    accessible-action-default => { root.clicked(); }
+    changed is-current => { if self.is-current { self.focus(); } }
+    changed has-focus => { if self.has-focus { self.ensure-visible(ScrollBehavior.instant); } }
+    key-pressed(event) => {
+        if event.text == Key.Return || event.text == Key.Space { root.clicked(); }
+        else if event.modifiers.alt { return EventResult.reject; }
+        else if event.text == Key.LeftArrow { root.step(-1); }
+        else if event.text == Key.RightArrow { root.step(1); }
+        else if event.text == Key.UpArrow { root.step(-Periods.columns); }
+        else if event.text == Key.DownArrow { root.step(Periods.columns); }
+        else { return EventResult.reject; }
+        EventResult.accept
+    }
+
+    Rectangle {
+        border-radius: Metrics.radius-overlay;
+        background: Theme.high-contrast ? Theme.canvas : Theme.placeholder;
+        drop-shadow-blur: touch.has-hover ? 14px : 0px;
+        drop-shadow-offset-y: touch.has-hover ? 5px : 0px;
+        drop-shadow-color: touch.has-hover ? Theme.shadow : transparent;
+        animate drop-shadow-blur, drop-shadow-offset-y { duration: Motion.effects; easing: Motion.effects-curve; }
+        Rectangle {
+            border-radius: parent.border-radius;
+            clip: true;
+            if !card.has-cover : Glyph {
+                width: 36px;
+                height: 36px;
+                name: "timeline";
+                ink: Theme.text-disabled;
+            }
+            Image {
+                visible: self.opacity > 0.01;
+                source: card.cover;
+                image-fit: cover;
+                width: parent.width;
+                height: parent.height;
+                opacity: card.has-cover ? 1 : 0;
+                animate opacity { duration: Motion.effects; easing: Motion.effects-curve; }
+            }
+            Rectangle {
+                y: parent.height - self.height;
+                height: min(parent.height, root.large ? 110px : 76px);
+                background: @linear-gradient(180deg, transparent 0%, Theme.cover-shade 100%);
+            }
+        }
+        border-width: Theme.high-contrast ? 1px : 0px;
+        border-color: Theme.subtle-border;
+    }
+    Label {
+        x: root.large ? 18px : 12px;
+        y: parent.height - self.height - (root.large ? 34px : 26px);
+        width: parent.width - 2 * self.x;
+        height: root.large ? 34px : 22px;
+        text: card.label;
+        font-size: root.large ? 26px : 16px;
+        font-weight: 700;
+        color: Theme.cover-ink;
+    }
+    Label {
+        x: root.large ? 18px : 12px;
+        y: parent.height - self.height - (root.large ? 14px : 8px);
+        width: parent.width - 2 * self.x;
+        height: 18px;
+        text: card.count;
+        font-size: Metrics.font-size-caption;
+        color: Theme.cover-ink;
+    }
+    if root.has-focus : FocusRing { ring-radius: Metrics.radius-overlay; }
+    touch := TouchArea { clicked => { root.clicked(); } }
+}
+
+export component PeriodOverview inherits Entrance {
+    in property <bool> large;
+    in property <bool> interactive;
+    opacity: root.progress;
+
+    // Going closer, the periods come towards the viewer. Going back, they move away.
+    private property <float> zoom: Metrics.reduced-motion ? 1
+        : 1 + (Periods.closer ? -0.1 : 0.1) * (1 - root.progress);
+    private property <length> middle-x: root.width / 2;
+    private property <length> middle-y: root.height / 2 - view.content-y;
+
+    init => {
+        Periods.resized(self.width, self.height);
+        view.content-y = -Periods.target-y;
+    }
+    changed width => { Periods.resized(self.width, self.height); }
+    changed height => { Periods.resized(self.width, self.height); }
+    private property <int> jumps: Periods.jumps;
+    changed jumps => { view.content-y = -Periods.target-y; }
+
+    view := Flickable {
+        interactive: root.interactive;
+        content-width: self.width;
+        content-height: max(self.height, Periods.content-height);
+        changed content-y => { Periods.scrolled(-self.content-y); }
+
+        for heading in Periods.headings : Label {
+            x: Metrics.grid-padding-x;
+            y: heading.y;
+            height: 44px;
+            text: heading.label;
+            font-size: Metrics.font-size-subtitle;
+            font-weight: 600;
+        }
+        for card[index] in Periods.cards : PeriodTile {
+            x: root.middle-x + (card.x - root.middle-x) * root.zoom;
+            y: root.middle-y + (card.y - root.middle-y) * root.zoom;
+            width: Periods.card-width * root.zoom;
+            height: Periods.card-height * root.zoom;
+            enabled: root.interactive;
+            large: root.large;
+            card: card;
+            is-current: Periods.current == index;
+            clicked => { Periods.open(index); }
+            step(by) => { Periods.current = clamp(index + by, 0, Periods.cards.length - 1); }
+        }
+    }
+}

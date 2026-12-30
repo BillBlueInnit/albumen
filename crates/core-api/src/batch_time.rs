@@ -4,11 +4,15 @@
 //! offsets (`-14:00..=+14:00`) — automatic historical DST transitions are not
 //! applied.
 
+use std::path::Path;
+
 use albumen_db::albums::OverrideMutation;
 use albumen_db::{DbError, LibraryDb};
 use albumen_metadata::time::{shift_dual_time_minutes, wall_ms_to_ymd};
 use albumen_model::{ContentHash, DualTime, FileId, ImageFormat, TimeSource};
 use thiserror::Error;
+
+use crate::capture_time::{DUAL_TIME_OVERRIDE, encode_dual_time, overridden_times};
 
 const MS_PER_DAY: i64 = 86_400_000;
 const MS_PER_HOUR: i64 = 3_600_000;
@@ -115,12 +119,46 @@ pub fn apply_time_shift(
         .zip(rows.iter())
         .map(|(item, row)| OverrideMutation {
             content_hash: item.content_hash,
-            field_key: "time.dual_time".to_owned(),
-            value_json: Some(encode_dual_time_json(row.new_dual_time)),
+            field_key: DUAL_TIME_OVERRIDE.to_owned(),
+            value_json: Some(encode_dual_time(row.new_dual_time)),
         })
         .collect();
     library.upsert_overrides_batch(&mutations, now_ms)?;
     Ok(rows)
+}
+
+/// Looks up what a time shift needs to know about photos of the library, with their names.
+/// Photos that have not been read yet are left out.
+pub fn shift_items(
+    index_db_path: &Path,
+    library: &LibraryDb,
+    ids: &[FileId],
+) -> Result<Vec<(String, TimeShiftItem)>, DbError> {
+    let reader = albumen_db::open_index_reader(index_db_path)?;
+    let corrected = overridden_times(library)?;
+    let mut items = Vec::with_capacity(ids.len());
+    for &id in ids {
+        let Some(item) = reader.get_item_by_id(id)? else {
+            continue;
+        };
+        let Some(content_hash) = item.entry.content_hash else {
+            continue;
+        };
+        let name = item.rel_path.rsplit('/').next().unwrap_or_default();
+        items.push((
+            name.to_owned(),
+            TimeShiftItem {
+                file_id: id,
+                content_hash,
+                current_time: corrected
+                    .get(&content_hash)
+                    .copied()
+                    .unwrap_or(item.entry.time),
+                format: item.format,
+            },
+        ));
+    }
+    Ok(items)
 }
 
 /// Formats a [`DualTime`] using its capture-location wall clock (`YYYY-MM-DD HH:MM[±HH:MM]`).
@@ -142,16 +180,6 @@ pub fn format_dual_time(time: DualTime) -> String {
         }
         None => format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}"),
     }
-}
-
-fn encode_dual_time_json(time: DualTime) -> String {
-    serde_json::json!({
-        "local_wall_ms": time.local_wall_ms,
-        "utc_sort_ms": time.utc_sort_ms,
-        "tz_offset_min": time.tz_offset_min,
-        "source": "UserOverride",
-    })
-    .to_string()
 }
 
 #[cfg(test)]

@@ -41,6 +41,10 @@ pub const MAX_EXTRACTED_EXE_BYTES: u64 = 128 * 1024 * 1024;
 /// Maximum metadata JSON payload size (2 MiB).
 const MAX_METADATA_BYTES: u64 = 2 * 1024 * 1024;
 
+/// Releases contain only Windows executables. Anywhere else an update would replace
+/// the program with one that cannot run.
+pub const UPDATES_SUPPORTED: bool = cfg!(windows);
+
 /// Supported Windows release target architecture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UpdateArch {
@@ -92,6 +96,9 @@ pub enum UpdateCheckResult {
 /// Errors produced by the manual-confirm updater.
 #[derive(Debug, Error)]
 pub enum UpdaterError {
+    /// This platform has no release to update to.
+    #[error("this build does not update itself")]
+    UnsupportedPlatform,
     /// URL violated HTTPS-only or host allowlist policy.
     #[error("disallowed update URL host or scheme")]
     DisallowedUrl,
@@ -300,6 +307,9 @@ pub fn check_for_update(
     current_version: &str,
     channel: UpdateChannel,
 ) -> Result<UpdateCheckResult, UpdaterError> {
+    if !UPDATES_SUPPORTED {
+        return Err(UpdaterError::UnsupportedPlatform);
+    }
     let url = match channel {
         UpdateChannel::Stable => {
             format!("https://api.github.com/repos/{GITHUB_REPO}/releases/latest")
@@ -486,6 +496,9 @@ pub fn download_and_verify_update(
     release: &ReleaseInfo,
     dest_zip: &Path,
 ) -> Result<PathBuf, UpdaterError> {
+    if !UPDATES_SUPPORTED {
+        return Err(UpdaterError::UnsupportedPlatform);
+    }
     validate_https_url(&release.download_url, ALLOWED_HTTPS_HOSTS)?;
     if release.size_bytes > MAX_DOWNLOAD_BYTES {
         return Err(UpdaterError::OversizedAsset(release.size_bytes));

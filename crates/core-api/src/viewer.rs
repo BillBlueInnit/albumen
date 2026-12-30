@@ -12,7 +12,8 @@ use std::path::{Path, PathBuf};
 
 use albumen_decode::{DecodeRequest, DecoderRegistry};
 use albumen_jobs::{PoisonJournal, PoisonKey, read_unmatched_begins};
-use albumen_model::{DecodeErrorKind, ImageFormat};
+use albumen_model::{DecodeErrorKind, ImageFormat, MediaKind};
+use albumen_scan::read_local_file;
 use albumen_thumb::color::{ColorConvertOutcome, to_srgb_rgba};
 use albumen_thumb::orient::apply_orientation_rgba_owned;
 use thiserror::Error;
@@ -20,9 +21,17 @@ use thiserror::Error;
 /// Default maximum pixel count for fast viewer decode (128 MP ≈ 512 MiB RGBA).
 pub const DEFAULT_VIEWER_MAX_PIXELS: u64 = 128_000_000;
 
-/// Minimum and maximum interactive zoom factors.
-pub const MIN_VIEWER_ZOOM: f64 = 0.05;
-pub const MAX_VIEWER_ZOOM: f64 = 16.0;
+/// Larger files are decoded from disk at full size.
+const MAX_IN_MEMORY: u64 = 256 << 20;
+/// The whole image is never drawn at less than this part of its actual size.
+const MIN_FIT_ZOOM: f64 = 0.001;
+/// Zoom relative to the size at which the image fits the window. Small steps are close
+/// together, so one more click always makes a visible difference.
+const ZOOM_STEPS: [f64; 14] = [
+    0.1, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 16.0,
+];
+/// Every pixel can be seen at this size, however large the image is.
+const PIXEL_PEEPING_ZOOM: f64 = 4.0;
 
 /// Errors returned by [`fast_open_image`].
 #[derive(Debug, Error)]
@@ -63,8 +72,11 @@ impl ViewerError {
 #[derive(Debug, Clone)]
 pub struct ViewerFrame {
     pub path: PathBuf,
+    /// Size of the pixels in `rgba8`.
     pub width: u32,
     pub height: u32,
+    /// Size of the photo, which may be larger.
+    pub full_size: (u32, u32),
     pub rgba8: Vec<u8>,
     pub color_outcome: ColorConvertOutcome,
     pub format: ImageFormat,
@@ -86,13 +98,18 @@ pub fn load_poisoned_keys(poison_journal_path: Option<&Path>) -> HashSet<PoisonK
 /// When `poison_journal_path` is provided, rejects keys already present in
 /// unmatched `BEGIN` records with [`ViewerError::Poisoned`] **before** invoking
 /// any decoder, then wraps fresh decodes in a v2 `PoisonGuard`.
+///
+/// With `short_edge`, the frame may have fewer pixels than the photo, as long as its
+/// shorter side has that many. A photo that fills the screen needs no more, and saves
+/// three quarters of the memory.
 pub fn fast_open_image(
     path: &Path,
     max_pixels: u64,
+    short_edge: Option<u32>,
     poison_journal_path: Option<&Path>,
 ) -> Result<ViewerFrame, ViewerError> {
     let poisoned = load_poisoned_keys(poison_journal_path);
-    fast_open_image_checked(path, max_pixels, poison_journal_path, &poisoned)
+    fast_open_image_checked(path, max_pixels, short_edge, poison_journal_path, &poisoned)
 }
 
 /// Same as [`fast_open_image`], reusing a caller-loaded `poisoned` blocklist so
@@ -100,6 +117,7 @@ pub fn fast_open_image(
 pub fn fast_open_image_checked(
     path: &Path,
     max_pixels: u64,
+    short_edge: Option<u32>,
     poison_journal_path: Option<&Path>,
     poisoned: &HashSet<PoisonKey>,
 ) -> Result<ViewerFrame, ViewerError> {
@@ -109,20 +127,7 @@ pub fn fast_open_image_checked(
         return Err(ViewerError::UnsupportedFormat);
     }
 
-    let meta_key = fs::symlink_metadata(path).ok().map(|meta| {
-        let mtime_ns = meta
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .and_then(|d| i64::try_from(d.as_nanos()).ok())
-            .unwrap_or(0);
-        PoisonKey::from_volume_and_path(
-            "viewer-fast-open",
-            &path.to_string_lossy(),
-            meta.len(),
-            mtime_ns,
-        )
-    });
+    let meta_key = viewer_poison_key(path);
 
     if let Some(key) = meta_key
         && poisoned.contains(&key)
@@ -137,11 +142,23 @@ pub fn fast_open_image_checked(
         .and_then(|(j, key)| j.guard(key).ok());
 
     let registry = DecoderRegistry::default_registry();
-    let req = DecodeRequest::from_path(path.to_path_buf(), format, max_pixels);
+    let mut req = DecodeRequest::from_path(path.to_path_buf(), format, max_pixels);
+    if short_edge.is_some() {
+        req.short_edge = short_edge;
+        // Only decoders that have the whole file can leave out detail.
+        req.bytes = read_local_file(path, MAX_IN_MEMORY).ok().flatten();
+    }
     let mut decoded = registry
         .decode(&req)
         .map_err(|e| ViewerError::from_decode_kind(e.kind(), e.to_string()))?;
 
+    // Free encoded input before orientation may need another full pixel buffer.
+    drop(req);
+    let full_size = if decoded.orientation.as_u8() >= 5 {
+        (decoded.source_size.1, decoded.source_size.0)
+    } else {
+        decoded.source_size
+    };
     let color_outcome = to_srgb_rgba(
         &mut decoded.rgba,
         decoded.icc_profile.as_deref(),
@@ -159,13 +176,37 @@ pub fn fast_open_image_checked(
         path: path.to_path_buf(),
         width,
         height,
+        full_size,
         rgba8,
         color_outcome,
         format,
     })
 }
 
-/// Enumerates sibling image files in `path`'s parent directory in deterministic
+pub(crate) fn viewer_poison_key(path: &Path) -> Option<PoisonKey> {
+    fs::symlink_metadata(path).ok().map(|meta| {
+        let mtime_ns = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .and_then(|d| i64::try_from(d.as_nanos()).ok())
+            .unwrap_or(0);
+        PoisonKey::from_volume_and_path(
+            "viewer-fast-open",
+            &path.to_string_lossy(),
+            meta.len(),
+            mtime_ns,
+        )
+    })
+}
+
+pub fn is_video(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(MediaKind::is_video_extension)
+}
+
+/// Enumerates sibling images and videos in `path`'s parent directory in deterministic
 /// case-insensitive filename order **without opening any file contents**.
 pub fn enumerate_siblings(path: &Path) -> Vec<PathBuf> {
     let Some(parent) = path.parent() else {
@@ -184,7 +225,9 @@ pub fn enumerate_siblings(path: &Path) -> Vec<PathBuf> {
         }
         let candidate = entry.path();
         let ext = candidate.extension().and_then(|e| e.to_str()).unwrap_or("");
-        if ImageFormat::from_extension(ext) != ImageFormat::Unknown {
+        if ImageFormat::from_extension(ext) != ImageFormat::Unknown
+            || MediaKind::is_video_extension(ext)
+        {
             out.push(candidate);
         }
     }
@@ -249,8 +292,8 @@ impl ViewerViewport {
         vp
     }
 
-    /// Computes the scale that fits the whole image inside the viewport without upscaling > 1×?
-    /// Fits inside viewport cleanly (never exceeding [`MAX_VIEWER_ZOOM`]).
+    /// Scale at which the whole image is visible. Small images keep their actual size
+    /// instead of being blown up.
     pub fn fit_zoom(&self) -> f64 {
         if self.image_width <= 0.0
             || self.image_height <= 0.0
@@ -261,7 +304,7 @@ impl ViewerViewport {
         }
         let sx = self.viewport_width / self.image_width;
         let sy = self.viewport_height / self.image_height;
-        sx.min(sy).clamp(MIN_VIEWER_ZOOM, MAX_VIEWER_ZOOM)
+        sx.min(sy).clamp(MIN_FIT_ZOOM, 1.0)
     }
 
     /// Resets pan/zoom so the entire image is centered and visible.
@@ -272,6 +315,34 @@ impl ViewerViewport {
         self.fitted = true;
     }
 
+    /// Zoom as shown to the user: 1.0 is the whole image, as large as it fits.
+    pub fn scale(&self) -> f64 {
+        self.zoom / self.fit_zoom()
+    }
+
+    /// Goes to the next round zoom level, around the center.
+    pub fn zoom_step(&mut self, closer: bool) {
+        let scale = self.scale();
+        let next = if closer {
+            ZOOM_STEPS.iter().find(|&&step| step > scale * 1.01)
+        } else {
+            ZOOM_STEPS.iter().rfind(|&&step| step < scale * 0.99)
+        };
+        if let Some(next) = next {
+            let center = (self.viewport_width * 0.5, self.viewport_height * 0.5);
+            self.zoom_at_cursor(next / scale, center.0, center.1);
+        }
+    }
+
+    /// Switches between the whole image and one image pixel per screen pixel.
+    pub fn toggle_actual_size(&mut self) {
+        if self.fitted {
+            self.actual_pixels_1to1();
+        } else {
+            self.fit_to_window();
+        }
+    }
+
     /// Sets zoom to 1:1 physical-logical pixel mapping, centered.
     pub fn actual_pixels_1to1(&mut self) {
         self.zoom = 1.0;
@@ -279,6 +350,21 @@ impl ViewerViewport {
         self.pan_y = 0.0;
         self.fitted = false;
         self.clamp_pan();
+    }
+
+    /// Switches between the whole image and a closer look at the given point: the actual
+    /// size, or twice the current one if the image is small.
+    pub fn toggle_zoom(&mut self, x: f64, y: f64) {
+        if !self.fitted {
+            self.fit_to_window();
+            return;
+        }
+        let closer = if self.zoom < 0.8 {
+            1.0
+        } else {
+            self.zoom * 2.0
+        };
+        self.zoom_at_cursor(closer / self.zoom, x, y);
     }
 
     /// Updates viewport dimensions, keeping fit-to-window images fitted.
@@ -312,9 +398,21 @@ impl ViewerViewport {
         } else {
             self.viewport_height * 0.5
         };
-        let old_zoom = self.zoom.clamp(MIN_VIEWER_ZOOM, MAX_VIEWER_ZOOM);
-        let new_zoom = (old_zoom * factor).clamp(MIN_VIEWER_ZOOM, MAX_VIEWER_ZOOM);
+        let fit = self.fit_zoom();
+        let (least, most) = (
+            fit * ZOOM_STEPS[0],
+            (fit * ZOOM_STEPS[ZOOM_STEPS.len() - 1]).max(PIXEL_PEEPING_ZOOM),
+        );
+        let old_zoom = self.zoom.clamp(least, most);
+        let new_zoom = (old_zoom * factor).clamp(least, most);
         if (new_zoom - old_zoom).abs() < 1e-9 {
+            return;
+        }
+        // The wheel stops at the whole image on its way, so that it is easy to return to.
+        let passes_fit = (old_zoom < fit * 0.999) != (new_zoom < fit * 0.999)
+            && (old_zoom > fit * 1.001) != (new_zoom > fit * 1.001);
+        if passes_fit || (new_zoom / fit - 1.0).abs() < 0.01 {
+            self.fit_to_window();
             return;
         }
 
@@ -406,6 +504,33 @@ mod tests {
     }
 
     #[test]
+    fn the_whole_image_is_100_percent() {
+        let mut vp = ViewerViewport::new(4000, 2000, 1000.0, 800.0);
+        assert_eq!(vp.scale(), 1.0);
+        vp.zoom_step(true);
+        assert!((vp.scale() - 1.25).abs() < 1e-9);
+        vp.zoom_step(false);
+        assert!(vp.fitted);
+        vp.zoom_step(false);
+        assert!((vp.scale() - 0.75).abs() < 1e-9 && !vp.fitted);
+        // The wheel does not run past the whole image.
+        vp.zoom_at_cursor(2.0, 10.0, 10.0);
+        assert!(vp.fitted && vp.scale() == 1.0);
+        for _ in 0..40 {
+            vp.zoom_step(false);
+        }
+        assert!((vp.scale() - 0.1).abs() < 1e-9);
+        vp.toggle_actual_size();
+        assert!(vp.fitted);
+        vp.toggle_actual_size();
+        assert_eq!(vp.zoom, 1.0);
+        assert_eq!(vp.scale(), 4.0);
+
+        // Small images are shown at their actual size.
+        assert_eq!(ViewerViewport::new(100, 50, 1000.0, 800.0).zoom, 1.0);
+    }
+
+    #[test]
     fn cursor_anchored_zoom_keeps_point_fixed() {
         let mut vp = ViewerViewport::new(2000, 1000, 1000.0, 500.0);
         vp.actual_pixels_1to1();
@@ -432,12 +557,18 @@ mod tests {
 
     #[test]
     fn fast_open_rejects_unknown_and_missing_cleanly() {
-        let err = fast_open_image(Path::new("file.unknown"), DEFAULT_VIEWER_MAX_PIXELS, None);
+        let err = fast_open_image(
+            Path::new("file.unknown"),
+            DEFAULT_VIEWER_MAX_PIXELS,
+            None,
+            None,
+        );
         assert!(matches!(err, Err(ViewerError::UnsupportedFormat)));
 
         let missing = fast_open_image(
             Path::new("definitely-does-not-exist-albumen.jpg"),
             DEFAULT_VIEWER_MAX_PIXELS,
+            None,
             None,
         );
         assert!(matches!(missing, Err(ViewerError::Io(_))));
@@ -452,9 +583,13 @@ mod tests {
         fs::File::create(&a).unwrap();
         fs::File::create(&b).unwrap();
         fs::File::create(&c).unwrap();
+        for name in ["c.MOV", "d.mP4", "e.M4V", "f.mp4.bak"] {
+            fs::File::create(dir.path().join(name)).unwrap();
+        }
 
         let siblings = enumerate_siblings(&a);
-        assert_eq!(siblings.len(), 2);
+        assert_eq!(siblings.len(), 5);
+        assert!(siblings[2..].iter().all(|p| is_video(p)));
         assert_eq!(siblings[0].file_name().unwrap(), "A_img.jpg");
         assert_eq!(siblings[1].file_name().unwrap(), "b_img.PNG");
     }
@@ -484,8 +619,13 @@ mod tests {
         drop(journal);
         let before_len = fs::metadata(&journal_path).unwrap().len();
 
-        let err = fast_open_image(&img_path, DEFAULT_VIEWER_MAX_PIXELS, Some(&journal_path))
-            .expect_err("poisoned file must be blocked");
+        let err = fast_open_image(
+            &img_path,
+            DEFAULT_VIEWER_MAX_PIXELS,
+            None,
+            Some(&journal_path),
+        )
+        .expect_err("poisoned file must be blocked");
         assert!(matches!(err, ViewerError::Poisoned));
         assert_eq!(fs::metadata(&journal_path).unwrap().len(), before_len);
     }

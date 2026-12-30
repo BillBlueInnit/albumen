@@ -1,0 +1,305 @@
+// Finds photos that exist more than once and moves the extra copies to the recycle bin.
+// One copy of every group is always kept.
+import { ListView } from "std-widgets.slint";
+import { Motion } from "../motion.slint";
+import { Theme, Metrics, FocusRing } from "../theme.slint";
+import { Glyph } from "../widgets/glyph.slint";
+import {
+    Button, ButtonKind, IconButton, SegmentBar, Segment, CheckBox, Card, Label, Caption, Badge, Hairline, EmptyState,
+} from "../widgets/controls.slint";
+
+export enum DedupeMode { exact, similar }
+
+export struct DedupeMemberItem {
+    file-name: string,
+    folder-label: string,
+    details: string,
+    distance: int,
+    is-kept: bool,
+    is-selected: bool,
+    is-cloud: bool,
+    is-offline: bool,
+    can-recycle: bool,
+    has-thumb: bool,
+    thumb: image,
+}
+
+export struct DedupeGroupItem {
+    title: string,
+    summary: string,
+    members: [DedupeMemberItem],
+}
+
+export global DedupeState {
+    in property <DedupeMode> mode;
+    in property <int> threshold: 6; // 0 to 16, more finds less similar photos
+    in property <bool> include-offline;
+    in property <bool> scanning;
+    // A scan has finished at least once.
+    in property <bool> scanned;
+    in property <string> summary;
+    in property <int> selected-count;
+    in property <string> error;
+    in property <[DedupeGroupItem]> groups;
+    in-out property <bool> confirm-open;
+    in property <string> confirm-detail;
+
+    callback set-mode(DedupeMode);
+    callback set-threshold(int);
+    callback set-include-offline(bool);
+    callback scan();
+    callback keep(int /* group */, int /* member */);
+    callback toggle-recycle(int /* group */, int /* member */);
+    callback preview(int /* group */, int /* member */);
+    callback select-extras();
+    callback clear-selection();
+    callback recycle-selected();
+}
+
+component Member inherits Rectangle {
+    in property <DedupeMemberItem> item;
+    callback preview();
+    callback keep();
+    callback toggle();
+    width: 176px;
+    height: 250px;
+
+    Rectangle {
+        y: 0px;
+        height: 132px;
+        border-radius: Metrics.radius-control + 2px;
+        background: Theme.placeholder;
+        border-width: item.is-kept ? 2px : item.is-selected ? 2px : 0px;
+        border-color: item.is-kept ? Theme.accent : Theme.status-error;
+        animate border-width { duration: Motion.effects-fast; easing: Motion.effects-curve; }
+        Rectangle {
+            x: parent.border-width;
+            y: parent.border-width;
+            width: parent.width - 2 * parent.border-width;
+            height: parent.height - 2 * parent.border-width;
+            border-radius: Metrics.radius-control + 1px;
+            clip: true;
+            if item.has-thumb : Image {
+                width: parent.width;
+                height: parent.height;
+                source: item.thumb;
+                image-fit: cover;
+                opacity: item.is-selected ? 0.55 : 1;
+                animate opacity { duration: Motion.effects-fast; easing: Motion.effects-curve; }
+            }
+            if !item.has-thumb : Glyph {
+                width: 32px;
+                height: 32px;
+                name: item.is-offline ? "offline" : item.is-cloud ? "cloud" : "timeline";
+                ink: Theme.text-disabled;
+            }
+        }
+        if item.is-kept : Rectangle {
+            x: 8px;
+            y: 8px;
+            width: kept.preferred-width + 28px;
+            height: 22px;
+            border-radius: 11px;
+            background: Theme.accent;
+            Glyph { x: 6px; width: 12px; height: 12px; name: "check"; ink: Theme.text-on-accent; }
+            kept := Text {
+                x: 21px;
+                text: @tr("Keep");
+                color: Theme.text-on-accent;
+                font-family: Metrics.font-family;
+                font-size: Metrics.font-size-caption;
+                font-weight: 600;
+            }
+        }
+        scope := FocusScope {
+            accessible-role: button;
+            accessible-label: @tr("Open {}", item.file-name);
+            accessible-action-default => { root.preview(); }
+            key-pressed(event) => {
+                if event.text == Key.Return || event.text == Key.Space { root.preview(); return EventResult.accept; }
+                EventResult.reject
+            }
+            TouchArea { clicked => { root.preview(); } }
+            if scope.has-focus : FocusRing { ring-radius: Metrics.radius-control + 2px; }
+        }
+    }
+    Label { y: 138px; height: 20px; width: parent.width; text: item.file-name; font-weight: 600; font-size: 13px; }
+    Caption { y: 158px; height: 18px; width: parent.width; text: item.details; }
+    Caption { y: 176px; height: 18px; width: parent.width; text: item.folder-label; }
+    if !item.is-kept : CheckBox {
+        x: -6px;
+        y: 204px;
+        label: @tr("Recycle");
+        name: @tr("Mark {} for Recycle Bin", item.file-name);
+        checked: item.is-selected;
+        is-enabled: item.can-recycle && !item.is-cloud;
+        clicked => { root.toggle(); }
+    }
+    if !item.is-kept : Button {
+        x: parent.width - self.width;
+        y: 204px;
+        least-width: 56px;
+        kind: ButtonKind.subtle;
+        label: @tr("Keep");
+        name: @tr("Keep {} instead", item.file-name);
+        clicked => { root.keep(); }
+    }
+}
+
+export component DedupeView inherits FocusScope {
+    private property <bool> narrow: root.width < 640px;
+    private property <length> pad: root.width < 480px ? 12px : Metrics.grid-padding-x;
+
+    accessible-role: region;
+    accessible-label: @tr("Duplicates");
+
+    VerticalLayout {
+        padding-left: root.pad;
+        padding-right: root.pad;
+        spacing: 12px;
+        bar := Flickable {
+            height: 36px;
+            content-width: max(self.width, controls.preferred-width);
+            content-height: self.height;
+            controls := HorizontalLayout {
+                x: 0px;
+                width: max(bar.width, self.preferred-width);
+                spacing: 12px;
+                VerticalLayout {
+                    alignment: center;
+                    SegmentBar {
+                        Segment {
+                            label: @tr("Exact Duplicates");
+                            active: DedupeState.mode == DedupeMode.exact;
+                            clicked => { DedupeState.set-mode(DedupeMode.exact); }
+                        }
+                        Segment {
+                            label: @tr("Similar Photos");
+                            active: DedupeState.mode == DedupeMode.similar;
+                            clicked => { DedupeState.set-mode(DedupeMode.similar); }
+                        }
+                    }
+                }
+                if DedupeState.mode == DedupeMode.similar : HorizontalLayout {
+                    spacing: 2px;
+                    Caption { text: @tr("Tolerance"); }
+                    VerticalLayout {
+                        alignment: center;
+                        IconButton {
+                            icon: "minus";
+                            label: @tr("Decrease similarity threshold");
+                            is-enabled: DedupeState.threshold > 0 && !DedupeState.scanning;
+                            clicked => { DedupeState.set-threshold(DedupeState.threshold - 1); }
+                        }
+                    }
+                    Label { width: 22px; horizontal-alignment: center; text: DedupeState.threshold; font-weight: 600; }
+                    VerticalLayout {
+                        alignment: center;
+                        IconButton {
+                            icon: "plus";
+                            label: @tr("Increase similarity threshold");
+                            is-enabled: DedupeState.threshold < 16 && !DedupeState.scanning;
+                            clicked => { DedupeState.set-threshold(DedupeState.threshold + 1); }
+                        }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    CheckBox {
+                        label: @tr("Include offline drives");
+                        checked: DedupeState.include-offline;
+                        is-enabled: !DedupeState.scanning;
+                        clicked => { DedupeState.set-include-offline(!DedupeState.include-offline); }
+                    }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                if DedupeState.groups.length > 0 : VerticalLayout {
+                    alignment: center;
+                    Button {
+                        icon: "refresh";
+                        label: DedupeState.scanning ? @tr("Searching…") : @tr("Search Again");
+                        is-enabled: !DedupeState.scanning;
+                        clicked => { DedupeState.scan(); }
+                    }
+                }
+            }
+        }
+
+        Rectangle {
+            vertical-stretch: 1;
+            min-height: 0px;
+            if DedupeState.groups.length == 0 : EmptyState {
+                icon: DedupeState.error != "" ? "warning" : DedupeState.scanned && !DedupeState.scanning ? "check" : "duplicates";
+                busy: DedupeState.scanning;
+                title: DedupeState.error != "" ? DedupeState.error
+                    : DedupeState.scanning ? @tr("Comparing your photos…")
+                    : !DedupeState.scanned ? @tr("Find photos you have more than once")
+                    : DedupeState.mode == DedupeMode.exact ? @tr("No duplicates found") : @tr("No similar photos found");
+                message: DedupeState.scanning || DedupeState.error != "" ? ""
+                    : !DedupeState.scanned ? @tr("One copy always stays. The others go to the recycle bin, where you can get them back.")
+                    : "";
+                action: DedupeState.scanning ? "" : DedupeState.scanned ? @tr("Search Again") : @tr("Search for Duplicates");
+                action-icon: "search";
+                clicked => { DedupeState.scan(); }
+            }
+            if DedupeState.groups.length > 0 : list := ListView {
+                for group[g] in DedupeState.groups : Rectangle {
+                    height: 334px;
+                    Card {
+                        y: 0px;
+                        height: 322px;
+                        width: list.visible-width - (list.visible-width < list.width ? 6px : 0px);
+                        Label { x: 16px; y: 12px; height: 22px; width: parent.width - 32px; text: group.title; font-weight: 600; }
+                        Caption { x: 16px; y: 34px; height: 18px; width: parent.width - 32px; text: group.summary; }
+                        Flickable {
+                            x: 16px;
+                            y: 62px;
+                            width: parent.width - 32px;
+                            height: 250px;
+                            content-width: max(self.width, group.members.length * 192px - 16px);
+                            content-height: self.height;
+                            for member[m] in group.members : Member {
+                                x: m * 192px;
+                                y: 0px;
+                                item: member;
+                                preview => { DedupeState.preview(g, m); }
+                                keep => { DedupeState.keep(g, m); }
+                                toggle => { DedupeState.toggle-recycle(g, m); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if DedupeState.groups.length > 0 : Rectangle {
+            height: 56px;
+            Hairline { x: -root.pad; y: 0px; width: parent.width + 2 * root.pad; }
+            HorizontalLayout {
+                spacing: 8px;
+                Label { horizontal-stretch: 1; min-width: 0px; text: DedupeState.summary; color: Theme.text-secondary; }
+                if !root.narrow : VerticalLayout {
+                    alignment: center;
+                    Button {
+                        kind: ButtonKind.subtle;
+                        label: DedupeState.selected-count > 0 ? @tr("Clear Selection") : @tr("Select All Extras");
+                        is-enabled: !DedupeState.scanning;
+                        clicked => {
+                            if DedupeState.selected-count > 0 { DedupeState.clear-selection(); } else { DedupeState.select-extras(); }
+                        }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Button {
+                        icon: "trash";
+                        kind: ButtonKind.danger;
+                        label: DedupeState.selected-count > 0 ? @tr("Recycle {}", DedupeState.selected-count) : @tr("Recycle");
+                        is-enabled: DedupeState.selected-count > 0 && !DedupeState.scanning;
+                        clicked => { DedupeState.confirm-open = true; }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -251,16 +251,16 @@ pub(crate) fn file_uri_immutable(path: &Path) -> Option<String> {
 
     let mut encoded = String::with_capacity(prefix.len() + rest.len() + 32);
     encoded.push_str(prefix);
-    for b in rest.bytes() {
-        match b {
-            b' ' => encoded.push_str("%20"),
-            b'?' => encoded.push_str("%3F"),
-            b'#' => encoded.push_str("%23"),
-            b'%' => encoded.push_str("%25"),
-            b'&' => encoded.push_str("%26"),
-            b';' => encoded.push_str("%3B"),
-            b'+' => encoded.push_str("%2B"),
-            _ => encoded.push(char::from(b)),
+    for c in rest.chars() {
+        match c {
+            ' ' => encoded.push_str("%20"),
+            '?' => encoded.push_str("%3F"),
+            '#' => encoded.push_str("%23"),
+            '%' => encoded.push_str("%25"),
+            '&' => encoded.push_str("%26"),
+            ';' => encoded.push_str("%3B"),
+            '+' => encoded.push_str("%2B"),
+            _ => encoded.push(c),
         }
     }
     encoded.push_str("?mode=ro&immutable=1");

@@ -2,7 +2,8 @@
 //!
 //! Pure-Rust decoders handle JPEG (`zune-jpeg`), PNG (`png`), WebP
 //! (`image-webp`), and GIF (`gif`). On Windows, HEIF/AVIF are delegated to WIC
-//! via `albumen-platform-win`.
+//! via `albumen-platform-win`, and on Linux to the system's `libheif` via
+//! `albumen-platform-linux`.
 //!
 //! Every decoder enforces two invariants before allocating or reading disk:
 //! * **Cloud-placeholder guard (ADR 0007):** requests with
@@ -14,6 +15,8 @@
 #![forbid(unsafe_code)]
 
 mod gif;
+#[cfg(target_os = "linux")]
+mod heif;
 mod jpeg;
 mod orient;
 mod png;
@@ -28,6 +31,8 @@ use albumen_model::{ColorSpaceHint, DecodeErrorKind, ImageFormat, Orientation};
 use thiserror::Error;
 
 pub use gif::GifDecoder;
+#[cfg(target_os = "linux")]
+pub use heif::HeifDecoder;
 pub use jpeg::JpegDecoder;
 pub use orient::parse_exif_orientation;
 pub use png::PngDecoder;
@@ -45,8 +50,9 @@ pub struct DecodeRequest {
     pub bytes: Option<Vec<u8>>,
     /// Container format hint used for decoder dispatch.
     pub format: ImageFormat,
-    /// Optional target maximum long-edge hint (honored by scaling-capable backends).
-    pub max_edge: Option<u32>,
+    /// The caller needs no more than this many pixels on the shorter side. Backends that
+    /// can decode a smaller image directly return one at least this large.
+    pub short_edge: Option<u32>,
     /// Maximum allowed decoded pixel count (`width * height`).
     pub max_pixels: u64,
     /// When `true`, decoding is refused immediately without touching disk (ADR 0007).
@@ -60,7 +66,7 @@ impl DecodeRequest {
             path: Some(path),
             bytes: None,
             format,
-            max_edge: None,
+            short_edge: None,
             max_pixels,
             is_cloud_placeholder: false,
         }
@@ -72,7 +78,7 @@ impl DecodeRequest {
             path: None,
             bytes: Some(bytes),
             format,
-            max_edge: None,
+            short_edge: None,
             max_pixels,
             is_cloud_placeholder: false,
         }
@@ -96,6 +102,9 @@ pub struct DecodedImage {
     pub width: u32,
     /// Decoded pixel height.
     pub height: u32,
+    /// Size of the original before orientation. Differs from `width` and `height` when
+    /// `DecodeRequest::short_edge` allowed a smaller decode.
+    pub source_size: (u32, u32),
     /// Tightly packed 8-bit RGBA pixels (`width * height * 4` bytes).
     pub rgba: Vec<u8>,
     /// Raw EXIF orientation tag normalized to `1..=8`.
@@ -149,7 +158,22 @@ pub trait Decoder: Send + Sync {
 
     /// Decodes `req` into packed 8-bit RGBA pixels.
     fn decode(&self, req: &DecodeRequest) -> Result<DecodedImage, DecodeError>;
+
+    /// A native decoder can resize borrowed rows before copying to Rust. Other
+    /// backends return their usual image for the caller to resize.
+    fn decode_with_resize(
+        &self,
+        req: &DecodeRequest,
+        _resize: RgbaResizer,
+    ) -> Result<DecodedImage, DecodeError> {
+        self.decode(req)
+    }
 }
+
+/// Receives the decoded size and a row accessor for straight RGBA8. Return the
+/// resized width, height and packed pixels, or `None` to keep the decoded size.
+pub type RgbaResizer =
+    for<'a> fn((u32, u32), &dyn Fn(usize) -> &'a [u8]) -> Option<(u32, u32, Vec<u8>)>;
 
 pub(crate) fn check_pixel_limit(
     width: u32,

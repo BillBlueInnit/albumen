@@ -1,0 +1,52 @@
+// Every duration and curve in the app. See docs/MOTION.md for the sources and rules.
+//
+// Springs keep their speed when a new target interrupts them, so nothing has to wait
+// for an animation. "Spatial" moves or resizes things and may overshoot slightly.
+// "Effects" changes color and opacity and never does.
+
+import { Metrics } from "theme.slint";
+
+export global Motion {
+    // Springs as in Material 3: duration = 2π / √stiffness, bounce = 1 - damping. On a
+    // desktop screen things travel further than on a phone, so all are a little slower.
+    // Small elements use fast, panels the default, full-window changes slow.
+    // Reduced motion removes movement and keeps the fades that replace it.
+    out property <duration> spatial-fast: Metrics.reduced-motion ? 0ms : 200ms;
+    out property <duration> spatial: Metrics.reduced-motion ? 0ms : 300ms;
+    out property <duration> spatial-slow: Metrics.reduced-motion ? 0ms : 420ms;
+    out property <duration> effects-fast: 120ms;
+    out property <duration> effects: 200ms;
+    out property <easing> spatial-curve: spring(0.1);
+    out property <easing> effects-curve: spring(0);
+
+    // How far a page or dialog travels while it fades in.
+    out property <length> rise: Metrics.reduced-motion ? 0px : 16px;
+}
+
+// A top-level page. Material calls this "fade through": the old page leaves quickly,
+// and the new one fades in while it settles into place.
+export component Page inherits FocusScope {
+    in property <bool> active;
+
+    // A page may lie above a bar that belongs to it. Taking the focus would swallow the first
+    // click on that bar.
+    focus-on-click: false;
+    opacity: root.active ? 1 : 0;
+    visible: self.opacity > 0.01 || root.active;
+    y: (1 - self.opacity) * Motion.rise;
+    animate opacity {
+        duration: root.active ? Motion.effects : Motion.effects-fast;
+        easing: Motion.effects-curve;
+    }
+
+    @children
+}
+
+// Fades in once when an `if` element is created. Bind `opacity` to `progress`.
+export component Entrance inherits Rectangle {
+    private property <bool> entered: false;
+    out property <float> progress: root.entered ? 1 : 0;
+    animate progress { duration: Motion.effects; easing: Motion.effects-curve; }
+    // Reading the property first gives the animation a starting value.
+    init => { if root.progress == 0 { root.entered = true; } }
+}

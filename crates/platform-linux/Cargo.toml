@@ -1,0 +1,27 @@
+[package]
+name = "albumen-platform-linux"
+description = "Linux desktop services: system codecs, single instance, file associations, portals, trash."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+futures-lite.workspace = true
+jiff = { workspace = true, features = ["tz-system", "tzdb-zoneinfo"] }
+libloading.workspace = true
+raw-window-handle.workspace = true
+rustix.workspace = true
+thiserror.workspace = true
+wayland-client.workspace = true
+wayland-protocols.workspace = true
+zbus.workspace = true
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+tempfile.workspace = true
+wayland-protocols = { workspace = true, features = ["server"] }
+wayland-server = "0.31.13"
+zbus = { workspace = true, features = ["service"] }

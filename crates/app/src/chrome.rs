@@ -14,6 +14,7 @@ use albumen_core_api::appearance::{
     ThemeMode, WindowChrome, WindowChromeStatus, apply_window_chrome, is_window_maximized,
     pick_accent_foreground, query_os_appearance, resolve_appearance,
 };
+use albumen_core_api::settings::AnimationSetting;
 #[cfg(windows)]
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use slint::{Color, ComponentHandle};
@@ -21,12 +22,57 @@ use slint::{Color, ComponentHandle};
 #[cfg(windows)]
 use slint_borderless::{CaptionButton, ClientArea, FrameController, FrameEvent, FrameOptions};
 
-use crate::{AppWindow, Metrics, Theme};
+use crate::{AppWindow, DesktopStyle, Metrics, Theme, format::UiLocale};
+
+/// Keep the same library layout on every desktop. An empty font family
+/// delegates shaping and system font selection to the platform backend.
+pub(crate) fn apply_desktop_style(ui: &AppWindow, locale: UiLocale) {
+    let metrics = ui.global::<Metrics>();
+    metrics.set_windows_chrome(cfg!(windows));
+    metrics.set_font_family(
+        match (cfg!(windows), locale) {
+            (true, UiLocale::ZhCn) => "Microsoft YaHei UI",
+            (true, UiLocale::En) => "Segoe UI",
+            (false, _) => "",
+        }
+        .into(),
+    );
+    #[cfg(target_os = "macos")]
+    metrics.set_font_size_body(13.);
+    ui.global::<Theme>().set_style(desktop_style());
+}
+
+/// The design language of the desktop that the app runs on.
+fn desktop_style() -> DesktopStyle {
+    if cfg!(windows) {
+        return DesktopStyle::Windows;
+    }
+    let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+    if desktop
+        .split(':')
+        .any(|name| name.eq_ignore_ascii_case("kde"))
+    {
+        DesktopStyle::Plasma
+    } else {
+        DesktopStyle::Gnome
+    }
+}
+
+/// Accent of a desktop that does not tell which one the user chose.
+fn default_accent() -> [u8; 4] {
+    match desktop_style() {
+        DesktopStyle::Windows => [0x00, 0x67, 0xc0, 0xff],
+        DesktopStyle::Gnome => [0x35, 0x84, 0xe4, 0xff],
+        DesktopStyle::Plasma => [0x3d, 0xae, 0xe9, 0xff],
+    }
+}
 
 /// Default title bar height in logical pixels (matches `Metrics.toolbar-height`).
 pub(crate) const TITLEBAR_HEIGHT_PX: f32 = 48.0;
-/// Default Win11 caption button width in logical pixels (matches `slint-borderless`).
-pub(crate) const CAPTION_BUTTON_WIDTH_PX: f32 = 46.0;
+/// Default Win11 caption button width in logical pixels (matches `WindowButtons` in
+/// `title-bar.slint`).
+#[cfg(windows)]
+const CAPTION_BUTTON_WIDTH_PX: f32 = 46.0;
 
 /// Interactive client-area rectangle inside the custom title bar (logical pixels,
 /// measured from the left edge of the window).
@@ -38,15 +84,40 @@ pub(crate) struct TitleBarClientRect {
     pub height: f32,
 }
 
+/// Window creation, decoration changes and DPI changes can each deliver a
+/// resize. Compare the final client, render and layout sizes independently.
+#[cfg(windows)]
+pub(crate) fn viewport_matches_client(ui: &AppWindow) -> bool {
+    let window = ui.window();
+    let client = extract_win32_hwnd(window).and_then(albumen_core_api::appearance::client_size);
+    let size = window.size();
+    let layout = slint::LogicalSize::new(ui.get_layout_width(), ui.get_layout_height())
+        .to_physical(window.scale_factor());
+    let matches = client == Some((size.width, size.height))
+        && layout.width.abs_diff(size.width) <= 1
+        && layout.height.abs_diff(size.height) <= 1;
+    eprintln!(
+        "albumen viewport: client={client:?}, surface={}x{}, content={}x{}, scale={}",
+        size.width,
+        size.height,
+        layout.width,
+        layout.height,
+        window.scale_factor()
+    );
+    matches
+}
+
 /// UI-thread controller owning the native borderless frame and live OS theme listener.
 pub(crate) struct AppChrome {
     #[cfg(windows)]
     frame: Option<FrameController>,
     theme_mode: Rc<Cell<ThemeMode>>,
+    animations: Rc<Cell<AnimationSetting>>,
     hc_override: Rc<Cell<Option<bool>>>,
     want_mica: Cell<bool>,
     hwnd: Cell<Option<isize>>,
     live_chrome: RefCell<Option<WindowChrome>>,
+    fullscreen: Cell<bool>,
     last_appearance: Rc<Cell<PlatformAppearance>>,
     mica_active: Cell<bool>,
 }
@@ -59,6 +130,7 @@ impl AppChrome {
     pub(crate) fn attach(
         component: &AppWindow,
         mode: ThemeMode,
+        animations: AnimationSetting,
         initial_hc_override: Option<bool>,
         want_mica: bool,
         min_size: Option<(f32, f32)>,
@@ -69,6 +141,7 @@ impl AppChrome {
         if let Some(hc) = initial_hc_override {
             resolved.high_contrast = hc;
         }
+        resolved.reduced_motion = reduces_motion(animations, resolved.reduced_motion);
         apply_appearance_to_slint(component, resolved);
 
         let theme_mode = Rc::new(Cell::new(mode));
@@ -101,10 +174,12 @@ impl AppChrome {
             #[cfg(windows)]
             frame,
             theme_mode,
+            animations: Rc::new(Cell::new(animations)),
             hc_override,
             want_mica: Cell::new(want_mica),
             hwnd: Cell::new(None),
             live_chrome: RefCell::new(None),
+            fullscreen: Cell::new(false),
             last_appearance,
             mica_active: Cell::new(false),
         });
@@ -116,6 +191,12 @@ impl AppChrome {
             ctrl.on_event(move |event| match event {
                 FrameEvent::Installed => {
                     if let (Some(chrome), Some(ui)) = (weak_self.upgrade(), weak_ui.upgrade()) {
+                        // The listener may have been there first. Windows asks the one that
+                        // was installed last, which has to be ours in full screen.
+                        let earlier = chrome.live_chrome.borrow_mut().take();
+                        if let Some(earlier) = earlier {
+                            earlier.detach();
+                        }
                         let _ = chrome.try_attach_native_theme(&ui);
                     }
                 }
@@ -124,12 +205,19 @@ impl AppChrome {
                     on_caption_hover(code);
                 }
                 FrameEvent::Failed(err) => {
+                    if let Some(ui) = weak_ui.upgrade() {
+                        ui.global::<Metrics>().set_windows_chrome(false);
+                    }
                     eprintln!("albumen chrome: borderless attach failed: {err}");
                 }
                 FrameEvent::Detached => {}
             });
         }
 
+        #[cfg(windows)]
+        if this.frame.is_none() {
+            component.global::<Metrics>().set_windows_chrome(false);
+        }
         this.try_attach_native_theme(component);
         this
     }
@@ -155,6 +243,7 @@ impl AppChrome {
         let want_mica = self.want_mica.get();
         let weak_ui = component.as_weak();
         let theme_mode = Rc::clone(&self.theme_mode);
+        let animations = Rc::clone(&self.animations);
         let hc_override = Rc::clone(&self.hc_override);
         let last_appearance = Rc::clone(&self.last_appearance);
         let hwnd_copy = hwnd;
@@ -164,6 +253,7 @@ impl AppChrome {
             if let Some(hc) = hc_override.get() {
                 resolved.high_contrast = hc;
             }
+            resolved.reduced_motion = reduces_motion(animations.get(), os.reduced_motion);
             last_appearance.set(resolved);
             let _ = apply_window_chrome(hwnd_copy, resolved, want_mica);
             if let Some(ui) = weak_ui.upgrade() {
@@ -171,10 +261,24 @@ impl AppChrome {
             }
         });
 
+        if status.build_number < 22_000 {
+            component
+                .global::<Metrics>()
+                .set_symbol_font("Segoe MDL2 Assets".into());
+        }
         self.hwnd.set(Some(hwnd));
         self.mica_active.set(status.mica_active);
+        chrome.set_fullscreen(self.fullscreen.get());
         *self.live_chrome.borrow_mut() = Some(chrome);
         status
+    }
+
+    /// In full screen, the corner with the buttons of the window belongs to the viewer.
+    pub(crate) fn set_fullscreen(&self, fullscreen: bool) {
+        self.fullscreen.set(fullscreen);
+        if let Some(chrome) = &*self.live_chrome.borrow() {
+            chrome.set_fullscreen(fullscreen);
+        }
     }
 
     /// Updates interactive Slint control rectangles inside the custom title bar.
@@ -198,10 +302,21 @@ impl AppChrome {
     /// Switches user [`ThemeMode`] live, syncing `Theme`, `Metrics`, and DWM chrome.
     pub(crate) fn set_theme_mode(&self, component: &AppWindow, mode: ThemeMode) {
         self.theme_mode.set(mode);
-        let mut resolved = resolve_appearance(mode, query_os_appearance());
+        self.apply_os_appearance(component, query_os_appearance());
+    }
+
+    pub(crate) fn set_animations(&self, component: &AppWindow, setting: AnimationSetting) {
+        self.animations.set(setting);
+        self.apply_os_appearance(component, query_os_appearance());
+    }
+
+    /// Combines `os` with the user's theme and contrast choices and shows the result.
+    pub(crate) fn apply_os_appearance(&self, component: &AppWindow, os: PlatformAppearance) {
+        let mut resolved = resolve_appearance(self.theme_mode.get(), os);
         if let Some(hc) = self.hc_override.get() {
             resolved.high_contrast = hc;
         }
+        resolved.reduced_motion = reduces_motion(self.animations.get(), os.reduced_motion);
         self.last_appearance.set(resolved);
         apply_appearance_to_slint(component, resolved);
         if let Some(hwnd) = self.hwnd.get() {
@@ -214,14 +329,7 @@ impl AppChrome {
     pub(crate) fn toggle_high_contrast(&self, component: &AppWindow) -> bool {
         let next = !self.last_appearance.get().high_contrast;
         self.hc_override.set(Some(next));
-        let mut resolved = resolve_appearance(self.theme_mode.get(), query_os_appearance());
-        resolved.high_contrast = next;
-        self.last_appearance.set(resolved);
-        apply_appearance_to_slint(component, resolved);
-        if let Some(hwnd) = self.hwnd.get() {
-            let status = apply_window_chrome(hwnd, resolved, self.want_mica.get());
-            self.mica_active.set(status.mica_active);
-        }
+        self.apply_os_appearance(component, query_os_appearance());
         next
     }
 
@@ -264,9 +372,19 @@ pub(crate) fn apply_appearance_to_slint(component: &AppWindow, appearance: Platf
     theme.set_dark(appearance.is_dark);
     theme.set_high_contrast(appearance.high_contrast);
 
-    if let Some(accent) = appearance.accent_rgba {
-        theme.set_accent_color(rgba_to_slint(accent));
-        theme.set_accent_text_on_fill(rgba_to_slint(pick_accent_foreground(accent)));
+    let accent = appearance.accent_rgba.unwrap_or_else(default_accent);
+    theme.set_accent_color(rgba_to_slint(accent));
+    theme.set_accent_text_on_fill(if cfg!(windows) {
+        rgba_to_slint(pick_accent_foreground(accent))
+    } else {
+        // GNOME and Plasma write in white on every accent.
+        Color::from_rgb_u8(255, 255, 255)
+    });
+    if !cfg!(windows) {
+        // Links and marks on the canvas need more contrast than a filled button.
+        let accent = rgba_to_slint(accent);
+        theme.set_accent_text_light(accent.darker(0.25));
+        theme.set_accent_text_dark(accent.brighter(0.35));
     }
 
     if let Some(hc) = appearance.high_contrast_palette {
@@ -282,6 +400,14 @@ pub(crate) fn apply_appearance_to_slint(component: &AppWindow, appearance: Platf
 
     let metrics = component.global::<Metrics>();
     metrics.set_reduced_motion(appearance.reduced_motion);
+}
+
+const fn reduces_motion(setting: AnimationSetting, system: bool) -> bool {
+    match setting {
+        AnimationSetting::FollowSystem => system,
+        AnimationSetting::On => false,
+        AnimationSetting::Reduced => true,
+    }
 }
 
 const fn rgba_to_slint(rgba: [u8; 4]) -> Color {

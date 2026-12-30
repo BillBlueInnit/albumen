@@ -1,0 +1,273 @@
+// The bar above the content: where you are, and what can be done here. While photos are
+// selected, it offers what can be done with them instead.
+import { Motion } from "../motion.slint";
+import { Theme, Metrics } from "../theme.slint";
+import { Glyph } from "../widgets/glyph.slint";
+import { Label, Caption, Button, ButtonKind, IconButton, Segment, SegmentBar } from "../widgets/controls.slint";
+import { Periods, PeriodLevel } from "../pages/periods.slint";
+import { Library, AppView, LibraryDialog } from "../pages/library.slint";
+import { GridState } from "../pages/timeline-grid.slint";
+
+component Separator inherits Rectangle {
+    width: 9px;
+    Rectangle { width: 1px; height: 20px; background: Theme.subtle-border; }
+}
+
+export component Header inherits Rectangle {
+    in property <bool> info-open;
+    in property <bool> interactive: true;
+    callback toggle-info();
+    callback filter-search();
+
+    private property <bool> selecting: Library.shows-grid && GridState.selected-count > 0;
+    private property <bool> narrow: root.width < 620px;
+    private property <bool> tiny: root.width < 420px;
+    // The timeline can be looked at by year and by month as well.
+    private property <bool> levelled: Library.view == AppView.timeline && GridState.item-count > 0;
+
+    accessible-role: region;
+    accessible-label: Library.title;
+
+    // Where you are.
+    HorizontalLayout {
+        visible: !root.selecting;
+        padding-left: Library.is-open ? 10px : Metrics.grid-padding-x;
+        padding-right: 12px;
+        spacing: 4px;
+        if Library.is-open : Rectangle {
+            width: 36px;
+            IconButton {
+                y: (parent.height - self.height) / 2;
+                enabled: root.interactive && !root.selecting;
+                icon: "back";
+                label: @tr("Back");
+                keys: "Alt ←";
+                clicked => { Library.go-back(); }
+            }
+        }
+        HorizontalLayout {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            spacing: 2px;
+            alignment: start;
+            // Folders above the open one.
+            for crumb[index] in Library.crumbs : HorizontalLayout {
+                visible: !root.narrow;
+                width: root.narrow ? 0px : self.preferred-width;
+                Button {
+                    y: (parent.height - self.height) / 2;
+                    enabled: root.interactive && !root.selecting;
+                    kind: ButtonKind.subtle;
+                    label: crumb;
+                    least-width: 0px;
+                    clicked => { Library.open-crumb(index); }
+                }
+                Rectangle {
+                    width: 12px;
+                    Glyph { width: 10px; height: 10px; name: "right"; ink: Theme.text-secondary; }
+                }
+                Rectangle { width: 6px; }
+            }
+            Text {
+                text: Library.title;
+                color: Theme.text-primary;
+                font-family: Metrics.font-family;
+                font-size: root.tiny ? 18px : 22px;
+                font-weight: 600;
+                vertical-alignment: center;
+                overflow: elide;
+                min-width: 40px;
+            }
+            if Library.count-label != "" && !root.tiny : Rectangle {
+                width: count.preferred-width + 12px;
+                count := Caption { x: 12px; y: (parent.height - self.height) / 2 + 3px; text: Library.count-label; }
+            }
+        }
+        HorizontalLayout {
+            spacing: 2px;
+            alignment: end;
+            if Library.view == AppView.albums && !Library.is-open : Rectangle {
+                // In line with the cards below.
+                width: new-album.width + 8px;
+                new-album := Button {
+                    x: 0px;
+                    y: (parent.height - self.height) / 2;
+                    enabled: root.interactive;
+                    icon: "plus";
+                    label: @tr("New Album");
+                    clicked => { Library.new-album(); }
+                }
+            }
+            if Library.is-custom-album : Rectangle {
+                width: 68px;
+                IconButton {
+                    x: 0px;
+                    enabled: root.interactive && !root.selecting;
+                    icon: "edit";
+                    label: @tr("Rename Album");
+                    clicked => { Library.dialog-text = Library.title; Library.dialog = LibraryDialog.rename-album; }
+                }
+                IconButton {
+                    x: 34px;
+                    enabled: root.interactive && !root.selecting;
+                    icon: "trash";
+                    label: @tr("Delete Album");
+                    clicked => { Library.dialog = LibraryDialog.delete-album; }
+                }
+            }
+            if Library.can-add-folder && Library.has-folders && (Library.view == AppView.timeline || Library.view == AppView.folders) && !Library.is-open : Rectangle {
+                width: root.narrow ? 34px : add-folder.width + 4px;
+                add-folder := Button {
+                    visible: !root.narrow;
+                    y: (parent.height - self.height) / 2;
+                    enabled: root.interactive && !root.selecting && !root.narrow;
+                    kind: ButtonKind.subtle;
+                    icon: "add-folder";
+                    label: @tr("Add Folder");
+                    clicked => { Library.add-folder(); }
+                }
+                if root.narrow : IconButton {
+                    enabled: root.interactive && !root.selecting;
+                    icon: "add-folder";
+                    label: @tr("Add Folder");
+                    clicked => { Library.add-folder(); }
+                }
+            }
+            // Nothing here moves when the level changes, so the same button stays under the pointer.
+            if (Library.shows-grid || root.levelled) && GridState.item-count > 0 && !root.tiny : Rectangle {
+                width: 68px;
+                IconButton {
+                    x: 0px;
+                    enabled: root.interactive && !root.selecting;
+                    is-enabled: Library.shows-grid;
+                    icon: "minus";
+                    label: @tr("Smaller thumbnails");
+                    keys: "Ctrl −";
+                    clicked => { GridState.zoom-density(-1); }
+                }
+                IconButton {
+                    x: 34px;
+                    enabled: root.interactive && !root.selecting;
+                    is-enabled: Library.shows-grid;
+                    icon: "plus";
+                    label: @tr("Larger thumbnails");
+                    keys: "Ctrl +";
+                    clicked => { GridState.zoom-density(1); }
+                }
+            }
+            // How closely to look at the timeline.
+            if root.levelled : Rectangle {
+                width: levels.width + 6px;
+                levels := SegmentBar {
+                    x: 6px;
+                    y: (parent.height - self.height) / 2;
+                    Segment {
+                        enabled: root.interactive && !root.selecting;
+                        label: @tr("Years");
+                        active: Periods.level == PeriodLevel.years;
+                        clicked => { Periods.choose(PeriodLevel.years); }
+                    }
+                    Segment {
+                        enabled: root.interactive && !root.selecting;
+                        label: @tr("Months");
+                        active: Periods.level == PeriodLevel.months;
+                        clicked => { Periods.choose(PeriodLevel.months); }
+                    }
+                    Segment {
+                        enabled: root.interactive && !root.selecting;
+                        label: @tr("All");
+                        active: Periods.level == PeriodLevel.all;
+                        clicked => { Periods.choose(PeriodLevel.all); }
+                    }
+                }
+            }
+        }
+    }
+
+    // What to do with the selected photos.
+    if root.selecting : Rectangle {
+        private property <float> entered: 0;
+        animate entered { duration: Motion.effects; easing: Motion.effects-curve; }
+        init => { if self.entered == 0 { self.entered = 1; } }
+        opacity: self.entered;
+        HorizontalLayout {
+            padding-left: 10px;
+            padding-right: 12px;
+            spacing: 2px;
+            Rectangle {
+                width: 36px;
+                IconButton {
+                    enabled: root.interactive;
+                    icon: "close";
+                    label: @tr("Clear Selection");
+                    keys: "Esc";
+                    clicked => { GridState.clear-selection(); }
+                }
+            }
+            Label {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                text: Library.selection-label;
+                font-size: 16px;
+                font-weight: 600;
+            }
+            Rectangle {
+                width: 34px;
+                IconButton {
+                    enabled: root.interactive;
+                    icon: Library.selection-is-favorite ? "heart-filled" : "heart";
+                    tint: Library.selection-is-favorite ? Theme.favorite : Theme.text-primary;
+                    checkable: true;
+                    active: false;
+                    label: Library.selection-is-favorite ? @tr("Remove from Favorites") : @tr("Add to Favorites");
+                    keys: "F";
+                    clicked => { Library.toggle-favorite(false); }
+                }
+            }
+            Rectangle {
+                width: 34px;
+                IconButton {
+                    enabled: root.interactive;
+                    icon: "add-album";
+                    label: @tr("Add to Album");
+                    clicked => { Library.choose-album(false); }
+                }
+            }
+            Rectangle {
+                width: 34px;
+                IconButton {
+                    enabled: root.interactive;
+                    icon: "info";
+                    label: @tr("Info");
+                    keys: "F2";
+                    checkable: true;
+                    active: root.info-open;
+                    clicked => { root.toggle-info(); }
+                }
+            }
+            Separator {}
+            if Library.is-custom-album : Rectangle {
+                width: remove.width + 4px;
+                remove := Button {
+                    y: (parent.height - self.height) / 2;
+                    enabled: root.interactive;
+                    kind: ButtonKind.subtle;
+                    icon: "remove";
+                    label: @tr("Remove from Album");
+                    clicked => { Library.remove-from-album(false); }
+                }
+            }
+            Rectangle {
+                width: 34px;
+                IconButton {
+                    enabled: root.interactive;
+                    icon: "trash";
+                    label: @tr("Move to Recycle Bin");
+                    keys: "Del";
+                    tint: Theme.status-error;
+                    clicked => { Library.recycle(false); }
+                }
+            }
+        }
+    }
+}
