@@ -149,7 +149,7 @@ impl ViewerSnapshot {
     }
 }
 
-fn push_source_rect(ui: &AppWindow, rect: SourceRect) {
+pub(super) fn push_source_rect(ui: &AppWindow, rect: SourceRect) {
     let state = ui.global::<ViewerState>();
     state.set_source_x(rect.x);
     state.set_source_y(rect.y);
@@ -157,7 +157,7 @@ fn push_source_rect(ui: &AppWindow, rect: SourceRect) {
     state.set_source_h(rect.height);
 }
 
-fn clear_image(ui: &AppWindow) {
+pub(super) fn clear_image(ui: &AppWindow) {
     let state = ui.global::<ViewerState>();
     state.set_detail_w(0.);
     state.set_detail(Image::default());
@@ -189,7 +189,7 @@ pub(super) fn show_stand_in(ui: &AppWindow, image: &Image) {
 }
 
 /// Thumbnail shown in place of the photo until it is decoded.
-fn set_preview(ui: &AppWindow, preview: Option<Image>) {
+pub(super) fn set_preview(ui: &AppWindow, preview: Option<Image>) {
     let state = ui.global::<ViewerState>();
     state.set_has_preview(preview.is_some());
     state.set_preview(preview.unwrap_or_default());
@@ -242,22 +242,6 @@ impl AppShell {
             grid.on_scroll_by(0.);
         }
         self.open_tile(index, true);
-    }
-
-    /// A quick look at a photo that is not a tile of the library.
-    pub(super) fn look_at(&self, id: FileId, path: PathBuf, tile: SourceRect, preview: Image) {
-        if self.viewer.borrow().is_open() {
-            return;
-        }
-        let size = preview.size();
-        let hint = OpenHint {
-            quick: true,
-            around: vec![(id, path.clone())],
-            tile,
-            size: Some((size.width, size.height)),
-            preview: Some(preview),
-        };
-        self.open_with_hint(path, hint);
     }
 
     /// Space was let go. Anything else that is open stays.
@@ -724,10 +708,8 @@ impl AppShell {
         };
         // Go back to the tile of the photo that is shown now.
         let quick = ui.global::<ViewerState>().get_quick();
-        let tile = self.viewer_item().and_then(|item| {
-            if quick {
-                return None;
-            }
+        let sample = self.sample.take_tile();
+        let tile = self.viewer_item().filter(|_| !quick).and_then(|item| {
             let mut grid = self.grid.try_borrow_mut().ok()?;
             let index = grid.index_of(item)?;
             grid.ensure_item_visible(index);
@@ -744,7 +726,7 @@ impl AppShell {
             let Ok(mut viewer) = self.viewer.try_borrow_mut() else {
                 return;
             };
-            viewer.close(tile)
+            viewer.close(tile.or(sample))
         };
         push_source_rect(&ui, target);
         if !quick && ui.window().is_fullscreen() {

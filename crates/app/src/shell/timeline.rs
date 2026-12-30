@@ -75,6 +75,14 @@ pub(super) fn wire(ui: &AppWindow) {
             }
         });
     });
+    grid.on_quick_view_at(|x, y| {
+        with_shell(|shell| {
+            let at = shell.grid.try_borrow().ok();
+            if let Some(index) = at.and_then(|grid| grid.item_at(x.into(), y.into())) {
+                shell.quick_view(index);
+            }
+        });
+    });
     grid.on_end_quick_view(|| with_shell(AppShell::end_quick_view));
     grid.on_prepare_menu(|idx| with_shell(|shell| shell.prepare_menu(idx)));
     grid.on_go_back(|| with_shell(AppShell::go_back));

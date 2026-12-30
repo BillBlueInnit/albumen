@@ -1,7 +1,7 @@
 // Settings as one page of cards. Everything is visible at once, so nothing has to be
 // searched for behind a heading.
 import { ViewerState } from "../viewer/viewer-state.slint";
-import { Filmstrip } from "../viewer/filmstrip.slint";
+import { Filmstrip, StripItem } from "../viewer/filmstrip.slint";
 import { Motion } from "../motion.slint";
 import { Theme, Metrics, FocusRing } from "../theme.slint";
 import { Glyph } from "../widgets/glyph.slint";
@@ -27,9 +27,11 @@ export global SettingsState {
     in property <int> auto-scan; // live, startup, off
     in property <int> animations;
     in property <int> language; // system, Chinese, English
-    // One of the newest photos, to try a quick look on.
+    // Painted pictures, to try the strip and a quick look with.
     in property <bool> has-sample;
     in property <image> sample;
+    in property <[StripItem]> strip;
+    in property <int> strip-reach: 20;
     in property <[RootItem]> roots;
 
     in property <bool> integration-supported: true;
@@ -132,11 +134,9 @@ component Row inherits Rectangle {
     }
 }
 
-// The strip with real photos. It can be pulled, clicked, scrolled and moved with the arrow keys.
+// The strip with some pictures. It can be pulled, clicked, scrolled and moved with the arrow keys.
 component StripPreview inherits FocusScope {
     private property <int> tried;
-    private property <int> first: ViewerState.strip-first - ViewerState.strip-place;
-    private property <int> last: ViewerState.strip-last - ViewerState.strip-place;
     private property <bool> keyed;
     private property <float> shown: ViewerState.strip-size > 0 ? 1 : 0;
     animate shown { duration: Motion.spatial; easing: Motion.effects-curve; }
@@ -144,7 +144,7 @@ component StripPreview inherits FocusScope {
     enabled: ViewerState.strip-size > 0;
     function go(by: int) {
         strip.stop();
-        root.tried = clamp(root.tried + by, root.first, root.last);
+        root.tried = clamp(root.tried + by, -SettingsState.strip-reach, SettingsState.strip-reach);
     }
     key-pressed(event) => {
         if event.text == Key.LeftArrow || event.text == Key.RightArrow {
@@ -167,17 +167,17 @@ component StripPreview inherits FocusScope {
             strip := Filmstrip {
                 width: parent.width - 24px;
                 y: (parent.height - self.height) / 2;
-                items: ViewerState.strip;
+                items: SettingsState.strip;
                 size-step: ViewerState.strip-size;
-                current: ViewerState.strip-place + root.tried;
-                first: ViewerState.strip-first;
-                last: ViewerState.strip-last;
+                current: root.tried;
+                first: -SettingsState.strip-reach;
+                last: SettingsState.strip-reach;
                 glides: true;
                 private property <bool> pointed-at: self.has-hover;
                 changed pointed-at => { if self.pointed-at { root.focus(); } }
                 grabbed => { root.keyed = false; root.focus(); }
-                pulled(at) => { root.tried = clamp(at - ViewerState.strip-place, root.first, root.last); }
-                chosen(at) => { root.tried = clamp(at - ViewerState.strip-place, root.first, root.last); }
+                pulled(at) => { root.tried = at; }
+                chosen(at) => { root.tried = at; }
                 scroll(dx, dy, ctrl) => { root.go(ViewerState.scroll-photo(dx, dy, ctrl, 0px, 0px, true)); }
             }
             if root.has-focus && root.keyed : FocusRing { ring-radius: Metrics.radius-overlay; }
@@ -197,14 +197,14 @@ component QuickPreview inherits FocusScope {
     animate room-w, room-h { duration: Motion.spatial; easing: Motion.spatial-curve; }
     private property <bool> keyed;
     private property <bool> looking: ViewerState.open;
-    height: 142px;
+    height: window.height + 34px;
 
     // The page takes the keyboard back after a look. The photo gets it again if it is pointed at.
     changed looking => { if !self.looking && hover.has-hover { back.start(); } }
     back := Timer { interval: 10ms; running: false; triggered => { self.stop(); root.focus(); } }
     key-pressed(event) => {
         if event.text == Key.Space {
-            if !event.repeat {
+            if !event.repeat && SettingsState.has-sample {
                 root.keyed = !hover.has-hover;
                 SettingsState.look-at-sample(tile.absolute-position.x, tile.absolute-position.y, tile.width, tile.height);
             }
@@ -221,26 +221,45 @@ component QuickPreview inherits FocusScope {
     accessible-label: @tr("Quick Look");
     accessible-description: hint.text;
 
+    // A small copy of this window with a photo in front of its library.
     window := Rectangle {
         x: 16px;
         y: 0px;
         width: root.window-width * root.zoom;
         height: root.window-height * root.zoom;
-        border-radius: Metrics.radius-tile;
-        border-width: 1px;
-        border-color: Theme.subtle-border;
-        background: Theme.placeholder;
+        border-radius: 6px;
+        clip: true;
+        background: Theme.canvas;
+        private property <length> square: (self.width - 22px) / 6;
+        for i in 24 : Rectangle {
+            x: 6px + mod(i, 6) * (window.square + 2px);
+            y: 14px + floor(i / 6) * (window.square + 2px);
+            width: window.square;
+            height: window.square;
+            border-radius: 2px;
+            background: Theme.text-disabled;
+        }
+        Rectangle { background: Theme.scrim; }
+        for i in 3 : Rectangle {
+            x: parent.width - 10px - i * 7px;
+            y: 5px;
+            width: 4px;
+            height: 4px;
+            border-radius: 2px;
+            background: Theme.text-secondary;
+        }
         Rectangle {
             width: min(root.room-w, root.room-h * root.ratio);
             height: min(root.room-h, root.room-w / max(0.001, root.ratio));
             border-radius: 3px;
-            background: Theme.text-secondary;
             clip: true;
+            background: Theme.placeholder;
             Image { width: parent.width; height: parent.height; source: SettingsState.sample; image-fit: cover; }
         }
+        Rectangle { border-radius: 6px; border-width: 1px; border-color: Theme.divider; }
     }
     tile := Rectangle {
-        x: window.x + window.width + 16px;
+        x: window.x + window.width + 24px;
         y: 0px;
         width: min(window.height, max(48px, root.width - self.x - 16px));
         height: self.width;
@@ -260,17 +279,19 @@ component QuickPreview inherits FocusScope {
         height: tile.height;
         ring-radius: Metrics.radius-tile;
     }
-    hint := Text {
-        x: tile.x + tile.width + 16px;
+    Caption {
+        x: window.x;
+        y: window.height + 4px;
+        width: window.width + 16px;
+        height: 18px;
+        text: @tr("Size in this window");
+    }
+    hint := Caption {
+        x: tile.x;
+        y: window.height + 4px;
         width: max(0px, root.width - self.x - 16px);
-        height: tile.height;
-        visible: self.width >= 90px;
-        text: @tr("Point at the photo and hold Space to try it.");
-        color: Theme.text-secondary;
-        font-family: Metrics.font-family;
-        font-size: Metrics.font-size-caption;
-        wrap: word-wrap;
-        vertical-alignment: center;
+        height: 18px;
+        text: @tr("Try it: point here and hold Space");
     }
 }
 
@@ -284,8 +305,9 @@ export component SettingsView inherits Flickable {
     in property <length> window-width: root.width;
     in property <length> window-height: root.height;
     // A wide window shows two columns side by side, so nothing has to be scrolled there and no
-    // side stays empty.
-    private property <bool> wide: root.width >= 1060px;
+    // side stays empty. The window decides about it, because opening the navigation should move
+    // the page and not arrange it anew.
+    private property <bool> wide: root.window-width >= 1308px && root.width >= 900px;
     private property <length> gap: 24px;
     private property <length> column: root.wide ? min(1280px, (root.width - 2 * root.pad - root.gap) / 2) : root.width - 2 * root.pad;
     private property <length> top: 4px;
@@ -453,8 +475,8 @@ export component SettingsView inherits Flickable {
                     }
                 }
             }
-            // What it will look like, with real photos. It can be tried out, too.
-            if ViewerState.has-strip : StripPreview {}
+            // What it will look like. It can be tried out, too.
+            StripPreview {}
             Row {
                 icon: "fullscreen";
                 title: @tr("Quick Look");
@@ -470,7 +492,7 @@ export component SettingsView inherits Flickable {
                     }
                 }
             }
-            if SettingsState.has-sample : QuickPreview { window-width: root.window-width; window-height: root.window-height; }
+            QuickPreview { window-width: root.window-width; window-height: root.window-height; }
             Row {
                 icon: "general";
                 title: @tr("High contrast");

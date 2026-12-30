@@ -328,6 +328,18 @@ impl GridLayout {
         idx.ok().and_then(|i| self.sections.get(i))
     }
 
+    /// The item at a place in the document, which can also be a gap or a date.
+    pub(crate) fn item_at(&self, x: f64, doc_y: f64) -> Option<usize> {
+        let section = self.section_for_y(doc_y)?;
+        let cell = |along: f64| {
+            let at = (along / self.row_stride).floor();
+            (at >= 0.0 && along - at * self.row_stride < self.tile_size).then_some(at as usize)
+        };
+        let column = cell(x - self.padding_x()).filter(|&column| column < self.columns)?;
+        let item = cell(doc_y - section.grid_y_start)? * self.columns + column;
+        (item < section.item_count as usize).then(|| section.first_item_index as usize + item)
+    }
+
     /// Computes document-space square bounds for `item_index`.
     pub(crate) fn item_rect(&self, item_index: usize) -> Option<ItemRect> {
         let section = self.section_for_item(item_index)?;

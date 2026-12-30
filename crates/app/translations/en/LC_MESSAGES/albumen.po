@@ -545,9 +545,6 @@ msgstr "Playback controls"
 msgid "Playback position"
 msgstr "Playback position"
 
-msgid "Point at the photo and hold Space to try it."
-msgstr "Point at the photo and hold Space to try it."
-
 msgid "Populated"
 msgstr "Populated"
 
@@ -722,6 +719,9 @@ msgstr "Shows a photo of the library for as long as you point at it and hold Spa
 msgid "Similar Photos"
 msgstr "Similar Photos"
 
+msgid "Size in this window"
+msgstr "Size in this window"
+
 msgid "Small"
 msgstr "Small"
 
@@ -838,6 +838,9 @@ msgstr "Tools"
 
 msgid "Try fewer or other words, or reset the filters."
 msgstr "Try fewer or other words, or reset the filters."
+
+msgid "Try it: point here and hold Space"
+msgstr "Try it: point here and hold Space"
 
 msgid "Turned off in the system settings"
 msgstr "Turned off in the system settings"

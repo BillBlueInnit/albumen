@@ -839,3 +839,58 @@ fn the_bars_leave_sooner_after_opening_and_trembling_does_not_count() {
         wait(1_000);
     }
 }
+
+/// Two fingers pull the strip like a hand does, in the viewer and in the settings.
+#[test]
+fn two_fingers_pull_the_strip_and_let_it_roll() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    platform::set_platform(Box::new(TestPlatform(window.clone()))).expect("software backend");
+    let ui = AppWindow::new().unwrap();
+    chrome::apply_desktop_style(&ui, UiLocale::En);
+    ui.show().unwrap();
+    window.set_size(LogicalSize::new(1000., 700.));
+    let state = ui.global::<ViewerState>();
+    state.set_has_strip(true);
+    state.set_strip_first(-40);
+    state.set_strip_last(40);
+    let weak = ui.as_weak();
+    state.on_skim_to(move |at| weak.unwrap().global::<ViewerState>().set_strip_place(at));
+    state.set_open(true);
+    advance(500);
+    draw(&window);
+    let position = LogicalPosition::new(500., 660.);
+    window.dispatch_event(WindowEvent::PointerMoved { position });
+    let swipe = |by: f32| {
+        window.dispatch_event(WindowEvent::PointerScrolled {
+            position,
+            delta_x: by,
+            delta_y: 1.,
+        });
+        advance(16);
+    };
+    // Slowly, one photo per width of a picture.
+    for _ in 0..40 {
+        swipe(-3.4);
+    }
+    let pulled = state.get_strip_place();
+    assert!((3..=4).contains(&pulled), "{pulled}");
+    for _ in 0..40 {
+        advance(16);
+    }
+    assert_eq!(
+        state.get_strip_place(),
+        pulled,
+        "slow fingers set nothing off"
+    );
+    for _ in 0..12 {
+        swipe(20.);
+    }
+    let left = state.get_strip_place();
+    assert!(left < pulled - 5, "{left}");
+    let pointer = ui.global::<crate::Pointer>();
+    pointer.set_lifted(pointer.get_lifted() + 1);
+    for _ in 0..120 {
+        advance(16);
+    }
+    assert!(state.get_strip_place() < left - 5, "it rolls on");
+}

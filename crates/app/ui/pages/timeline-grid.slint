@@ -1,5 +1,8 @@
 // The photo grid. Rust places a fixed set of reused tiles, so its cost does not depend on
 // the size of the library (`src/controllers/grid/mod.rs`).
+import { ViewerState } from "../viewer/viewer-state.slint";
+import { AlbumLook } from "album-look.slint";
+import { Pointer } from "../pointer.slint";
 import { Motion } from "../motion.slint";
 import { Theme, Metrics, FocusRing } from "../theme.slint";
 import { Glyph } from "../widgets/glyph.slint";
@@ -96,6 +99,8 @@ export global GridState {
     // Shown while Space is held, for a tile or with -1 for the one that the keyboard is at. The
     // key can be let go before the preview has the keyboard.
     callback quick-view(int);
+    // For what is there now, which is not what the pointer entered if the photos have moved.
+    callback quick-view-at(length, length);
     callback end-quick-view();
     // Prepares the menu of a photo, or of the selection if the photo belongs to it.
     callback prepare-menu(int);
@@ -281,7 +286,11 @@ component GridTile inherits Rectangle {
 
     touch := TouchArea {
         pointer-event(event) => {
-            if event.kind == PointerEventKind.move { root.pointed(); }
+            if event.kind == PointerEventKind.move {
+                Pointer.x = self.absolute-position.x + self.mouse-x;
+                Pointer.y = self.absolute-position.y + self.mouse-y;
+                root.pointed();
+            }
             if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
                 root.pending-ctrl = event.modifiers.control;
                 root.pending-shift = event.modifiers.shift;
@@ -403,7 +412,7 @@ export component TimelineGrid inherits FocusScope {
     }
 
     key-released(event) => {
-        if event.text == Key.Space { GridState.end-quick-view(); }
+        if event.text == Key.Space { GridState.end-quick-view(); AlbumLook.end(); }
         EventResult.reject
     }
     key-pressed(event) => {
@@ -411,8 +420,11 @@ export component TimelineGrid inherits FocusScope {
             // The photo that was pointed at last, with the mouse or the arrow keys. Space does
             // nothing else here.
             if !event.repeat && !event.modifiers.control && !event.modifiers.shift && !event.modifiers.alt {
-                if root.by-keys { GridState.quick-view(-1); }
-                else if GridState.hovered-index >= 0 { GridState.quick-view(GridState.hovered-index); }
+                if Pointer.album >= 0 { AlbumLook.asked += 1; }
+                else if root.by-keys { GridState.quick-view(-1); }
+                else if GridState.hovered-index >= 0 || ground.has-hover || ViewerState.quick-pointed {
+                    GridState.quick-view-at(Pointer.x - root.absolute-position.x, Pointer.y - root.absolute-position.y);
+                }
             }
             return EventResult.accept;
         }
@@ -490,7 +502,7 @@ export component TimelineGrid inherits FocusScope {
 
     // Full-viewport wheel listener sits behind tiles so tiles still receive clicks,
     // and Slint bubbles unhandled wheel events from tiles right here.
-    TouchArea {
+    ground := TouchArea {
         width: parent.width;
         height: parent.height;
         scroll-event(event) => {
@@ -523,6 +535,10 @@ export component TimelineGrid inherits FocusScope {
             GridState.clear-selection();
         }
         pointer-event(event) => {
+            if event.kind == PointerEventKind.move {
+                Pointer.x = self.absolute-position.x + self.mouse-x;
+                Pointer.y = self.absolute-position.y + self.mouse-y;
+            }
             if event.kind == PointerEventKind.down {
                 root.keyboard = false;
                 root.focus();

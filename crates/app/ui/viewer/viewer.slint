@@ -355,7 +355,10 @@ export component PhotoViewer inherits FocusScope {
     }
     private property <length> info-width: root.info-wide(root.info-grown);
     // What the panel takes from the controls next to it.
-    private property <length> info-room: ViewerState.info-open ? root.info-width + root.info-margin : 0px;
+    // They give way as the panel comes in.
+    private property <float> info-out: ViewerState.info-open && !ViewerState.is-video ? 1 : 0;
+    animate info-out { duration: Motion.spatial; easing: Motion.effects-curve; }
+    private property <length> info-room: (root.info-width + root.info-margin) * root.info-out;
 
     // Both are read while closed. An animated property that was never read would start
     // at its target when the viewer opens for the first time.
@@ -882,8 +885,7 @@ export component PhotoViewer inherits FocusScope {
         }
 
         Rectangle {
-            private property <float> out: ViewerState.info-open && !ViewerState.is-video ? 1 : 0;
-            animate out { duration: Motion.spatial; easing: Motion.effects-curve; }
+            private property <float> out: root.info-out;
             x: parent.width - (root.info-width + root.info-margin) * self.out;
             y: right-bar.y + right-bar.height + 8px;
             width: root.info-width;

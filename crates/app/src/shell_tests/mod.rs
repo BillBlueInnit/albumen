@@ -648,8 +648,6 @@ fn settings_choices(window: &MinimalSoftwareWindow, ui: &AppWindow) {
     let calls = selected.clone();
     settings.on_set_language(move |n| calls.set(Some(("language", n))));
     let calls = selected.clone();
-    settings.on_set_quick_look(move |n| calls.set(Some(("look", n))));
-    let calls = selected.clone();
     settings.on_set_animations(move |n| calls.set(Some(("animations", n))));
     let calls = selected.clone();
     settings.on_set_viewer_backdrop(move |n| calls.set(Some(("backdrop", n))));
@@ -664,7 +662,6 @@ fn settings_choices(window: &MinimalSoftwareWindow, ui: &AppWindow) {
         ("animations", 518., 0, 1),
         ("backdrop", 578., 0, 2),
         ("strip", 638., 1, 0),
-        ("look", 698., 1, 0),
     ] {
         click(window, 1020., y);
         draw(window);

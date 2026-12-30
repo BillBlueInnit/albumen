@@ -1,0 +1,10 @@
+// Where the pointer was seen last, in the window. What lies below it can change without a
+// movement, when photos scroll or something opens above them.
+export global Pointer {
+    in-out property <length> x;
+    in-out property <length> y;
+    // The album that is pointed at, or -1. Each has a number of its own.
+    in-out property <int> album: -1;
+    // Counts how often fingers have left the touchpad.
+    in property <int> lifted;
+}

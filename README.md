@@ -36,7 +36,7 @@ Albums map directly to folders on disk. Renaming an album renames its real folde
 
 - Timeline, search, favorites, and folder-backed albums.
 - Single click opens a photo; Ctrl/Cmd or selection mode selects multiple items.
-- Hold **Space** over a thumbnail for **Quick Look** (videos and Live Photos play automatically). Let go and it is gone, with your selection and scroll position unchanged.
+- Hold **Space** over a thumbnail for **Quick Look** (videos and Live Photos play automatically). Let go and it is gone, with your selection and scroll position unchanged. Over an album, it shows what is inside.
 - Arrow keys or horizontal trackpad swipe browse; pinch zooms. In the full viewer, hold Space to play a Live Photo and release to return to the still, or click the Live button to play once.
 - Video playback, Live Photos and Motion Photos, exact and similar duplicate review.
 - EXIF/XMP metadata editing, batch updates with undo, and a read-only RGB/luminance histogram in Info.

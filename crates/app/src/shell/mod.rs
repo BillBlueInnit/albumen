@@ -7,6 +7,7 @@
 //! never holds a reference that would keep the controllers alive.
 #![forbid(unsafe_code)]
 
+mod album_look;
 mod batch_info;
 mod batch_time;
 mod browse;
@@ -19,6 +20,7 @@ mod library;
 mod metadata;
 mod periods;
 mod sample;
+mod scenery;
 mod search;
 mod settings;
 mod storage;
@@ -131,6 +133,7 @@ pub(crate) struct AppShell {
     plays_when_shown: Cell<bool>,
     strip: strip::Strip,
     sample: sample::Sample,
+    look: album_look::Look,
     viewer_clear_timer: Timer,
     viewer_nav_timer: Timer,
     viewer_reduce_timer: Timer,
@@ -217,6 +220,7 @@ impl AppShell {
             plays_when_shown: Cell::default(),
             strip: strip::Strip::default(),
             sample: sample::Sample::default(),
+            look: album_look::Look::default(),
             viewer_clear_timer: Timer::default(),
             viewer_nav_timer: Timer::default(),
             viewer_reduce_timer: Timer::default(),
@@ -409,6 +413,7 @@ fn wire(ui: &AppWindow) {
     folders::wire(ui);
     periods::wire(ui);
     sample::wire(ui);
+    album_look::wire(ui);
     settings::wire(ui);
     storage::wire(ui);
     batch_info::wire(ui);

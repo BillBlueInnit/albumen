@@ -1,6 +1,8 @@
 // What the library shows and what can be done with it. Rust owns the state
 // (`src/shell/library.rs`, `src/shell/browse.rs`), the pages only present it.
 import { Motion } from "../motion.slint";
+import { Pointer } from "../pointer.slint";
+import { AlbumLook, LookTarget } from "album-look.slint";
 import { Theme, Metrics, FocusRing } from "../theme.slint";
 import { Glyph } from "../widgets/glyph.slint";
 import { Label, Caption, Badge, EmptyState } from "../widgets/controls.slint";
@@ -98,12 +100,20 @@ export global Library {
 
 export component CollectionCard inherits FocusScope {
     in property <CardItem> item;
+    // Its place among the cards, if one can look into it.
+    in property <int> index: -1;
     callback clicked();
     private property <bool> hovered: touch.has-hover;
     accessible-role: button;
     accessible-label: item.count == "" ? item.label : item.label + ", " + item.count;
     accessible-action-default => { root.clicked(); }
     key-pressed(event) => {
+        if event.text == Key.Space && root.index >= 0 {
+            // What is pointed at comes first. `shell` in the window takes care of that.
+            if Pointer.album >= 0 { return EventResult.reject; }
+            if !event.repeat { target.look(); }
+            return EventResult.accept;
+        }
         if event.text == Key.Return || event.text == Key.Space {
             root.clicked();
             return EventResult.accept;
@@ -158,7 +168,24 @@ export component CollectionCard inherits FocusScope {
         width: parent.width;
         text: item.count;
     }
-    touch := TouchArea { clicked => { root.focus(); root.clicked(); } }
+    target := LookTarget {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.width;
+        visible: root.index >= 0;
+        index: root.index;
+        hovered: touch.has-hover && root.index >= 0;
+    }
+    touch := TouchArea {
+        clicked => { root.focus(); root.clicked(); }
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.move {
+                Pointer.x = self.absolute-position.x + self.mouse-x;
+                Pointer.y = self.absolute-position.y + self.mouse-y;
+            }
+        }
+    }
 }
 
 // Albums or folders as a grid of covers.
@@ -193,6 +220,7 @@ export component CollectionOverview inherits Rectangle {
             width: root.card-width;
             height: root.card-width + 50px;
             item: item;
+            index: index;
             clicked => { Library.open-card(index); }
         }
     }

@@ -379,9 +379,11 @@ impl AppShell {
         self.rest_later();
         self.with_ui(|shell, ui| {
             shell.push_place(ui, place);
+            if view != AppView::Settings {
+                shell.drop_samples(ui);
+            }
             match view {
-                // Also when the first photos arrive while the settings are open.
-                AppView::Settings => shell.preview_strip(ui),
+                AppView::Settings => shell.show_samples(ui),
                 AppView::Duplicates if shell.duplicates_released() => shell.sync_dedupe(ui),
                 _ => {}
             }
@@ -561,7 +563,27 @@ impl AppShell {
         (target, card, None)
     }
 
-    fn photo_count(&self, count: usize) -> String {
+    /// The name and the photos of an album that stands on the page or in the navigation.
+    pub(super) fn album_to_look_into(
+        &self,
+        in_navigation: bool,
+        index: usize,
+    ) -> Option<(String, Collection)> {
+        if in_navigation {
+            let albums = self.browse.albums.borrow();
+            let album = albums.get(index)?;
+            return Some((album.name.clone(), Collection::Album(album.id)));
+        }
+        let title = self.browse.cards.row_data(index)?.label.to_string();
+        let targets = self.browse.targets.borrow();
+        let collection = match targets.get(index)?.0.clone() {
+            Target::Album(id) => Collection::Album(id),
+            Target::Folder(root, dir) => Collection::Folder { root, dir },
+        };
+        Some((title, collection))
+    }
+
+    pub(super) fn photo_count(&self, count: usize) -> String {
         format_item_count(self.locale.get(), u32::try_from(count).unwrap_or(u32::MAX))
     }
 
@@ -618,6 +640,7 @@ impl AppShell {
         let Some(image) = image_from_pixels(pixels) else {
             return;
         };
+        self.look_loaded(pixels, &image);
         let id = pixels.item_id;
         self.browse.covers.borrow_mut().insert(id, image.clone());
         for (row, (_, cover)) in self.browse.targets.borrow().iter().enumerate() {

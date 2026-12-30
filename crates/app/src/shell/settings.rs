@@ -543,7 +543,6 @@ pub(super) fn wire(ui: &AppWindow) {
         with_settings(|s| {
             let _ = s.set_filmstrip(option_at(&FILMSTRIPS, index));
         });
-        with_shell(|shell| shell.with_ui(AppShell::preview_strip));
     });
     state.on_set_quick_look(|index| {
         with_settings(|s| {

@@ -423,6 +423,20 @@ impl GridController {
             .filter(|&(width, height)| width > 0 && height > 0)
     }
 
+    #[cfg(test)]
+    pub(crate) fn scrolled_to(&self) -> f64 {
+        self.scroll_y
+    }
+
+    /// The photo at a place in the grid as it is scrolled now. The date at the top covers it.
+    pub(crate) fn item_at(&self, x: f64, y: f64) -> Option<usize> {
+        let below_date = self.metrics.section_header_height..self.viewport_height;
+        let is_inside = below_date.contains(&y);
+        self.layout
+            .item_at(x, y + self.scroll_y)
+            .filter(|_| is_inside)
+    }
+
     /// Returns the thumbnail of `idx` if it is still cached.
     pub(crate) fn thumbnail(&self, idx: usize) -> Option<Image> {
         let id = self.item_for_index(idx)?.id;

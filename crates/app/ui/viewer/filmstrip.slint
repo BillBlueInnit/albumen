@@ -1,6 +1,7 @@
 // The photos around the open one, for going to another one quickly. Looks like the other
 // controls above a photo and leaves together with them.
 import { Motion } from "../motion.slint";
+import { Pointer } from "../pointer.slint";
 import { Theme, Metrics } from "../theme.slint";
 import { Glyph } from "../widgets/glyph.slint";
 
@@ -84,8 +85,37 @@ export component Filmstrip inherits TouchArea {
     public function stop() {
         root.homing = false;
         root.dragging = false;
+        root.pushed = false;
         root.pressing = false;
         root.speed = 0;
+    }
+
+    // Two fingers pull it as well. Without a word that they have left, a pause tells.
+    private property <bool> pushed;
+    private property <int> fingers: Pointer.lifted;
+    changed fingers => { root.let-go(); }
+    lift := Timer { interval: 100ms; running: root.pushed; triggered => { root.let-go(); } }
+    function push(by: length) {
+        if !root.pushed {
+            root.grabbed();
+            root.held = root.place;
+            root.sampled = root.held;
+            root.pace = 0;
+            root.speed = 0;
+            root.homing = false;
+            root.pressing = false;
+            root.pushed = true;
+            root.dragging = true;
+        }
+        lift.restart();
+        root.pull-to(root.held - by / root.pitch);
+    }
+    function let-go() {
+        if !root.pushed { return; }
+        root.pushed = false;
+        root.dragging = false;
+        root.speed = Metrics.reduced-motion || abs(root.pace) < 3 ? 0 : clamp(root.pace, -70, 70);
+        root.homing = true;
     }
 
     // Rolls as if it had been pulled and let go, in photos per second.
@@ -106,11 +136,16 @@ export component Filmstrip inherits TouchArea {
     }
 
     height: root.picture + 14px;
-    mouse-cursor: root.dragging ? MouseCursor.grabbing : MouseCursor.default;
+    mouse-cursor: root.dragging && !root.pushed ? MouseCursor.grabbing : MouseCursor.default;
     accessible-role: list;
     accessible-label: @tr("Photos nearby");
     changed enabled => { if !self.enabled { root.stop(); } }
     scroll-event(event) => {
+        // A swipe is not cut off by the curve that a hand moves in.
+        if abs(event.delta-x) > abs(event.delta-y) || (root.pushed && !event.modifiers.control) {
+            root.push(event.delta-x);
+            return EventResult.accept;
+        }
         root.stop();
         root.scroll(event.delta-x, event.delta-y, event.modifiers.control);
         EventResult.accept

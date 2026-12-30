@@ -8,7 +8,7 @@ use albumen_core_api::pointer::{TouchpadEvent, TouchpadListener, listen_to_touch
 use slint::{ComponentHandle, Timer, TimerMode};
 
 use super::{AppShell, with_shell};
-use crate::{EditState, Library, ViewerState};
+use crate::{EditState, Library, Pointer, ViewerState};
 
 /// The window exists a moment after it was shown.
 const RETRY: Duration = Duration::from_millis(50);
@@ -59,6 +59,10 @@ impl AppShell {
     fn touchpad_event(&self, event: TouchpadEvent) {
         self.with_ui(|_, ui| {
             let viewer = ui.global::<ViewerState>();
+            if matches!(event, TouchpadEvent::Lifted) {
+                let pointer = ui.global::<Pointer>();
+                pointer.set_lifted(pointer.get_lifted().wrapping_add(1));
+            }
             if ui.global::<EditState>().get_open() {
                 return;
             }

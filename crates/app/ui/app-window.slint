@@ -9,6 +9,8 @@ import { Dialog, Paragraph, Button, Tip, IconButton, TextField, EmptyState, Labe
 import { TimelineGrid, GridState, TileData, HeaderData, MediaBadgeKind } from "pages/timeline-grid.slint";
 import { Library, LibraryDialog, AppView, CardItem, NavItem, CollectionOverview } from "pages/library.slint";
 import { FolderStrip, FolderPicker, FolderRow } from "pages/folder-picker.slint";
+import { AlbumLook, AlbumPeek, LookPicture } from "pages/album-look.slint";
+import { Pointer } from "pointer.slint";
 import { TitleBar, WindowButtons } from "frame/title-bar.slint";
 import { Pane } from "frame/pane.slint";
 import { Header } from "frame/header.slint";
@@ -31,7 +33,7 @@ import {
 } from "frame/dialogs.slint";
 
 export {
-    Theme, Metrics, ViewerBackground, DesktopStyle, Library, LibraryDialog, AppView, CardItem, NavItem, FolderPicker, FolderRow, GridState,
+    Theme, Metrics, Pointer, AlbumLook, LookPicture, ViewerBackground, DesktopStyle, Library, LibraryDialog, AppView, CardItem, NavItem, FolderPicker, FolderRow, GridState,
     TileData, HeaderData, MediaBadgeKind, SearchState, SettingsState, RootItem, StorageState, StoragePhase, BatchInfoState, BatchInfoPhase, DedupeState, DedupeMode,
     DedupeMemberItem, DedupeGroupItem, MetaState, InfoLine, Plot, MetadataFilterMode, MetadataSectionItem, MetadataFieldItem,
     Periods, PeriodLevel, PeriodCard, PeriodHeading, EditState, EditTool, ViewerState, StripItem, CloudState, HydrationOverlayPhase, TimeShiftState, TimeShiftDiffItem, DiagnosticsState,
@@ -114,7 +116,7 @@ export component AppWindow inherits Window {
 
     private property <bool> asking: Library.setup-open || Library.dialog != LibraryDialog.none || DedupeState.confirm-open
         || TimeShiftState.open || DiagnosticsState.open || StorageState.phase != StoragePhase.none || BatchInfoState.phase != BatchInfoPhase.none || CloudState.phase != HydrationOverlayPhase.hidden;
-    private property <bool> covered: root.asking || ViewerState.open;
+    private property <bool> covered: root.asking || ViewerState.open || AlbumLook.open;
     changed covered => { if !self.covered { root.focus-page(); } }
     // A dialog above the viewer gives the keyboard back to the viewer.
     changed asking => { if !self.asking { root.focus-page(); } }
@@ -128,6 +130,7 @@ export component AppWindow inherits Window {
             if EditState.open && !root.asking { editor.focus(); }
             else if ViewerState.full-view && !root.asking { viewer.focus-info(); }
             else if ViewerState.open && !root.asking { quick.focus(); }
+            else if AlbumLook.open && !root.asking { album-peek.focus(); }
             return;
         }
         if Library.view == AppView.search { if root.wide-search { search-field.focus(); } else { search-bar.focus-field(); } }
@@ -138,7 +141,15 @@ export component AppWindow inherits Window {
     shell := FocusScope {
         visible: !viewer.covers-library;
         enabled: !root.covered;
+        key-released(event) => {
+            if event.text == Key.Space { AlbumLook.end(); }
+            EventResult.reject
+        }
         key-pressed(event) => {
+            if event.text == Key.Space && Pointer.album >= 0 {
+                if !event.repeat { AlbumLook.asked += 1; }
+                return EventResult.accept;
+            }
             if event.text == Key.Escape {
                 if root.floating { root.pane-open = false; menu-btn.focus(); }
                 else if root.info-open { root.toggle-info(); }
@@ -322,7 +333,7 @@ export component AppWindow inherits Window {
                         empty-clicked => { Library.index-photos(); }
                     }
                     if Library.view == AppView.duplicates : DedupeView {}
-                    if Library.view == AppView.settings : SettingsView { window-width: root.width; window-height: root.height; }
+                    if Library.view == AppView.settings : SettingsView { x: 0px; width: sheet.width; window-width: root.width; window-height: root.height; }
                 }
             }
         }
@@ -380,6 +391,7 @@ export component AppWindow inherits Window {
         // Rust takes this back before the library can be seen again.
         changed covers-library => { if self.covers-library { Theme.above-photo = true; } }
     }
+    album-peek := AlbumPeek { enabled: AlbumLook.open && !root.asking; }
     quick := QuickView { enabled: ViewerState.open && ViewerState.quick && !root.asking; }
     editor := PhotoEditor { enabled: EditState.open && !root.asking; }
     if Metrics.windows-chrome && !ViewerState.fullscreen : WindowButtons {

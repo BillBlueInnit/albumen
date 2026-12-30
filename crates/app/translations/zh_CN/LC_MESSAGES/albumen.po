@@ -545,9 +545,6 @@ msgstr "播放控件"
 msgid "Playback position"
 msgstr "播放进度"
 
-msgid "Point at the photo and hold Space to try it."
-msgstr "把指针移到照片上，按住空格试试。"
-
 msgid "Populated"
 msgstr "已有值"
 
@@ -722,6 +719,9 @@ msgstr "在图库里把指针停在照片上，按住空格显示，松开收起
 msgid "Similar Photos"
 msgstr "相似照片"
 
+msgid "Size in this window"
+msgstr "在窗口中的大小"
+
 msgid "Small"
 msgstr "小"
 
@@ -838,6 +838,9 @@ msgstr "工具"
 
 msgid "Try fewer or other words, or reset the filters."
 msgstr "换个词或减少关键词，也可以重置筛选条件。"
+
+msgid "Try it: point here and hold Space"
+msgstr "指针移到这里，按住空格试试"
 
 msgid "Turned off in the system settings"
 msgstr "系统设置里已关闭动画"

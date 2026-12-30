@@ -1,6 +1,7 @@
 // A look at the photo under the pointer, for as long as Space is held. It grows out of its tile
 // and goes back there, and the grid stays as it was. The full viewer owns decoding and playback.
 import { Motion } from "../motion.slint";
+import { Pointer } from "../pointer.slint";
 import { Theme, Metrics } from "../theme.slint";
 import { ViewerState } from "viewer-state.slint";
 import { Glass, GlassText } from "glass.slint";
@@ -11,9 +12,11 @@ export component QuickView inherits FocusScope {
     // fades what is around it. A new target takes over from wherever they are.
     private property <bool> spatial: !Metrics.reduced-motion && ViewerState.source-w > 0px && ViewerState.source-h > 0px;
     private property <float> opened: root.open ? 1 : 0;
-    animate opened { duration: root.open ? Motion.spatial : Motion.spatial-fast; easing: Motion.spatial-curve; }
+    animate opened { duration: root.open ? Motion.look : Motion.look-away; easing: Motion.effects-curve; }
     private property <float> shade: root.open ? 1 : 0;
-    animate shade { duration: Motion.effects; easing: Motion.effects-curve; }
+    animate shade { duration: root.open ? Motion.look : Motion.look-away; easing: Motion.effects-curve; }
+    private property <bool> pointed: around.has-hover || on-photo.has-hover;
+    changed pointed => { ViewerState.quick-pointed = self.pointed; }
     private property <float> morph: root.spatial ? root.opened : 1;
     private property <image> photo: ViewerState.has-image ? ViewerState.image : ViewerState.preview;
     private property <float> ratio: root.photo.width > 0 && root.photo.height > 0
@@ -45,9 +48,15 @@ export component QuickView inherits FocusScope {
     Rectangle {
         background: Theme.scrim;
         opacity: root.shade;
-        TouchArea {
+        around := TouchArea {
             enabled: root.enabled;
             clicked => { ViewerState.close(); }
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.move {
+                    Pointer.x = self.absolute-position.x + self.mouse-x;
+                    Pointer.y = self.absolute-position.y + self.mouse-y;
+                }
+            }
             scroll-event(event) => { EventResult.accept }
         }
     }
@@ -75,7 +84,16 @@ export component QuickView inherits FocusScope {
                 height: parent.height;
                 image-fit: cover;
             }
-            TouchArea { enabled: root.enabled; scroll-event(event) => { EventResult.accept } }
+            on-photo := TouchArea {
+                enabled: root.enabled;
+                scroll-event(event) => { EventResult.accept }
+                pointer-event(event) => {
+                    if event.kind == PointerEventKind.move {
+                        Pointer.x = self.absolute-position.x + self.mouse-x;
+                        Pointer.y = self.absolute-position.y + self.mouse-y;
+                    }
+                }
+            }
             Glass {
                 interactive: root.enabled;
                 x: 8px;

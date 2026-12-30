@@ -188,6 +188,26 @@ fn space_shows_the_hovered_tile_while_it_is_held() {
     });
     advance(500);
     assert!(!state.get_open(), "a short press leaves nothing behind");
+    // The photos scroll below a pointer that rests, and Space shows what is there now.
+    let below = |pointer: LogicalPosition| {
+        let grid = grid.borrow();
+        let y = pointer.y - ui.get_content_top();
+        grid.item_at((pointer.x - ui.get_sidebar_width()).into(), y.into())
+    };
+    assert_eq!(below(position), Some(2));
+    let before = grid.borrow().scrolled_to();
+    grid.borrow_mut().on_scroll_by(400.);
+    advance(500);
+    let now = below(position).expect("another photo");
+    assert_ne!(now, 2);
+    hold();
+    advance(100);
+    let name = grid.borrow().item_filename(now).unwrap();
+    assert_eq!(state.get_filename(), name.as_str());
+    let_go();
+    advance(500);
+    grid.borrow_mut().on_scroll_by(before - 400.);
+    advance(500);
     // The arrow keys go on from the photo that was used last, and Space shows that one. The
     // pointer still rests on another. Nothing is selected by it.
     press(&window, Key::RightArrow);
@@ -217,31 +237,77 @@ fn space_shows_the_hovered_tile_while_it_is_held() {
 }
 
 #[test]
-fn the_settings_show_a_strip_as_soon_as_there_are_photos() {
-    let (ui, grid) = start();
-    let state = ui.global::<ViewerState>();
+fn the_settings_have_pictures_to_try_without_any_photo() {
+    let (ui, _) = start();
+    let state = ui.global::<crate::SettingsState>();
+    assert!(!state.get_has_sample());
     ui.global::<Library>().invoke_open_view(AppView::Settings);
-    assert!(!state.get_has_strip(), "nothing to show yet");
-
-    // The first photos are found while the settings are open.
-    let (core, events) = library(500);
-    let _ = grid.borrow_mut().replace_library(core);
-    with_shell(|shell| shell.apply_core_events(vec![CoreEvent::LibraryChanged]));
-    assert!(state.get_has_strip());
-    let (_, wanted) = strip(&ui);
-    assert!(wanted > 30, "{wanted}");
-    pump(&events, || strip(&ui).0 == wanted);
-
-    // The page before does not matter, and neither does an empty one.
-    ui.global::<Library>().invoke_open_view(AppView::Favorites);
+    let strip = state.get_strip();
+    assert!(state.get_has_sample() && strip.row_count() > 30);
+    assert!(strip.iter().all(|item| item.valid && item.has_image));
+    state.invoke_look_at_sample(300., 200., 128., 128.);
+    let viewer = ui.global::<ViewerState>();
+    assert!(viewer.get_open() && viewer.get_quick());
+    assert!(viewer.get_has_preview() || viewer.get_has_image());
+    state.invoke_end_look();
+    assert!(!viewer.get_open());
     assert_eq!(
-        grid.borrow().item_count(),
-        500,
-        "synthetic, so not filtered"
+        viewer.get_source_x(),
+        300.,
+        "it goes back to where it came from"
     );
     ui.global::<Library>().invoke_go_back();
-    assert_eq!(ui.global::<Library>().get_view(), AppView::Settings);
-    assert_eq!(strip(&ui), (wanted, wanted));
+    assert!(!state.get_has_sample(), "nothing is kept");
+    AppShell::close();
+}
+
+/// Space shows what is in the album below the pointer, on the page and in the navigation.
+#[test]
+fn space_looks_into_the_album_below_the_pointer() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let (ui, _) = setup(window.clone(), UiLocale::En);
+    window.set_size(LogicalSize::new(1200., 800.));
+    window.dispatch_event(WindowEvent::WindowActiveChanged(true));
+    let library = ui.global::<Library>();
+    library.invoke_open_view(AppView::Albums);
+    let card = |name: &str| crate::CardItem {
+        label: name.into(),
+        ..Default::default()
+    };
+    let cards = ["One", "Two", "Three"].map(card);
+    library.set_cards(slint::ModelRc::new(slint::VecModel::from(cards.to_vec())));
+    advance(500);
+    super::draw(&window);
+    let looks = Rc::new(RefCell::new(Vec::new()));
+    let seen = looks.clone();
+    let look = ui.global::<crate::AlbumLook>();
+    look.on_look(move |navigation, index, x, y, w, h| {
+        seen.borrow_mut().push((navigation, index, x, y, w, h));
+    });
+    let space = |down: bool| {
+        let text = slint::platform::Key::Space.into();
+        window.dispatch_event(if down {
+            WindowEvent::KeyPressed { text }
+        } else {
+            WindowEvent::KeyReleased { text }
+        });
+        advance(20);
+    };
+    let position = LogicalPosition::new(560., 200.);
+    window.dispatch_event(WindowEvent::PointerMoved { position });
+    advance(20);
+    space(true);
+    space(false);
+    let (navigation, index, x, y, w, h) = looks.borrow_mut().pop().expect("a look");
+    assert!(!navigation && index == 1, "{index}");
+    assert!((x..x + w).contains(&position.x) && (y..y + h).contains(&position.y));
+    // Off the albums, there is nothing to look into.
+    let position = LogicalPosition::new(600., 700.);
+    window.dispatch_event(WindowEvent::PointerMoved { position });
+    advance(20);
+    space(true);
+    space(false);
+    assert!(looks.borrow().is_empty());
     AppShell::close();
 }
 
@@ -251,7 +317,7 @@ fn a_picture_that_failed_is_asked_for_again() {
     let (core, events) = library(500);
     let first = core.newest_items(1).remove(0).id;
     let _ = grid.borrow_mut().replace_library(core);
-    ui.global::<Library>().invoke_open_view(AppView::Settings);
+    with_shell(AppShell::show_newest_strip);
     let (_, wanted) = strip(&ui);
 
     // All pictures arrive but one, as if its thumbnail had not been made yet.
@@ -277,7 +343,7 @@ fn a_picture_that_failed_is_asked_for_again() {
     }
     assert_eq!(strip(&ui), (wanted - 1, wanted));
 
-    with_shell(|shell| shell.apply_core_events(vec![CoreEvent::LibraryChanged]));
+    with_shell(AppShell::show_newest_strip);
     pump(&events, || strip(&ui).0 == wanted);
     AppShell::close();
 }

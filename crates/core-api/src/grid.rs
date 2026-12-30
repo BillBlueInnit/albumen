@@ -607,6 +607,17 @@ impl CoreHandle {
         true
     }
 
+    /// The newest items of a collection and how many it has, without showing it.
+    pub fn peek(&self, collection: Collection, count: usize) -> (Vec<TimelineItem>, usize) {
+        let Some(shown) = &self.library else {
+            return (self.query_items(0, count), self.item_count());
+        };
+        let view = View::new(Arc::clone(&shown.snapshot), collection);
+        let rows = (0..count.min(view.len())).filter_map(|index| view.row(index));
+        let items = rows.filter_map(|row| view.snapshot.item(row, 0)).collect();
+        (items, view.len())
+    }
+
     /// The part of the library that is shown.
     pub fn collection(&self) -> &Collection {
         self.library
@@ -720,12 +731,6 @@ impl CoreHandle {
     pub fn local_path(&self, index: usize) -> Option<std::path::PathBuf> {
         let library = self.library.as_ref()?;
         library.snapshot.local_path(library.row(index)?)
-    }
-
-    /// The file of an item that can be opened, whether it is part of what is shown or not.
-    pub fn local_path_of(&self, id: model::FileId) -> Option<PathBuf> {
-        let library = self.snapshot()?;
-        library.local_path(library.row_of(id)? as usize)
     }
 
     /// An item of the library, whether it is part of what is shown or not.

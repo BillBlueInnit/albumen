@@ -5,11 +5,11 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use albumen_core_api::model::{FileId, MediaKind};
+use albumen_core_api::model::FileId;
 use albumen_core_api::viewer::is_video;
-use albumen_core_api::{
-    CoreCommand, PREVIEW_GENERATION, STRIP_GENERATION, ThumbnailPixels, TimelineItem,
-};
+use albumen_core_api::{CoreCommand, PREVIEW_GENERATION, STRIP_GENERATION, ThumbnailPixels};
+#[cfg(test)]
+use albumen_core_api::{TimelineItem, model::MediaKind};
 use slint::{ComponentHandle, Image, Model, ModelRc, VecModel};
 
 use super::{AppShell, count_i32, with_shell};
@@ -103,6 +103,7 @@ struct Picture {
     label: String,
 }
 
+#[cfg(test)]
 impl From<TimelineItem> for Picture {
     fn from(item: TimelineItem) -> Self {
         Self {
@@ -121,21 +122,18 @@ fn position_of(slot: usize, current: usize, count: usize) -> Option<usize> {
 }
 
 impl AppShell {
-    /// Shows the newest photos, so that the settings page can show what a size looks like.
-    /// They do not depend on the page that the user comes from, which may be empty.
-    pub(super) fn preview_strip(&self, ui: &AppWindow) {
-        if ui.global::<ViewerState>().get_open() {
-            return;
-        }
-        if let Ok(grid) = self.grid.try_borrow() {
-            self.show_sample(ui, &grid);
+    /// The newest photos, to test how pictures get into the strip.
+    #[cfg(test)]
+    pub(crate) fn show_newest_strip(&self) {
+        self.with_ui(|shell, ui| {
+            let grid = shell.grid.borrow();
             let newest = grid.newest_items(SLOTS);
             let middle = newest.len() / 2;
-            self.strip.start_over();
-            self.show_strip(ui, &grid, middle, newest.len(), |at| {
+            shell.strip.start_over();
+            shell.show_strip(ui, &grid, middle, newest.len(), |at| {
                 newest.get(at).cloned().map(Picture::from)
             });
-        }
+        });
     }
 
     /// A refreshed grid can have a different order and include offline rows.
@@ -275,9 +273,6 @@ impl AppShell {
     }
 
     pub(super) fn preview_loaded(&self, pixels: &ThumbnailPixels) {
-        if let Some(image) = image_from_pixels(pixels) {
-            self.sample_loaded(pixels, &image);
-        }
         let open = self.viewer.try_borrow().ok().and_then(|viewer| {
             let path = viewer.is_open().then(|| viewer.current_path())??;
             self.picture_id(path)

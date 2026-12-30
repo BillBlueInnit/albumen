@@ -44,11 +44,19 @@ Use a disposable portable directory with a `data/config.toml` that lists test fo
 | 涂鸦松手后偏移 | 画的时候和保存后位置一致 | `edit-stage.slint` |
 | 打码不要黑块，要无法还原的像素块 | 马赛克只取周围颜色，不读被遮的内容 | `marks.rs` 的 `mosaic` |
 | 时间轴快速滚动时标题闪烁 | 快速滚动时固定显示月份，慢下来恢复日期 | `grid/mod.rs` 的 `Rush` |
-| 速览大小要能设置，并能试 | 小、中、大三档，旁边有比例示意和示例照片 | `settings-view.slint`、`shell/sample.rs` |
+| 速览大小要能设置，并能试 | 小、中、大三档，旁边有比例示意和示例图片 | `settings-view.slint`、`shell/sample.rs` |
 | 照片条预览卡、方向键没反应 | 跟随屏幕刷新率滚动，支持左右键 | `filmstrip.slint`、`settings-view.slint` |
 | 全屏时设置右侧空一块 | 宽窗口自动两列，不分页 | `settings-view.slint` |
 | 语言要能在设置里改 | 跟随系统、简体中文、English，立即生效 | `AppShell::change_language` |
 | 侧栏展开收起时换行的照片瞬移 | 整行平移：一边滑出，同时从下一行滑入 | `grid/flow.rs` |
+| 滚动后速览仍显示滚走的那张 | 按下空格时按指针的实际位置查找，不看之前经过哪张 | `GridController::item_at`、`pointer.slint` |
+| 设置里的照片条开始是空的，且不要用相册里的照片 | 改用程序绘制的固定风景图，不联网、不存文件，没有照片时也能试 | `shell/scenery.rs`、`shell/sample.rs` |
+| 设置里的照片条不能用触控板滑 | 双指直接拖动照片条，松手有惯性，看图时的照片条相同 | `filmstrip.slint` 的 `push` |
+| 速览大小的示意图看不懂 | 画成带标题栏和图库的小窗口，下方注明「在窗口中的大小」 | `settings-view.slint` |
+| 开关侧栏时设置页抽搐 | 右侧控件不动，只有左边缘移动；列数由窗口宽度决定 | `settings-view.slint` |
+| 速览的动画不够快 | 弹出 150 毫秒，收起 110 毫秒 | `motion.slint` 的 `look` |
+| 相册也要能预览 | 指针停在相册卡片或侧栏的相册上，按住空格显示里面的照片 | `album-look.slint`、`shell/album_look.rs` |
+| 看图时打开详情，照片条闪烁 | 照片条和翻页按钮随面板平滑让位 | `viewer.slint` 的 `info-out` |
 | 点开照片后控件应更快消失，触控板抖动不算移动 | 首次 1 秒后淡出，移动超过 12 px 才算操作，之后为 3 秒 | `viewer.slint` 的 `pointed` |
 
 #### 随 beta.3 发布的已知问题
@@ -69,7 +77,7 @@ Use a disposable portable directory with a `data/config.toml` that lists test fo
 
 #### 交互与功能要求
 
-- 图库速览（Quick Look）：指针停在缩略图上，按住空格才显示，松开就收起，从原图块弹出和缩回。实况照片和视频自动播放，收起时停止播放，保留原来的选择和滚动位置。动效参考 Apple 和 Google 官方规范。 空格不再用来选择照片。设置中可选速览的大小，旁边有示例照片，可以按住空格试。照片条的预览也能用方向键试，拖动时不卡。
+- 图库速览（Quick Look）：指针停在缩略图上，按住空格才显示，松开就收起，从原图块弹出和缩回。实况照片和视频自动播放，收起时停止播放，保留原来的选择和滚动位置。动效参考 Apple 和 Google 官方规范。 空格不再用来选择照片。设置中可选速览的大小，旁边有固定的示例图片，可以按住空格试。相册也能按住空格预览里面的照片。照片条的预览也能用方向键试，拖动时不卡。
 - 时间轴快速滚动时，顶部标题固定并只显示月份，不反复播放推挤动画；慢下来恢复日期和推挤。
 - 侧栏展开或收起时，所有照片连续移到新位置，换到另一行的也不瞬移。
 - 设置中可切换软件语言（跟随系统、简体中文、English），立即生效。

@@ -16,6 +16,9 @@ export global Motion {
     out property <duration> spatial-slow: Metrics.reduced-motion ? 0ms : 420ms;
     out property <duration> effects-fast: 120ms;
     out property <duration> effects: 200ms;
+    // A quick look follows the key. It is there at once and leaves even faster.
+    out property <duration> look: Metrics.reduced-motion ? 80ms : 150ms;
+    out property <duration> look-away: Metrics.reduced-motion ? 80ms : 110ms;
     out property <easing> spatial-curve: spring(0.1);
     out property <easing> effects-curve: spring(0);
 

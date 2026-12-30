@@ -34,8 +34,10 @@ impl GridController {
         self.core.as_ref()?.local_path(idx)
     }
 
-    pub(crate) fn local_path_of(&self, id: FileId) -> Option<PathBuf> {
-        self.core.as_ref()?.local_path_of(id)
+    /// The newest photos of an album or folder and how many there are.
+    pub(crate) fn peek(&self, collection: Collection, count: usize) -> (Vec<TimelineItem>, usize) {
+        let core = self.core.as_ref();
+        core.map_or_else(Default::default, |core| core.peek(collection, count))
     }
 
     /// Files directly in a folder that belong to the library, by their name.
@@ -50,6 +52,7 @@ impl GridController {
     }
 
     /// The newest photos of the whole library, not only of what is shown.
+    #[cfg(test)]
     pub(crate) fn newest_items(&self, count: usize) -> Vec<TimelineItem> {
         let core = self.core.as_ref();
         core.map_or_else(Vec::new, |core| core.newest_items(count))
