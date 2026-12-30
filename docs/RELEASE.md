@@ -26,7 +26,7 @@ Run on the matching Windows build host. For ARM64 use `arm64` and `aarch64-pc-wi
 ```powershell
 $env:RUSTFLAGS = "-C target-feature=+crt-static -C link-arg=/OPT:REF,ICF"
 cargo build --release --locked --target x86_64-pc-windows-msvc -p albumen
-python scripts/package_windows.py x64 0.0.1
+python scripts/package_windows.py x64 0.0.1-beta.1
 ./target/x86_64-pc-windows-msvc/release/albumen.exe --smoke-test
 ./target/x86_64-pc-windows-msvc/release/albumen.exe --smoke-test --renderer software
 ./target/x86_64-pc-windows-msvc/release/albumen.exe --bench-grid

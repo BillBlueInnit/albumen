@@ -4,7 +4,7 @@
 
 **Albumen** 是一款追求低占用、高性能、非侵入式的桌面本地相册与快速看图工具（纯 Rust + Slint 构建，优先支持 Windows 10 22H2+ / Windows 11 `x64` 与 `ARM64`，核心架构跨平台）。
 
-> **Status** — Early development (`v0.0.1`). The Windows build supports local library indexing, search, duplicate review, albums and metadata editing.
+> **Status** — Early development (`v0.0.1-beta.1`). The Windows build supports local library indexing, search, duplicate review, albums and metadata editing.
 
 ## Try a local library
 
