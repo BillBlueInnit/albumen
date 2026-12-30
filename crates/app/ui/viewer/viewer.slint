@@ -302,18 +302,32 @@ export component PhotoViewer inherits FocusScope {
     function wake() { root.resting = false; rest.restart(); }
     // Clicking again at the same position does not move the pointer.
     function navigate(by: int) {
+        strip.stop();
         root.wake();
         ViewerState.go(by);
     }
-    // -1 or 1 while a button or an arrow key is held down, and photos per second by then.
+    // Use the OS repeat stream. Only the most recently pressed direction owns repeats.
+    private property <int> arrow;
+    function arrow-step(by: int, repeated: bool) {
+        if repeated && root.arrow != by { return; }
+        root.hurry = 0;
+        root.arrow = by;
+        root.navigate(by);
+    }
+    function stop-navigation() {
+        root.arrow = 0;
+        root.hurry = 0;
+        strip.stop();
+    }
+    // Only the on-screen buttons need a repeat timer.
     private property <int> hurry;
     private property <float> pace;
     private property <float> due;
     changed hurry => { if self.hurry != 0 { self.pace = 5; self.due = 0; } }
-    changed has-focus => { if !self.has-focus { self.hurry = 0; } }
+    changed has-focus => { if !self.has-focus { self.stop-navigation(); } }
     key-released(event) => {
         if event.text == Key.LeftArrow || event.text == Key.RightArrow {
-            root.hurry = 0;
+            if root.arrow == (event.text == Key.LeftArrow ? -1 : 1) { root.arrow = 0; }
             return EventResult.accept;
         }
         EventResult.reject
@@ -351,7 +365,7 @@ export component PhotoViewer inherits FocusScope {
 
     changed is-open => {
         if self.is-open { root.wake(); self.focus(); }
-        else { root.dragging = false; root.hurry = 0; }
+        else { root.dragging = false; root.stop-navigation(); }
     }
     private property <bool> is-video: ViewerState.is-video;
     // Going to the next item can remove the focused button from the item tree.
@@ -372,9 +386,9 @@ export component PhotoViewer inherits FocusScope {
             else if ViewerState.fullscreen { ViewerState.toggle-fullscreen(); }
             else { ViewerState.close(); }
         } else if event.text == Key.LeftArrow {
-            if event.repeat { root.hurry = -1; } else { root.navigate(-1); }
+            root.arrow-step(-1, event.repeat);
         } else if event.text == Key.RightArrow {
-            if event.repeat { root.hurry = 1; } else { root.navigate(1); }
+            root.arrow-step(1, event.repeat);
         } else if event.text == Key.F11 {
             ViewerState.toggle-fullscreen();
         } else if event.text == Key.F2 || (event.modifiers.control && (event.text == "i" || event.text == "I")) {
@@ -553,18 +567,18 @@ export component PhotoViewer inherits FocusScope {
                 }
                 changed pressed => {
                     root.hurry = 0;
-                    if self.pressed { parent.went-on = false; }
+                    if self.pressed { root.stop-navigation(); parent.went-on = false; }
                 }
             }
         }
-        // With a strip, the photos roll by there. Without one, they are counted here.
+        // Always request a single relative step, even when the strip is hidden.
         Timer {
             interval: 50ms;
             running: root.hurry != 0;
             triggered => {
                 root.wake();
                 root.pace = min(18, root.pace + 0.35);
-                root.due += root.has-strip ? 0 : root.pace * 0.05;
+                root.due += root.pace * 0.05;
                 if root.due >= 1 {
                     root.due -= 1;
                     root.navigate(root.hurry);
@@ -778,7 +792,7 @@ export component PhotoViewer inherits FocusScope {
             last: ViewerState.strip-last;
             glides: ViewerState.strip-glides;
             quick: ViewerState.strip-quick;
-            drive: root.has-strip ? root.hurry * root.pace : 0;
+            grabbed => { root.hurry = 0; root.arrow = 0; }
             pulled(at) => { root.wake(); ViewerState.skim-to(at); }
             chosen(at) => { root.wake(); ViewerState.open-from-strip(at); }
             step(by) => { root.navigate(by); }

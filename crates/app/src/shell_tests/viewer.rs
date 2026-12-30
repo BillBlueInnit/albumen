@@ -550,6 +550,15 @@ fn the_strip_can_be_pulled(window: &MinimalSoftwareWindow, ui: &AppWindow) {
     assert_eq!(viewer.get_strip_place(), rolled, "it comes to rest");
 
     // A held button rolls it the same way.
+    let weak = ui.as_weak();
+    let steps = seen.clone();
+    viewer.on_go(move |by| {
+        let ui = weak.unwrap();
+        let state = ui.global::<ViewerState>();
+        let at = state.get_strip_place() + by;
+        steps.borrow_mut().push(at);
+        state.set_strip_place(at);
+    });
     viewer.set_strip_place(0);
     viewer.set_has_next(true);
     frames(window, 40);

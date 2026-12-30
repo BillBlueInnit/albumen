@@ -32,7 +32,7 @@ fn start() -> (AppWindow, Rc<std::cell::RefCell<GridController>>) {
     setup(window, UiLocale::En)
 }
 
-fn setup(
+pub(crate) fn setup(
     window: Rc<MinimalSoftwareWindow>,
     locale: UiLocale,
 ) -> (AppWindow, Rc<std::cell::RefCell<GridController>>) {

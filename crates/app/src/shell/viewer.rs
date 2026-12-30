@@ -1,6 +1,9 @@
 //! Quick viewer: opening, navigation, zoom and the transition back to the grid.
 #![forbid(unsafe_code)]
 
+#[cfg(test)]
+mod navigation_tests;
+
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -338,6 +341,10 @@ impl AppShell {
             return;
         };
         self.viewer_clear_timer.stop();
+        self.skim.stop();
+        self.plays_when_shown.set(false);
+        self.video.close(&ui);
+        ui.global::<ViewerState>().set_strip_quick(false);
         let size = ui.window().size().to_logical(ui.window().scale_factor());
         let (snapshot, ready) = {
             let Ok(mut viewer) = self.viewer.try_borrow_mut() else {
@@ -477,6 +484,13 @@ impl AppShell {
     }
 
     pub(super) fn navigate_viewer(&self, delta: isize) {
+        if !self
+            .viewer
+            .try_borrow()
+            .is_ok_and(|v| v.is_open() && delta != 0 && v.sibling(delta).is_some())
+        {
+            return;
+        }
         if !self.blocked_by_unsaved_edits(PendingMetaAction::NavigateViewer(delta)) {
             self.navigate_viewer_unchecked(delta);
         }
@@ -518,11 +532,16 @@ impl AppShell {
                 preview,
             )
         };
-        ui.global::<ViewerState>().set_animate_zoom(false);
-        ui.global::<ViewerState>().set_strip_quick(skims);
+        if matches!(action, NavigateAction::NoChange) {
+            return;
+        }
+        let state = ui.global::<ViewerState>();
+        state.set_animate_zoom(false);
+        state.set_strip_quick(skims);
+        state.set_candidate(SharedString::default());
+        self.video.close(&ui);
         if skims {
-            // Nothing is decoded, played or read until one of them stays.
-            self.video.close(&ui);
+            self.update_metadata(|m| m.clear_target(""));
         }
         let slide_by = if skims { 0 } else { delta };
         match action {
@@ -534,14 +553,9 @@ impl AppShell {
             NavigateAction::Loading => {
                 self.slide(&ui, slide_by);
                 let is_known = preview.is_some();
-                // Without a thumbnail, the previous photo stays until the next one is
-                // decoded, but never a video frame.
-                if is_known
-                    || ui.global::<ViewerState>().get_is_video()
-                    || path.as_deref().is_some_and(is_video)
-                {
-                    clear_image(&ui);
-                }
+                // Never pair the new title and selection with pixels from another file.
+                clear_image(&ui);
+                ui.global::<crate::MetaState>().set_graph(Image::default());
                 set_preview(&ui, preview);
                 snapshot.push(&ui);
                 ui.global::<ViewerState>().set_status(if is_known || skims {
@@ -580,22 +594,10 @@ impl AppShell {
 
     /// Stand-ins for the open photo and its neighbours, so that going on is never blank.
     pub(super) fn load_previews_around(&self) {
-        if self.in_folder() {
-            let position = self
-                .viewer
-                .try_borrow()
-                .map(|viewer| viewer.current_index());
-            if let Ok(position) = position {
-                self.load_previews(position, |at| Some(self.picture_near(at)?.0));
-            }
-            return;
-        }
-        let Ok(grid) = self.grid.try_borrow() else {
-            return;
-        };
-        let position = self.viewer_item().and_then(|item| grid.index_of(item));
-        if let Some(position) = position {
-            self.load_previews(position, |at| grid.item_id(at));
+        if let Ok(viewer) = self.viewer.try_borrow() {
+            self.load_previews(viewer.current_index(), |at| {
+                self.picture_id(viewer.siblings().get(at)?)
+            });
         }
     }
 
@@ -731,21 +733,10 @@ impl AppShell {
         let Ok(grid) = self.grid.try_borrow() else {
             return;
         };
-        if self.in_folder() {
-            let item = item.and_then(|item| grid.library_item(item));
-            state.set_is_favorite(item.is_some_and(|item| item.is_favorite));
-            return self.fill_folder_strip(ui, &grid);
-        }
-        let Some(index) = item.and_then(|item| grid.index_of(item)) else {
-            return state.set_has_strip(false);
-        };
-        state.set_is_favorite(grid.is_favorite(index));
-        state.set_position(format!("{} / {}", index + 1, grid.item_count()).into());
-        // The settings preview populates the strip separately, even when hidden.
-        if state.get_strip_size() > 0 && grid.item_count() > 1 {
-            self.fill_strip(ui, &grid, index);
-        } else {
-            state.set_has_strip(false);
+        let item = item.and_then(|item| grid.library_item(item));
+        state.set_is_favorite(item.is_some_and(|item| item.is_favorite));
+        if state.get_open() {
+            self.fill_strip(ui, &grid);
         }
     }
 
@@ -810,7 +801,8 @@ impl AppShell {
             .is_ok_and(|mut viewer| viewer.evict_paths(recycled));
         if removed_current {
             self.close_viewer_unchecked();
-        } else if next.is_some() {
+        } else if self.viewer.borrow().is_open() {
+            self.strip.start_over();
             let snapshot = ViewerSnapshot::new(&self.viewer.borrow());
             self.with_ui(|shell, ui| {
                 snapshot.push(ui);

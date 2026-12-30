@@ -14,7 +14,7 @@ use crate::chrome;
 use crate::format::UiLocale;
 use crate::{AppView, AppWindow, Library, LibraryDialog, Metrics, SearchState, Theme};
 
-mod library;
+pub(crate) mod library;
 mod viewer;
 
 thread_local! {
@@ -34,7 +34,7 @@ impl Platform for TestPlatform {
     }
 }
 
-fn advance(ms: u64) {
+pub(crate) fn advance(ms: u64) {
     CLOCK.set(CLOCK.get() + Duration::from_millis(ms));
     platform::update_timers_and_animations();
 }
