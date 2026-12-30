@@ -6,8 +6,8 @@
 use std::cell::{Cell, RefCell};
 use std::fmt::Write;
 
-use albumen_core_api::ScanScope;
 use albumen_core_api::editor::{Editor, Grip, Histogram, Mark, Pixels, Point, Rect, smooth};
+use albumen_core_api::{LibraryDb, ScanScope};
 use slint::{Color, ComponentHandle, Image, SharedPixelBuffer, SharedString};
 
 use super::{AppShell, with_shell};
@@ -236,6 +236,7 @@ impl AppShell {
             state.set_changed(editor.changed());
             state.set_covered(editor.private());
             state.set_can_replace(editor.can_replace());
+            state.set_only_turned(editor.lossless_turns().is_some());
             state.set_error(SharedString::default());
         });
     }
@@ -400,9 +401,17 @@ impl AppShell {
             state.set_error(SharedString::default());
             state.set_busy(true);
         });
+        let places = self
+            .paths
+            .as_ref()
+            .map(|paths| (paths.library_db_path(), paths.backups_dir()));
         self.spawn_task(
             "albumen-editor-save",
-            move || editor.save(replace),
+            move || {
+                let mut library =
+                    places.and_then(|(library, backups)| LibraryDb::open(&library, &backups).ok());
+                editor.save(replace, library.as_mut())
+            },
             move |shell, result| match result {
                 Ok(path) => {
                     let mut scan = ScanScope::default();
@@ -413,7 +422,15 @@ impl AppShell {
                         .viewer
                         .borrow_mut()
                         .evict_paths(std::slice::from_ref(&path));
-                    shell.open_path(path);
+                    if replace {
+                        // The same photo at the same place of the same sequence.
+                        let _ = shell
+                            .viewer
+                            .borrow_mut()
+                            .reload_current_image_preserving_view();
+                    } else {
+                        shell.open_path(path);
+                    }
                     shell.close_edit();
                 }
                 Err(_) => shell.edit_failed(

@@ -106,14 +106,29 @@ Use the [KDE HIG](https://develop.kde.org/hig/), [Kirigami components](https://d
 
 | 区域 | 已做的交互和布局 | 修改位置 |
 | --- | --- | --- |
-| 首页与索引 | 空图库显示「建立照片索引」。点「开始索引」才出现「扫描本地磁盘？」。取消不保存；只在设置中添加目录。收起侧栏时，扫描、查重、设置三行的图标沿 48 px 栏的中线对齐。查重紧邻设置上方。 | [窗口](../crates/app/ui/app-window.slint)、[侧栏](../crates/app/ui/frame/pane.slint)、[标题栏](../crates/app/ui/frame/header.slint)、[设置](../crates/app/ui/pages/settings-view.slint) |
-| 图库和速览 | 悬停的图块由 `GridState.hovered-index` 标识。按空格从原位置弹出，保留底图、选择和滚动位置。速览无关闭按钮。再次空格、Esc 或点外侧收起。视频与已配对的实况自动播放，退出释放播放器。文字输入框保留空格输入。 | [网格](../crates/app/ui/pages/timeline-grid.slint)、[速览](../crates/app/ui/viewer/quick-view.slint)、[网格回调](../crates/app/src/shell/timeline.rs)、[播放](../crates/app/src/shell/video.rs) |
-| 查看器 | 首次打开 1.2 秒后淡出控件，操作后延长到 3 秒。指针停在控件上时不隐藏。实况播放键用圆环、播放或停止标记及「实况」文字，窄窗隐藏文字。点一次播放一遍，空格按住播放、松开还原封面。单独播放视频时空格仍为暂停或继续。 | [查看器和 LiveButton](../crates/app/ui/viewer/viewer.slint)、[视频控制器](../crates/app/src/controllers/video.rs) |
+| 首页与索引 | 空图库显示「建立照片索引」。点「开始索引」才出现「扫描本地磁盘？」，取消不保存，只在设置中添加目录。侧栏所有图标在 48 px 栏的中线上，展开收起时不移动。扫描是一行普通条目：图标、上次更新时间，扫描时图标变成进度圆环，点击暂停。查重紧邻设置上方。 | [窗口](../crates/app/ui/app-window.slint)、[侧栏 `ScanRow`](../crates/app/ui/frame/pane.slint)、[标题栏](../crates/app/ui/frame/header.slint)、[设置](../crates/app/ui/pages/settings-view.slint) |
+| 图库和速览 | 悬停的图块由 `GridState.hovered-index` 标识。按空格，照片从图块长出来，收起时缩回图块，照片本身不变透明，只有背景淡入淡出。无关闭按钮，再次空格、Esc 或点外侧收起，保留选择和滚动位置。视频与已配对的实况自动播放，退出释放播放器。换行的照片在新位置淡入，不横穿其他照片。 | [网格](../crates/app/ui/pages/timeline-grid.slint)、[速览](../crates/app/ui/viewer/quick-view.slint)、[网格回调](../crates/app/src/shell/timeline.rs)、[播放](../crates/app/src/shell/video.rs) |
+| 查看器 | 首次打开 1.2 秒后淡出控件，操作后延长到 3 秒，指针停在控件上时不隐藏。实况按钮和其他按钮同一样式：同心圆加「实况」，播放时变黄，窄窗只留图标。点一次播放一遍，空格按住播放、松开还原封面。单独播放视频时空格仍为暂停或继续。提示条在胶片条上方。 | [查看器和 `LiveButton`](../crates/app/ui/viewer/viewer.slint)、[状态](../crates/app/ui/viewer/viewer-state.slint)、[玻璃和角落的工具条](../crates/app/ui/viewer/glass.slint)、[视频控制器](../crates/app/src/controllers/video.rs) |
 | 翻页与手势 | 普通键、系统重复键和屏幕按钮都按相邻项目翻页。主图、序号和胶片条使用同一序列。拖动胶片条允许跨图。双指横滑按速度加速，首段和反向不继承增益。忽略连续纵向触控板滚动，保留捏合和鼠标刻度滚轮。 | [胶片条](../crates/app/ui/viewer/filmstrip.slint)、[位置和预览](../crates/app/src/shell/strip.rs)、[手势阈值](../crates/app/src/shell/viewer/gestures.rs)、[解码和代次](../crates/app/src/controllers/viewer.rs) |
-| 编辑 | 方框铅笔进入整页编辑，左上返回、文件名和像素尺寸，右上撤销、重做和保存。默认裁剪，底部依次为裁剪、涂鸦、打码、调整尺寸图标。裁剪框可拖边角、整体移动或重新框选；校正标尺在两侧 90° 旋转键之间，范围 ±45°。点保存才选择保存副本或覆盖，覆盖还要确认。打码只另存扁平 PNG，实况也禁止覆盖。 | [编辑页](../crates/app/ui/viewer/photo-editor.slint)、[裁剪框和标尺](../crates/app/ui/viewer/crop.slint)、[矢量图标](../crates/app/ui/widgets/glyph.slint)、[编辑回调](../crates/app/src/shell/editor.rs)、[像素处理](../crates/core-api/src/editor.rs) |
-| 详情 | RGB 与亮度叠加显示在信息行下方。图层只读，透明底加细网格。编辑器不显示直方图。当前统计的是查看器预览像素，不能用它测量原片 HDR 亮度。 | [信息布局](../crates/app/ui/viewer/metadata-editor.slint)、[直方图](../crates/core-api/src/editor/histogram.rs) |
+| 编辑 | 编辑页就是换了控件的查看器：同样的背景，同样位置的玻璃条，照片从原位缩小进框。左上返回、文件名和尺寸，右上撤销、重做、保存。底部工具条左边是左右转 90°，随时可用，与所选工具无关；右边依次为裁剪、涂鸦、打码、尺寸，选项直接放在背景上。裁剪框拖边角，拖中间移动照片，松手后画面重新铺满；标尺 ±45°，拖动时显示三分线。点保存弹出菜单，先列保存副本，覆盖再次确认。有改动时返回会询问。打码只能另存。 | [控件](../crates/app/ui/viewer/photo-editor.slint)、[画布和标尺](../crates/app/ui/viewer/edit-stage.slint)、[状态和布局](../crates/app/ui/viewer/edit-state.slint)、[回调](../crates/app/src/shell/editor.rs) |
+| 详情 | 直方图在信息行下方，由矢量曲线绘制，三个通道重叠处颜色相加，亮度是一条线。没有背景框，只有底线。编辑器不显示直方图。统计的是查看器预览像素，不能用它测量原片 HDR 亮度。 | [信息布局 `Histogram`](../crates/app/ui/viewer/metadata-editor.slint)、[统计](../crates/core-api/src/editor/histogram.rs)、[曲线](../crates/app/src/shell/editor.rs) |
+
+### 编辑器怎样保存改动
+
+- 裁剪、角度、转向和尺寸只是数字（[`Frame`](../crates/core-api/src/editor/frame.rs)），可以反复调整。角度变小时，被让出的画面会回来。
+- 涂鸦和打码以原图坐标记录（[`Mark`](../crates/core-api/src/editor/marks.rs)），裁剪和旋转之后仍在原处。打码向外多盖 3.5 个像素，因为旋转后的一个像素由相邻两个像素混成。
+- 保存时重新读取原图，一次完成全部采样（[`sample.rs`](../crates/core-api/src/editor/sample.rs)）。没有角度时逐像素照搬。JPEG 和 WebP 只转向时，覆盖原图只改方向标记，像素和元数据不变。
+- 覆盖后收藏跟着新内容走，没有拍摄时间的文件保留原来的时间。
+- 软件渲染器不能旋转图片（macOS 默认使用它），由 `Editor::turned` 先算好再显示。
+
+### 图标
+
+[`glyph.slint`](../crates/app/ui/widgets/glyph.slint) 里自绘的图标占满 24 网格的 3.5 到 20.5，线宽统一，Windows 上与系统符号字体一致。新增图标先和相邻图标并排放大检查，不能单独加大尺寸来补偿。
 
 ### 调整样式和验证
+
+- 在 Linux 上看其他系统的样子：调试版设置 `ALBUMEN_STYLE=windows`、`mac`、`gnome` 或 `plasma`。它不含 Segoe 图标字体，也不能代替真机。
+- 动画属性在关闭时也要被读取，否则打开时直接跳到终点。写 `visible` 时不要用短路条件挡住它。
 
 - 在 [theme.slint](../crates/app/ui/theme.slint) 调整 `Theme.glass-opacity` 和 `Metrics.radius-overlay`。玻璃统一使用 0.76 透明通道值，明暗模式允许底色不同，高对比度优先保证可读性。Windows 悬浮面板、菜单和弹窗统一 8 个逻辑像素。圆形播放和翻页按钮保留圆形。
 - 在 [motion.slint](../crates/app/ui/motion.slint) 调整共用动效。移动和大小用空间弹簧，透明度和颜色用不越界的效果曲线。关闭、重开、反向都应从当前画面继续。手指拖动时直接跟随，不排队播放旧动画。减少动态效果时移除位移。参考下方 Apple 和 Google 文档。

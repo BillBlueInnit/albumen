@@ -20,7 +20,8 @@ import { DedupeState, DedupeView, DedupeMode, DedupeMemberItem, DedupeGroupItem 
 import { MetaState, MetadataEditor, InfoLine, Plot, MetadataFilterMode, MetadataSectionItem, MetadataFieldItem } from "viewer/metadata-editor.slint";
 import { EditState, EditTool } from "viewer/edit-state.slint";
 import { PhotoEditor } from "viewer/photo-editor.slint";
-import { ViewerState, PhotoViewer } from "viewer/viewer.slint";
+import { ViewerState } from "viewer/viewer-state.slint";
+import { PhotoViewer } from "viewer/viewer.slint";
 import { QuickView } from "viewer/quick-view.slint";
 import { Periods, PeriodLevel, PeriodCard, PeriodHeading, PeriodOverview } from "pages/periods.slint";
 import { StripItem } from "viewer/filmstrip.slint";
@@ -373,6 +374,7 @@ export component AppWindow inherits Window {
         enabled: ViewerState.full-view && !root.asking && !EditState.open;
         lends-photo: editor.present;
         editing: editor.shown;
+        edit-entered: editor.entered;
         hovered-button: root.caption-hover;
         // Rust takes this back before the library can be seen again.
         changed covers-library => { if self.covers-library { Theme.above-photo = true; } }

@@ -467,6 +467,9 @@ msgstr "One copy always stays. The others go to the recycle bin, where you can g
 msgid "One copy of each photo stays, with its albums and favorites. You can get the others back from the recycle bin."
 msgstr "One copy of each photo stays, with its albums and favorites. You can get the others back from the recycle bin."
 
+msgid "Only the direction of the photo is changed in its file. Its quality and information stay as they are."
+msgstr "Only the direction of the photo is changed in its file. Its quality and information stay as they are."
+
 msgid "Only the fields that you fill in are changed."
 msgstr "Only the fields that you fill in are changed."
 

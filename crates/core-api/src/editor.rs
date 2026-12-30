@@ -7,13 +7,18 @@
 use crate::{
     SelfWriteSuppressor,
     batch_info::digest,
-    metadata_api::{MetadataService, PlatformMetadataHooks, TagLocale, xmp_sidecar_path},
+    metadata_api::{
+        MetadataService, PlatformMetadataHooks, TagLocale, keep_time, time_to_keep,
+        xmp_sidecar_path,
+    },
 };
+use albumen_db::LibraryDb;
 use albumen_decode::{DecodeRequest, DecoderRegistry};
 use albumen_metadata::{
-    MetadataEditRequest, MetadataHooks, MetadataWriteRequest, apply_metadata_edits_to_bytes,
+    MetadataEditRequest, MetadataHooks, MetadataWriteRequest, RotationStep,
+    apply_metadata_edits_to_bytes, writer::rotate_file_orientation,
 };
-use albumen_model::{ColorSpaceHint, ImageFormat};
+use albumen_model::{ColorSpaceHint, ContentHash, ImageFormat};
 use albumen_thumb::{apply_orientation_rgba_owned, resize::region_rgba};
 use std::{
     fs,
@@ -141,6 +146,10 @@ impl Pixels {
         Ok(())
     }
 }
+fn content_hash(path: &Path) -> Option<ContentHash> {
+    let size = fs::metadata(path).ok()?.len();
+    albumen_scan::compute_content_hash(path, size, false).ok()
+}
 fn fingerprint(path: &Path) -> io::Result<[u8; 32]> {
     if !fs::symlink_metadata(path)?.is_file() {
         return Err(invalid());
@@ -249,7 +258,23 @@ impl Editor {
         self.state.marks.iter().any(|m| matches!(m, Mark::Cover(_)))
     }
     pub fn can_replace(&self) -> bool {
-        !self.private() && matches!(self.format, ImageFormat::Jpeg | ImageFormat::Png)
+        self.lossless_turns().is_some()
+            || !self.private() && matches!(self.format, ImageFormat::Jpeg | ImageFormat::Png)
+    }
+    /// Quarter turns to the right, if there is nothing else and the file can store them
+    /// without touching a pixel. A PNG loses nothing when it is written again, and few
+    /// programs look for a direction in one.
+    pub fn lossless_turns(&self) -> Option<u8> {
+        let mut turned = Frame::whole(self.original);
+        for _ in 0..self.state.frame.turns() {
+            turned.turn(true);
+        }
+        let only = self.state.marks.is_empty()
+            && self.state.scale == 1.
+            && self.state.frame.turns() != 0
+            && self.state.frame == turned;
+        (only && matches!(self.format, ImageFormat::Jpeg | ImageFormat::WebP))
+            .then(|| self.state.frame.turns())
     }
 
     fn change(&mut self, to: State) {
@@ -364,10 +389,47 @@ impl Editor {
         }
         Ok(())
     }
-    pub fn save(&self, replace: bool) -> io::Result<PathBuf> {
+    /// Writes a new photo next to the original, or replaces that. With the `library` that the
+    /// photo is in, a replaced one stays a favorite.
+    pub fn save(&self, replace: bool, library: Option<&mut LibraryDb>) -> io::Result<PathBuf> {
         if !self.changed() || replace && !self.can_replace() || !valid(self.size()) {
             return Err(invalid());
         }
+        if !replace {
+            let time = time_to_keep(&self.path).filter(|_| !self.private());
+            let copy = self.write(false)?;
+            // Without a date of its own, it belongs next to the original.
+            keep_time(&copy, time);
+            return Ok(copy);
+        }
+        let time = time_to_keep(&self.path);
+        let before = content_hash(&self.path);
+        if let Some(turns) = self.lossless_turns() {
+            self.check()?;
+            let step = match turns {
+                1 => RotationStep::Cw90,
+                2 => RotationStep::Rotate180,
+                _ => RotationStep::Ccw90,
+            };
+            let hooks = PlatformMetadataHooks::new(Arc::new(SelfWriteSuppressor::new()));
+            rotate_file_orientation(&self.path, self.format, step, false, &hooks)
+                .map_err(io::Error::other)?;
+        } else {
+            self.write(true)?;
+        }
+        keep_time(&self.path, time);
+        if let Some(library) = library
+            && let (Some(before), Some(after)) = (before, content_hash(&self.path))
+            && before != after
+        {
+            library
+                .rekey_content_hash(before, after)
+                .map_err(io::Error::other)?;
+        }
+        Ok(self.path.clone())
+    }
+
+    fn write(&self, replace: bool) -> io::Result<PathBuf> {
         self.check()?;
         let (size, mut pixels, profile) = decode(&self.path, self.format, false, self.private())?;
         if size != self.original {
@@ -575,8 +637,8 @@ mod tests {
         let original = fs::read(&path).unwrap();
         let mut edit = Editor::open(path.clone()).unwrap();
         edit.mark(cover([0.25, 0.25], [0.75, 0.75])).unwrap();
-        assert!(edit.save(true).is_err());
-        let copy = edit.save(false).unwrap();
+        assert!(edit.save(true, None).is_err());
+        let copy = edit.save(false, None).unwrap();
         let bytes = fs::read(&copy).unwrap();
         assert!(!bytes.windows(7).any(|s| s == b"private"));
         let mut pos = 8;
@@ -596,7 +658,7 @@ mod tests {
                 assert_eq!(&pixels.bytes[i..i + 4], &[0, 0, 0, 255]);
             }
         }
-        assert_ne!(edit.save(false).unwrap(), copy);
+        assert_ne!(edit.save(false, None).unwrap(), copy);
         assert_eq!(original, fs::read(path).unwrap());
     }
     #[test]
@@ -617,7 +679,7 @@ mod tests {
         ]);
         edit.mark(mark).unwrap();
         edit.resize(Some(90), None).unwrap();
-        let copy = edit.save(false).unwrap();
+        let copy = edit.save(false, None).unwrap();
         let (size, pixels, _) = decode(&copy, ImageFormat::Png, false, false).unwrap();
         assert_eq!((size, size.0), (edit.size(), 90));
         assert!(
@@ -635,7 +697,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = fixture(dir.path());
         let mut e = Editor::open(path.clone()).unwrap();
-        assert!(!e.changed() && e.save(false).is_err());
+        assert!(!e.changed() && e.save(false, None).is_err());
         assert!(e.resize(Some(u32::MAX), None).is_err());
         assert!(e.resize(Some(0), None).is_err());
         let line = |x| Mark::Line {
@@ -661,9 +723,14 @@ mod tests {
         e.redo();
         e.redo();
         assert_eq!(
-            decode(&e.save(false).unwrap(), ImageFormat::Png, false, false)
-                .unwrap()
-                .0,
+            decode(
+                &e.save(false, None).unwrap(),
+                ImageFormat::Png,
+                false,
+                false
+            )
+            .unwrap()
+            .0,
             (72, 96)
         );
         for _ in 0..3 {
@@ -679,7 +746,58 @@ mod tests {
             .unwrap()
             .write_all(b"newer photo")
             .unwrap();
-        assert!(e.save(true).is_err());
+        assert!(e.save(true, None).is_err());
         assert_eq!(fs::read(path).unwrap(), b"newer photo");
+    }
+
+    #[test]
+    fn turning_a_jpeg_keeps_its_pixels_its_time_and_the_favorite() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("photo.jpg");
+        let pixels: Vec<u8> = (0..48 * 32)
+            .flat_map(|i| [(i % 251) as u8, (i / 7) as u8, 90, 255])
+            .collect();
+        let bytes = albumen_thumb::encode_srgb_jpeg(48, 32, &pixels, 90).unwrap();
+        fs::File::create(&path).unwrap().write_all(&bytes).unwrap();
+        let taken =
+            std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        let file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file.set_modified(taken).unwrap();
+        drop(file);
+        let mut library =
+            LibraryDb::open(&dir.path().join("library.db"), &dir.path().join("backups")).unwrap();
+        library
+            .set_favorite(content_hash(&path).unwrap(), true, 0)
+            .unwrap();
+        let stored = |path: &Path| {
+            let request = DecodeRequest::from_path(path.to_owned(), ImageFormat::Jpeg, 1 << 20);
+            DecoderRegistry::default_registry()
+                .decode(&request)
+                .unwrap()
+        };
+        let original = stored(&path).rgba;
+        for (turns, tag) in [(1, 6), (1, 3), (3, 6), (2, 8)] {
+            let mut edit = Editor::open(path.clone()).unwrap();
+            for _ in 0..turns {
+                edit.turn(true);
+            }
+            assert_eq!(edit.lossless_turns(), Some(turns));
+            edit.save(true, Some(&mut library)).unwrap();
+            let now = stored(&path);
+            assert_eq!(now.orientation.as_u8(), tag);
+            assert_eq!(now.rgba, original, "not a single pixel is written again");
+            assert!(library.is_favorite(content_hash(&path).unwrap()).unwrap());
+        }
+        let away = fs::metadata(&path).unwrap().modified().unwrap();
+        assert!(away.duration_since(taken).unwrap().as_secs() < 60);
+        // Anything else is a new picture, and still the same favorite at the same time.
+        let mut edit = Editor::open(path.clone()).unwrap();
+        edit.turn(true);
+        edit.resize(Some(16), None).unwrap();
+        assert_eq!(edit.lossless_turns(), None);
+        edit.save(true, Some(&mut library)).unwrap();
+        assert!(library.is_favorite(content_hash(&path).unwrap()).unwrap());
+        let away = fs::metadata(&path).unwrap().modified().unwrap();
+        assert!(away.duration_since(taken).unwrap().as_secs() < 60);
     }
 }

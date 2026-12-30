@@ -1,12 +1,13 @@
 // Edits a copy of the open photo. It is the viewer with other controls: the same backdrop, the
-// same glass in the same places. The photo steps back a little and gets a frame.
+// same glass in the same places. The photo steps back a little and gets a frame (`EditStage`,
+// which lies below the controls of both).
 import { Theme, Metrics, FocusRing } from "../theme.slint";
 import { Motion } from "../motion.slint";
 import { Button, ButtonKind, Caption, Dialog, IconButton, MenuEntry, MenuPanel, Pressable, TextField } from "../widgets/controls.slint";
 import { Glass, GlassText, CornerBar } from "glass.slint";
-import { EditStage, StraightenRuler } from "edit-stage.slint";
-import { EditState, EditTool } from "edit-state.slint";
-import { ViewerState } from "viewer.slint";
+import { StraightenRuler } from "edit-stage.slint";
+import { EditState, EditTool, EditLayout } from "edit-state.slint";
+import { ViewerState } from "viewer-state.slint";
 
 component Swatch inherits Pressable {
     in property <color> ink;
@@ -69,7 +70,7 @@ export component PhotoEditor inherits FocusScope {
 
     private property <bool> open: EditState.open;
     // `entered` moves the photo between the viewer and its place here, `shown` fades the rest.
-    private property <float> entered: root.open ? 1 : 0;
+    out property <float> entered: root.open ? 1 : 0;
     animate entered { duration: Motion.spatial; easing: Motion.spatial-curve; }
     out property <float> shown: root.open ? 1 : 0;
     animate shown { duration: Motion.effects; easing: Motion.effects-curve; }
@@ -77,15 +78,22 @@ export component PhotoEditor inherits FocusScope {
     out property <bool> present: root.open || root.shown > 0.01 || abs(root.entered) > 0.002;
 
     private property <bool> narrow: root.width < 640px;
-    // Too low for two rows of controls.
-    private property <bool> low: root.height < 420px && root.width >= 760px;
+    private property <bool> low: EditLayout.is-low(root.width, root.height);
     private property <bool> usable: root.open && EditState.ready && !EditState.busy;
     private property <int> pen: 0;
     private property <int> nib: 1;
+    private property <color> ink: Theme.pens[root.pen];
+    private property <float> thick: root.nib == 0 ? 0.006 : root.nib == 1 ? 0.013 : 0.028;
+    changed ink => { EditState.pen = self.ink; }
+    changed thick => { EditState.pen-width = self.thick; }
+    init => { EditState.pen = root.ink; EditState.pen-width = root.thick; }
     private property <bool> leaving;
     private property <bool> replacing;
     private property <bool> asking: root.leaving || root.replacing;
-    changed asking => { if !self.asking && root.open { root.focus(); } }
+    changed asking => {
+        EditState.asking = self.asking;
+        if !self.asking && root.open { root.focus(); }
+    }
 
     function leave() {
         if EditState.busy { return; }
@@ -107,24 +115,13 @@ export component PhotoEditor inherits FocusScope {
             if event.modifiers.shift { EditState.redo(); } else { EditState.undo(); }
         } else if root.usable && event.modifiers.control && (event.text == "y" || event.text == "Y") {
             EditState.redo();
+        } else if root.usable && event.modifiers.control && (event.text == "r" || event.text == "R") {
+            if !event.repeat { EditState.turn-by(!event.modifiers.shift); }
         } else if event.modifiers.control && (event.text == "s" || event.text == "S") {
             root.ask-to-save();
         }
         // Nothing gets through to the viewer below.
         EventResult.accept
-    }
-
-    TouchArea { enabled: root.open; scroll-event(event) => { EventResult.accept } }
-    stage := EditStage {
-        interactive: root.usable && !root.asking;
-        entered: root.entered;
-        area-x: root.narrow ? 16px : 32px;
-        area-y: 64px;
-        area-w: max(40px, parent.width - 2 * self.area-x);
-        area-h: max(40px, dock.y - (root.low ? 16px : 60px) - self.area-y);
-        straightening: ruler.held;
-        pen: Theme.pens[root.pen];
-        pen-width: root.nib == 0 ? 0.006 : root.nib == 1 ? 0.013 : 0.028;
     }
 
     // Moves the window between the two bars, as in the viewer.
@@ -244,24 +241,10 @@ export component PhotoEditor inherits FocusScope {
         x: root.low ? dock.width + 36px : 12px;
         y: root.low ? dock.y - 2px : dock.y - self.height - 8px;
         opacity: root.shown;
-        if EditState.tool == EditTool.crop : HorizontalLayout {
-            width: min(480px, parent.width);
-            spacing: 12px;
-            Rectangle {
-                width: 36px;
-                IconButton { size: 36px; icon-size: 20px; icon: "rotate-left"; label: @tr("Rotate left 90°"); tip-above: true; is-enabled: root.usable; clicked => { EditState.turn-by(false); } }
-            }
-            Rectangle {
-                horizontal-stretch: 1;
-                StraightenRuler {
-                    interactive: root.usable;
-                    changed held => { ruler.held = self.held; }
-                }
-            }
-            Rectangle {
-                width: 36px;
-                IconButton { size: 36px; icon-size: 20px; icon: "rotate-right"; label: @tr("Rotate right 90°"); tip-above: true; is-enabled: root.usable; clicked => { EditState.turn-by(true); } }
-            }
+        if EditState.tool == EditTool.crop : StraightenRuler {
+            width: min(400px, parent.width);
+            y: 2px;
+            interactive: root.usable;
         }
         if EditState.tool == EditTool.draw : HorizontalLayout {
             alignment: center;
@@ -315,12 +298,6 @@ export component PhotoEditor inherits FocusScope {
             Caption { text: @tr("pixels"); }
         }
     }
-    ruler := Rectangle {
-        in-out property <bool> held;
-        width: 0px;
-        height: 0px;
-    }
-
     dock := Glass {
         interactive: root.open;
         opacity: root.shown;
@@ -332,13 +309,29 @@ export component PhotoEditor inherits FocusScope {
         tools := HorizontalLayout {
             padding: 4px;
             spacing: 2px;
+            // Turning the photo is done at once and has nothing to do with the chosen tool.
+            for clockwise in [false, true] : IconButton {
+                width: 40px;
+                glass: true;
+                icon-size: 18px;
+                icon: clockwise ? "rotate-right" : "rotate-left";
+                label: clockwise ? @tr("Rotate right 90°") : @tr("Rotate left 90°");
+                keys: clockwise ? "Ctrl+R" : "Ctrl+Shift+R";
+                tip-above: true;
+                is-enabled: root.usable;
+                clicked => { root.focus(); EditState.turn-by(clockwise); }
+            }
+            Rectangle {
+                width: 13px;
+                Rectangle { width: 1px; height: 18px; background: Theme.glass-border; }
+            }
             for item in [
                 { tool: EditTool.crop, icon: "crop", label: @tr("Crop") },
                 { tool: EditTool.draw, icon: "draw", label: @tr("Draw") },
                 { tool: EditTool.cover, icon: "redact", label: @tr("Redact") },
                 { tool: EditTool.resize, icon: "resize", label: @tr("Resize") },
             ] : IconButton {
-                width: 48px;
+                width: root.width < 420px ? 38px : 48px;
                 glass: true;
                 icon-size: 18px;
                 icon: item.icon;
@@ -369,9 +362,10 @@ export component PhotoEditor inherits FocusScope {
     }
     if root.replacing : Dialog {
         title: @tr("Replace the original?");
-        message: @tr("The photo in its folder is overwritten and cannot be restored. Some of its information may be lost.");
+        message: EditState.only-turned ? @tr("Only the direction of the photo is changed in its file. Its quality and information stay as they are.")
+            : @tr("The photo in its folder is overwritten and cannot be restored. Some of its information may be lost.");
         confirm: @tr("Replace");
-        danger: true;
+        danger: !EditState.only-turned;
         confirmed => { root.replacing = false; EditState.save(true); }
         dismissed => { root.replacing = false; }
     }

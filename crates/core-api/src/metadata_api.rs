@@ -310,7 +310,7 @@ pub fn resolve_snapshot_dual_time(snap: &MetadataSnapshotView, path: &Path) -> O
 
 /// When the file was changed, if nothing else says when the photo was taken. Such a photo
 /// would move to today in the timeline whenever something is written into it.
-fn time_to_keep(path: &Path) -> Option<SystemTime> {
+pub(crate) fn time_to_keep(path: &Path) -> Option<SystemTime> {
     let changed = fs::symlink_metadata(path).ok()?.modified().ok()?;
     let since = changed.duration_since(SystemTime::UNIX_EPOCH).ok()?;
     let snapshot = read_file_metadata(path, false).ok()?;
@@ -324,7 +324,7 @@ fn time_to_keep(path: &Path) -> Option<SystemTime> {
 
 /// Gives a file its time back, a moment later than before. A scan has to see that it is
 /// another file, and some file systems only count every second one.
-fn keep_time(path: &Path, before: Option<SystemTime>) {
+pub(crate) fn keep_time(path: &Path, before: Option<SystemTime>) {
     let Some(before) = before else { return };
     let Ok(file) = fs::OpenOptions::new().write(true).open(path) else {
         return;

@@ -6,113 +6,10 @@ import { Theme, Metrics, FocusRing } from "../theme.slint";
 import { Glyph } from "../widgets/glyph.slint";
 import { IconButton, Button, ButtonKind, MenuPanel, MenuEntry, Pressable } from "../widgets/controls.slint";
 import { MetaState, MetadataEditor } from "metadata-editor.slint";
-import { Filmstrip, StripItem } from "filmstrip.slint";
+import { Filmstrip } from "filmstrip.slint";
+import { ViewerState } from "viewer-state.slint";
+import { EditStage } from "edit-stage.slint";
 import { Glass, GlassText, CornerBar } from "glass.slint";
-
-export global ViewerState {
-    in property <bool> open;
-    in property <bool> quick;
-    out property <bool> full-view: self.open && !self.quick;
-    in property <bool> has-image;
-    in property <image> image;
-    in property <image> detail;
-    in property <float> detail-x;
-    in property <float> detail-y;
-    in property <float> detail-w;
-    in property <float> detail-h;
-    // The thumbnail stands in until the full image has been decoded.
-    in property <bool> has-preview;
-    in property <image> preview;
-    // Set for zoom steps. Dragging and resizing follow the pointer without delay.
-    in property <bool> animate-zoom;
-    in property <string> filename;
-    in property <string> position;
-    in property <string> zoom-label;
-    in property <string> status;
-    in property <bool> info-open;
-    in property <bool> has-prev;
-    in property <bool> has-next;
-    // Only photos of the library can be favorites.
-    in property <bool> in-library;
-    in property <bool> is-favorite;
-
-    // Tile that the photo grows out of, in window coordinates.
-    in property <length> source-x;
-    in property <length> source-y;
-    in property <length> source-w: 160px;
-    in property <length> source-h: 160px;
-    // Where the photo belongs at the current zoom.
-    in property <length> image-x;
-    in property <length> image-y;
-    in property <length> image-w;
-    in property <length> image-h;
-    // Set for one frame when the next photo is shown, which then slides into place.
-    in property <length> slide-from;
-    in property <bool> fullscreen;
-
-    in property <bool> is-video;
-    in property <bool> no-video-backend;
-    in property <bool> playing;
-    in property <float> progress;
-    in property <string> time;
-    in property <bool> seekable;
-    in property <bool> muted;
-    in property <float> volume: 1;
-    in property <bool> looping;
-    in property <bool> failed;
-
-    // The photo has a moving part, which is shown in its place while it plays.
-    in property <bool> is-live;
-    in property <bool> live-playing;
-    in property <bool> has-live-frame;
-    in property <image> live-frame;
-    // Its movie is shown by itself, with the controls of a video.
-    in property <bool> clip-alone;
-    callback toggle-live();
-    in property <string> candidate;
-    in property <bool> can-split;
-    callback pair(bool);
-    callback live-faded();
-    callback show-clip(bool);
-
-    callback close();
-    callback go(int /* -1 or 1 */);
-    callback toggle-fullscreen();
-    callback toggle-info();
-    callback toggle-favorite();
-    callback recycle();
-    callback fit();
-    callback actual-size();
-    callback toggle-actual-size();
-    // The next round level: closer or further away.
-    callback zoom-step(bool);
-    // Between the whole photo and its actual size, around a point.
-    callback toggle-zoom(length, length);
-    callback open-elsewhere();
-    callback scroll-photo(length, length, bool, length, length, bool) -> int;
-    callback pinch(float, length, length);
-    callback reset-gestures();
-    callback pan-by(length, length);
-    callback resized(length, length);
-    // Small pictures of the photos around the open one.
-    in property <[StripItem]> strip;
-    in property <bool> has-strip;
-    // Hidden, small, medium or large.
-    in property <int> strip-size: 1;
-    in property <int> strip-place;
-    in property <int> strip-first;
-    in property <int> strip-last;
-    in property <bool> strip-glides;
-    in property <bool> strip-quick;
-    callback open-from-strip(int);
-    // Another photo passes the middle while the strip is pulled along.
-    callback skim-to(int);
-    callback toggle-play();
-    callback seek(float);
-    callback toggle-mute();
-    callback set-volume(float);
-    callback toggle-loop();
-}
 
 // The thumb stays under the pointer while the video goes on. Volume follows at once,
 // dragging the playhead seeks only when it is let go.
@@ -272,8 +169,10 @@ export component PhotoViewer inherits FocusScope {
     out property <float> buttons-glass: root.shown;
     // They fade with the controls of the viewer and are always there without it.
     out property <float> buttons-opacity: 1 - root.shown * (1 - max(root.controls, root.editing));
-    // The editor puts its own controls in the place of these, and shows the photo itself.
+    // The editor puts its own controls in the place of these. Its photo takes the place of this
+    // one below the controls of both, and `edit-entered` moves it between the two.
     in property <bool> lends-photo;
+    in property <float> edit-entered;
     // How far those are shown. One value for both, so that one set replaces the other evenly.
     in property <float> editing;
     // The native side keeps the pointer's movements over them to itself.
@@ -575,6 +474,7 @@ export component PhotoViewer inherits FocusScope {
                 image-fit: cover;
             }
         }
+        if root.lends-photo : EditStage { entered: root.edit-entered; }
         if ViewerState.is-video && !ViewerState.failed && ViewerState.has-image : Image {
             opacity: root.shown;
             source: ViewerState.image;

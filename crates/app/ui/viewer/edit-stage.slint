@@ -2,21 +2,18 @@
 // moves, turns and grows behind it. Only numbers change here, never pixels.
 import { Motion } from "../motion.slint";
 import { Theme, Metrics, FocusRing } from "../theme.slint";
-import { ViewerState } from "viewer.slint";
-import { EditState, EditTool } from "edit-state.slint";
+import { ViewerState } from "viewer-state.slint";
+import { EditState, EditTool, EditLayout } from "edit-state.slint";
 
 export component EditStage inherits Rectangle {
-    in property <bool> interactive;
     // From the photo in the viewer (0) to the editor (1).
     in property <float> entered;
+    private property <bool> interactive: EditState.open && EditState.ready && !EditState.busy && !EditState.asking;
     // Space for what is kept.
-    in property <length> area-x;
-    in property <length> area-y;
-    in property <length> area-w;
-    in property <length> area-h;
-    in property <bool> straightening;
-    in property <color> pen;
-    in property <float> pen-width;
+    private property <length> area-x: EditLayout.beside(root.width);
+    private property <length> area-y: EditLayout.above;
+    private property <length> area-w: max(40px, root.width - 2 * root.area-x);
+    private property <length> area-h: max(40px, root.height - root.area-y - EditLayout.below(root.width, root.height));
     clip: true;
 
     private property <duration> glide: EditState.glides ? Motion.spatial : 0ms;
@@ -36,22 +33,24 @@ export component EditStage inherits Rectangle {
     // Logical pixels per pixel of the original, here and in the viewer.
     private property <length> fitted: min(root.area-w / root.vw, root.area-h / root.vh);
     private property <length> viewed: ViewerState.image-w / root.cw;
-    out property <length> scale: root.viewed + (root.fitted - root.viewed) * root.entered;
+    private property <length> scale: root.viewed + (root.fitted - root.viewed) * root.entered;
     // The middle of the photo.
     private property <length> mid-x: (ViewerState.image-x + ViewerState.image-w / 2 - root.cx * root.scale) * (1 - root.entered)
         + (root.area-x + root.area-w / 2 - root.vx * root.scale) * root.entered;
     private property <length> mid-y: (ViewerState.image-y + ViewerState.image-h / 2 - root.cy * root.scale) * (1 - root.entered)
         + (root.area-y + root.area-h / 2 - root.vy * root.scale) * root.entered;
     // What is kept.
-    out property <length> kept-x: root.mid-x + (root.cx - root.cw / 2) * root.scale;
-    out property <length> kept-y: root.mid-y + (root.cy - root.ch / 2) * root.scale;
-    out property <length> kept-w: root.cw * root.scale;
-    out property <length> kept-h: root.ch * root.scale;
+    private property <length> kept-x: root.mid-x + (root.cx - root.cw / 2) * root.scale;
+    private property <length> kept-y: root.mid-y + (root.cy - root.ch / 2) * root.scale;
+    private property <length> kept-w: root.cw * root.scale;
+    private property <length> kept-h: root.ch * root.scale;
 
     private property <bool> cropping: EditState.tool == EditTool.crop && EditState.open && EditState.ready;
     private property <float> framed: root.cropping ? 1 : 0;
     animate framed { duration: Motion.effects; easing: Motion.effects-curve; }
 
+    // Nothing gets through to the viewer below.
+    TouchArea { enabled: EditState.open; scroll-event(event) => { EventResult.accept } }
     Image {
         width: EditState.photo-w * root.scale;
         height: EditState.photo-h * root.scale;
@@ -84,7 +83,7 @@ export component EditStage inherits Rectangle {
         height: root.kept-h;
         visible: root.framed > 0.01;
         opacity: root.framed;
-        private property <float> guided: grip.pressed || root.straightening ? 1 : 0;
+        private property <float> guided: grip.pressed || EditState.straightening ? 1 : 0;
         animate guided { duration: Motion.effects; easing: Motion.effects-curve; }
         for n in [1, 2] : Rectangle {
             x: n * parent.width / 3;
@@ -209,7 +208,7 @@ export component EditStage inherits Rectangle {
                 if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
                     self.down = true;
                     if EditState.tool == EditTool.draw {
-                        EditState.start-line(self.mouse-x / self.width, self.mouse-y / self.height, root.pen-width, root.pen);
+                        EditState.start-line(self.mouse-x / self.width, self.mouse-y / self.height, EditState.pen-width, EditState.pen);
                     } else {
                         self.from-x = self.mouse-x;
                         self.from-y = self.mouse-y;
@@ -250,7 +249,6 @@ export component EditStage inherits Rectangle {
 // Turns the photo by dragging the scale below it, up to 45° in both directions.
 export component StraightenRuler inherits FocusScope {
     in property <bool> interactive;
-    out property <bool> held: touch.pressed;
     private property <float> anchor;
     // One degree.
     private property <length> unit: max(4px, self.width / 90);
@@ -307,6 +305,8 @@ export component StraightenRuler inherits FocusScope {
         Rectangle { x: round(parent.width / 2px) * 1px - 0.5px; width: 2px; height: 18px; border-radius: 1px; background: Theme.high-contrast ? Theme.accent : Theme.accent-text; }
     }
     if root.has-focus : FocusRing {}
+    private property <bool> held: touch.pressed;
+    changed held => { EditState.straightening = self.held; }
     touch := TouchArea {
         enabled: root.interactive;
         mouse-cursor: self.pressed ? MouseCursor.grabbing : MouseCursor.grab;

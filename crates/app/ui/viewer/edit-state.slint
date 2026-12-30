@@ -2,6 +2,16 @@
 
 export enum EditTool { crop, draw, cover, resize }
 
+// Where things go in a window of this size. The photo and the controls lie in different layers.
+export global EditLayout {
+    // Too low for two rows of controls.
+    public pure function is-low(width: length, height: length) -> bool { height < 420px && width >= 760px }
+    // What the controls take at the lower edge.
+    public pure function below(width: length, height: length) -> length { self.is-low(width, height) ? 68px : 112px }
+    out property <length> above: 64px;
+    public pure function beside(width: length) -> length { width < 640px ? 16px : 32px }
+}
+
 export global EditState {
     in property <bool> open;
     // The photo was decoded for editing. Until then, the picture of the viewer stands in.
@@ -9,6 +19,12 @@ export global EditState {
     // It is being saved.
     in property <bool> busy;
     in-out property <EditTool> tool;
+    in-out property <color> pen;
+    // A share of the shorter side of what is kept.
+    in-out property <float> pen-width;
+    in-out property <bool> straightening;
+    // A question covers the editor.
+    in-out property <bool> asking;
     in property <bool> can-undo;
     in property <bool> can-redo;
     // Saving would give another photo.
@@ -16,6 +32,8 @@ export global EditState {
     // Something is covered, so only a new file can be saved.
     in property <bool> covered;
     in property <bool> can-replace;
+    // Nothing but quarter turns, which the file can store without touching a pixel.
+    in property <bool> only-turned;
     in property <string> error;
 
     // The photo with everything drawn on it, upright as in the file.

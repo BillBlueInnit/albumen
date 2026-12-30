@@ -467,6 +467,9 @@ msgstr "每组始终保留一张，其余移至回收站，随时可以恢复。
 msgid "One copy of each photo stays, with its albums and favorites. You can get the others back from the recycle bin."
 msgstr "每组保留一张，所在相册和收藏不受影响。其余的可以从回收站恢复。"
 
+msgid "Only the direction of the photo is changed in its file. Its quality and information stay as they are."
+msgstr "只会修改文件里的方向标记，画质和照片信息都不变。"
+
 msgid "Only the fields that you fill in are changed."
 msgstr "只会修改你填写的项目，留空的保持不变。"
 
