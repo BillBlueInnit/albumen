@@ -94,9 +94,84 @@ fn without_bars(image: DecodedImage, (width, height): (u32, u32)) -> Option<Deco
     })
 }
 
+/// Declared JPEG gain map format. This identifies metadata, not display
+/// capability or a validated auxiliary bitstream. SDR uses the base JPEG.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GainMap {
+    UltraHdr,
+    Iso21496,
+}
+
+/// Read only framed APP segments in the primary JPEG header. An XMP string
+/// in an Exif preview, comment or appended video must not tag the main photo.
+pub fn jpeg_gain_map(head: &[u8]) -> Option<GainMap> {
+    let mut rest = head.strip_prefix(&[0xff, 0xd8])?;
+    let mut declared = None;
+    while let [0xff, marker, hi, lo, ..] = *rest {
+        if marker == 0xff {
+            rest = &rest[1..];
+            continue;
+        }
+        if marker == 0xda {
+            return declared;
+        }
+        let end = usize::from(u16::from_be_bytes([hi, lo])) + 2;
+        let payload = rest.get(4..end)?;
+        rest = &rest[end..];
+        if marker == 0xe2
+            && payload
+                .strip_prefix(b"urn:iso:std:iso:ts:21496:-1\0")
+                .is_some_and(|version| version.starts_with(&[0, 0, 0, 0]))
+        {
+            return Some(GainMap::Iso21496);
+        }
+        if marker == 0xe1
+            && let Some(packet) = payload.strip_prefix(b"http://ns.adobe.com/xap/1.0/\0")
+            && let Ok(xmp) = std::str::from_utf8(packet)
+            && xmp.contains("http://ns.adobe.com/hdr-gain-map/1.0/")
+            && (xmp.contains("hdrgm:Version=\"1.0\"") || xmp.contains("hdrgm:Version='1.0'"))
+            && (xmp.contains(":Semantic=\"GainMap\"") || xmp.contains(":Semantic='GainMap'"))
+        {
+            declared = Some(GainMap::UltraHdr);
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gain_map_identification_does_not_change_sdr_pixels() {
+        let base = crate::jpeg::tests::TINY_JPEG_1X1;
+        let decode = |bytes: &[u8]| {
+            JpegDecoder
+                .decode(&DecodeRequest::from_bytes(
+                    bytes.to_vec(),
+                    ImageFormat::Jpeg,
+                    1,
+                ))
+                .unwrap()
+                .rgba
+        };
+        let xmp = b"http://ns.adobe.com/xap/1.0/\0<rdf:Description xmlns:hdrgm='http://ns.adobe.com/hdr-gain-map/1.0/' hdrgm:Version='1.0'><Item Item:Semantic='GainMap'/></rdf:Description>";
+        let iso = b"urn:iso:std:iso:ts:21496:-1\0\0\0\0\0";
+        for (tag, data, expected) in [
+            (0xe1, &xmp[..], Some(GainMap::UltraHdr)),
+            (0xe2, &iso[..], Some(GainMap::Iso21496)),
+            (0xfe, &xmp[..], None),
+        ] {
+            let mut jpeg = base[..2].to_vec();
+            jpeg.extend(segment(tag, data));
+            jpeg.extend(&base[2..]);
+            jpeg.extend(base);
+            assert_eq!(jpeg_gain_map(&jpeg), expected);
+            assert_eq!(decode(&jpeg), decode(base));
+            assert_eq!(jpeg_gain_map(&jpeg[..9]), None);
+        }
+        assert_eq!(jpeg_gain_map(&[base, &segment(0xe1, xmp)].concat()), None);
+    }
 
     const SHORT: u16 = 3;
     const LONG: u16 = 4;

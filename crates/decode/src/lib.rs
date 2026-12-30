@@ -16,6 +16,7 @@
 
 mod embedded;
 mod gif;
+pub mod hdr;
 #[cfg(target_os = "linux")]
 mod heif;
 #[cfg(target_os = "macos")]
@@ -33,7 +34,7 @@ use std::path::PathBuf;
 use albumen_model::{ColorSpaceHint, DecodeErrorKind, ImageFormat, Orientation};
 use thiserror::Error;
 
-pub use embedded::{EMBEDDED_HEAD_BYTES, decode_embedded_thumbnail};
+pub use embedded::{EMBEDDED_HEAD_BYTES, GainMap, decode_embedded_thumbnail, jpeg_gain_map};
 pub use gif::GifDecoder;
 #[cfg(target_os = "linux")]
 pub use heif::HeifDecoder;

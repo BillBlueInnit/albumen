@@ -277,6 +277,15 @@ pub fn set_display(bytes: Option<Vec<u8>>) -> bool {
 
 pub fn to_display(rgba: &mut [u8], icc: Option<&[u8]>, hint: ColorSpaceHint) {
     let active = DISPLAY.read().ok().and_then(|v| v.clone());
+    convert_for_display(rgba, icc, hint, active.as_deref());
+}
+
+fn convert_for_display(
+    rgba: &mut [u8],
+    icc: Option<&[u8]>,
+    hint: ColorSpaceHint,
+    active: Option<&DisplayProfile>,
+) {
     let Some(display) = active else {
         to_srgb_rgba(rgba, icc, hint);
         return;
@@ -299,6 +308,51 @@ pub fn to_display(rgba: &mut [u8], icc: Option<&[u8]>, hint: ColorSpaceHint) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn source_icc_and_p3_hint_target_the_monitor_directly() {
+        let p3 = ColorProfile::new_display_p3().encode().unwrap();
+        let profile = ColorProfile::new_adobe_rgb();
+        let display = DisplayProfile {
+            bytes: profile.encode().unwrap(),
+            from_srgb: compile_to(srgb_profile(), &profile),
+            profile,
+        };
+        let sample = [200, 58, 44, 77];
+        let mut embedded = sample;
+        let mut hinted = sample;
+        let mut managed = sample;
+        convert_for_display(
+            &mut embedded,
+            Some(&p3),
+            ColorSpaceHint::Unknown,
+            Some(&display),
+        );
+        convert_for_display(&mut hinted, None, ColorSpaceHint::DisplayP3, Some(&display));
+        convert_for_display(&mut managed, Some(&p3), ColorSpaceHint::Unknown, None);
+        assert!(embedded.iter().zip(hinted).all(|(a, b)| a.abs_diff(b) <= 1));
+        assert_ne!(embedded, managed);
+        assert_ne!(embedded, sample);
+        assert_eq!(embedded[3], 77);
+        let mut identity = sample;
+        convert_for_display(
+            &mut identity,
+            Some(&display.bytes),
+            ColorSpaceHint::Unknown,
+            Some(&display),
+        );
+        assert_eq!(identity, sample);
+        let mut corrupt = sample;
+        let mut srgb = sample;
+        convert_for_display(
+            &mut corrupt,
+            Some(b"broken"),
+            ColorSpaceHint::DisplayP3,
+            Some(&display),
+        );
+        convert_for_display(&mut srgb, None, ColorSpaceHint::Srgb, Some(&display));
+        assert_eq!(corrupt, srgb);
+    }
 
     #[test]
     fn sdr_transform_preserves_alpha_and_wide_gamut_identity() {

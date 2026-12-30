@@ -2,13 +2,13 @@
 
 use std::io::{BufRead, BufReader, Cursor, Seek};
 
-use albumen_model::{DecodeErrorKind, ImageFormat, Orientation};
+use crate::hdr::{HdrEncoding, SourceSamples};
+use albumen_model::{ColorSpaceHint, DecodeErrorKind, ImageFormat, Orientation};
 use png::{ColorType, Decoder as RawPngDecoder, Limits, Transformations};
 
 use crate::{
     DecodeError, DecodeRequest, DecodedImage, Decoder, MAX_ICC_BYTES, cap_icc_slice,
-    check_pixel_limit, derive_color_hint, open_req_reader, parse_exif_orientation, rgba_from_gray,
-    rgba_from_gray_alpha, rgba_from_rgb, validate_rgba_len,
+    check_pixel_limit, derive_color_hint, open_req_reader, parse_exif_orientation,
 };
 
 const INITIAL_HEADER_LIMIT_BYTES: usize = 64 * 1024 * 1024;
@@ -24,6 +24,13 @@ impl Decoder for PngDecoder {
     }
 
     fn decode(&self, req: &DecodeRequest) -> Result<DecodedImage, DecodeError> {
+        self.decode_samples(req)?.into_sdr()
+    }
+}
+
+impl PngDecoder {
+    /// Preserve 16-bit PNG samples and cICP until a presentation path is chosen.
+    pub fn decode_samples(&self, req: &DecodeRequest) -> Result<SourceSamples, DecodeError> {
         req.check_guards()?;
         if let Some(bytes) = req.bytes.as_deref() {
             decode_stream(Cursor::new(bytes), req.max_pixels)
@@ -37,14 +44,14 @@ impl Decoder for PngDecoder {
 fn decode_stream<R: BufRead + Seek>(
     reader: R,
     max_pixels: u64,
-) -> Result<DecodedImage, DecodeError> {
+) -> Result<SourceSamples, DecodeError> {
     let mut decoder = RawPngDecoder::new_with_limits(
         reader,
         Limits {
             bytes: INITIAL_HEADER_LIMIT_BYTES,
         },
     );
-    decoder.set_transformations(Transformations::EXPAND | Transformations::STRIP_16);
+    decoder.set_transformations(Transformations::EXPAND);
 
     let header = decoder
         .read_header_info()
@@ -65,7 +72,36 @@ fn decode_stream<R: BufRead + Seek>(
 
     let info = png_reader.info();
     let icc_profile = cap_icc_slice(info.icc_profile.as_deref());
-    let is_srgb = info.srgb.is_some();
+    let cicp = info
+        .coding_independent_code_points
+        .filter(|c| c.matrix_coefficients == 0);
+    let hdr = cicp.and_then(|c| {
+        HdrEncoding::from_codes(
+            c.color_primaries,
+            c.transfer_function,
+            c.is_video_full_range_image,
+        )
+    });
+    let (color_hint, icc_profile) = match cicp {
+        Some(c)
+            if c.transfer_function == 13
+                && c.is_video_full_range_image
+                && matches!(c.color_primaries, 1 | 12) =>
+        {
+            (
+                if c.color_primaries == 12 {
+                    ColorSpaceHint::DisplayP3
+                } else {
+                    ColorSpaceHint::Srgb
+                },
+                None,
+            )
+        }
+        _ => (
+            derive_color_hint(icc_profile.as_deref(), info.srgb.is_some()),
+            icc_profile,
+        ),
+    };
     let orientation = info
         .exif_metadata
         .as_deref()
@@ -74,7 +110,7 @@ fn decode_stream<R: BufRead + Seek>(
     let buf_size = png_reader
         .output_buffer_size()
         .ok_or_else(|| DecodeError::pixel_limit(info.width, info.height, max_pixels))?;
-    let max_rgba = pixel_count.saturating_mul(4);
+    let max_rgba = pixel_count.saturating_mul(8).min(isize::MAX as usize);
     if buf_size > max_rgba {
         return Err(DecodeError::pixel_limit(
             info.width,
@@ -88,30 +124,21 @@ fn decode_stream<R: BufRead + Seek>(
         .next_frame(&mut buf)
         .map_err(|err| DecodeError::new(DecodeErrorKind::CorruptData, err.to_string()))?;
 
-    let frame_pixels = check_pixel_limit(out.width, out.height, max_pixels)?;
-    let used_len = out.buffer_size();
-    let rgba = match out.color_type {
-        ColorType::Rgba => {
-            buf.truncate(used_len);
-            validate_rgba_len(buf, frame_pixels, out.width, out.height)?
-        }
-        ColorType::Rgb => rgba_from_rgb(&buf[..used_len], frame_pixels)?,
-        ColorType::Grayscale => rgba_from_gray(&buf[..used_len], frame_pixels)?,
-        ColorType::GrayscaleAlpha => rgba_from_gray_alpha(&buf[..used_len], frame_pixels)?,
-        ColorType::Indexed => {
-            return Err(DecodeError::new(
-                DecodeErrorKind::CorruptData,
-                "PNG EXPAND transformation left indexed color type",
-            ));
-        }
-    };
-
-    let color_hint = derive_color_hint(icc_profile.as_deref(), is_srgb);
-    Ok(DecodedImage {
+    check_pixel_limit(out.width, out.height, max_pixels)?;
+    if out.color_type == ColorType::Indexed {
+        return Err(DecodeError::new(
+            DecodeErrorKind::CorruptData,
+            "PNG EXPAND left indexed data",
+        ));
+    }
+    buf.truncate(out.buffer_size());
+    Ok(SourceSamples {
         width: out.width,
         height: out.height,
-        source_size: (out.width, out.height),
-        rgba,
+        bits: out.bit_depth as u8,
+        channels: out.color_type.samples(),
+        data: buf,
+        hdr,
         orientation,
         icc_profile,
         color_hint,
