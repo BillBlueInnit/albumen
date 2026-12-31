@@ -362,16 +362,47 @@ struct SharedState {
     cv: Condvar,
 }
 
+enum GridLock {
+    Visible,
+    Newest,
+    Queue,
+}
+
+#[cfg(test)]
+thread_local! {
+    // Only the benchmark's calling thread counts. Background publication
+    // can legitimately hold visible for a complete read transaction.
+    static LOCK_WAITS: std::cell::Cell<[(usize, Duration); 3]> =
+        const { std::cell::Cell::new([(0, Duration::ZERO); 3]) };
+}
+
+fn acquire<T>(mutex: &Mutex<T>, _which: GridLock) -> std::sync::MutexGuard<'_, T> {
+    #[cfg(test)]
+    let started = Instant::now();
+    let guard = mutex.lock().unwrap_or_else(PoisonError::into_inner);
+    #[cfg(test)]
+    {
+        let elapsed = started.elapsed();
+        let mut waits = LOCK_WAITS.get();
+        let (count, peak) = &mut waits[_which as usize];
+        *count += 1;
+        *peak = (*peak).max(elapsed);
+        LOCK_WAITS.set(waits);
+    }
+    guard
+}
+
 impl SharedState {
     fn lock_queue(&self) -> std::sync::MutexGuard<'_, QueueState> {
-        match self.queue.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        }
+        acquire(&self.queue, GridLock::Queue)
     }
 
     fn newest(&self) -> Arc<Snapshot> {
-        Arc::clone(&self.newest.lock().unwrap_or_else(PoisonError::into_inner))
+        Arc::clone(&acquire(&self.newest, GridLock::Newest))
+    }
+
+    fn lock_visible(&self) -> std::sync::MutexGuard<'_, Visible> {
+        acquire(&self.visible, GridLock::Visible)
     }
 
     /// Publishes the library as it is in the databases. Returns `false` if nothing changed.
@@ -395,13 +426,13 @@ impl SharedState {
             return Ok(false);
         }
         let next = Arc::new(snapshot);
-        *self.newest.lock().unwrap_or_else(PoisonError::into_inner) = next;
+        *acquire(&self.newest, GridLock::Newest) = next;
         Ok(true)
     }
 
     /// Like [`Self::publish`] with connections of its own.
     fn republish(&self, paths: &crate::EnginePaths) -> Result<bool, DbError> {
-        let visible = self.visible.lock().unwrap_or_else(PoisonError::into_inner);
+        let visible = self.lock_visible();
         let index = albumen_db::open_index_reader(&paths.index_db_path())?;
         let library = LibraryDb::open(&paths.library_db_path(), &paths.backups_dir())?;
         self.publish(&visible, &index, &library)
@@ -833,35 +864,39 @@ impl CoreHandle {
                 }
 
                 let clamped_px = target_px.clamp(MIN_TARGET_PX, MAX_TARGET_PX);
+                // Filter a burst before taking the workers' lock. Retaining
+                // the first occurrence preserves viewport priority.
+                let mut seen = HashSet::with_capacity(visible.len().min(MAX_VISIBLE_QUEUE));
+                let mut visible = visible;
+                visible.retain(|id| seen.insert(*id));
+                if visible.len() > MAX_VISIBLE_QUEUE {
+                    self.shared.stale_dropped_count.fetch_add(
+                        (visible.len() - MAX_VISIBLE_QUEUE) as u64,
+                        Ordering::Relaxed,
+                    );
+                    visible.truncate(MAX_VISIBLE_QUEUE);
+                }
                 let mut queue = self.shared.lock_queue();
                 if queue.shutdown {
                     return;
                 }
                 self.shared.prune_stale_locked(&mut queue, active_latest);
-
-                // Deduplicate preserving first-seen order, then push reversed so
-                // LIFO `pop_back` serves the first visible item first.
-                let mut dedup_visible = Vec::with_capacity(visible.len());
-                for item_id in visible {
-                    if !dedup_visible.contains(&item_id) {
-                        dedup_visible.push(item_id);
-                    }
-                }
-                for item_id in dedup_visible.into_iter().rev() {
+                // LIFO pop_back serves the first visible item first.
+                for item_id in visible.into_iter().rev() {
                     let job = ThumbJob {
                         item_id,
                         generation,
                         target_px: clamped_px,
                     };
                     if !queue.visible.contains(&job) {
+                        if queue.visible.len() == MAX_VISIBLE_QUEUE {
+                            queue.visible.pop_front();
+                            self.shared
+                                .stale_dropped_count
+                                .fetch_add(1, Ordering::Relaxed);
+                        }
                         queue.visible.push_back(job);
                     }
-                }
-                while queue.visible.len() > MAX_VISIBLE_QUEUE {
-                    queue.visible.pop_front();
-                    self.shared
-                        .stale_dropped_count
-                        .fetch_add(1, Ordering::Relaxed);
                 }
                 for item_id in prefetch {
                     let job = ThumbJob {

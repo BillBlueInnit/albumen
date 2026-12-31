@@ -180,8 +180,7 @@ fn bench_scroll_100k() {
     let (mut handle, events) = CoreHandle::start_library(config(&paths, &[&photos]));
     let start = Instant::now();
     let mut generation = 0;
-    let mut newest = Duration::ZERO;
-    let mut queue = Duration::ZERO;
+    LOCK_WAITS.set([(0, Duration::ZERO); 3]);
     let mut ready = 0;
     'scan: loop {
         for event in events.try_iter() {
@@ -192,15 +191,6 @@ fn bench_scroll_100k() {
                 _ => {}
             }
         }
-        // visible is only acquired by publishers. Probe the two locks the UI uses.
-        let now = Instant::now();
-        let snapshot = handle.shared.newest();
-        newest = newest.max(now.elapsed());
-        drop(snapshot);
-        let now = Instant::now();
-        let guard = handle.shared.lock_queue();
-        queue = queue.max(now.elapsed());
-        drop(guard);
         handle.refresh();
         generation += 1;
         let first = (generation as usize * 8) % 2300;
@@ -210,10 +200,13 @@ fn bench_scroll_100k() {
     }
     handle.refresh();
     assert_eq!(handle.item_count(), 100_000);
+    let [visible, newest, queue] = LOCK_WAITS.get();
     eprintln!(
-        "scan {:?}, {generation} frames, {ready} ready, max newest {newest:?} queue {queue:?}",
+        "scan {:?}, {generation} frames, {ready} ready, (count, max) visible {visible:?} newest {newest:?} queue {queue:?}",
         start.elapsed()
     );
+    assert_eq!(visible.0, 0, "a UI operation acquired the publisher lock");
+    assert!(newest.0 > 0 && queue.0 > 0);
     rss("scan");
     handle.shutdown();
     assert!(

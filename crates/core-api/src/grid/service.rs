@@ -326,11 +326,7 @@ impl Service {
         online: &HashSet<VolumeId>,
     ) -> Result<(), EngineError> {
         let configured = self.configured(engine)?;
-        let mut visible = self
-            .shared
-            .visible
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut visible = self.shared.lock_visible();
         visible.online.clone_from(online);
         visible.configured = configured;
         let changed = engine.read_index(|index| {
