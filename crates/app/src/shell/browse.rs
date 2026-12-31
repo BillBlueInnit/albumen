@@ -34,6 +34,8 @@ const MAX_HISTORY: usize = 50;
 /// How long after the last picture arrived, or another page was opened, memory is given
 /// back. Going back and forth within this time is as quick as ever.
 const REST_AFTER: Duration = Duration::from_secs(2);
+/// After this long on another page, the pictures of the last one go too.
+const FORGET_AFTER: Duration = Duration::from_secs(300);
 /// Folders in the row above the photos. No window is wide enough for more.
 const MAX_FOLDER_CHIPS: usize = 30;
 /// Subfolders in the navigation. The page of the folder offers all of them.
@@ -423,8 +425,13 @@ impl AppShell {
             return;
         };
         if let Ok(mut grid) = self.grid.try_borrow_mut() {
-            grid.rest(!ui.global::<Library>().get_shows_grid());
+            grid.rest(false);
         }
+        self.browse
+            .rest
+            .start(TimerMode::SingleShot, FORGET_AFTER, || {
+                with_shell(AppShell::forget_hidden);
+            });
         // The review of duplicates refers to its pictures through the same map.
         if self.browse.view() != AppView::Duplicates {
             self.release_duplicates(&ui);
@@ -433,6 +440,17 @@ impl AppShell {
             covers.retain(|id, _| targets.iter().any(|(_, cover)| *cover == Some(*id)));
         }
         self.strip.rest();
+        return_unused_memory();
+    }
+
+    fn forget_hidden(&self) {
+        let is_shown = |ui: &AppWindow| ui.global::<Library>().get_shows_grid();
+        if self.ui.upgrade().is_none_or(|ui| is_shown(&ui)) {
+            return;
+        }
+        if let Ok(mut grid) = self.grid.try_borrow_mut() {
+            grid.rest(true);
+        }
         return_unused_memory();
     }
 

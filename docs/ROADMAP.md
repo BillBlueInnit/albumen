@@ -34,6 +34,7 @@ Use a disposable portable directory with a `data/config.toml` that lists test fo
 | 14 | 支持高刷新率，至少 120 帧，不撕裂 | 三 | 待做。他的屏幕是 165 Hz 和 320 Hz。目标是每帧不超过 6 毫秒，保留垂直同步，不做成选项 |
 | 15 | 20 MB 改为建议 | 一 | 完成，见 [RELEASE.md](RELEASE.md#recommended-sizes)。所有平台的打包脚本只提示，不警告 |
 | 16 | 界面文字要像软件，不要像在解释，全应用统一语气 | 三 | 完成。通读中英文约 500 条，改了约 180 条，规则写在 [NATIVE-UI.md](NATIVE-UI.md#wording) |
+| 17 | 从别的页面切回时间轴时卡顿 | 三 | 完成，待真机确认。离开 2 秒后，画面里的小图就全部丢掉，切回来要重新解码。现在留着时间轴那一屏，切回来立刻完整，离开 5 分钟后才释放 |
 
 #### 扫描范围和排除（第二批）
 

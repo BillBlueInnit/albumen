@@ -114,15 +114,17 @@ impl GridController {
         before
     }
 
-    /// Lets go of pictures that nobody has looked at for a while: those that were scrolled
-    /// past or, while another page is shown, all of them.
-    pub(crate) fn rest(&mut self, hidden: bool) {
-        if !hidden {
-            let (visible, ahead) = (&self.visible_ids, &self.prefetch_ids);
+    /// Lets go of pictures that nobody has looked at for a while. Those in view stay, also while
+    /// another page is shown, and so do those of the timeline while an album is open. Coming back
+    /// would show an empty page for a moment otherwise. Only `all` drops them too.
+    pub(crate) fn rest(&mut self, all: bool) {
+        if !all {
+            let known = [&self.visible_ids, &self.prefetch_ids, &self.timeline_ids];
             self.thumb_cache
-                .retain(|id, _| visible.contains(&id) || ahead.contains(&id));
+                .retain(|id, _| known.iter().any(|ids| ids.contains(&id)));
             return;
         }
+        self.timeline_ids.clear();
         self.is_resting = true;
         self.cancel_pending();
         self.thumb_cache.clear();
@@ -155,6 +157,9 @@ impl GridController {
         }
         if was_timeline {
             self.timeline_scroll = self.scroll_y;
+            self.timeline_ids = std::mem::take(&mut self.visible_ids);
+        } else if to_timeline {
+            self.timeline_ids.clear();
         }
         self.start_over(if to_timeline {
             self.timeline_scroll

@@ -380,6 +380,73 @@ fn a_click_or_enter_while_looking_opens_the_photo() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// Memory is given back soon after a page was left, but not that of the pictures one comes back to.
+#[test]
+fn the_timeline_is_complete_at_once_when_somebody_comes_back() {
+    let dir = std::env::temp_dir().join(format!("albumen-return-{}", std::process::id()));
+    let photos = dir.join("photos");
+    let picture = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/albumen-256.png");
+    for index in 0..6 {
+        let album = photos.join(format!("album{}", index % 2));
+        std::fs::create_dir_all(&album).expect("folder");
+        std::fs::copy(picture, album.join(format!("{index}.png"))).expect("photo");
+    }
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let (ui, grid) = setup(window.clone(), UiLocale::En);
+    let (core, events) = CoreHandle::start_library(LibraryConfig {
+        paths: EnginePaths::new(dir.join("data"), dir.join("cache")),
+        folders: LibraryFolders {
+            roots: vec![photos],
+            auto_scan: AutoScanSetting::Startup,
+            ..Default::default()
+        },
+    });
+    let _ = grid.borrow_mut().replace_library(core);
+    let library = ui.global::<Library>();
+    library.invoke_open_view(AppView::Timeline);
+    draw(&window);
+    let pictures = || {
+        let tiles = ui.global::<crate::GridState>().get_tiles();
+        let shown = tiles.iter().filter(|tile| tile.valid && tile.has_image);
+        shown.count()
+    };
+    let wait = || {
+        for _ in 0..40 {
+            advance(100);
+            draw(&window);
+        }
+    };
+    pump(&events, || pictures() == 6);
+    library.invoke_open_view(AppView::Settings);
+    wait();
+    library.invoke_open_view(AppView::Timeline);
+    assert_eq!(pictures(), 6, "from the settings");
+
+    library.invoke_open_view(AppView::Albums);
+    draw(&window);
+    library.invoke_open_card(0);
+    pump(&events, || {
+        grid.borrow().item_count() == 3 && pictures() == 3
+    });
+    wait();
+    library.invoke_open_view(AppView::Timeline);
+    assert_eq!(
+        (grid.borrow().item_count(), pictures()),
+        (6, 6),
+        "from an album"
+    );
+
+    // After a long time, they go after all.
+    library.invoke_open_view(AppView::Settings);
+    advance(3_000);
+    advance(301_000);
+    library.invoke_open_view(AppView::Timeline);
+    assert_eq!(pictures(), 0);
+    pump(&events, || pictures() == 6);
+    AppShell::close();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// After an update, all thumbnails are made again while somebody looks at them, and at times their
 /// packs are written again.
 #[test]
