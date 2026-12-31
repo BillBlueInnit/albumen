@@ -228,7 +228,7 @@ pub fn rename_folder(
 fn folder_album_rename_is_exclusive_and_updates_roots() {
     use crate::settings::{AppSettings, load_settings, save_settings};
     let temp = tempfile::tempdir().unwrap();
-    let base = temp.path().canonicalize().unwrap();
+    let base = albumen_scan::resolve_user_root(temp.path()).unwrap();
     let old = base.join("trip");
     let new = base.join("journey");
     let config = base.join("config.toml");
@@ -400,7 +400,7 @@ mod tests {
         use std::os::unix::fs::symlink;
 
         let tmp_dir = TempDir::new().unwrap();
-        let base = tmp_dir.path().canonicalize().unwrap();
+        let base = albumen_scan::resolve_user_root(tmp_dir.path()).unwrap();
         let real_parent = base.join("real-parent");
         let real_root = real_parent.join("trip");
         let outside = base.join("outside");

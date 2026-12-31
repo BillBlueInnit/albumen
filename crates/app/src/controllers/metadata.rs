@@ -17,6 +17,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use albumen_core_api::closing::Unwritten;
 use albumen_core_api::metadata_api::{
     ApplyEditsRequest, MetadataApiError, MetadataEdit, MetadataFieldView, MetadataFilterMode,
     MetadataService, MetadataSnapshotView, PlatformMetadataHooks, RotationStep, TagLocale,
@@ -136,12 +137,14 @@ enum MetaJob {
         edits: Vec<MetadataEdit>,
         write_xmp_sidecar: bool,
         locale: TagLocale,
+        unwritten: Unwritten,
     },
     Rotate {
         generation: u64,
         target: ActiveMetaTarget,
         step: RotationStep,
         locale: TagLocale,
+        unwritten: Unwritten,
     },
 }
 
@@ -365,6 +368,7 @@ impl MetaRunner {
                 edits,
                 write_xmp_sidecar,
                 locale,
+                unwritten,
             } => {
                 let res = (|| -> Result<
                     (
@@ -403,6 +407,7 @@ impl MetaRunner {
                     let dual_time = resolve_snapshot_dual_time(&snap, &target.path);
                     Ok((dest, effective_hash, snap, dual_time))
                 })();
+                drop(unwritten);
                 Some(MetaWorkerOutcome::Saved {
                     generation,
                     target,
@@ -414,6 +419,7 @@ impl MetaRunner {
                 target,
                 step,
                 locale,
+                unwritten,
             } => {
                 let res = (|| -> Result<RotateOutcome, String> {
                     let Some(lib) = self.library.as_mut() else {
@@ -449,6 +455,7 @@ impl MetaRunner {
                         dual_time,
                     })
                 })();
+                drop(unwritten);
                 Some(MetaWorkerOutcome::Rotated {
                     generation,
                     target,
@@ -863,6 +870,7 @@ impl MetadataController {
                         edits,
                         write_xmp_sidecar,
                         locale,
+                        unwritten: Unwritten::new(),
                     })
                 });
             }
@@ -891,6 +899,7 @@ impl MetadataController {
                         target,
                         step,
                         locale,
+                        unwritten: Unwritten::new(),
                     })
                 });
             }

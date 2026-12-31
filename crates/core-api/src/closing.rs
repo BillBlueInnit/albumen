@@ -2,7 +2,7 @@
 //! network, a drive or a driver is still busy with.
 #![forbid(unsafe_code)]
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -17,8 +17,12 @@ static UNWRITTEN: AtomicUsize = AtomicUsize::new(0);
 /// What the app is waiting for while it closes, for the log.
 static STEP: Mutex<&str> = Mutex::new("the window");
 
+/// Whether the end has been set.
+static IS_CLOSING: AtomicBool = AtomicBool::new(false);
+
 /// Names what comes next.
 pub fn step(name: &'static str) {
+    tracing::info!(step = name, "closing");
     *STEP.lock().unwrap_or_else(PoisonError::into_inner) = name;
 }
 
@@ -48,8 +52,12 @@ impl Drop for Unwritten {
 }
 
 /// Lets the process end by itself for so long, and then ends it. Only changes that the user has
-/// asked for may take longer, see [`Unwritten`]. The databases recover by themselves.
+/// asked for may take longer, see [`Unwritten`]. The databases recover by themselves. Only the
+/// first call counts, which should come as soon as the user wants to leave.
 pub fn exit_within(limit: Duration) {
+    if IS_CLOSING.swap(true, Ordering::AcqRel) {
+        return;
+    }
     let watch = move || {
         thread::sleep(limit);
         let waiting = Instant::now();

@@ -282,24 +282,26 @@ impl Service {
             folders.extend(volumes.iter().filter(|v| is_away(v)).map(mount_of));
             return Ok(folders);
         }
-        let resolved_roots: HashSet<PathBuf> = self
+        let mut folders: HashSet<PathBuf> = self
             .folders
             .roots
             .iter()
             .filter_map(|root| resolve_custom_root_or_lexical(root))
             .collect();
+        let resolved_roots: HashSet<PathBuf> = folders.iter().map(|root| spelled(root)).collect();
         let volumes = engine.read_index(|index| index.list_volumes())?;
-        let exact_mounts: HashSet<PathBuf> = volumes.iter().map(mount_of).collect();
-        let mut folders = resolved_roots.clone();
+        let exact_mounts: HashSet<PathBuf> =
+            volumes.iter().map(|v| spelled(&mount_of(v))).collect();
         let mut claimed_targets = HashSet::new();
         // Match a pre-existing symlink-keyed volume row before the first rescan (or while
         // its target drive is offline) without showing duplicates once a real row exists.
         for volume in volumes {
             let vol_path = mount_of(&volume);
-            if resolved_roots.contains(&vol_path) {
+            if resolved_roots.contains(&spelled(&vol_path)) {
+                folders.insert(vol_path);
                 continue;
             }
-            if let Some(target) = resolve_custom_root_or_lexical(&vol_path)
+            if let Some(target) = resolve_custom_root_or_lexical(&vol_path).map(|p| spelled(&p))
                 && resolved_roots.contains(&target)
                 && !exact_mounts.contains(&target)
                 && claimed_targets.insert(target)
@@ -402,7 +404,7 @@ impl Service {
                 }) {
                     Some(Ok(indexed)) => {
                         incomplete |= indexed.stats.dirs_errored != 0;
-                        online_paths.insert(real_root);
+                        online_paths.insert(spelled(&real_root));
                         roots.push(indexed);
                     }
                     _ => incomplete = true,
@@ -421,6 +423,7 @@ impl Service {
                 .roots
                 .iter()
                 .filter_map(|r| resolve_custom_root_or_lexical(r))
+                .map(|r| spelled(&r))
                 .collect()
         };
         for volume in engine.read_index(|reader| reader.list_volumes())? {
@@ -429,7 +432,8 @@ impl Service {
                     false
                 } else {
                     let vol_path = PathBuf::from(&volume.mount_point);
-                    let vol_resolved = resolve_custom_root_or_lexical(&vol_path);
+                    let vol_resolved =
+                        resolve_custom_root_or_lexical(&vol_path).map(|path| spelled(&path));
                     let superseded = vol_resolved
                         .as_ref()
                         .is_some_and(|p| online_paths.contains(p));
@@ -484,9 +488,26 @@ impl Service {
 }
 
 fn resolve_custom_root_or_lexical(root: &Path) -> Option<PathBuf> {
-    albumen_scan::resolve_user_root(root)
-        .ok()
-        .or_else(|| albumen_scan::resolve_path_lexical(root))
+    if let Ok(real) = albumen_scan::resolve_user_root(root) {
+        return Some(real);
+    }
+    // Only what is there has a real name. A folder that is away keeps the last part as it is
+    // written, but on Windows, the rest of the path may be spelled with short names.
+    let written = albumen_scan::resolve_path_lexical(root)?;
+    let real = written.ancestors().skip(1).find_map(|above| {
+        let real = albumen_scan::resolve_user_root(above).ok()?;
+        Some(real.join(written.strip_prefix(above).ok()?))
+    });
+    Some(real.unwrap_or(written))
+}
+
+/// Two spellings of one folder are the same here, so that a drive that is away is found again.
+fn spelled(path: &Path) -> PathBuf {
+    if cfg!(windows) {
+        PathBuf::from(path.to_string_lossy().to_lowercase())
+    } else {
+        path.to_path_buf()
+    }
 }
 
 fn mount_of(volume: &model::VolumeInfo) -> PathBuf {

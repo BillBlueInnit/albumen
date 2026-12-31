@@ -19,8 +19,10 @@ use albumen_core_api::ipc::SingleInstanceServer;
 use albumen_core_api::paths::AppPaths;
 use albumen_core_api::settings::load_settings;
 use albumen_core_api::viewer::is_video;
-use albumen_core_api::{CoreHandle, SyntheticConfig, diagnostics, shell_integration, updater};
-use slint::ComponentHandle;
+use albumen_core_api::{
+    CoreHandle, SyntheticConfig, closing, diagnostics, shell_integration, updater,
+};
+use slint::{CloseRequestResponse, ComponentHandle};
 
 use crate::chrome::{self, AppChrome};
 use crate::controllers::grid::GridController;
@@ -243,10 +245,22 @@ fn run_window(
     #[cfg(target_os = "macos")]
     follow_finder();
     let ipc = opts.is_normal_launch().then(start_ipc).flatten();
+    if opts.is_normal_launch() {
+        // Nothing may keep the process longer, not even what still belongs to the window.
+        ui.window().on_close_requested(|| {
+            closing::exit_within(CLOSES_WITHIN);
+            closing::step("window");
+            CloseRequestResponse::HideWindow
+        });
+    }
     let harness = Harness::start(opts, &ui, &grid, started);
 
     let result = slint::run_event_loop();
 
+    if opts.is_normal_launch() {
+        closing::exit_within(CLOSES_WITHIN);
+        closing::step("other launches");
+    }
     // Stop the IPC server and every worker before a restarted binary can start
     // (`arch C-03`, `arch H-06`).
     let stats = GridStats::capture(&grid);

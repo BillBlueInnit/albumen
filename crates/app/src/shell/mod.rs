@@ -310,14 +310,15 @@ impl AppShell {
         shell.peek.stop();
         shell.browse.stop();
         shell.stop_info();
+        if let Some(limit) = limit {
+            closing::exit_within(limit);
+        }
+        closing::step("changes to files");
         for task in shell.tasks.take() {
             let _ = task.join();
         }
         shell.metadata.borrow_mut().shutdown();
         updater::stop();
-        if let Some(limit) = limit {
-            closing::exit_within(limit);
-        }
         closing::step("duplicates");
         shell.dedupe.borrow_mut().shutdown();
         closing::step("search");
@@ -373,6 +374,12 @@ impl AppShell {
         work: impl FnOnce() -> T + Send + 'static,
         done: impl FnOnce(&Self, T) + Send + 'static,
     ) {
+        let unwritten = closing::Unwritten::new();
+        let work = move || {
+            let result = work();
+            drop(unwritten);
+            result
+        };
         if let Some(task) = start_task(name, work, done) {
             let mut tasks = self.tasks.borrow_mut();
             tasks.retain(|t| !t.is_finished());

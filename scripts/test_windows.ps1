@@ -100,7 +100,7 @@ function Test-AlbumenWindowClose {
         }
 
         $childIds = @(Get-ChildProcessIds -ParentId $process.Id)
-        [void][AlbumenWindowTest]::PostMessage($handle, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
+        $posted = [AlbumenWindowTest]::PostMessage($handle, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
         $exited = $process.WaitForExit(5000)
         if (-not $exited) {
             try {
@@ -111,6 +111,12 @@ function Test-AlbumenWindowClose {
                 $_.ProcessId -eq $process.Id -or $_.ParentProcessId -eq $process.Id -or $_.ExecutablePath -eq $runExe
             }
             Write-Output "Remaining processes:`n$($left | ForEach-Object { "  pid=$($_.ProcessId) ppid=$($_.ParentProcessId) name=$($_.Name)" })"
+            # The app writes down what it is waiting for.
+            Write-Output "WM_CLOSE was accepted: $posted"
+            Get-ChildItem -LiteralPath $runDir -Recurse -Filter '*.log' -ErrorAction SilentlyContinue | ForEach-Object {
+                Write-Output "--- $($_.Name)"
+                Get-Content -LiteralPath $_.FullName -Tail 40 -ErrorAction SilentlyContinue
+            }
             & taskkill.exe /PID $process.Id /T /F | Out-Null
             throw "Albumen pid $($process.Id) did not exit within 5 seconds of WM_CLOSE"
         }

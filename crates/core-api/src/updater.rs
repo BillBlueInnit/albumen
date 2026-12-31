@@ -657,6 +657,7 @@ pub fn stage_replace_exe(staged_exe: &Path, target_exe: &Path) -> Result<PathBuf
     }
 
     // Between the two steps there is no program. Closing waits for both or prevents them.
+    let _unwritten = crate::closing::Unwritten::new();
     let is_closing = CLOSING.lock().unwrap_or_else(PoisonError::into_inner);
     if *is_closing {
         let _ = fs::remove_file(&same_dir_staged);

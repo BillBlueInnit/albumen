@@ -1003,3 +1003,29 @@ fn a_released_library_does_not_touch_its_files_any_more() {
         assert_eq!(state(), before);
     }
 }
+
+/// Nobody has to write a folder like Windows does.
+#[cfg(windows)]
+#[test]
+fn a_folder_that_is_away_is_known_under_another_spelling() {
+    let tmp = TempDir::new().unwrap();
+    let photos = tmp.path().join("Photos");
+    fs::create_dir_all(&photos).unwrap();
+    write_bytes(&photos.join("keep.jpg"), &make_jpeg(32, 24));
+    let paths = EnginePaths::new(tmp.path().join("data"), tmp.path().join("cache"));
+    let written = PathBuf::from(photos.to_string_lossy().to_uppercase());
+    let (mut first, events) = CoreHandle::start_library(config(&paths, &[&written]));
+    assert!(!wait_for_scan(&mut first, &events));
+    let id = first.item_by_index(0).unwrap().id;
+    first.shutdown();
+    fs::rename(&photos, tmp.path().join("unplugged")).unwrap();
+    for spelling in [written, photos] {
+        let (mut away, events) = CoreHandle::start_library(config(&paths, &[&spelling]));
+        assert!(wait_for_scan(&mut away, &events));
+        assert_eq!(away.item_count(), 1, "{spelling:?}");
+        let item = away.item_by_index(0).unwrap();
+        assert_eq!(item.id, id);
+        assert!(item.is_offline);
+        away.shutdown();
+    }
+}

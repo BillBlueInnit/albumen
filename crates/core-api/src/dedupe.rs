@@ -542,7 +542,7 @@ mod tests {
         use tempfile::TempDir;
 
         let tmp_dir = TempDir::new().unwrap();
-        let tmp = tmp_dir.path().canonicalize().unwrap();
+        let tmp = albumen_scan::resolve_user_root(tmp_dir.path()).unwrap();
         let db_path = tmp.join("cache/index.db");
         let mut db = IndexDb::open(&db_path).unwrap().db;
         let vol = db
@@ -650,7 +650,7 @@ mod tests {
         use tempfile::TempDir;
 
         let tmp_dir = TempDir::new().unwrap();
-        let tmp = tmp_dir.path().canonicalize().unwrap();
+        let tmp = albumen_scan::resolve_user_root(tmp_dir.path()).unwrap();
         let real_root = tmp.join("real");
         let link_root = tmp.join("link");
         let outside = tmp.join("outside");

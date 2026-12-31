@@ -207,7 +207,7 @@ fn batch_info_stop_preserves_completed_undo_receipt_and_untouched_photos() {
 #[test]
 fn album_rename_rolls_back_when_config_save_fails() {
     let tmp = tempfile::tempdir().expect("tempdir");
-    let base = tmp.path().canonicalize().expect("canonicalize");
+    let base = albumen_scan::resolve_user_root(tmp.path()).expect("canonicalize");
     let old = base.join("photos/trip");
     let cfg_dir = base.join("cfg");
     let config = cfg_dir.join("config.toml");

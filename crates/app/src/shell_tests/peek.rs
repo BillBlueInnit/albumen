@@ -414,11 +414,12 @@ fn space_is_typed_into_a_field_that_has_the_keyboard() {
     draw(&audit.window);
     advance(50);
     audit.point(audit.tile(1));
-    press(&audit.window, Key::End);
-    press(&audit.window, Key::Space);
-    press(&audit.window, "2");
+    // The whole name is selected, so it is replaced.
+    for text in ["A", " ", "2"] {
+        press(&audit.window, text);
+    }
     let text = audit.ui.global::<Library>().get_dialog_text();
-    assert_eq!(text, "Trip 2");
+    assert_eq!(text, "A 2");
     assert!(!audit.held());
 }
 
