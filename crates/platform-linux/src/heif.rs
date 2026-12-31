@@ -131,8 +131,9 @@ pub struct HeifAuxImage {
     pub height: u32,
     /// Significant bit depth per sample (`8..=16`).
     pub bits: u8,
-    /// `true` when `data` holds 1-channel samples (1 or 2 bytes BE per pixel);
-    /// `false` when `data` holds packed 4-channel RGBA (8-bit or 16-bit BE per channel).
+    /// `true` when `data` holds 1-channel samples (1 byte per pixel when `bits == 8`,
+    /// or 2 bytes in host endianness when `bits > 8`); `false` when `data` holds packed
+    /// 4-channel RGBA (8-bit or 16-bit BE per channel).
     pub is_monochrome: bool,
     pub data: Vec<u8>,
 }

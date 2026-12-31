@@ -119,8 +119,15 @@ pub(crate) fn parse_isobmff_hdr(bytes: &[u8]) -> Option<IsobmffHdrInfo> {
         info.primary_nclx = find_item_nclx(pid, &ipma, &props);
     }
 
-    // Check for Apple HDR gain-map auxiliary property (`auxC`).
-    if props.iter().any(|p| matches!(p, BoxProp::AuxGainMap)) {
+    // Check for an item associated via `ipma` with the Apple HDR gain-map `auxC` property.
+    if ipma.iter().any(|(_, indices)| {
+        indices.iter().any(|&idx| {
+            matches!(
+                idx.checked_sub(1).and_then(|i| props.get(i)),
+                Some(BoxProp::AuxGainMap)
+            )
+        })
+    }) {
         info.has_apple_gain_map = true;
     }
 

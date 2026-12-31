@@ -357,12 +357,21 @@ fn load_heif_or_avif(
         let Some(gm) = data.gain_maps.iter().find(|g| g.aux_type == "iso-tmap") else {
             return Ok(None);
         };
-        if gm.bits != 8 {
+        if gm.bits != 8 || data.bits != 8 {
             return Ok(None);
         }
-        let base_to_bt709 = match icc_to_bt709_matrix(data.icc_profile.as_deref()) {
-            Ok(m) => m,
-            Err(()) => return Ok(None),
+        let base_to_bt709 = if let Some(icc) = data.icc_profile.as_deref() {
+            match icc_to_bt709_matrix(Some(icc)) {
+                Ok(m) => m,
+                Err(()) => return Ok(None),
+            }
+        } else if let Some((p, _, _, _)) = data.nclx {
+            match self::color::Primaries::from_h273(p) {
+                Some(prim) => prim.to_bt709_matrix(),
+                None => return Ok(None),
+            }
+        } else {
+            return Ok(None);
         };
         let apply_to_bt709 = if params.use_base_colour_space {
             base_to_bt709
@@ -569,19 +578,12 @@ fn load_heif_or_avif(
         (frame.width, frame.height)
     };
     let mut linear = match frame.pixels {
-        WicHdrPixels::RgbaF32(floats) => {
-            let mat = primaries.to_bt709_matrix();
-            let id = self::color::is_identity_matrix(mat);
-            let mut out = Vec::with_capacity(floats.len() / 4);
-            for px in floats.as_chunks::<4>().0 {
-                let rgb = [px[0], px[1], px[2]];
-                out.push(if id {
-                    rgb
-                } else {
-                    self::color::mat3_mul(mat, rgb)
-                });
-            }
-            out
+        WicHdrPixels::RgbaF32(_) => {
+            // WIC `IWICFormatConverter` does not report whether float output is
+            // scRGB (BT.709, 80 cd/m²), extended linear sRGB (203 cd/m²), or
+            // encoded PQ/HLG without an explicit color transform. Fail closed
+            // rather than guessing primaries or white point until verified on Windows.
+            return Ok(None);
         }
         WicHdrPixels::Rgba16(words) => {
             let be_bytes: Vec<u8> = words.iter().flat_map(|w| w.to_be_bytes()).collect();

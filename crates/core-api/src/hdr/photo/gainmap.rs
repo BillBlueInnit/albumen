@@ -63,6 +63,8 @@ impl GainMapParams {
                 || !ch.alternate_offset.is_finite()
                 || ch.gamma <= 0.0
                 || ch.gamma > MAX_GAMMA
+                || ch.gain_map_min.abs() > MAX_GAIN_SPAN_STOPS
+                || ch.gain_map_max.abs() > MAX_GAIN_SPAN_STOPS
                 || ch.gain_map_max < ch.gain_map_min
                 || (ch.gain_map_max - ch.gain_map_min) > MAX_GAIN_SPAN_STOPS
                 || ch.base_offset.abs() > MAX_OFFSET_ABS
@@ -320,9 +322,11 @@ pub(crate) fn xmp_gain_map_item_length(xmp: &str) -> Option<u32> {
     let mut rest = xmp;
     while let Some(pos) = rest.find("Container:Item") {
         let after = &rest[pos + "Container:Item".len()..];
-        let end = after
-            .find("/>")
-            .or_else(|| after.find("</Container:Item>"))?;
+        let end = match (after.find("/>"), after.find("</Container:Item>")) {
+            (Some(a), Some(b)) => a.min(b),
+            (Some(a), None) | (None, Some(a)) => a,
+            (None, None) => return None,
+        };
         let block = &after[..end];
         rest = &after[end..];
         let semantic = xmp_attr_or_elem_text(block, "Item:Semantic")?;
@@ -566,7 +570,7 @@ pub(crate) fn apply_gain_map_u8(
                         let g = ((srgb[usize::from(bp[1])] + ob) * m - oa).max(0.0);
                         let b = ((srgb[usize::from(bp[2])] + ob) * m - oa).max(0.0);
                         let lum = luma_bt709([r, g, b]);
-                        if lum > local_peak {
+                        if lum.is_finite() && lum > local_peak {
                             local_peak = lum;
                         }
                         dst[0] = f32_to_f16(r);
@@ -603,7 +607,7 @@ pub(crate) fn apply_gain_map_u8(
                         let g = ((srgb[usize::from(bp[1])] + ob) * m - oa).max(0.0);
                         let b = ((srgb[usize::from(bp[2])] + ob) * m - oa).max(0.0);
                         let lum = luma_bt709([r, g, b]);
-                        if lum > local_peak {
+                        if lum.is_finite() && lum > local_peak {
                             local_peak = lum;
                         }
                         dst[0] = f32_to_f16(r);

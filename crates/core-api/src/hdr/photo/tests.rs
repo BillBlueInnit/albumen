@@ -18,6 +18,7 @@ use super::color::{
 };
 use super::gainmap::{
     BaseImage, XmpHdrGmResult, parse_iso21496_payload, parse_tmap_payload, parse_ultrahdr_xmp,
+    xmp_gain_map_item_length,
 };
 use super::isobmff::parse_isobmff_hdr;
 use super::{HDR_POISON_SCOPE, HdrKind, kind, load, load_with_journal};
@@ -683,6 +684,35 @@ fn invalid_or_contradictory_gain_map_metadata_returns_none() {
         ))
         .is_none()
     );
+    // Out-of-bounds gain_map_min/max magnitude (would overflow exp2 to +inf)
+    assert!(
+        parse_iso21496_payload(&make_iso21496_payload(
+            0,
+            0,
+            0x40,
+            (0, 1),
+            (2, 1),
+            &[(500, 1, 501, 1, 1, 1, 0, 1, 0, 1)],
+        ))
+        .is_none()
+    );
+    assert!(
+        parse_iso21496_payload(&make_iso21496_payload(
+            0,
+            0,
+            0x40,
+            (0, 1),
+            (2, 1),
+            &[(-501, 1, -500, 1, 1, 1, 0, 1, 0, 1)],
+        ))
+        .is_none()
+    );
+    // Non-self-closing Primary Container:Item followed by self-closing GainMap item.
+    let mixed_xmp = "<Container:Directory><rdf:Seq>\
+        <rdf:li><Container:Item Item:Semantic='Primary' Item:Mime='image/jpeg'></Container:Item></rdf:li>\
+        <rdf:li><Container:Item Item:Semantic='GainMap' Item:Mime='image/jpeg' Item:Length='4321'/></rdf:li>\
+        </rdf:Seq></Container:Directory>";
+    assert_eq!(xmp_gain_map_item_length(mixed_xmp), Some(4321));
     // tmap wrong version byte
     let mut tmap = vec![1u8];
     tmap.extend_from_slice(&valid);
@@ -982,11 +1012,22 @@ fn isobmff_header_probe_recognizes_pq_hlg_tmap_and_apple_gain_map() {
     assert!(!pq_info.primary_nclx.unwrap().full_range);
     assert_eq!(pq_info.kind(), Some(HdrKind::Pq));
 
-    // 2. Apple auxC gain map
+    // 2. Apple auxC gain map (orphan auxC without ipma link is ignored)
     let mut aux_body = APPLE_GAIN_MAP_URN_BYTES.to_vec();
     aux_body.push(0);
     let auxc = make_full_box(b"auxC", 0, [0; 3], &aux_body);
-    let iprp_apple = make_box(b"iprp", &make_box(b"ipco", &auxc));
+    let ipco_apple = make_box(b"ipco", &auxc);
+    let orphan_meta = make_full_box(
+        b"meta",
+        0,
+        [0; 3],
+        &[pitm.clone(), make_box(b"iprp", &ipco_apple)].concat(),
+    );
+    let orphan_info = parse_isobmff_hdr(&[ftyp.clone(), orphan_meta].concat()).unwrap();
+    assert_eq!(orphan_info.kind(), None);
+
+    let ipma_apple = make_full_box(b"ipma", 0, [0; 3], &[0, 0, 0, 1, 0, 2, 1, 1]);
+    let iprp_apple = make_box(b"iprp", &[ipco_apple, ipma_apple].concat());
     let meta_apple = make_full_box(b"meta", 0, [0; 3], &[pitm.clone(), iprp_apple].concat());
     let apple_info = parse_isobmff_hdr(&[ftyp.clone(), meta_apple].concat()).unwrap();
     assert_eq!(apple_info.kind(), Some(HdrKind::GainMap));
