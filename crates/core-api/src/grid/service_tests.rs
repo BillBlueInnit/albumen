@@ -9,8 +9,8 @@ use albumen_thumb::encode_srgb_jpeg;
 use tempfile::TempDir;
 
 use super::*;
-use crate::EnginePaths;
 use crate::settings::AutoScanSetting;
+use crate::{EnginePaths, ScanRules};
 
 use super::test_files::{LIVE_ID, live_movie};
 
@@ -70,6 +70,7 @@ fn folders(roots: &[&Path], auto_scan: AutoScanSetting) -> LibraryFolders {
         all_local_disks: false,
         roots: roots.iter().map(|root| root.to_path_buf()).collect(),
         auto_scan,
+        ..Default::default()
     }
 }
 
@@ -677,6 +678,7 @@ fn empty_scope_without_consent_never_scans_or_retires_existing_volumes() {
             all_local_disks: false,
             roots: Vec::new(),
             auto_scan: AutoScanSetting::Live,
+            ..Default::default()
         },
     };
     let (mut second, events) = CoreHandle::start_library(empty);
@@ -705,11 +707,13 @@ fn all_local_disks_pause_skips_scan_even_when_discovered_roots_change() {
         all_local_disks: true,
         roots: vec![PathBuf::from("/")],
         auto_scan: AutoScanSetting::Live,
+        ..Default::default()
     };
     let paused = LibraryFolders {
         all_local_disks: true,
         roots: vec![PathBuf::from("/"), PathBuf::from("/run/media/me/USB")],
         auto_scan: AutoScanSetting::Off,
+        ..Default::default()
     };
     assert!(super::service::should_skip_reconfigure(
         &previous, &paused, false
@@ -1028,4 +1032,93 @@ fn a_folder_that_is_away_is_known_under_another_spelling() {
         assert!(item.is_offline);
         away.shutdown();
     }
+}
+
+/// Leaving a folder out must not cost anything that cannot be made again.
+#[test]
+fn a_folder_that_is_skipped_leaves_and_comes_back_with_its_favorites() {
+    let tmp = TempDir::new().unwrap();
+    let photos = tmp.path().join("photos");
+    let chat = photos.join("WeChat Files/me");
+    let skipped = photos.join("scans");
+    for dir in [&chat, &skipped] {
+        fs::create_dir_all(dir).unwrap();
+    }
+    write_bytes(&photos.join("a.jpg"), &make_jpeg(32, 24));
+    write_bytes(&chat.join("b.jpg"), &make_jpeg(40, 24));
+    write_bytes(&skipped.join("c.jpg"), &make_jpeg(48, 24));
+    let paths = EnginePaths::new(tmp.path().join("data"), tmp.path().join("cache"));
+    // Without a watcher, so that only the change of the rules can set off a scan.
+    let with = |rules: ScanRules| LibraryFolders {
+        rules,
+        ..folders(&[&photos], AutoScanSetting::Off)
+    };
+    let (mut core, events) = CoreHandle::start_library(LibraryConfig {
+        paths: paths.clone(),
+        folders: LibraryFolders {
+            auto_scan: AutoScanSetting::Startup,
+            ..with(ScanRules::default())
+        },
+    });
+    assert!(!wait_for_scan(&mut core, &events));
+    let names = |core: &CoreHandle| -> Vec<String> {
+        let items = core.query_items(0, 10).into_iter();
+        let mut names: Vec<_> = items.map(|item| item.filename.to_string()).collect();
+        names.sort_unstable();
+        names
+    };
+    assert_eq!(names(&core), ["a.jpg", "b.jpg", "c.jpg"]);
+    let all = core.query_items(0, 10);
+    let scan = all.iter().find(|item| &*item.filename == "c.jpg").unwrap();
+    let favorite = LibraryEdit::SetFavorite {
+        items: vec![scan.id],
+        favorite: true,
+    };
+    let _ = apply_edit(&mut core, &events, favorite);
+
+    let real = expected_root(&skipped);
+    core.send(CoreCommand::Configure(with(ScanRules {
+        folders: vec![real],
+        skip_app_folders: true,
+    })));
+    assert!(!wait_for_scan(&mut core, &events));
+    assert_eq!(names(&core), ["a.jpg"]);
+    assert!(skipped.join("c.jpg").is_file(), "no file is touched");
+
+    core.send(CoreCommand::Configure(with(ScanRules {
+        skip_app_folders: true,
+        ..ScanRules::default()
+    })));
+    assert!(!wait_for_scan(&mut core, &events));
+    assert_eq!(names(&core), ["a.jpg", "c.jpg"]);
+    let back = core.query_items(0, 10);
+    let back = back.iter().find(|item| &*item.filename == "c.jpg").unwrap();
+    assert!(back.is_favorite);
+
+    // A mark that was there before Albumen knew about it, in a folder that has not changed.
+    core.shutdown();
+    write_bytes(&skipped.join(".nomedia"), b"");
+    let index = rusqlite::Connection::open(paths.index_db_path()).unwrap();
+    let ns = fs::metadata(&skipped).unwrap().modified().unwrap();
+    let ns = ns.duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as i64;
+    index
+        .execute(
+            "UPDATE dirs SET mtime_ns = ?1 WHERE rel_dir = 'scans';",
+            [ns],
+        )
+        .unwrap();
+    index
+        .execute_batch("UPDATE volumes SET scan_rules = NULL;")
+        .unwrap();
+    drop(index);
+    let (mut core, events) = CoreHandle::start_library(LibraryConfig {
+        paths,
+        folders: LibraryFolders {
+            auto_scan: AutoScanSetting::Startup,
+            ..with(ScanRules::default())
+        },
+    });
+    assert!(!wait_for_scan(&mut core, &events));
+    assert_eq!(names(&core), ["a.jpg", "b.jpg"]);
+    core.shutdown();
 }

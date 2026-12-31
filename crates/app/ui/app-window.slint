@@ -5,7 +5,7 @@
 // moves while nothing happens (ADR 0021).
 import { Motion, Page, Entrance, Arrival } from "motion.slint";
 import { Theme, Metrics, ViewerBackground, DesktopStyle } from "theme.slint";
-import { Dialog, Paragraph, Button, Tip, IconButton, TextField, EmptyState, Label, Caption, MenuPanel, MenuEntry } from "widgets/controls.slint";
+import { Dialog, Paragraph, Button, ButtonKind, Tip, IconButton, TextField, EmptyState, Label, Caption, MenuPanel, MenuEntry } from "widgets/controls.slint";
 import { TimelineGrid, GridState, TileData, HeaderData, MediaBadgeKind } from "pages/timeline-grid.slint";
 import { Library, LibraryDialog, AppView, CardItem, NavItem, CollectionOverview } from "pages/library.slint";
 import { FolderStrip, FolderPicker, FolderRow } from "pages/folder-picker.slint";
@@ -568,6 +568,20 @@ export component AppWindow inherits Window {
         if Library.expanding-scope : Paragraph {
             text: @tr("Removing the last folder expands the scan to all local drives, including connected removable drives.");
             color: Theme.text-primary;
+        }
+        Paragraph {
+            text: SettingsState.documents-path != "" && SettingsState.skip-documents
+                ? @tr("System folders, Documents, folders of chat apps and hidden folders are skipped.")
+                : @tr("System folders, folders of chat apps and hidden folders are skipped.");
+        }
+        if !Library.expanding-scope : HorizontalLayout {
+            alignment: start;
+            Button {
+                kind: ButtonKind.subtle;
+                icon: "add-folder";
+                label: @tr("Only scan certain folders");
+                clicked => { Library.finish-setup(false); Library.add-folder(); }
+            }
         }
         if Library.setup-error != "" : Paragraph { text: Library.setup-error; color: Theme.status-error; }
     }

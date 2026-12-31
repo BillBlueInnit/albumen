@@ -1002,6 +1002,7 @@ fn the_strip_glides_with_the_arrow_keys_in_the_viewer_and_in_the_settings() {
     settings.set_has_sample(true);
     ui.global::<Library>().invoke_open_view(AppView::Settings);
     frames(&window, 60);
+    super::scroll_settings(&window, 200.);
     let place = mark(&window).expect("the strip in the settings");
     window.dispatch_event(WindowEvent::PointerMoved { position: place });
     frames(&window, 20);

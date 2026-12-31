@@ -38,6 +38,11 @@ pub enum DbWriteCmd {
         volume_id: VolumeId,
         dirs: Vec<(String, i64)>,
     },
+    /// All folders of a volume have been read by these rules.
+    SetScanRules {
+        volume_id: VolumeId,
+        rules: String,
+    },
     UpsertItems {
         items: Vec<ItemRecord>,
     },
@@ -284,6 +289,14 @@ fn apply_single_isolated(db: &mut IndexDb, cmd: DbWriteCmd, draining_after_shutd
 
 fn execute_non_reply_cmd(conn: &Connection, cmd: &DbWriteCmd) -> Result<(), DbError> {
     match cmd {
+        DbWriteCmd::SetScanRules { volume_id, rules } => {
+            conn.execute(
+                "UPDATE volumes SET scan_rules = ?2 WHERE id = ?1;",
+                rusqlite::params![volume_id.0, rules],
+            )
+            .map_err(crate::map_sqlite)?;
+            Ok(())
+        }
         DbWriteCmd::RetireRoot(volume) => {
             conn.execute(
                 "UPDATE files SET status=?1 WHERE volume_id=?2",

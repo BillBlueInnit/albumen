@@ -221,6 +221,15 @@ fn standard_dirs() -> Option<StandardDirs> {
     ))
 }
 
+/// The user's Documents folder where chat apps fill it with pictures, which is only on Windows.
+/// It may be on a server that does not answer, so nothing here looks at the folder itself.
+pub fn cluttered_documents_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    return albumen_platform_win::fs::documents_folder();
+    #[cfg(not(windows))]
+    None
+}
+
 /// The folder in which the desktop keeps the user's pictures.
 pub fn pictures_dir() -> Option<PathBuf> {
     #[cfg(windows)]

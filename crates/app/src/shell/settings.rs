@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::thread;
 
 use albumen_core_api::appearance::ThemeMode;
+use albumen_core_api::paths::cluttered_documents_dir;
 use albumen_core_api::settings::{
     AnimationSetting, AutoScanSetting, FilmstripSetting, QuickLookSetting, ThemeModeSetting,
     UpdateChannel, ViewerBackdropSetting,
@@ -17,7 +18,7 @@ use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use super::{AppShell, on_ui, with_shell};
 use crate::chrome::extract_win32_hwnd;
-use crate::controllers::settings::{AddedRoot, SettingsController, UpdateUiState};
+use crate::controllers::settings::{AddedRoot, Excluded, SettingsController, UpdateUiState};
 use crate::format::UiLocale;
 use crate::{
     AppWindow, DiagnosticsState, Library, RootItem, SettingsState, Theme, ViewerBackground,
@@ -213,14 +214,14 @@ impl AppShell {
         } else {
             ""
         };
-        let roots: Vec<RootItem> = settings
-            .library_roots
-            .iter()
-            .map(|root| RootItem {
-                name: folder_name(root).into(),
-                path: root.to_string_lossy().as_ref().into(),
-            })
-            .collect();
+        let item = |folder: &PathBuf| RootItem {
+            name: folder_name(folder).into(),
+            path: folder.to_string_lossy().as_ref().into(),
+        };
+        let roots: Vec<RootItem> = settings.library_roots.iter().map(item).collect();
+        let excluded: Vec<RootItem> = settings.excluded_folders.iter().map(item).collect();
+        let documents = cluttered_documents_dir();
+        let documents = documents.map(|dir| dir.to_string_lossy().into_owned());
 
         state.set_is_portable(paths.is_portable);
         state.set_read_only(read_only);
@@ -259,6 +260,10 @@ impl AppShell {
         library.set_has_folders(!roots.is_empty() || settings.all_local_disks_authorized);
         library.set_can_add_folder(!read_only);
         state.set_roots(ModelRc::new(VecModel::from(roots)));
+        state.set_excluded(ModelRc::new(VecModel::from(excluded)));
+        state.set_documents_path(documents.unwrap_or_default().into());
+        state.set_skip_documents(settings.skip_documents);
+        state.set_skip_app_folders(settings.skip_app_folders);
     }
 
     fn set_theme(&self, setting: ThemeModeSetting) {
@@ -362,13 +367,14 @@ impl AppShell {
         }
     }
 
-    fn add_folder(&self) {
+    fn pick_folder(&self, excludes: bool) {
         let Some(ui) = self.ui.upgrade() else {
             return;
         };
         if self.picking_folder.replace(true) {
             return;
         }
+        self.picks_excluded.set(excludes);
         let owner = extract_win32_hwnd(ui.window()).unwrap_or_default();
         if FOLDER_DIALOG_NEEDS_UI_THREAD {
             // The dialog runs its own message loop, so nothing may be borrowed here.
@@ -391,6 +397,7 @@ impl AppShell {
         self.picking_folder.set(false);
         match picked {
             Ok(None) => {}
+            Ok(Some(folder)) if self.picks_excluded.get() => self.exclude_folder(folder),
             Ok(Some(root)) => self.add_root(root),
             Err(_) => self.set_status(self.locale.get().pick(
                 "The folder dialog could not be opened.",
@@ -416,6 +423,38 @@ impl AppShell {
                     .get()
                     .pick("Could not add the library folder.", "无法添加图库文件夹。"),
             ),
+        }
+    }
+
+    fn exclude_folder(&self, folder: PathBuf) {
+        let mut done = None;
+        self.update_settings(|s| done = s.exclude_folder(folder).ok());
+        let locale = self.locale.get();
+        match done {
+            Some(Excluded::New) => self.configure_library(),
+            Some(Excluded::PartOf(outer)) => {
+                let outer = folder_name(&outer);
+                self.set_status(match locale {
+                    UiLocale::ZhCn => format!("这个文件夹已经随「{outer}」一起跳过"),
+                    UiLocale::En => format!("This folder is already skipped with “{outer}”"),
+                });
+            }
+            Some(Excluded::IsAdded) => self.set_status(locale.pick(
+                "This folder was added to the library. Remove it there instead.",
+                "这个文件夹是你添加到图库的，请直接在上面移除它。",
+            )),
+            None => {
+                self.set_status(locale.pick("Could not save the folder.", "无法保存这个文件夹。"))
+            }
+        }
+    }
+
+    /// Looks into a place again that was skipped, or skips it from now on.
+    fn change_rules(&self, change: impl FnOnce(&mut SettingsController) -> bool) {
+        let mut saved = false;
+        self.update_settings(|s| saved = change(s));
+        if saved {
+            self.configure_library();
         }
     }
 
@@ -526,7 +565,7 @@ pub(super) fn wire(ui: &AppWindow) {
     let library = ui.global::<Library>();
     library.on_finish_setup(|confirm| with_shell(|s| s.finish_index_setup(confirm)));
     library.on_pause_scan(|| with_shell(AppShell::pause_scan));
-    library.on_add_folder(|| with_shell(AppShell::add_folder));
+    library.on_add_folder(|| with_shell(|shell| shell.pick_folder(false)));
     library.on_index_photos(|| with_shell(AppShell::open_index_setup));
     library.on_scan_now(|| with_shell(AppShell::scan_now));
 
@@ -570,6 +609,31 @@ pub(super) fn wire(ui: &AppWindow) {
         });
     });
     state.on_remove_folder(|index| with_shell(|shell| shell.remove_folder(index)));
+    state.on_exclude_folder(|| with_shell(|shell| shell.pick_folder(true)));
+    state.on_include_folder(|index| {
+        with_shell(|shell| {
+            shell.change_rules(|s| {
+                let index = usize::try_from(index).unwrap_or(usize::MAX);
+                s.include_folder(index).is_ok()
+            });
+        });
+    });
+    state.on_toggle_skip_documents(|| {
+        with_shell(|shell| {
+            shell.change_rules(|s| {
+                let next = !s.settings().skip_documents;
+                s.set_skip_documents(next).is_ok()
+            });
+        });
+    });
+    state.on_toggle_skip_app_folders(|| {
+        with_shell(|shell| {
+            shell.change_rules(|s| {
+                let next = !s.settings().skip_app_folders;
+                s.set_skip_app_folders(next).is_ok()
+            });
+        });
+    });
     state.on_enable_integration(|| {
         with_settings(|s| {
             let _ = s.enable_shell_integration(false);

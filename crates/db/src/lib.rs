@@ -440,12 +440,115 @@ mod tests {
         conn.execute_batch(
             "DROP INDEX idx_files_no_grid;
              ALTER TABLE files DROP COLUMN grid_stale;
+             ALTER TABLE volumes DROP COLUMN scan_rules;
              DROP TABLE thumb_recipe;
              CREATE INDEX idx_files_missing_grid ON files(volume_id, id)
                  WHERE grid_pack_id IS NULL AND is_cloud_placeholder = 0;
              PRAGMA user_version = 7;",
         )
         .unwrap();
+    }
+
+    #[test]
+    fn concurrent_initializers_leave_just_one_recipe() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("index.db");
+        let open = || {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            crate::schema::apply_common_pragmas(&conn).unwrap();
+            // Both openers have chosen the version-zero branch in IndexDb::open.
+            assert_eq!(crate::schema::read_user_version(&conn).unwrap(), 0);
+            conn
+        };
+        let (mut first, mut second) = (open(), open());
+        crate::schema::init_index(&mut first).unwrap();
+        crate::schema::init_index(&mut second).unwrap();
+        let count: i64 = first
+            .query_row("SELECT COUNT(*) FROM thumb_recipe", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn a_waiting_opener_does_not_invalidate_a_fresh_thumbnail() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("index.db");
+        let mut db = IndexDb::open(&path).unwrap().db;
+        let volume = db.upsert_volume("test", "D:\\", None, 1, true).unwrap();
+        let mut item = sample_item(volume, "sample.png", 10, 1);
+        item.grid_thumb = Some(ThumbLocation {
+            pack_id: PackId(1),
+            offset: 16,
+            len: 100,
+        });
+        let id = db.upsert_items(&[item]).unwrap()[0];
+        drop(db);
+        like_version_7(&path);
+
+        let mut first = rusqlite::Connection::open(&path).unwrap();
+        crate::schema::apply_common_pragmas(&first).unwrap();
+        crate::schema::upgrade_index(&mut first).unwrap();
+        let mut second = rusqlite::Connection::open(&path).unwrap();
+        crate::schema::apply_common_pragmas(&second).unwrap();
+        // Two WAL connections and a busy handler force the exact order without sleeps.
+        // A holds the write lock while B checks the recipe. Before B acquires it,
+        // A finishes the upgrade and replaces the thumbnail.
+        first.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let fresh = ThumbLocation {
+            pack_id: PackId(2),
+            offset: 16,
+            len: 100,
+        };
+        second
+            .busy_handler(Some(move |attempt| {
+                if attempt != 0 {
+                    return false;
+                }
+                first.execute_batch("ROLLBACK").unwrap();
+                crate::schema::mark_stale_thumbnails(&mut first, ThumbTier::RECIPE).unwrap();
+                crate::index::update_thumb_location_conn(&first, id, ThumbTier::Grid, fresh)
+                    .unwrap();
+                true
+            }))
+            .unwrap();
+        crate::schema::mark_stale_thumbnails(&mut second, ThumbTier::RECIPE).unwrap();
+        let reader = open_index_reader(&path).unwrap();
+        assert_eq!(
+            reader.get_item_by_id(id).unwrap().unwrap().grid_thumb,
+            Some(fresh)
+        );
+        assert_eq!(reader.pending_count(volume).unwrap(), 0);
+    }
+
+    #[test]
+    fn reopening_after_schema_commit_finishes_marking_old_thumbnails() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("index.db");
+        let mut db = IndexDb::open(&path).unwrap().db;
+        let volume = db.upsert_volume("test", "D:\\", None, 1, true).unwrap();
+        let mut item = sample_item(volume, "sample.png", 10, 1);
+        item.grid_thumb = Some(ThumbLocation {
+            pack_id: PackId(1),
+            offset: 16,
+            len: 100,
+        });
+        db.upsert_items(&[item]).unwrap();
+        drop(db);
+        like_version_7(&path);
+        let mut conn = rusqlite::Connection::open(&path).unwrap();
+        crate::schema::upgrade_index(&mut conn).unwrap();
+        drop(conn); // Exit between the two transactions.
+        let reopened = IndexDb::open(&path).unwrap();
+        assert!(!reopened.was_rebuilt);
+        assert_eq!(
+            reopened
+                .db
+                .open_reader()
+                .unwrap()
+                .pending_count(volume)
+                .unwrap(),
+            1
+        );
     }
 
     #[test]

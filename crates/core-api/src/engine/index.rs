@@ -12,7 +12,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use albumen_db::DbWriteCmd;
 use albumen_jobs::{PoisonKey, compact_journal};
 use albumen_model::{FileStatus, ItemRecord, VolumeId};
-use albumen_scan::{DirReader, ScanOptions, ScanStats, VolumeTracker, scan_root_with_stop};
+use albumen_scan::{
+    DirReader, RuledReader, ScanOptions, ScanRules, ScanStats, VolumeTracker, scan_root_with_stop,
+};
 
 use super::{EngineError, HeadlessEngine, current_unix_ms};
 use crate::capture_time::file_time;
@@ -45,9 +47,14 @@ impl HeadlessEngine {
         root: &Path,
         scope: &ScanScope,
         stop: &AtomicBool,
-        reader: &dyn DirReader,
+        (reader, rules): (&dyn DirReader, &ScanRules),
     ) -> Result<IndexedRoot, EngineError> {
         let writer = self.writer()?;
+        let reader = &RuledReader {
+            inner: reader,
+            rules,
+        };
+        let rules = rules.fingerprint();
         let resolved = VolumeTracker::resolve_root(root)?;
         let volume_key = resolved.volume_key;
         let (reply, volume) = crossbeam_channel::bounded(1);
@@ -68,6 +75,14 @@ impl HeadlessEngine {
             .into_iter()
             .collect();
         let mut unchanged = known_dirs.clone();
+        // Files that were there all the time count now or do not count any more.
+        let has_other_rules = self
+            .read_index(|reader| reader.scan_rules(volume_id))?
+            .as_deref()
+            != Some(&*rules);
+        if has_other_rules {
+            unchanged.clear();
+        }
         for dir in &scope.changed {
             if let Ok(rel) = dir.strip_prefix(&resolved.root_path) {
                 unchanged.remove(&rel_key(rel));
@@ -123,6 +138,9 @@ impl HeadlessEngine {
                 volume_id,
                 dirs: batch.dir_updates,
             })?;
+        }
+        if has_other_rules {
+            writer.send(DbWriteCmd::SetScanRules { volume_id, rules })?;
         }
         writer.flush()?;
         self.forget_crashed(&crashed)?;

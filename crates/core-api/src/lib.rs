@@ -44,7 +44,7 @@ pub mod viewer;
 
 pub use albumen_db::LibraryDb;
 pub use albumen_model as model;
-pub use albumen_scan::SelfWriteSuppressor;
+pub use albumen_scan::{ScanRules, SelfWriteSuppressor};
 pub use capture_time::{local_time_of_day, local_today};
 pub use engine::{
     EngineConfig, EngineError, EnginePaths, EngineStats, HeadlessEngine, ScanScope, ScanSummary,

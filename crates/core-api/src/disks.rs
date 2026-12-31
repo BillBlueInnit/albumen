@@ -160,7 +160,7 @@ fn protected(root: &Path, path: &Path) -> bool {
         .any(|s| s.eq_ignore_ascii_case(name))
             // Programs keep their data in hidden folders. A user who has photos in one can
             // add it by name.
-            || name.starts_with('.')
+            || (name.starts_with('.') && name != albumen_scan::NO_MEDIA)
             || (cfg!(target_os = "macos") && name == "Library")
             || (cfg!(windows)
                 && [
@@ -299,12 +299,13 @@ impl DiskReader<'_> {
                     })
                     .unwrap_or(0);
                 items.push(RawDirEntry {
-                    name,
                     is_dir,
                     is_symlink_or_junction: false,
                     is_cloud_placeholder: false,
+                    is_hidden: albumen_scan::is_dot_name(&name),
                     file_size: if is_dir { 0 } else { meta.len() },
                     mtime_ns,
+                    name,
                 });
             }
             Ok(items)

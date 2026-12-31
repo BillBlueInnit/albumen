@@ -17,7 +17,8 @@ pub(crate) const LIBRARY_V2_DDL:&str="
 /// and never recorded their size in pixels, so they are rebuilt. Version 5 has larger
 /// thumbnails. Version 7 knows Live Photos, which takes another look at every file. There
 /// were development builds with a different version 6. Version 8 knows which thumbnails are out
-/// of date, and is made from version 7 without reading any file again.
+/// of date and by which rules folders were read. It is made from version 7 without reading any file
+/// again.
 pub const INDEX_SCHEMA_VERSION: u32 = 8;
 
 pub(crate) const LIBRARY_V1_DDL: &str = r#"
@@ -66,7 +67,9 @@ CREATE TABLE IF NOT EXISTS volumes (
     mount_point TEXT NOT NULL,
     fs_type TEXT,
     last_seen_ms INTEGER NOT NULL,
-    is_online INTEGER NOT NULL DEFAULT 1
+    is_online INTEGER NOT NULL DEFAULT 1,
+    -- What the last complete scan left out. With other rules, every folder is read again.
+    scan_rules TEXT
 );
 
 CREATE TABLE IF NOT EXISTS dirs (
@@ -150,6 +153,7 @@ pub(crate) const fn is_usable_index(version: u32) -> bool {
 /// minutes in which the timeline is empty.
 const INDEX_V8_UPGRADE: &str = "
     ALTER TABLE files ADD COLUMN grid_stale INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE volumes ADD COLUMN scan_rules TEXT;
     DROP INDEX IF EXISTS idx_files_missing_grid;
 ";
 
@@ -173,6 +177,10 @@ pub(crate) fn init_index(conn: &mut Connection) -> Result<(), DbError> {
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Exclusive)
         .map_err(map_sqlite)?;
+    // Another process may have been faster.
+    if read_user_version(&tx)? != 0 {
+        return Ok(());
+    }
     tx.execute_batch(INDEX_DDL).map_err(map_sqlite)?;
     tx.execute(
         "INSERT INTO thumb_recipe(version) VALUES (?1);",
@@ -214,6 +222,10 @@ pub(crate) fn mark_stale_thumbnails(conn: &mut Connection, recipe: u32) -> Resul
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(map_sqlite)?;
+    // Somebody else may have done it while this waited, and made some of them again since then.
+    if made_with(&tx)? == Some(recipe) {
+        return Ok(());
+    }
     tx.execute(
         "UPDATE files SET grid_stale = 1
          WHERE grid_pack_id IS NOT NULL AND grid_stale = 0 AND media_kind <> ?1;",

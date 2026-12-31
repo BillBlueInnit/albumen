@@ -134,6 +134,9 @@ msgstr "检查更新"
 msgid "Check Now"
 msgstr "立即检查"
 
+msgid "Choose Folder"
+msgstr "选择文件夹"
+
 msgid "Clear"
 msgstr "清除"
 
@@ -196,6 +199,12 @@ msgstr "放弃更改"
 
 msgid "Discard your changes?"
 msgstr "放弃更改？"
+
+msgid "Do not skip {}"
+msgstr "不再跳过「{}」"
+
+msgid "Documents"
+msgstr "文档"
 
 msgid "Download"
 msgstr "下载"
@@ -266,6 +275,9 @@ msgstr "保存前请先修正无效字段"
 msgid "Folder"
 msgstr "文件夹"
 
+msgid "Folders of chat apps"
+msgstr "聊天软件的文件夹"
+
 msgid "Follow System"
 msgstr "跟随系统"
 
@@ -298,6 +310,9 @@ msgstr "高度（像素）"
 
 msgid "Hidden"
 msgstr "隐藏"
+
+msgid "Hidden folders and those with a .nomedia file are always skipped."
+msgstr "隐藏的文件夹和带有 .nomedia 文件的文件夹总是跳过。"
 
 msgid "Hide albums"
 msgstr "收起相册"
@@ -473,6 +488,9 @@ msgstr "每组始终保留一张，其余移至回收站，随时可以恢复。
 msgid "One copy of each photo stays, with its albums and favorites. You can get the others back from the recycle bin."
 msgstr "每组保留一张，所在相册和收藏不受影响。其余的可以从回收站恢复。"
 
+msgid "Only scan certain folders"
+msgstr "只扫描指定的文件夹"
+
 msgid "Only the direction of the photo is changed in its file. Its quality and information stay as they are."
 msgstr "只会修改文件里的方向标记，画质和照片信息都不变。"
 
@@ -568,6 +586,9 @@ msgstr "上一张"
 
 msgid "Project page"
 msgstr "GitHub 项目主页"
+
+msgid "QQ, WeChat, WeCom, DingTalk and Lark, on any drive"
+msgstr "QQ、微信、企业微信、钉钉和飞书，在哪个磁盘都算"
 
 msgid "Quick Look"
 msgstr "速览"
@@ -728,6 +749,15 @@ msgstr "相似照片"
 msgid "Size in this window"
 msgstr "在窗口中的大小"
 
+msgid "Skip another folder"
+msgstr "跳过其他文件夹"
+
+msgid "Skip These Places"
+msgstr "跳过这些位置"
+
+msgid "Skip {}"
+msgstr "跳过「{}」"
+
 msgid "Small"
 msgstr "小"
 
@@ -757,6 +787,12 @@ msgstr "校正角度"
 
 msgid "Switch to portable mode?"
 msgstr "切换到便携模式？"
+
+msgid "System folders, Documents, folders of chat apps and hidden folders are skipped."
+msgstr "会跳过系统文件夹、“文档”、聊天软件的文件夹和隐藏文件夹。"
+
+msgid "System folders, folders of chat apps and hidden folders are skipped."
+msgstr "会跳过系统文件夹、聊天软件的文件夹和隐藏文件夹。"
 
 msgid "System Integration"
 msgstr "系统集成"

@@ -560,6 +560,17 @@ impl IndexReader {
         list_volumes_conn(&self.conn)
     }
 
+    /// By which rules all folders of a volume were read, if they ever were.
+    pub fn scan_rules(&self, volume_id: VolumeId) -> Result<Option<String>, DbError> {
+        let sql = "SELECT scan_rules FROM volumes WHERE id = ?1;";
+        let found = self
+            .conn
+            .query_row(sql, [volume_id.0], |row| row.get(0))
+            .optional()
+            .map_err(map_sqlite)?;
+        Ok(found.flatten())
+    }
+
     /// Reads the additive searchable metadata columns for `file_id`.
     pub fn get_item_search_meta(&self, file_id: FileId) -> Result<Option<ItemSearchMeta>, DbError> {
         get_item_search_meta_conn(&self.conn, file_id)

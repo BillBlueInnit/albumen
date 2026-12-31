@@ -3,6 +3,7 @@
 
 use std::time::Duration;
 
+use albumen_core_api::paths::cluttered_documents_dir;
 use albumen_core_api::{
     COVER_GENERATION, CoreCommand, CoreEvent, CoreHandle, EnginePaths, LibraryConfig,
     LibraryFolders, PREVIEW_GENERATION, STRIP_GENERATION, ScanScope, local_time_of_day,
@@ -76,6 +77,7 @@ impl AppShell {
             all_local_disks: settings.library_roots.is_empty()
                 && settings.all_local_disks_authorized,
             roots: settings.library_roots.clone(),
+            rules: settings.scan_rules(cluttered_documents_dir()),
             auto_scan: settings.auto_scan,
         })
     }

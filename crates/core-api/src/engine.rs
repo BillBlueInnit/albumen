@@ -254,7 +254,9 @@ impl HeadlessEngine {
             full: full_rescan,
             ..ScanScope::default()
         };
-        let indexed = self.index_root(root, &scope, &stop, &albumen_scan::PlatformDirReader)?;
+        let rules = albumen_scan::ScanRules::default();
+        let reader = &albumen_scan::PlatformDirReader;
+        let indexed = self.index_root(root, &scope, &stop, (reader, &rules))?;
         let volume_id = indexed.volume_id;
         let stats = indexed.stats;
         let counts = if build_thumbs {

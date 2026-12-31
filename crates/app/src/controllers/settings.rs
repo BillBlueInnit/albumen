@@ -24,6 +24,15 @@ pub(crate) enum AddedRoot {
     PartOf(PathBuf),
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Excluded {
+    New,
+    /// It was left out already, with this folder.
+    PartOf(PathBuf),
+    /// The user has added this very folder to the library.
+    IsAdded,
+}
+
 /// Reason `config.toml` is locked read-only so user data is never silently overwritten.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ReadOnlyReason {
@@ -245,6 +254,43 @@ impl SettingsController {
         Ok(AddedRoot::New)
     }
 
+    /// Leaves a folder out of every scan. One that lies in another excluded one adds nothing.
+    pub(crate) fn exclude_folder(&mut self, folder: PathBuf) -> Result<Excluded, SettingsError> {
+        self.ensure_writable()?;
+        let folder = albumen_core_api::paths::real_folder(folder);
+        if self.settings.library_roots.contains(&folder) {
+            return Ok(Excluded::IsAdded);
+        }
+        let folders = &mut self.settings.excluded_folders;
+        if let Some(outer) = folders.iter().find(|known| folder.starts_with(known)) {
+            return Ok(Excluded::PartOf(outer.clone()));
+        }
+        let previous = folders.clone();
+        folders.retain(|known| !known.starts_with(&folder));
+        folders.push(folder);
+        self.persist()
+            .inspect_err(|_| self.settings.excluded_folders = previous)?;
+        Ok(Excluded::New)
+    }
+
+    pub(crate) fn include_folder(&mut self, index: usize) -> Result<(), SettingsError> {
+        self.ensure_writable()?;
+        let previous = self.settings.excluded_folders.clone();
+        if index < previous.len() {
+            self.settings.excluded_folders.remove(index);
+        }
+        self.persist()
+            .inspect_err(|_| self.settings.excluded_folders = previous)
+    }
+
+    pub(crate) fn set_skip_documents(&mut self, value: bool) -> Result<(), SettingsError> {
+        self.set_option(|settings| &mut settings.skip_documents, value)
+    }
+
+    pub(crate) fn set_skip_app_folders(&mut self, value: bool) -> Result<(), SettingsError> {
+        self.set_option(|settings| &mut settings.skip_app_folders, value)
+    }
+
     pub(crate) fn reload_roots(&mut self) {
         if let Ok(loaded) = load_settings(&self.paths.config_path()) {
             self.settings.library_roots = loaded.settings.library_roots;
@@ -425,6 +471,45 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn excluded_folders_are_kept_and_never_twice() {
+        let tmp = TempDir::new("exclude");
+        let dir = |name: &str| {
+            let dir = tmp.0.join(name);
+            fs::create_dir_all(&dir).expect("mkdir");
+            albumen_core_api::paths::real_folder(dir)
+        };
+        let paths = AppPaths::resolve(&tmp.0.join("bin/albumen"), Some(&tmp.0.join("app")), None);
+        let paths = paths.expect("paths");
+        let load = || SettingsController::load(tmp.0.join("bin/albumen"), paths.clone());
+        let mut ctrl = load();
+        assert!(ctrl.settings().skip_documents && ctrl.settings().skip_app_folders);
+        ctrl.add_library_root(dir("photos")).expect("root");
+        assert_eq!(
+            ctrl.exclude_folder(dir("photos")).unwrap(),
+            Excluded::IsAdded
+        );
+        assert_eq!(
+            ctrl.exclude_folder(dir("photos/a/b")).unwrap(),
+            Excluded::New
+        );
+        assert_eq!(ctrl.exclude_folder(dir("photos/a")).unwrap(), Excluded::New);
+        assert_eq!(
+            ctrl.exclude_folder(dir("photos/a/c")).unwrap(),
+            Excluded::PartOf(dir("photos/a"))
+        );
+        ctrl.set_skip_app_folders(false).unwrap();
+        let mut ctrl = load();
+        assert_eq!(ctrl.settings().excluded_folders, [dir("photos/a")]);
+        let documents = Some(dir("documents"));
+        let rules = ctrl.settings().scan_rules(documents.clone());
+        assert_eq!(rules.folders, [dir("photos/a"), dir("documents")]);
+        assert!(!rules.skip_app_folders);
+        ctrl.include_folder(0).unwrap();
+        ctrl.set_skip_documents(false).unwrap();
+        assert!(load().settings().scan_rules(documents).folders.is_empty());
     }
 
     fn write_file(path: &Path, text: &str) {

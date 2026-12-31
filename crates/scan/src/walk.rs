@@ -22,6 +22,8 @@ pub struct RawDirEntry {
     pub is_dir: bool,
     pub is_symlink_or_junction: bool,
     pub is_cloud_placeholder: bool,
+    /// The system does not show it to users unless they ask for that.
+    pub is_hidden: bool,
     pub file_size: u64,
     pub mtime_ns: i64,
 }
@@ -35,6 +37,11 @@ pub trait DirReader: Send + Sync {
     /// where asking for the details of every file would be most of the work.
     fn read_subdirs(&self, path: &Path) -> io::Result<Vec<RawDirEntry>> {
         self.read_dir(path)
+    }
+
+    /// Whether `dir` has a file with this name.
+    fn has_file(&self, dir: &Path, name: &str) -> bool {
+        fs::symlink_metadata(dir.join(name)).is_ok_and(|meta| meta.is_file())
     }
 
     /// Reads the directory's own modification time in Unix nanoseconds, if available.
@@ -66,6 +73,7 @@ impl DirReader for PlatformDirReader {
                     is_dir: e.is_dir,
                     is_symlink_or_junction: e.is_symlink_or_junction,
                     is_cloud_placeholder: e.is_cloud_placeholder,
+                    is_hidden: e.is_hidden,
                     file_size: e.file_size,
                     mtime_ns: e.mtime_ns.unwrap_or(0),
                 })
@@ -107,24 +115,34 @@ fn is_gone(entry: &io::Result<RawDirEntry>) -> bool {
     matches!(entry, Err(err) if err.kind() == io::ErrorKind::NotFound)
 }
 
+/// How everything but Windows hides something.
+#[cfg(not(windows))]
+pub fn is_dot_name(name: &std::ffi::OsStr) -> bool {
+    name.as_encoded_bytes().starts_with(b".")
+}
+
 #[cfg(not(windows))]
 fn raw_entry(entry: &fs::DirEntry) -> io::Result<RawDirEntry> {
     let kind = entry.file_type()?;
+    let is_hidden = is_dot_name(&entry.file_name());
     if kind.is_symlink() {
         return Ok(RawDirEntry {
             name: entry.file_name(),
             is_dir: false,
             is_symlink_or_junction: true,
             is_cloud_placeholder: false,
+            is_hidden,
             file_size: 0,
             mtime_ns: 0,
         });
     }
     let meta = entry.metadata()?;
     #[cfg(target_os = "macos")]
-    let offline = {
+    let (offline, is_hidden) = {
         use std::os::macos::fs::MetadataExt;
-        meta.st_flags() & 0x4000_0000 != 0 // UF_DATALESS
+        let flags = meta.st_flags();
+        // UF_DATALESS and UF_HIDDEN
+        (flags & 0x4000_0000 != 0, is_hidden || flags & 0x8000 != 0)
     };
     #[cfg(not(target_os = "macos"))]
     let offline = false;
@@ -133,6 +151,7 @@ fn raw_entry(entry: &fs::DirEntry) -> io::Result<RawDirEntry> {
         is_dir: kind.is_dir(),
         is_symlink_or_junction: false,
         is_cloud_placeholder: offline,
+        is_hidden,
         file_size: if kind.is_dir() { 0 } else { meta.len() },
         mtime_ns: meta
             .modified()

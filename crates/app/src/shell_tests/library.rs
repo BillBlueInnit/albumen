@@ -600,6 +600,7 @@ fn populated_home() {
             all_local_disks: false,
             roots: vec![base.join("photos")],
             auto_scan: AutoScanSetting::Startup,
+            ..Default::default()
         },
     };
     let (mut core, events) = CoreHandle::start_library(config);

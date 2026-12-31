@@ -13,7 +13,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use albumen_model::{self as model, VolumeId};
-use albumen_scan::{DirectoryWatcher, DirtyNotification, SelfWriteSuppressor, VolumeTracker};
+use albumen_scan::{
+    DirReader, DirectoryWatcher, DirtyNotification, ScanRules, SelfWriteSuppressor, VolumeTracker,
+};
 
 use super::snapshot::reachable_volumes;
 use super::{CoreEvent, SharedState};
@@ -44,6 +46,8 @@ pub struct LibraryFolders {
     /// Explicit consent is required independently of an empty roots list.
     pub all_local_disks: bool,
     pub roots: Vec<PathBuf>,
+    /// What to leave out in them.
+    pub rules: ScanRules,
     pub auto_scan: AutoScanSetting,
 }
 
@@ -113,6 +117,7 @@ pub(super) fn should_skip_reconfigure(
 ) -> bool {
     !asked
         && next.auto_scan == AutoScanSetting::Off
+        && previous.rules == next.rules
         && ((previous.roots == next.roots && previous.all_local_disks == next.all_local_disks)
             || (previous.all_local_disks && next.all_local_disks))
 }
@@ -234,10 +239,15 @@ impl Service {
             let requests = self.requests.clone();
             let (root_path, away) = (root.clone(), self.away.clone());
             let suppressor = Arc::new(SelfWriteSuppressor::new());
+            let (rules, watched_root) = (self.folders.rules.clone(), real_root.clone());
             DirectoryWatcher::start(&real_root, suppressor, WATCH_DEBOUNCE, move |change| {
                 let mut scope = ScanScope::default();
                 match change {
-                    DirtyNotification::Paths(paths) => {
+                    DirtyNotification::Paths(mut paths) => {
+                        paths.retain(|path| !rules.leaves_out(&watched_root, path));
+                        if paths.is_empty() {
+                            return;
+                        }
                         for path in paths {
                             scope.changed.extend(path.parent().map(PathBuf::from));
                             scope.changed.insert(path);
@@ -383,7 +393,8 @@ impl Service {
                 let usable = root.is_absolute()
                     && root.is_dir()
                     && crate::albums::safe_ancestors(&root.join("entry"));
-                match usable.then(|| engine.index_root(root, scope, stop, &reader)) {
+                let reader = (&reader as &dyn DirReader, &self.folders.rules);
+                match usable.then(|| engine.index_root(root, scope, stop, reader)) {
                     Some(Ok(indexed)) => {
                         incomplete |= indexed.stats.dirs_errored != 0;
                         roots.push(indexed);
@@ -399,9 +410,9 @@ impl Service {
                     continue;
                 }
                 let usable = crate::albums::safe_ancestors(&real_root.join("entry"));
-                match usable.then(|| {
-                    engine.index_root(&real_root, scope, stop, &albumen_scan::PlatformDirReader)
-                }) {
+                let reader: &dyn DirReader = &albumen_scan::PlatformDirReader;
+                let reader = (reader, &self.folders.rules);
+                match usable.then(|| engine.index_root(&real_root, scope, stop, reader)) {
                     Some(Ok(indexed)) => {
                         incomplete |= indexed.stats.dirs_errored != 0;
                         online_paths.insert(spelled(&real_root));
@@ -582,6 +593,7 @@ mod tests {
                     all_local_disks: false,
                     roots: roots.iter().map(|p| p.to_path_buf()).collect(),
                     auto_scan,
+                    ..Default::default()
                 },
             }
         }

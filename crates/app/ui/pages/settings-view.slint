@@ -34,6 +34,16 @@ export global SettingsState {
     in property <[StripItem]> strip;
     in property <int> strip-reach: 20;
     in property <[RootItem]> roots;
+    // What scans leave out: folders, and two kinds of places that most people do not want.
+    in property <[RootItem]> excluded;
+    // Only where apps fill it with pictures.
+    in property <string> documents-path;
+    in property <bool> skip-documents: true;
+    in property <bool> skip-app-folders: true;
+    callback exclude-folder();
+    callback include-folder(int);
+    callback toggle-skip-documents();
+    callback toggle-skip-app-folders();
 
     in property <bool> integration-supported: true;
     // A package of the system has registered the app already.
@@ -399,6 +409,64 @@ export component SettingsView inherits Flickable {
                         label: @tr("Scan now");
                         is-enabled: !SettingsState.read-only;
                         clicked => { Library.scan-now(); }
+                    }
+                }
+            }
+        }
+
+        Section {
+            title: @tr("Skip These Places");
+            if SettingsState.documents-path != "" : Row {
+                first: true;
+                icon: "folder";
+                title: @tr("Documents");
+                description: SettingsState.documents-path;
+                Trailing {
+                    Switch {
+                        name: @tr("Skip {}", @tr("Documents"));
+                        is-enabled: !SettingsState.read-only;
+                        checked: SettingsState.skip-documents;
+                        clicked => { SettingsState.toggle-skip-documents(); }
+                    }
+                }
+            }
+            Row {
+                first: SettingsState.documents-path == "";
+                icon: "folder";
+                title: @tr("Folders of chat apps");
+                description: @tr("QQ, WeChat, WeCom, DingTalk and Lark, on any drive");
+                Trailing {
+                    Switch {
+                        name: @tr("Skip {}", @tr("Folders of chat apps"));
+                        is-enabled: !SettingsState.read-only;
+                        checked: SettingsState.skip-app-folders;
+                        clicked => { SettingsState.toggle-skip-app-folders(); }
+                    }
+                }
+            }
+            for folder[index] in SettingsState.excluded : Row {
+                icon: "folder";
+                title: folder.name;
+                description: folder.path;
+                Trailing {
+                    IconButton {
+                        icon: "close";
+                        icon-size: 13px;
+                        is-enabled: !SettingsState.read-only;
+                        label: @tr("Do not skip {}", folder.name);
+                        clicked => { SettingsState.include-folder(index); }
+                    }
+                }
+            }
+            Row {
+                icon: "add-folder";
+                title: @tr("Skip another folder");
+                description: @tr("Hidden folders and those with a .nomedia file are always skipped.");
+                Trailing {
+                    Button {
+                        label: @tr("Choose Folder");
+                        is-enabled: !SettingsState.read-only;
+                        clicked => { SettingsState.exclude-folder(); }
                     }
                 }
             }

@@ -64,6 +64,7 @@ fn start_one_photo_library(base: &Path) -> (CoreHandle, Receiver<CoreEvent>, Eng
             all_local_disks: false,
             roots: vec![photos],
             auto_scan: AutoScanSetting::Startup,
+            ..Default::default()
         },
     };
     let (mut handle, events) = CoreHandle::start_library(cfg);
