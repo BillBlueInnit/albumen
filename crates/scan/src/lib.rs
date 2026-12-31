@@ -35,7 +35,10 @@ pub use hash::{
     hash_bytes, open_local, read_local_file,
 };
 pub use suppress::SelfWriteSuppressor;
-pub use volume::{ResolvedRoot, VolumeTracker, mark_volume_items_offline};
+pub use volume::{
+    ResolvedRoot, VolumeTracker, mark_volume_items_offline, resolve_path_lexical,
+    resolve_user_root, strip_verbatim_prefix,
+};
 pub use walk::{
     DirDeletionSet, DirReader, PlatformDirReader, RawDirEntry, ScanBatch, ScanOptions, ScanStats,
     scan_root, scan_root_default, scan_root_with_stop,
