@@ -15,13 +15,11 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 #[cfg(windows)]
 use std::thread;
-#[cfg(windows)]
-use std::time::Duration;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use albumen_model::VolumeId;
 
@@ -45,6 +43,12 @@ pub const MAX_JOURNAL_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Size at which a journal drops the attempts that ended.
 const ROTATE_BYTES: u64 = 1024 * 1024;
+
+/// No file takes this long. One that still does when the app is closed may hang its decoder.
+const HANGS_AFTER: Duration = Duration::from_secs(30);
+
+/// The journals that are open in this process.
+static OPEN: Mutex<Vec<Weak<Mutex<JournalState>>>> = Mutex::new(Vec::new());
 
 static COMPACT_SEQ: AtomicU64 = AtomicU64::new(0);
 static HANDLE_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -127,7 +131,7 @@ struct JournalState {
     file: File,
     pending_manual: HashMap<PoisonKey, VecDeque<u64>>,
     /// Attempts of this handle that have not ended.
-    active: HashMap<u64, PoisonKey>,
+    active: HashMap<u64, (PoisonKey, Instant)>,
     /// Length when the journal was opened. Records of earlier runs are kept until
     /// [`compact_journal`] removes them.
     base_len: u64,
@@ -144,13 +148,25 @@ impl JournalState {
         Ok(())
     }
 
+    fn forgive(&mut self) -> io::Result<()> {
+        let mut records = Vec::new();
+        for (&attempt_id, &(key, began)) in &self.active {
+            if began.elapsed() < HANGS_AFTER {
+                let mut buf = StackBuf::new();
+                format_v2_record(&mut buf, OP_END_V2, attempt_id, key);
+                records.extend_from_slice(buf.as_bytes());
+            }
+        }
+        self.append(&records)
+    }
+
     /// Drops the records of finished attempts, so that a long scan cannot push an active
     /// one past [`MAX_JOURNAL_BYTES`], where a restart would not find it.
     fn forget_finished(&mut self) -> io::Result<()> {
         self.file.set_len(self.base_len)?;
         self.len = self.base_len;
         let mut records = Vec::new();
-        for (&attempt_id, &key) in &self.active {
+        for (&attempt_id, &(key, _)) in &self.active {
             let mut buf = StackBuf::new();
             format_v2_record(&mut buf, OP_BEGIN_V2, attempt_id, key);
             records.extend_from_slice(buf.as_bytes());
@@ -185,7 +201,7 @@ pub struct PoisonJournal {
     path: PathBuf,
     attempt_prefix: u64,
     next_attempt_seq: AtomicU64,
-    state: Mutex<JournalState>,
+    state: Arc<Mutex<JournalState>>,
 }
 
 impl PoisonJournal {
@@ -205,17 +221,22 @@ impl PoisonJournal {
         options.append(true);
         let file = options.create(true).open(&path)?;
         let len = file.metadata()?.len();
+        let state = Arc::new(Mutex::new(JournalState {
+            file,
+            pending_manual: HashMap::new(),
+            active: HashMap::new(),
+            base_len: len,
+            len,
+        }));
+        let mut open = OPEN.lock().unwrap_or_else(PoisonError::into_inner);
+        open.retain(|journal| journal.strong_count() > 0);
+        open.push(Arc::downgrade(&state));
+        drop(open);
         Ok(Self {
             path,
             attempt_prefix: build_attempt_prefix(),
             next_attempt_seq: AtomicU64::new(1),
-            state: Mutex::new(JournalState {
-                file,
-                pending_manual: HashMap::new(),
-                active: HashMap::new(),
-                base_len: len,
-                len,
-            }),
+            state,
         })
     }
 
@@ -249,7 +270,7 @@ impl PoisonJournal {
         let mut state = self.state.lock().map_err(|_| JobsError::LockPoisoned)?;
         state.append(buf.as_bytes())?;
         state.file.sync_data()?;
-        state.active.insert(attempt_id, key);
+        state.active.insert(attempt_id, (key, Instant::now()));
         state
             .pending_manual
             .entry(key)
@@ -330,7 +351,7 @@ impl PoisonJournal {
             state.file.sync_data()?;
         }
         if op == OP_BEGIN_V2 {
-            state.active.insert(attempt_id, key);
+            state.active.insert(attempt_id, (key, Instant::now()));
         } else {
             state.active.remove(&attempt_id);
             if state.len - state.base_len > ROTATE_BYTES {
@@ -338,6 +359,16 @@ impl PoisonJournal {
             }
         }
         Ok(())
+    }
+}
+
+/// Ends every attempt of this process that began a moment ago. For the time right before the
+/// process is ended on purpose, which says nothing about the files it was still decoding.
+pub fn forgive_unfinished() {
+    let open = std::mem::take(&mut *OPEN.lock().unwrap_or_else(PoisonError::into_inner));
+    for journal in open.iter().filter_map(Weak::upgrade) {
+        let mut state = journal.lock().unwrap_or_else(PoisonError::into_inner);
+        let _ = state.forgive();
     }
 }
 
@@ -867,6 +898,24 @@ mod tests {
         assert_eq!(unmatched[1].rel_path_hash, crash_key_2.rel_path_hash);
         assert_eq!(fs::metadata(&path).unwrap().len(), 0);
         assert!(read_unmatched_begins(&path).unwrap().is_empty());
+    }
+
+    #[test]
+    fn only_attempts_that_began_a_moment_ago_are_forgiven() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("poison.journal");
+        let journal = PoisonJournal::open(&path).unwrap();
+        let key = |name| PoisonKey::from_volume_and_path("volume", name, 1, 1);
+        let _slow = journal.guard(key("slow.heic")).unwrap();
+        let hangs = journal.guard(key("hangs.heic")).unwrap();
+        let began = Instant::now().checked_sub(HANGS_AFTER * 2);
+        let mut state = journal.state.lock().unwrap();
+        state.active.get_mut(&hangs.attempt_id()).unwrap().1 = began.expect("uptime");
+        assert_eq!(read_unmatched_begins(&path).unwrap().len(), 2);
+        // Only this one, because other tests in this process have journals as well.
+        state.forgive().unwrap();
+        drop(state);
+        assert_eq!(read_unmatched_begins(&path).unwrap(), [key("hangs.heic")]);
     }
 
     #[test]

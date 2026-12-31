@@ -14,6 +14,7 @@ use albumen_model::{ContentHash, FileId};
 use super::{CoreEvent, SharedState};
 use crate::EnginePaths;
 use crate::albums::{AlbumsError, AlbumsService, FavoriteUpdate};
+use crate::closing::Unwritten;
 use crate::dedupe::{DedupeService, ResolvedDuplicatePath};
 
 /// A change to the library that the user asked for.
@@ -66,7 +67,7 @@ impl From<AlbumsError> for EditError {
 
 #[derive(Debug)]
 pub(super) enum EditJob {
-    Apply(LibraryEdit),
+    Apply(LibraryEdit, Unwritten),
     /// The databases were changed by another part of the app.
     Reload,
     Stop,
@@ -75,10 +76,11 @@ pub(super) enum EditJob {
 pub(super) fn run(paths: &EnginePaths, shared: &Arc<SharedState>, inbox: &Receiver<EditJob>) {
     while let Ok(job) = inbox.recv() {
         let report = match job {
-            EditJob::Apply(edit) => Some(EditReport {
-                result: apply(paths, &edit),
-                edit,
-            }),
+            EditJob::Apply(edit, unwritten) => {
+                let result = apply(paths, &edit);
+                drop(unwritten);
+                Some(EditReport { result, edit })
+            }
             EditJob::Reload => None,
             EditJob::Stop => return,
         };

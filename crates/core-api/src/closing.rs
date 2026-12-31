@@ -2,9 +2,17 @@
 //! network, a drive or a driver is still busy with.
 #![forbid(unsafe_code)]
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+/// Favorites are there at once, but moving a thousand photos to the recycle bin of a slow drive
+/// takes a while. After this, something is wrong.
+const WRITES_WITHIN: Duration = Duration::from_secs(120);
+
+/// How many changes the user has asked for that are not on the disk yet.
+static UNWRITTEN: AtomicUsize = AtomicUsize::new(0);
 
 /// What the app is waiting for while it closes, for the log.
 static STEP: Mutex<&str> = Mutex::new("the window");
@@ -14,14 +22,52 @@ pub fn step(name: &'static str) {
     *STEP.lock().unwrap_or_else(PoisonError::into_inner) = name;
 }
 
-/// Lets the process end by itself for so long, and then ends it. Everything that must not be lost
-/// has to be on the disk before. The databases recover by themselves.
+/// A change that the user has asked for. The process does not end before this is dropped, so it
+/// goes along with the change until that is on the disk.
+#[derive(Debug)]
+pub struct Unwritten(());
+
+impl Unwritten {
+    #[must_use]
+    pub fn new() -> Self {
+        UNWRITTEN.fetch_add(1, Ordering::AcqRel);
+        Self(())
+    }
+}
+
+impl Default for Unwritten {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Drop for Unwritten {
+    fn drop(&mut self) {
+        UNWRITTEN.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// Lets the process end by itself for so long, and then ends it. Only changes that the user has
+/// asked for may take longer, see [`Unwritten`]. The databases recover by themselves.
 pub fn exit_within(limit: Duration) {
     let watch = move || {
         thread::sleep(limit);
+        let waiting = Instant::now();
+        while UNWRITTEN.load(Ordering::Acquire) != 0 && waiting.elapsed() < WRITES_WITHIN {
+            thread::sleep(Duration::from_millis(20));
+        }
         let step = *STEP.lock().unwrap_or_else(PoisonError::into_inner);
-        tracing::warn!(step, "closing took too long, so the process was ended");
-        // The log is written by another thread.
+        let unwritten = UNWRITTEN.load(Ordering::Acquire);
+        tracing::warn!(
+            step,
+            unwritten,
+            "closing took too long, so the process was ended"
+        );
+        // A photo that was being decoded is not to blame. Not on this thread, because the drive
+        // may be what hangs.
+        let forgive = thread::Builder::new().name("albumen-forgive".to_owned());
+        let _ = forgive.spawn(albumen_jobs::forgive_unfinished);
+        // The log is written by another thread as well.
         thread::sleep(Duration::from_millis(100));
         exit_now();
     };

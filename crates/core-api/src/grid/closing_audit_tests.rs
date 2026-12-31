@@ -1,8 +1,5 @@
-//! H17 audit tests covering `closing::exit_within` interactions with
-//! `CoreHandle` edits, `poison.journal`, and `LibraryDb` WAL recovery.
-//!
-//! Zero `#[ignore]`: child processes are dispatched via env vars using `--exact`.
-//! Do NOT modify implementation code to make the failing repro tests pass.
+//! What happens to unfinished work if closing takes too long and `closing::exit_within` ends the
+//! process. Each test starts itself again as a process of its own, told apart by a variable.
 #![forbid(unsafe_code)]
 
 use std::fs::{self, File};
@@ -83,8 +80,7 @@ fn run_child(test_exact: &str, env_key: &str, dir: &Path) -> std::process::ExitS
     cmd.status().expect("spawn child")
 }
 
-/// Mirrors `AppShell::close_within` ordering where `closing::exit_within` starts
-/// at `shell/mod.rs:365` BEFORE `shell.grid.borrow_mut().shutdown()` at `:378`.
+/// Closes like the app does, with a change that cannot be written before the limit is over.
 fn close_with_blocked_visible(handle: CoreHandle, edit: LibraryEdit) {
     let ids = handle.query_item_ids(0, 1);
     assert_eq!(ids.len(), 1);
@@ -105,10 +101,9 @@ fn close_with_blocked_visible(handle: CoreHandle, edit: LibraryEdit) {
     handle.shutdown();
 }
 
-/// FAILING repro: `closing::exit_within` kills an accepted favorite with exit code 0
-/// when `edit_worker` is delayed past the limit while waiting on `visible`.
+/// A favorite is written, even if something else holds it up for longer than the limit.
 #[test]
-fn closing_limit_drops_accepted_favorite_when_edit_worker_waits_on_visible() {
+fn the_process_waits_for_a_favorite() {
     const ENV: &str = "ALBUMEN_H17_FAVORITE_DIR";
     if let Some(dir) = std::env::var_os(ENV) {
         let (handle, _events, _paths) = start_one_photo_library(Path::new(&dir));
@@ -124,7 +119,7 @@ fn closing_limit_drops_accepted_favorite_when_edit_worker_waits_on_visible() {
     }
     let tmp = tempfile::tempdir().expect("tempdir");
     let status = run_child(
-        "grid::closing_audit_tests::closing_limit_drops_accepted_favorite_when_edit_worker_waits_on_visible",
+        "grid::closing_audit_tests::the_process_waits_for_a_favorite",
         ENV,
         tmp.path(),
     );
@@ -135,14 +130,13 @@ fn closing_limit_drops_accepted_favorite_when_edit_worker_waits_on_visible() {
     assert_eq!(
         library.list_favorites().expect("list favorites").len(),
         1,
-        "accepted favorite was silently dropped by closing::exit_within with exit code 0"
+        "the favorite is lost"
     );
 }
 
-/// FAILING repro: `closing::exit_within` kills an accepted recycle with exit code 0
-/// when `edit_worker` is delayed past the limit while waiting on `visible`.
+/// Photos still go to the recycle bin, even if something else holds them up.
 #[test]
-fn closing_limit_drops_accepted_recycle_when_edit_worker_waits_on_visible() {
+fn the_process_waits_for_the_recycle_bin() {
     const ENV: &str = "ALBUMEN_H17_RECYCLE_DIR";
     if let Some(dir) = std::env::var_os(ENV) {
         let (handle, _events, _paths) = start_one_photo_library(Path::new(&dir));
@@ -152,21 +146,20 @@ fn closing_limit_drops_accepted_recycle_when_edit_worker_waits_on_visible() {
     }
     let tmp = tempfile::tempdir().expect("tempdir");
     let status = run_child(
-        "grid::closing_audit_tests::closing_limit_drops_accepted_recycle_when_edit_worker_waits_on_visible",
+        "grid::closing_audit_tests::the_process_waits_for_the_recycle_bin",
         ENV,
         tmp.path(),
     );
     assert!(status.success(), "child exit status: {status}");
     assert!(
         !tmp.path().join("photos/first.jpg").exists(),
-        "accepted recycle was silently dropped by closing::exit_within with exit code 0"
+        "the photo is still there"
     );
 }
 
-/// FAILING repro: killing a healthy slow decoder holding `PoisonGuard` leaves an
-/// unmatched `BEGIN2` in `poison.journal`, poisoning the file on next startup.
+/// A photo that was being decoded at that moment is not taken for a broken one the next time.
 #[test]
-fn closing_limit_leaves_unmatched_poison_begin_for_healthy_file() {
+fn a_photo_that_was_being_decoded_is_not_broken() {
     const ENV: &str = "ALBUMEN_H17_POISON_DIR";
     if let Some(dir) = std::env::var_os(ENV) {
         let journal_path = Path::new(&dir).join("poison.journal");
@@ -180,16 +173,13 @@ fn closing_limit_leaves_unmatched_poison_begin_for_healthy_file() {
     }
     let tmp = tempfile::tempdir().expect("tempdir");
     let status = run_child(
-        "grid::closing_audit_tests::closing_limit_leaves_unmatched_poison_begin_for_healthy_file",
+        "grid::closing_audit_tests::a_photo_that_was_being_decoded_is_not_broken",
         ENV,
         tmp.path(),
     );
     assert!(status.success(), "child exit status: {status}");
     let unmatched = read_unmatched_begins(tmp.path().join("poison.journal")).expect("read journal");
-    assert!(
-        unmatched.is_empty(),
-        "healthy file left unmatched BEGIN2 after closing::exit_within and will be poisoned on next startup: {unmatched:?}"
-    );
+    assert!(unmatched.is_empty(), "{unmatched:?}");
 }
 
 /// Passing invariant: a favorite already committed to WAL-mode `library.db` survives

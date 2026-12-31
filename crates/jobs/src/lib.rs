@@ -22,7 +22,7 @@ mod scheduler;
 
 pub use cancel::{CancelToken, ViewportGeneration};
 pub use poison::{
-    MAX_JOURNAL_BYTES, PoisonGuard, PoisonJournal, PoisonKey, compact_journal,
+    MAX_JOURNAL_BYTES, PoisonGuard, PoisonJournal, PoisonKey, compact_journal, forgive_unfinished,
     read_unmatched_begins, replay_and_compact,
 };
 pub use scheduler::{BackgroundThreadHook, JobLane, JobScheduler, SchedulerConfig, SchedulerStats};

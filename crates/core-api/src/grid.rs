@@ -38,6 +38,7 @@ use snapshot::{Snapshot, ThumbSource};
 use view::View;
 pub use view::{AlbumSummary, Collection, FolderSummary};
 
+use crate::closing::Unwritten;
 use crate::engine::ScanScope;
 
 /// Anchor civil date (`2026-12-27`) for synthetic newest-first timelines.
@@ -941,7 +942,7 @@ impl CoreHandle {
             CoreCommand::Edit(edit) => {
                 if let Some(edits) = &self.edits {
                     self.shared.pending_edits.fetch_add(1, Ordering::Relaxed);
-                    if edits.send(EditJob::Apply(edit)).is_err() {
+                    if edits.send(EditJob::Apply(edit, Unwritten::new())).is_err() {
                         self.shared.pending_edits.fetch_sub(1, Ordering::Relaxed);
                     }
                 }

@@ -13,6 +13,7 @@ use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use albumen_core_api::closing::Unwritten;
 use albumen_core_api::dedupe::{DedupeService, DuplicateGroupView, KeepBestPolicy};
 use albumen_core_api::model::{FileId, FileStatus};
 use albumen_core_api::similar::{MAX_HAMMING_THRESHOLD, SimilarKeepCluster, SimilarService};
@@ -188,6 +189,7 @@ enum DedupeJob {
     Recycle {
         pairs: Vec<(FileId, FileId)>,
         mode: DedupeTabMode,
+        unwritten: Unwritten,
     },
 }
 
@@ -276,7 +278,15 @@ fn execute_dedupe_job(
             };
             DedupeWorkerOutcome::ResolvedPreview { result: res }
         }
-        DedupeJob::Recycle { pairs, mode } => run_recycle_job(index_db_path, &pairs, mode, locale),
+        DedupeJob::Recycle {
+            pairs,
+            mode,
+            unwritten,
+        } => {
+            let outcome = run_recycle_job(index_db_path, &pairs, mode, locale);
+            drop(unwritten);
+            outcome
+        }
     }
 }
 
@@ -753,6 +763,7 @@ impl DedupeController {
                 queue.push(DedupeJob::Recycle {
                     pairs,
                     mode: self.mode,
+                    unwritten: Unwritten::new(),
                 })
             });
         }
