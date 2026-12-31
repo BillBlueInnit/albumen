@@ -1,6 +1,6 @@
 # Screenshots
 
-Final screenshots will be placed here after the beta.3 interface is finalized. All captures must use synthetic media only — never personal photos or paths.
+All captures must use synthetic media only — never personal photos or paths.
 
 Planned files:
 

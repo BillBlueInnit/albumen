@@ -8,7 +8,7 @@
 
 ## 界面预览
 
-待 beta.3 界面定稿后，将使用合成照片在 [`docs/images/`](docs/images/README.md) 放置截图（`home-light.png`、`home-dark.png`、`viewer-dark.png`、`quick-view.png`、`editor.png`）。
+界面截图仅使用合成照片，计划收录的画面见 [`docs/images/`](docs/images/README.md)（`home-light.png`、`home-dark.png`、`viewer-dark.png`、`quick-view.png`、`editor.png`）。
 
 ## 下载
 
