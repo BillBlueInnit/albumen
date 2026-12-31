@@ -968,3 +968,38 @@ fn shutdown_commits_an_accepted_favorite_before_returning() {
     let library = LibraryDb::open(&paths.library_db_path(), &paths.backups_dir()).unwrap();
     assert_eq!(library.list_favorites().unwrap().len(), 1);
 }
+
+/// Moving the library and clearing the cache start right after this.
+#[test]
+fn a_released_library_does_not_touch_its_files_any_more() {
+    let dir = TempDir::new().unwrap();
+    let photos = dir.path().join("photos");
+    fs::create_dir(&photos).unwrap();
+    for n in 0..200 {
+        let mut jpeg = make_jpeg(64, 48);
+        jpeg.splice(2..2, [0xff, 0xfe, 0, 6, 0, 0, 0, n]);
+        write_bytes(&photos.join(format!("{n}.jpg")), &jpeg);
+    }
+    for round in 0..5 {
+        let place = dir.path().join(format!("round{round}"));
+        let paths = EnginePaths::new(place.join("data"), place.join("cache"));
+        let (handle, events) = CoreHandle::start_library(config(&paths, &[&photos]));
+        // Somewhere in the middle of the first scan.
+        let _ = events.recv_timeout(TIMEOUT);
+        thread::sleep(Duration::from_millis(round * 7));
+        let shared = Arc::downgrade(&handle.shared);
+        handle.release();
+        assert_eq!(shared.strong_count(), 0, "a thread is still there");
+        let state = || {
+            let files = fs::read_dir(&paths.cache_dir).unwrap().flatten();
+            let mut files: Vec<_> = files
+                .map(|file| (file.file_name(), file.metadata().unwrap().len()))
+                .collect();
+            files.sort();
+            files
+        };
+        let before = state();
+        thread::sleep(Duration::from_millis(30));
+        assert_eq!(state(), before);
+    }
+}

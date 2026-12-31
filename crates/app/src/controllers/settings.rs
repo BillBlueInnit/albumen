@@ -223,6 +223,8 @@ impl SettingsController {
     /// outer folder replaces those inside it, and an inner one is not added.
     pub(crate) fn add_library_root(&mut self, root: PathBuf) -> Result<AddedRoot, SettingsError> {
         self.ensure_writable()?;
+        // Through a link, the same folder has another name.
+        let root = albumen_core_api::paths::real_folder(root);
         let roots = &mut self.settings.library_roots;
         if let Some(outer) = roots.iter().find(|known| root.starts_with(known)) {
             return Ok(AddedRoot::PartOf(outer.clone()));

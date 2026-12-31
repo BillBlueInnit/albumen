@@ -40,9 +40,9 @@ impl AppShell {
         );
     }
 
-    /// Ends everything that uses the databases. What is returned has to be dropped on
-    /// another thread, because a scan needs a moment to stop.
-    fn release_library(&self) -> impl Send + use<> {
+    /// Ends everything that uses the databases. What is returned has to run on another
+    /// thread, because a scan needs a moment to stop. After it, nobody writes to them.
+    fn release_library(&self) -> impl FnOnce() + Send + use<> {
         let (empty, _) = CoreHandle::start_synthetic(SyntheticConfig {
             item_count: 0,
             ..SyntheticConfig::default()
@@ -53,7 +53,15 @@ impl AppShell {
         self.dedupe.borrow_mut().shutdown();
         self.metadata.borrow_mut().shutdown();
         self.show_changed_library();
-        (core, self.library_events.take())
+        let events = self.library_events.take();
+        move || {
+            if let Some(core) = core {
+                core.release();
+            }
+            if let Some(events) = events {
+                let _ = events.join();
+            }
+        }
     }
 
     fn show_storage_phase(&self, phase: StoragePhase) {
@@ -73,11 +81,11 @@ impl AppShell {
             return;
         };
         self.show_storage_phase(StoragePhase::Clearing);
-        let library = self.release_library();
+        let release = self.release_library();
         self.spawn_task(
             "albumen-clear-cache",
             move || {
-                drop(library);
+                release();
                 clear_cache(&paths)
             },
             |shell, cleared| shell.cache_cleared(cleared.ok()),
@@ -121,11 +129,11 @@ impl AppShell {
         settings.shell_integration_enabled &= !to.is_portable;
         self.with_ui(|_, ui| ui.global::<StorageState>().set_progress(-1.0));
         self.show_storage_phase(StoragePhase::Moving);
-        let library = self.release_library();
+        let release = self.release_library();
         self.spawn_task(
             "albumen-move-storage",
             move || {
-                drop(library);
+                release();
                 let mut shown = 0;
                 move_storage(&from, &to, &settings, &mut |done, total| {
                     let percent = done * 100 / total.max(1);

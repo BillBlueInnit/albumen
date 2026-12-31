@@ -1042,6 +1042,21 @@ impl CoreHandle {
         self.shared.cv.notify_all();
     }
 
+    /// Ends the library and returns only when nothing of it can touch its files any more. For
+    /// whoever moves or deletes them next. Not on the thread of the interface, because a scan
+    /// needs a moment to stop and a drive that does not answer takes longer.
+    pub fn release(mut self) {
+        self.signal_shutdown();
+        for worker in self
+            .edit_worker
+            .take()
+            .into_iter()
+            .chain(self.workers.drain(..))
+        {
+            let _ = worker.join();
+        }
+    }
+
     fn stop_workers(&mut self) {
         self.signal_shutdown();
         if let Some(worker) = self.edit_worker.take() {
