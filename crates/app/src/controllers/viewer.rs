@@ -371,10 +371,13 @@ impl ViewerController {
                     let cancelled = || {
                         latest.is_stale(generation) && kept.load(Ordering::Acquire) != generation
                     };
-                    if let Some(result) = execute_decode(journal.as_deref(), &cancelled, job) {
+                    let result = execute_decode(journal.as_deref(), &cancelled, job);
+                    // Before the result is out: whoever still sees the photo as coming waits for
+                    // it, and there is no second result.
+                    note(None);
+                    if let Some(result) = result {
                         deliver(result);
                     }
-                    note(None);
                 }
             });
             self.prefetcher = Some(Prefetcher {

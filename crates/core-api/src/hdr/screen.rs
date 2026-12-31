@@ -125,6 +125,17 @@ impl Shared {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Leaves something for the thread of the interface, unless the photo was closed meanwhile.
+    /// `HdrScreen` changes the ticket before it clears the state, so nothing arrives later.
+    fn publish(&self, ticket: u64, leave: impl FnOnce(&mut State)) -> bool {
+        let mut state = self.lock();
+        let is_wanted = self.ticket.load(Ordering::Acquire) == ticket;
+        if is_wanted {
+            leave(&mut state);
+        }
+        is_wanted
+    }
+
     /// Reads a photo as bright as the screen can show it.
     fn read(
         &self,
@@ -335,8 +346,9 @@ fn run(shared: &Shared, mut presenter: presenter::Presenter, notify: &dyn Fn()) 
                 let read = shared.read(ticket, &path, edge, || presenter.headroom());
                 let Some((kind, photo)) = read else { continue };
                 let ready = HdrReady::new(ticket, kind, &photo);
-                if presenter.set_photo(photo) {
-                    shared.lock().ready = Some(ready);
+                if presenter.set_photo(photo)
+                    && shared.publish(ticket, |state| state.ready = Some(ready))
+                {
                     notify();
                 }
             }
@@ -352,10 +364,11 @@ fn read_all(shared: &Shared, notify: &dyn Fn()) {
         let headroom = f32::from_bits(HEADROOM.load(Ordering::Acquire));
         if let Some((kind, photo)) = shared.read(ticket, &path, edge, || headroom) {
             let ready = HdrReady::new(ticket, kind, &photo);
-            let mut state = shared.lock();
-            (state.loaded, state.ready) = (Some(photo), Some(ready));
-            drop(state);
-            notify();
+            if shared.publish(ticket, |state| {
+                (state.loaded, state.ready) = (Some(photo), Some(ready));
+            }) {
+                notify();
+            }
         }
     }
 }
@@ -366,6 +379,8 @@ static HEADROOM: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::ne
 
 #[cfg(windows)]
 mod presenter {
+    use std::time::{Duration, Instant};
+
     use albumen_platform_win::hdr::{Surface, View};
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
@@ -388,7 +403,7 @@ mod presenter {
             Presenter {
                 window: self.0,
                 surface: None,
-                has_failed: false,
+                failed: None,
             }
         }
     }
@@ -398,12 +413,15 @@ mod presenter {
     pub(super) struct Presenter {
         window: isize,
         surface: Option<Surface>,
-        has_failed: bool,
+        failed: Option<Instant>,
     }
+
+    /// A graphics driver that has just been updated or reset is back by then.
+    const TRIES_AGAIN: Duration = Duration::from_secs(10);
 
     impl Presenter {
         pub(super) fn headroom(&mut self) -> f32 {
-            if self.has_failed {
+            if self.failed.is_some_and(|at| at.elapsed() < TRIES_AGAIN) {
                 1.
             } else {
                 Surface::headroom(self.window)
@@ -411,18 +429,25 @@ mod presenter {
         }
 
         pub(super) fn set_photo(&mut self, photo: HdrPhoto) -> bool {
-            if self.surface.is_none() {
-                self.surface = Surface::new(self.window)
-                    .inspect_err(|error| tracing::warn!(code = error.code().0, "no HDR surface"))
-                    .ok();
-                self.has_failed = self.surface.is_none();
-            }
-            let set =
-                |surface: &mut Surface| surface.set_photo(photo.width, photo.height, &photo.pixels);
-            self.surface
-                .as_mut()
-                .map(set)
-                .is_some_and(|set| set.is_ok())
+            let photo = &photo;
+            // A device that was there before may be lost, and then a new one takes the photo.
+            (self.surface.is_some() && self.upload(photo)) || (self.renew() && self.upload(photo))
+        }
+
+        fn renew(&mut self) -> bool {
+            self.surface = Surface::new(self.window)
+                .inspect_err(|error| tracing::warn!(code = error.code().0, "no HDR surface"))
+                .ok();
+            self.failed = self.surface.is_none().then(Instant::now);
+            self.surface.is_some()
+        }
+
+        fn upload(&mut self, photo: &HdrPhoto) -> bool {
+            self.surface.as_mut().is_some_and(|surface| {
+                surface
+                    .set_photo(photo.width, photo.height, &photo.pixels)
+                    .is_ok()
+            })
         }
 
         pub(super) fn draw(&mut self, view: &HdrView) {
@@ -573,6 +598,16 @@ mod tests {
                 ([100., 0., 10., 10.], 4., 0.5)
             ]
         );
+    }
+
+    #[test]
+    fn nothing_is_left_behind_for_a_photo_that_was_closed() {
+        let shared = Shared::default();
+        shared.ticket.store(1, Ordering::Release);
+        assert!(shared.publish(1, |state| state.stop = true));
+        shared.ticket.store(2, Ordering::Release);
+        assert!(!shared.publish(1, |state| state.stop = false));
+        assert!(shared.lock().stop);
     }
 
     #[test]
