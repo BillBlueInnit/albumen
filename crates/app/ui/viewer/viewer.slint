@@ -7,7 +7,7 @@ import { Glyph } from "../widgets/glyph.slint";
 import { IconButton, Button, ButtonKind, MenuPanel, MenuEntry, Pressable } from "../widgets/controls.slint";
 import { MetaState, MetadataEditor } from "metadata-editor.slint";
 import { Filmstrip } from "filmstrip.slint";
-import { ViewerState, PhotoLight } from "viewer-state.slint";
+import { ViewerState, PhotoLight, PhotoPlace } from "viewer-state.slint";
 import { EditStage } from "edit-stage.slint";
 import { Glass, GlassText, CornerBar } from "glass.slint";
 
@@ -221,6 +221,22 @@ export component PhotoViewer inherits FocusScope {
     private property <length> page-width: root.width + 24px;
     private property <length> slide: (ViewerState.page - root.paged) * root.page-width;
 
+    // Where the open photo is on its page right now, between its tile and its place.
+    out property <PhotoPlace> place: { x: root.fit-x, y: root.fit-y, width: root.fit-w, height: root.fit-h };
+    private property <length> photo-x: ViewerState.source-x + (root.fit-x - ViewerState.source-x) * root.morph;
+    private property <length> photo-y: ViewerState.source-y + (root.fit-y - ViewerState.source-y) * root.morph;
+    private property <length> photo-w: max(0px, ViewerState.source-w + (root.fit-w - ViewerState.source-w) * root.morph);
+    private property <length> photo-h: max(0px, ViewerState.source-h + (root.fit-h - ViewerState.source-h) * root.morph);
+    // If the viewer is closed while a page turns, the page that leaves gets smaller with the
+    // photo that goes back to its tile.
+    private property <bool> pages-shrink: !ViewerState.is-video && root.fit-w > 0px && root.fit-h > 0px;
+    private property <float> page-scale-x: root.pages-shrink ? root.photo-w / root.fit-w : 1;
+    private property <float> page-scale-y: root.pages-shrink ? root.photo-h / root.fit-h : 1;
+    private property <length> page-x: root.pages-shrink ? root.photo-x - root.fit-x * root.page-scale-x : 0px;
+    private property <length> page-y: root.pages-shrink ? root.photo-y - root.fit-y * root.page-scale-y : 0px;
+    // What was in the middle of the window stays there when the window gets another size.
+    private property <float> leaving-grew: min(root.width / max(1px, ViewerState.leaving-room-w), root.height / max(1px, ViewerState.leaving-room-h));
+
     // The fingers are followed through a short spring. It evens out their events, which do not
     // come with the pictures of the screen, and the way back when the next photo takes over.
     private property <length> swipe: ViewerState.swipe;
@@ -418,7 +434,8 @@ export component PhotoViewer inherits FocusScope {
     }
     private property <bool> is-video: ViewerState.is-video;
     // Going to the next item can remove the focused button from the item tree.
-    changed is-video => { if self.is-open && !ViewerState.info-open { self.focus(); } }
+    // The information about a photo is hidden for a video, and must not keep the keyboard.
+    changed is-video => { if self.is-open && (self.is-video || !ViewerState.info-open) { self.focus(); } }
     private property <bool> info-open: ViewerState.info-open;
     changed info-open => { root.focus-info(); }
     changed width => { ViewerState.resized(self.width, self.height); }
@@ -539,62 +556,71 @@ export component PhotoViewer inherits FocusScope {
 
         // Clipped to its page, because it may be zoomed in and much larger.
         if ViewerState.has-leaving : Rectangle {
-            x: root.slide + root.swipe - ViewerState.page-way * root.page-width;
-            width: parent.width;
-            height: parent.height;
+            x: root.slide + root.swipe + root.page-x - ViewerState.page-way * root.page-width * root.page-scale-x;
+            y: root.page-y;
+            width: root.width * root.page-scale-x;
+            height: root.height * root.page-scale-y;
             clip: true;
             opacity: root.shown;
             Image {
-                x: ViewerState.leaving-x;
-                y: ViewerState.leaving-y;
-                width: ViewerState.leaving-w;
-                height: ViewerState.leaving-h;
+                x: ((root.width - ViewerState.leaving-room-w * root.leaving-grew) / 2 + ViewerState.leaving-x * root.leaving-grew) * root.page-scale-x;
+                y: ((root.height - ViewerState.leaving-room-h * root.leaving-grew) / 2 + ViewerState.leaving-y * root.leaving-grew) * root.page-scale-y;
+                width: ViewerState.leaving-w * root.leaving-grew * root.page-scale-x;
+                height: ViewerState.leaving-h * root.leaving-grew * root.page-scale-y;
                 source: ViewerState.leaving;
-                image-fit: fill;
+                image-fit: cover;
             }
         }
         // Cover crops the photo to the square tile at the start and is exact at the end,
         // where this rectangle has the photo's own proportions.
         if !ViewerState.is-video : Rectangle {
-            visible: !root.lends-photo;
-            x: ViewerState.source-x + (root.fit-x - ViewerState.source-x) * root.morph + root.slide + root.swipe;
-            y: ViewerState.source-y + (root.fit-y - ViewerState.source-y) * root.morph;
-            width: max(0px, ViewerState.source-w + (root.fit-w - ViewerState.source-w) * root.morph);
-            height: max(0px, ViewerState.source-h + (root.fit-h - ViewerState.source-h) * root.morph);
-            // Square on the way. With round corners, every frame would need a new texture of its size.
-            clip: true;
-            // Of each picture and not of all this, which can be many times larger than the window.
-            private property <float> fade: root.spatial ? 1 : root.shown;
-            // Switch the whole visible surface together, including alpha. During
-            // motion keep the overview until the tile covers every visible pixel.
-            private property <bool> covered: ViewerState.has-image && ViewerState.detail-w > 0
-                && root.morph >= 0.999 && ViewerState.open
-                && self.x + ViewerState.detail-x * self.width <= max(self.x, 0px) + 0.01px
-                && self.y + ViewerState.detail-y * self.height <= max(self.y, 0px) + 0.01px
-                && self.x + (ViewerState.detail-x + ViewerState.detail-w) * self.width >= min(self.x + self.width, root.width) - 0.01px
-                && self.y + (ViewerState.detail-y + ViewerState.detail-h) * self.height >= min(self.y + self.height, root.height) - 0.01px;
-            if self.covered : Image {
-                x: ViewerState.detail-x * parent.width;
-                y: ViewerState.detail-y * parent.height;
-                width: ViewerState.detail-w * parent.width;
-                height: ViewerState.detail-h * parent.height;
-                source: ViewerState.detail;
-                image-fit: fill;
-                opacity: parent.fade;
-            }
-            if !self.covered && (ViewerState.has-image || ViewerState.has-preview) : Image {
-                source: ViewerState.has-image ? ViewerState.image : ViewerState.preview;
-                width: parent.width;
-                height: parent.height;
-                image-fit: cover;
-                opacity: parent.fade;
-            }
-            if ViewerState.has-live-frame : Image {
-                opacity: root.alive * parent.fade;
-                source: ViewerState.live-frame;
-                width: parent.width;
-                height: parent.height;
-                image-fit: cover;
+            x: root.slide + root.swipe;
+            width: root.width;
+            height: root.height;
+            // Enlarged on the way in, it must not lie above the page that leaves.
+            clip: ViewerState.has-leaving;
+            Rectangle {
+                visible: !root.lends-photo;
+                x: root.photo-x;
+                y: root.photo-y;
+                width: root.photo-w;
+                height: root.photo-h;
+                private property <length> window-x: self.x + root.slide + root.swipe;
+                // Square on the way. With round corners, every frame would need a new texture of its size.
+                clip: true;
+                // Of each picture and not of all this, which can be many times larger than the window.
+                private property <float> fade: root.spatial ? 1 : root.shown;
+                // Switch the whole visible surface together, including alpha. During
+                // motion keep the overview until the tile covers every visible pixel.
+                private property <bool> covered: ViewerState.has-image && ViewerState.detail-w > 0
+                    && root.morph >= 0.999 && ViewerState.open
+                    && self.window-x + ViewerState.detail-x * self.width <= max(self.window-x, 0px) + 0.01px
+                    && self.y + ViewerState.detail-y * self.height <= max(self.y, 0px) + 0.01px
+                    && self.window-x + (ViewerState.detail-x + ViewerState.detail-w) * self.width >= min(self.window-x + self.width, root.width) - 0.01px
+                    && self.y + (ViewerState.detail-y + ViewerState.detail-h) * self.height >= min(self.y + self.height, root.height) - 0.01px;
+                if self.covered : Image {
+                    x: ViewerState.detail-x * parent.width;
+                    y: ViewerState.detail-y * parent.height;
+                    width: ViewerState.detail-w * parent.width;
+                    height: ViewerState.detail-h * parent.height;
+                    source: ViewerState.detail;
+                    image-fit: fill;
+                    opacity: parent.fade;
+                }
+                if !self.covered && (ViewerState.has-image || ViewerState.has-preview) : Image {
+                    source: ViewerState.has-image ? ViewerState.image : ViewerState.preview;
+                    width: parent.width;
+                    height: parent.height;
+                    image-fit: cover;
+                    opacity: parent.fade;
+                }
+                if ViewerState.has-live-frame : Image {
+                    opacity: root.alive * parent.fade;
+                    source: ViewerState.live-frame;
+                    width: parent.width;
+                    height: parent.height;
+                    image-fit: cover;
+                }
             }
         }
         if root.lends-photo : EditStage { entered: root.edit-entered; }
@@ -894,7 +920,11 @@ export component PhotoViewer inherits FocusScope {
         if ViewerState.is-video && !ViewerState.failed : Glass {
             interactive: ViewerState.open;
             visible: ViewerState.open;
-            opacity: root.controls-opacity;
+            // Not a flash for a video that only passes by.
+            private property <float> there: 0;
+            animate there { duration: Motion.effects; easing: Motion.effects-curve; }
+            init => { if self.there == 0 { self.there = 1; } }
+            opacity: root.controls-opacity * self.there;
             width: min(720px, parent.width - 24px);
             height: 48px;
             x: (parent.width - self.width) / 2;

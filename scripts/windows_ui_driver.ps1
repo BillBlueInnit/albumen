@@ -314,7 +314,8 @@ function Test-ScrimDimmed {
     param($BaseMean, $CurMean)
     $baseAvg = ($BaseMean[0] + $BaseMean[1] + $BaseMean[2]) / 3.0
     $curAvg = ($CurMean[0] + $CurMean[1] + $CurMean[2]) / 3.0
-    return (($baseAvg - $curAvg) -ge 20.0 -and $curAvg -le $baseAvg * 0.78)
+    # In the dark theme there is less to lose.
+    return (($baseAvg - $curAvg) -ge [Math]::Min(20.0, $baseAvg * 0.2) -and $curAvg -le $baseAvg * 0.78)
 }
 
 function Test-ScrimRestored {

@@ -22,6 +22,8 @@ export struct PhotoLight {
     holes: [PhotoHole],
 }
 
+export struct PhotoPlace { x: length, y: length, width: length, height: length }
+
 export global ViewerState {
     in property <bool> open;
     in property <bool> quick;
@@ -78,6 +80,9 @@ export global ViewerState {
     in property <length> leaving-y;
     in property <length> leaving-w;
     in property <length> leaving-h;
+    // The window that this place belongs to. It can get another size on the way.
+    in property <length> leaving-room-w;
+    in property <length> leaving-room-h;
     // The open photo has arrived.
     callback page-turned();
     // How far two fingers have pulled the photo on the way to the next one. While they do, it

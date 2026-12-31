@@ -1,4 +1,4 @@
-//! Failing repro checks for the paging animation review (`e0c3978`, `59c9c10`).
+//! What can go wrong while one photo takes the place of another.
 #![forbid(unsafe_code)]
 
 use std::cell::RefCell;
@@ -321,7 +321,7 @@ impl Rig {
 }
 
 #[test]
-fn settings_strip_preview_keeps_arrow_direction_after_key_release() {
+fn an_arrow_key_that_was_let_go_does_not_repeat_in_the_sample() {
     let rig = Rig::new(1200., 760., false);
     let settings = rig.ui.global::<SettingsState>();
     let items = (-10..=10).map(|at| StripItem {
@@ -361,10 +361,11 @@ fn settings_strip_preview_keeps_arrow_direction_after_key_release() {
 }
 
 #[test]
-fn tiny_swipe_reversal_snaps_offset_across_zero() {
+fn the_photo_stays_below_fingers_that_turn_back() {
     let rig = Rig::new(800., 540., false);
     let state = rig.ui.global::<ViewerState>();
-    rig.open_item("p01.png");
+    rig.open_item("p02.png");
+    assert!(state.get_has_prev() && state.get_has_next());
     rig.frames(20);
     let (cx, cy) = (
         rig.window.size().width as f32 * 0.5,
@@ -390,7 +391,28 @@ fn tiny_swipe_reversal_snaps_offset_across_zero() {
 }
 
 #[test]
-fn filmstrip_quick_reverse_before_pace_tick_flings_old_direction() {
+fn a_photo_without_a_next_one_hardly_follows_a_swipe() {
+    let rig = Rig::new(800., 540., false);
+    let state = rig.ui.global::<ViewerState>();
+    let follows = |dx: f32| {
+        let _ = state.invoke_scroll_photo(dx, 0., false, 400., 270., false);
+        let swipe = state.get_swipe();
+        state.invoke_reset_gestures();
+        swipe
+    };
+    rig.open_item("p02.png");
+    let free = follows(-40.);
+    while state.get_has_next() {
+        rig.press_key(Key::RightArrow);
+        rig.frames(40);
+    }
+    let (stopped, back) = (follows(-40.), follows(40.));
+    assert!((back + free).abs() < 0.1, "{back} {free}");
+    assert!(stopped < -1. && stopped > free / 2., "{stopped} {free}");
+}
+
+#[test]
+fn the_strip_is_not_thrown_against_the_last_movement() {
     let rig = Rig::new(1000., 700., false);
     let state = rig.ui.global::<ViewerState>();
     let items = (-40..=40).map(|at| StripItem {
@@ -446,7 +468,7 @@ fn filmstrip_quick_reverse_before_pace_tick_flings_old_direction() {
 }
 
 #[test]
-fn closing_mid_turn_leaves_previous_photo_at_full_window_height() {
+fn both_photos_get_smaller_when_closing_while_a_page_turns() {
     let rig = Rig::new(800., 540., false);
     let state = rig.ui.global::<ViewerState>();
     rig.open_item("p01.png");
@@ -479,7 +501,7 @@ fn closing_mid_turn_leaves_previous_photo_at_full_window_height() {
 }
 
 #[test]
-fn zooming_incoming_photo_mid_turn_overlaps_leaving_photo() {
+fn an_enlarged_photo_does_not_cover_the_one_that_leaves() {
     let rig = Rig::new(800., 540., false);
     let state = rig.ui.global::<ViewerState>();
     rig.open_item("p01.png");
@@ -511,7 +533,7 @@ fn zooming_incoming_photo_mid_turn_overlaps_leaving_photo() {
 }
 
 #[test]
-fn paging_during_zoom_animation_snaps_leaving_to_target_rect() {
+fn a_photo_leaves_from_where_it_is_on_the_way_to_another_size() {
     let rig = Rig::new(800., 540., false);
     let state = rig.ui.global::<ViewerState>();
     rig.open_item("p01.png");
@@ -546,7 +568,7 @@ fn paging_during_zoom_animation_snaps_leaving_to_target_rect() {
 }
 
 #[test]
-fn failed_video_leaks_hidden_preview_as_leaving_photo() {
+fn a_video_that_cannot_be_played_does_not_show_its_picture_when_it_leaves() {
     let rig = Rig::new(800., 540., true);
     let state = rig.ui.global::<ViewerState>();
     let vid_idx = rig.index_of("v01.mp4");
@@ -576,7 +598,7 @@ fn failed_video_leaks_hidden_preview_as_leaving_photo() {
 }
 
 #[test]
-fn skimming_onto_video_leaves_is_video_false() {
+fn a_video_is_a_video_also_when_it_only_passes_by() {
     let rig = Rig::new(800., 540., true);
     let state = rig.ui.global::<ViewerState>();
     let vid_idx = rig.index_of("v01.mp4");
@@ -612,7 +634,7 @@ fn skimming_onto_video_leaves_is_video_false() {
 }
 
 #[test]
-fn paging_from_photo_with_info_open_to_video_traps_keyboard_focus() {
+fn the_hidden_information_does_not_keep_the_keyboard() {
     let rig = Rig::new(1000., 700., true);
     let state = rig.ui.global::<ViewerState>();
     let vid_idx = rig.index_of("v01.mp4");
@@ -654,7 +676,7 @@ fn paging_from_photo_with_info_open_to_video_traps_keyboard_focus() {
 }
 
 #[test]
-fn resizing_window_mid_turn_leaves_photo_at_stale_size() {
+fn the_photo_that_leaves_follows_the_size_of_the_window() {
     let rig = Rig::new(800., 540., false);
     let state = rig.ui.global::<ViewerState>();
     rig.open_item("p01.png");
@@ -682,7 +704,7 @@ fn resizing_window_mid_turn_leaves_photo_at_stale_size() {
 }
 
 #[test]
-fn resizing_window_mid_turn_leaves_video_at_stale_fit_rect() {
+fn the_video_that_leaves_follows_the_size_of_the_window() {
     let rig = Rig::new(800., 540., true);
     let state = rig.ui.global::<ViewerState>();
     let vid_idx = rig.index_of("v01.mp4");
@@ -690,6 +712,9 @@ fn resizing_window_mid_turn_leaves_video_at_stale_fit_rect() {
         .global::<GridState>()
         .invoke_tile_clicked(vid_idx as i32, false, false);
     rig.frames(20);
+    // As if the file could be played. The player has to have said that it cannot before.
+    state.invoke_reset_gestures();
+    state.set_failed(false);
     state.set_image(solid_image(MAGENTA, 160, 90));
     state.set_has_image(true);
 

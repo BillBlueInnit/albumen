@@ -15,7 +15,7 @@ use crate::format::UiLocale;
 use crate::{AppView, AppWindow, Library, LibraryDialog, Metrics, SearchState, Theme};
 
 pub(crate) mod library;
-mod paging_audit;
+mod paging;
 mod peek;
 mod viewer;
 

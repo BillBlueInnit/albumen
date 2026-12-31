@@ -165,22 +165,26 @@ pub(super) fn clear_image(ui: &AppWindow) {
 }
 
 /// What was open before the next photo, exactly as it was shown.
-pub(crate) struct Leaving(Option<(Image, SourceRect)>);
+pub(crate) struct Leaving(Option<(Image, SourceRect)>, slint::LogicalSize);
 
 impl Leaving {
     pub(crate) fn of(ui: &AppWindow) -> Self {
         let state = ui.global::<ViewerState>();
-        let image = if state.get_has_image() {
+        let window = ui.window().size().to_logical(ui.window().scale_factor());
+        let image = if state.get_live_playing() && state.get_has_live_frame() {
+            state.get_live_frame()
+        } else if state.get_has_image() {
             state.get_image()
         } else {
             state.get_preview()
         };
         let size = image.size();
-        if size.width == 0 || size.height == 0 {
-            return Self(None);
+        // A video that cannot be played shows words and no picture.
+        let shows_words = state.get_is_video() && state.get_failed();
+        if size.width == 0 || size.height == 0 || shows_words {
+            return Self(None, window);
         }
         let rect = if state.get_is_video() {
-            let window = ui.window().size().to_logical(ui.window().scale_factor());
             let (w, h) = (size.width as f32, size.height as f32);
             let scale = (window.width / w).min(window.height / h);
             let (width, height) = (w * scale, h * scale);
@@ -191,14 +195,16 @@ impl Leaving {
                 height,
             }
         } else {
+            // Where it is on the way to another size, and not where it would have ended.
+            let place = ui.get_photo_place();
             SourceRect {
-                x: state.get_image_x(),
-                y: state.get_image_y(),
-                width: state.get_image_w(),
-                height: state.get_image_h(),
+                x: place.x,
+                y: place.y,
+                width: place.width,
+                height: place.height,
             }
         };
-        Self(Some((image, rect)))
+        Self(Some((image, rect)), window)
     }
 
     /// The photo that is open now pushes it out. It comes from the right if `by` is positive.
@@ -215,6 +221,8 @@ impl Leaving {
             state.set_leaving_y(rect.y);
             state.set_leaving_w(rect.width);
             state.set_leaving_h(rect.height);
+            state.set_leaving_room_w(self.1.width);
+            state.set_leaving_room_h(self.1.height);
         }
         state.set_page_way(way);
         state.set_page_moves(true);
@@ -795,6 +803,8 @@ impl AppShell {
             self.load_previews_around();
             if !skims {
                 self.update_metadata(|m| m.clear_target(""));
+            }
+            if is_video {
                 self.video.announce(&ui);
             }
             self.settle_later();
@@ -1114,6 +1124,13 @@ impl AppShell {
         self.with_ui(|_, ui| {
             let state = ui.global::<ViewerState>();
             let is_moving = offset != 0. && !ui.global::<Metrics>().get_reduced_motion();
+            // There is nothing behind the first and the last photo, and it can be felt.
+            let is_last = if offset < 0. {
+                !state.get_has_next()
+            } else {
+                !state.get_has_prev()
+            };
+            let offset = if is_last { offset * 0.3 } else { offset };
             state.set_swiping(is_moving);
             state.set_swipe(if is_moving { offset } else { 0. });
         });

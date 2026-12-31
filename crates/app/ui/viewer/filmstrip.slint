@@ -111,11 +111,17 @@ export component Filmstrip inherits TouchArea {
         lift.restart();
         root.pull-to(root.held - by / root.pitch);
     }
+    // How fast it goes on by itself. The pace is measured every 30 ms, so whoever turned back in
+    // the last moment, and did not only tremble, would throw it the wrong way.
+    pure function thrown() -> float {
+        let turned = (root.held - root.sampled) * (root.pace < 0 ? -1 : 1) < -0.15;
+        Metrics.reduced-motion || abs(root.pace) < 3 || turned ? 0 : clamp(root.pace, -70, 70)
+    }
     function let-go() {
         if !root.pushed { return; }
+        root.speed = root.thrown();
         root.pushed = false;
         root.dragging = false;
-        root.speed = Metrics.reduced-motion || abs(root.pace) < 3 ? 0 : clamp(root.pace, -70, 70);
         root.homing = true;
     }
 
@@ -162,7 +168,7 @@ export component Filmstrip inherits TouchArea {
             root.pressing = true;
         } else if event.kind == PointerEventKind.up && root.pressing {
             if root.dragging {
-                root.speed = Metrics.reduced-motion || abs(root.pace) < 3 ? 0 : clamp(root.pace, -70, 70);
+                root.speed = root.thrown();
                 root.homing = true;
             } else if !root.caught && root.at-point(self.mouse-x) != root.current
                 && root.at-point(self.mouse-x) >= root.first && root.at-point(self.mouse-x) <= root.last {

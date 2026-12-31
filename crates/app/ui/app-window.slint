@@ -23,7 +23,7 @@ import { DedupeState, DedupeView, DedupeMode, DedupeMemberItem, DedupeGroupItem 
 import { MetaState, MetadataEditor, InfoLine, Plot, MetadataFilterMode, MetadataSectionItem, MetadataFieldItem } from "viewer/metadata-editor.slint";
 import { EditState, EditTool } from "viewer/edit-state.slint";
 import { PhotoEditor } from "viewer/photo-editor.slint";
-import { ViewerState, PhotoLight, PhotoHole } from "viewer/viewer-state.slint";
+import { PhotoPlace, ViewerState, PhotoLight, PhotoHole } from "viewer/viewer-state.slint";
 import { PhotoViewer } from "viewer/viewer.slint";
 import { QuickView } from "viewer/quick-view.slint";
 import { Periods, PeriodLevel, PeriodCard, PeriodHeading, PeriodOverview } from "pages/periods.slint";
@@ -41,6 +41,7 @@ export {
 }
 
 export component AppWindow inherits Window {
+    out property <PhotoPlace> photo-place: viewer.place;
     title: @tr("Albumen");
     icon: @image-url("../assets/albumen-256.png");
     // Let winit calculate the undecorated client size from the first frame.

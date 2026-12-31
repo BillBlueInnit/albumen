@@ -159,6 +159,14 @@ component StripPreview inherits FocusScope {
         }
         EventResult.reject
     }
+    key-released(event) => {
+        if event.text == Key.LeftArrow || event.text == Key.RightArrow {
+            if root.arrow == (event.text == Key.LeftArrow ? -1 : 1) { root.arrow = 0; }
+            return EventResult.accept;
+        }
+        EventResult.reject
+    }
+    changed has-focus => { if !self.has-focus { root.arrow = 0; strip.stop(); } }
     Rectangle {
         clip: root.shown < 1;
         Rectangle {
