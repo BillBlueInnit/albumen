@@ -83,7 +83,7 @@ export component QuickView inherits Rectangle {
     accessible-role: region;
     accessible-label: @tr("Quick Look") + " — " + ViewerState.filename;
 
-    PeekPanel {
+    look := PeekPanel {
         open: ViewerState.open && ViewerState.quick;
         source-x: ViewerState.source-x;
         source-y: ViewerState.source-y;
@@ -101,8 +101,11 @@ export component QuickView inherits Rectangle {
             height: parent.height;
             image-fit: cover;
         }
+        // It would hide most of the photo while that is still as small as its tile.
         Glass {
             interactive: false;
+            opacity: clamp(look.opened * 2 - 1, 0, 1);
+            visible: self.opacity > 0.01;
             x: 8px;
             y: 8px;
             width: min(max(24px, parent.width - 16px), title.preferred-width + 24px);

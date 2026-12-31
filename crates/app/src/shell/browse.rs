@@ -445,7 +445,7 @@ impl AppShell {
         match self.browse.view() {
             AppView::Timeline => pick("Timeline", "时间轴"),
             AppView::Favorites => pick("Favorites", "收藏"),
-            AppView::Duplicates => pick("Duplicates", "去重"),
+            AppView::Duplicates => pick("Duplicates", "查重"),
             AppView::Search => pick("Search", "搜索"),
             AppView::Settings => pick("Settings", "设置"),
             AppView::Albums => {

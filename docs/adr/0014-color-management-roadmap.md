@@ -2,6 +2,8 @@
 
 > **Beta 3 update.** Monitor-aware SDR conversion supersedes the original sRGB-only viewer plan. Keep thumbnails portable and use compositor-managed sRGB where appropriate. Native HDR requires high-precision source samples, a negotiated display surface and hardware verification. Never infer HDR output from a file tag, EDID or an 8-bit screenshot. The original decision follows for context.
 
+> **Beta 4 update.** Phase 3 has begun without another renderer. The interface keeps its 8 bits, and the system lays the bright version of a resting photo over the window: a scRGB swap chain with DirectComposition on Windows, a layer with extended dynamic range on macOS 14 and a subsurface with `color-management-v1` on Wayland. A surface above the window with holes for the controls was chosen over a transparent window with the photo below it, because it leaves input methods, accessibility, window transparency and the renderers alone and works the same everywhere. How it looks is described in [NATIVE-UI.md](../NATIVE-UI.md#hdr-照片怎样显示). None of it has been seen on an HDR screen yet.
+
 - **Status:** Accepted
 - **Date:** 2026-12-27
 

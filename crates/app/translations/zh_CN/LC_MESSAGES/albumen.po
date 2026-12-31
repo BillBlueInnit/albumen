@@ -216,7 +216,7 @@ msgid "Draw"
 msgstr "涂鸦"
 
 msgid "Duplicates"
-msgstr "去重"
+msgstr "查重"
 
 msgid "Each time Albumen starts"
 msgstr "每次启动时扫描一次"
