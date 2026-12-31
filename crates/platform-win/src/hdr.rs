@@ -34,9 +34,10 @@ use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::{
-    CreateDXGIFactory1, DXGI_PRESENT, DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1,
-    DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIDevice, IDXGIFactory1,
-    IDXGIFactory2, IDXGIOutput6, IDXGISurface, IDXGISwapChain1, IDXGISwapChain3,
+    CreateDXGIFactory1, DXGI_ERROR_DEVICE_REMOVED, DXGI_PRESENT, DXGI_SCALING_STRETCH,
+    DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_USAGE_RENDER_TARGET_OUTPUT,
+    IDXGIDevice, IDXGIFactory1, IDXGIFactory2, IDXGIOutput6, IDXGISurface, IDXGISwapChain1,
+    IDXGISwapChain3,
 };
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFOEXW, MonitorFromWindow,
@@ -318,6 +319,7 @@ impl Surface {
         let Some(photo) = self.photo.clone() else {
             return Ok(());
         };
+        self.check_device()?;
         let mut client = RECT::default();
         // SAFETY: the out pointer is valid. A window that is gone is an error.
         unsafe { GetClientRect(self.hwnd, &mut client)? };
@@ -496,7 +498,19 @@ impl Surface {
     /// Takes the photo off the window and gives its memory back.
     pub fn hide(&mut self) -> windows::core::Result<()> {
         self.photo = None;
+        // The presenter also calls hide before opening a photo. Discard a device lost
+        // during sleep here, before the next upload tries to reuse its context.
+        self.check_device()?;
         self.detach()
+    }
+
+    fn check_device(&self) -> windows::core::Result<()> {
+        // SAFETY: this thread owns the composition device and the associated DXGI device.
+        if unsafe { self.composition.CheckDeviceState()? }.as_bool() {
+            Ok(())
+        } else {
+            Err(DXGI_ERROR_DEVICE_REMOVED.into())
+        }
     }
 
     fn detach(&mut self) -> windows::core::Result<()> {
