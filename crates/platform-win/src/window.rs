@@ -380,6 +380,14 @@ impl WindowThemeGuard {
             .replace(Some(std::rc::Rc::new(on_monitor_change)));
     }
 
+    /// Registers what happens after the window has got the keyboard.
+    #[cfg(windows)]
+    pub fn set_on_focus(&self, on_focus: impl Fn() + 'static) {
+        self.state
+            .on_focus
+            .replace(Some(std::rc::Rc::new(on_focus)));
+    }
+
     /// Clears any previously registered monitor-change callback.
     #[cfg(windows)]
     pub fn clear_on_monitor_change(&self) {
@@ -409,6 +417,10 @@ impl WindowThemeGuard {
     /// Non-Windows no-op stub.
     #[cfg(not(windows))]
     pub fn clear_on_monitor_change(&self) {}
+
+    /// Non-Windows no-op stub.
+    #[cfg(not(windows))]
+    pub fn set_on_focus(&self, _on_focus: impl Fn() + 'static) {}
 
     /// Returns `true` if the subclass listener is currently installed.
     #[cfg(windows)]
@@ -488,8 +500,8 @@ mod win_subclass {
         GetMessagePos, GetWindowThreadProcessId, HTCLIENT, IsWindow, IsZoomed, SIZE_MAXIMIZED,
         SIZE_RESTORED, SPI_SETCLIENTAREAANIMATION, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_KEYDOWN,
         WM_LBUTTONDOWN, WM_MBUTTONDBLCLK, WM_MOUSEMOVE, WM_MOVE, WM_NCDESTROY, WM_NCHITTEST,
-        WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOLORCHANGE, WM_XBUTTONDBLCLK, WM_XBUTTONDOWN,
-        WindowFromPoint,
+        WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOLORCHANGE, WM_XBUTTONDBLCLK,
+        WM_XBUTTONDOWN, WindowFromPoint,
     };
 
     use super::{OsAppearance, THEME_SUBCLASS_ID, is_theme_setting_param, query_os_appearance};
@@ -510,6 +522,7 @@ mod win_subclass {
         on_change: Box<dyn Fn(OsAppearance)>,
         on_maximized: Option<Box<dyn Fn(bool)>>,
         pub(super) on_monitor_change: RefCell<Option<Rc<dyn Fn()>>>,
+        pub(super) on_focus: RefCell<Option<Rc<dyn Fn()>>>,
         last_monitor: Cell<isize>,
         pointer_has_left: Cell<bool>,
     }
@@ -553,6 +566,7 @@ mod win_subclass {
             on_change,
             on_maximized,
             on_monitor_change: RefCell::new(None),
+            on_focus: RefCell::new(None),
             last_monitor: Cell::new(current_monitor(handle)),
             pointer_has_left: Cell::new(false),
         });
@@ -699,6 +713,13 @@ mod win_subclass {
                 let _ = catch_unwind(AssertUnwindSafe(|| {
                     cb();
                 }));
+            }
+        }
+
+        if msg == WM_SETFOCUS {
+            let cb = state.on_focus.borrow().clone();
+            if let Some(cb) = cb {
+                let _ = catch_unwind(AssertUnwindSafe(|| cb()));
             }
         }
 
@@ -1116,7 +1137,7 @@ mod tests {
         use windows::Win32::Foundation::{LPARAM, WPARAM};
         use windows::Win32::UI::WindowsAndMessaging::{
             CreateWindowExW, DestroyWindow, HWND_MESSAGE, SendMessageW, WM_DISPLAYCHANGE,
-            WM_DPICHANGED, WM_MOVE,
+            WM_DPICHANGED, WM_MOVE, WM_SETFOCUS,
         };
         use windows::core::w;
 
@@ -1142,6 +1163,9 @@ mod tests {
         let count = Rc::new(Cell::new(0u32));
         let seen = Rc::clone(&count);
         guard.set_on_monitor_change(move || seen.set(seen.get() + 1));
+        let focused = Rc::new(Cell::new(false));
+        let has_focus = Rc::clone(&focused);
+        guard.set_on_focus(move || has_focus.set(true));
         // SAFETY: Messages carry values only to our live test window.
         unsafe {
             SendMessageW(hwnd, WM_DISPLAYCHANGE, Some(WPARAM(32)), Some(LPARAM(0)));
@@ -1150,6 +1174,10 @@ mod tests {
             SendMessageW(hwnd, WM_MOVE, Some(WPARAM(0)), Some(LPARAM(0)));
         }
         assert_eq!(count.get(), 2);
+        assert!(!focused.get());
+        // SAFETY: as above.
+        unsafe { SendMessageW(hwnd, WM_SETFOCUS, Some(WPARAM(0)), Some(LPARAM(0))) };
+        assert!(focused.get());
         guard.clear_on_monitor_change();
         // SAFETY: Window is live and owned by this thread.
         unsafe {

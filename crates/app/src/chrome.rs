@@ -188,6 +188,7 @@ impl AppChrome {
         }
         resolved.reduced_motion = reduces_motion(animations, resolved.reduced_motion);
         apply_appearance_to_slint(component, resolved);
+        keep_animations(animations);
 
         let theme_mode = Rc::new(Cell::new(mode));
         let hc_override = Rc::new(Cell::new(initial_hc_override));
@@ -320,6 +321,13 @@ impl AppChrome {
                 crate::shell::with_shell(crate::shell::AppShell::screen_changed);
             });
         });
+        let animations = Rc::clone(&self.animations);
+        // The toolkit answers to the same message, and has the last word if this comes first.
+        chrome.set_on_focus(move || {
+            if animations.get() == AnimationSetting::On {
+                let _ = slint::invoke_from_event_loop(|| keep_animations(AnimationSetting::On));
+            }
+        });
         *self.live_chrome.borrow_mut() = Some(chrome);
         status
     }
@@ -358,6 +366,7 @@ impl AppChrome {
 
     pub(crate) fn set_animations(&self, component: &AppWindow, setting: AnimationSetting) {
         self.animations.set(setting);
+        keep_animations(setting);
         self.apply_os_appearance(component, query_os_appearance());
     }
 
@@ -458,6 +467,19 @@ const fn reduces_motion(setting: AnimationSetting, system: bool) -> bool {
         AnimationSetting::FollowSystem => system,
         AnimationSetting::On => false,
         AnimationSetting::Reduced => true,
+    }
+}
+
+/// If Windows shows no animations, the toolkit skips every one of them, whatever this app was
+/// told. It asks Windows at the start and each time the window gets the keyboard, and has no
+/// public way to say otherwise.
+fn keep_animations(setting: AnimationSetting) {
+    if cfg!(windows)
+        && setting == AnimationSetting::On
+        && let Ok(context) = slint::private_unstable_api::ensure_context()
+    {
+        // No preference. Everything that moves asks `Metrics.reduced-motion` instead.
+        context.set_motion_preference(Default::default());
     }
 }
 
