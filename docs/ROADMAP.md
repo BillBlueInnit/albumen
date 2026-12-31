@@ -10,9 +10,9 @@ Use a disposable portable directory with a `data/config.toml` that lists test fo
 
 项目负责人提过的全部要求。新的要求先写到这里，再开始做。“未在真机验证”表示只有自动测试或模拟环境的结果。
 
-### 0.0.1-beta.4 · 待发布
+### 0.0.1-beta.4 · 已发布
 
-分支 `feat/beta4`，从 `v0.0.1-beta.3`（`8284c44`）开始。项目负责人在 Windows 上用过 beta.3 之后提出：
+2026-12-31 发布，[PR #8](https://github.com/BillBlueInnit/albumen/pull/8)。“待真机确认”的各项在发布时仍未确认。项目负责人在 Windows 上用过 beta.3 之后提出：
 
 | 编号 | 反馈 | 状态 |
 | --- | --- | --- |

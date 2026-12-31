@@ -198,7 +198,7 @@ function Wait-QuickLookOpen {
     $shot = Join-Path $FailureDir ($Context + '-open-failed.png')
     Save-WindowImage $Handle $shot
     Copy-Item -LiteralPath $BaselineShot -Destination (Join-Path $FailureDir ($Context + '-baseline.png')) -Force
-    $msg = "K5 $Context failed OPEN within ${TimeoutMs}ms. " +
+    $msg = "$Context failed OPEN within ${TimeoutMs}ms. " +
         "center=$(Format-MeanRgb $last.Center) baseCenter=$(Format-MeanRgb $BaseSample.Center) " +
         "scrimL=$(Format-MeanRgb $last.ScrimL) (base $(Format-MeanRgb $BaseSample.ScrimL)) " +
         "scrimR=$(Format-MeanRgb $last.ScrimR) (base $(Format-MeanRgb $BaseSample.ScrimR)). Screenshot: $shot"
@@ -221,7 +221,7 @@ function Wait-QuickLookClosed {
     $shot = Join-Path $FailureDir ($Context + '-close-failed.png')
     Save-WindowImage $Handle $shot
     Copy-Item -LiteralPath $BaselineShot -Destination (Join-Path $FailureDir ($Context + '-baseline.png')) -Force
-    $msg = "K5 $Context failed CLOSE/RESTORE within ${TimeoutMs}ms. " +
+    $msg = "$Context failed CLOSE/RESTORE within ${TimeoutMs}ms. " +
         "center=$(Format-MeanRgb $last.Center) baseCenter=$(Format-MeanRgb $BaseSample.Center) " +
         "scrimL=$(Format-MeanRgb $last.ScrimL) (base $(Format-MeanRgb $BaseSample.ScrimL)) " +
         "scrimR=$(Format-MeanRgb $last.ScrimR) (base $(Format-MeanRgb $BaseSample.ScrimR)). Screenshot: $shot"
@@ -474,7 +474,7 @@ $f.Show()
                     }
                 }
 
-                $line = "K5 $seq 10/10 pixel-verified: max open=${openMs}ms, max switch=${switchMs}ms, max close=${closeMs}ms"
+                $line = "$seq 10/10 pixel-verified: max open=${openMs}ms, max switch=${switchMs}ms, max close=${closeMs}ms"
                 Write-Output $line
                 if ($env:GITHUB_STEP_SUMMARY) { $line | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8 }
                 $allLatencies[$seq] = $line
