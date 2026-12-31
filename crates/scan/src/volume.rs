@@ -106,7 +106,14 @@ pub fn resolve_user_root(path: &Path) -> io::Result<PathBuf> {
             "library root must be an absolute path without parent segments",
         ));
     }
-    let resolved = strip_verbatim_prefix(fs::canonicalize(&input)?);
+    #[cfg(windows)]
+    let canonical = {
+        let extended = albumen_platform_win::fs::to_extended_length_path(&input);
+        fs::canonicalize(Path::new(&extended))?
+    };
+    #[cfg(not(windows))]
+    let canonical = fs::canonicalize(&input)?;
+    let resolved = strip_verbatim_prefix(canonical);
     #[cfg(windows)]
     let meta = {
         let extended = albumen_platform_win::fs::to_extended_length_path(&resolved);

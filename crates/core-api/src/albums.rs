@@ -155,13 +155,15 @@ pub fn rename_folder(
     if real_old.file_name().is_none() {
         return Err(Storage);
     }
-    let config_abs = std::path::absolute(config).map_err(|_| Storage)?;
+    let config_abs =
+        albumen_scan::strip_verbatim_prefix(std::path::absolute(config).map_err(|_| Storage)?);
     let config_resolved = std::fs::canonicalize(&config_abs)
         .ok()
         .map(albumen_scan::strip_verbatim_prefix)
         .or_else(|| albumen_scan::resolve_path_lexical(&config_abs))
-        .unwrap_or(config_abs);
-    if config_resolved.starts_with(&real_old)
+        .unwrap_or_else(|| config_abs.clone());
+    if config_abs.starts_with(&real_old)
+        || config_resolved.starts_with(&real_old)
         || !safe_ancestors(&real_old.join("child"))
         || crate::metadata_api::probe_is_cloud_placeholder(&real_old).unwrap_or(true)
     {
@@ -435,6 +437,16 @@ mod tests {
             rename_folder(&root_album, "blocked", &inside_config),
             Err(crate::EditError::Storage)
         );
+        // A symlinked config.toml located inside the renamed folder pointing outside is also blocked.
+        let outside_config = outside.join("ext-config.toml");
+        save_settings(&outside_config, &settings).unwrap();
+        let link_inside_config = real_root.join("config-link.toml");
+        symlink(&outside_config, &link_inside_config).unwrap();
+        assert_eq!(
+            rename_folder(&root_album, "blocked", &link_inside_config),
+            Err(crate::EditError::Storage)
+        );
+        fs::remove_file(&link_inside_config).unwrap();
         fs::remove_file(real_root.join("day/config.toml")).unwrap();
 
         // Interior symlink album and child under interior symlink are rejected.
