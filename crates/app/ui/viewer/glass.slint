@@ -54,9 +54,11 @@ export component CornerBar inherits Glass {
         : self.buttons - 8px + (root.controls-width + 8px) * root.unfolded;
     // It fades as a whole, in a texture as large as everything in it. This keeps its size the
     // same while the bar unfolds. One without any color would be left out by the compiler.
+    // The edge of the window cuts it off at a place that is not exact. The part of a pixel keeps
+    // that from being rounded up in one frame and down in the next.
     Rectangle {
         background: Theme.glass.transparentize(1);
-        private property <length> all: root.buttons + root.controls-width + 40px;
+        private property <length> all: ceil((root.buttons + root.controls-width) / 1px) * 1px + 40.3px;
         x: root.trailing ? root.width - self.width + 20px : -20px;
         y: -20px;
         width: self.all;
