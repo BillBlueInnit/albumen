@@ -505,286 +505,283 @@ pub(super) fn is_away(volume: &model::VolumeInfo) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::grid::{CoreCommand, CoreHandle, LibraryEdit};
-    use std::fs;
-    use std::sync::mpsc::Receiver;
+    #[cfg(unix)]
+    mod unix {
+        use super::super::*;
+        use crate::grid::{CoreCommand, CoreHandle, LibraryEdit};
+        use std::fs;
+        use std::os::unix::fs::symlink;
+        use std::sync::mpsc::Receiver;
 
-    const TEST_TIMEOUT: Duration = Duration::from_secs(10);
+        const TEST_TIMEOUT: Duration = Duration::from_secs(10);
 
-    fn make_jpeg(w: u32, h: u32) -> Vec<u8> {
-        let rgba: Vec<u8> = (0..h)
-            .flat_map(|y| (0..w).map(move |x| (x, y)))
-            .flat_map(|(x, y)| [(x * 7) as u8, (y * 5) as u8, 160, 255])
-            .collect();
-        albumen_thumb::encode_srgb_jpeg(w, h, &rgba, 82).unwrap()
-    }
+        fn make_jpeg(w: u32, h: u32) -> Vec<u8> {
+            let rgba: Vec<u8> = (0..h)
+                .flat_map(|y| (0..w).map(move |x| (x, y)))
+                .flat_map(|(x, y)| [(x * 7) as u8, (y * 5) as u8, 160, 255])
+                .collect();
+            albumen_thumb::encode_srgb_jpeg(w, h, &rgba, 82).unwrap()
+        }
 
-    fn write_bytes(path: &Path, bytes: &[u8]) {
-        use std::io::Write;
-        let mut f = fs::File::create(path).unwrap();
-        f.write_all(bytes).unwrap();
-        f.sync_all().unwrap();
-    }
+        fn write_bytes(path: &Path, bytes: &[u8]) {
+            use std::io::Write;
+            let mut f = fs::File::create(path).unwrap();
+            f.write_all(bytes).unwrap();
+            f.sync_all().unwrap();
+        }
 
-    fn wait_for_scan(handle: &mut CoreHandle, events: &Receiver<CoreEvent>) -> bool {
-        loop {
-            match events.recv_timeout(TEST_TIMEOUT).unwrap() {
-                CoreEvent::ScanFinished { incomplete } => {
-                    handle.refresh();
-                    return incomplete;
+        fn wait_for_scan(handle: &mut CoreHandle, events: &Receiver<CoreEvent>) -> bool {
+            loop {
+                match events.recv_timeout(TEST_TIMEOUT).unwrap() {
+                    CoreEvent::ScanFinished { incomplete } => {
+                        handle.refresh();
+                        return incomplete;
+                    }
+                    CoreEvent::LibraryFailed => panic!("library failed"),
+                    _ => {}
                 }
-                CoreEvent::LibraryFailed => panic!("library failed"),
-                _ => {}
             }
         }
-    }
 
-    fn wait_for_edit(handle: &mut CoreHandle, events: &Receiver<CoreEvent>) {
-        loop {
-            if let CoreEvent::EditFinished(report) = events.recv_timeout(TEST_TIMEOUT).unwrap() {
-                assert!(report.result.is_ok());
-                handle.refresh();
-                return;
+        fn wait_for_edit(handle: &mut CoreHandle, events: &Receiver<CoreEvent>) {
+            loop {
+                if let CoreEvent::EditFinished(report) = events.recv_timeout(TEST_TIMEOUT).unwrap()
+                {
+                    assert!(report.result.is_ok());
+                    handle.refresh();
+                    return;
+                }
             }
         }
-    }
 
-    fn cfg(paths: &EnginePaths, roots: &[&Path], auto_scan: AutoScanSetting) -> LibraryConfig {
-        LibraryConfig {
-            paths: paths.clone(),
-            folders: LibraryFolders {
-                all_local_disks: false,
-                roots: roots.iter().map(|p| p.to_path_buf()).collect(),
-                auto_scan,
-            },
+        fn cfg(paths: &EnginePaths, roots: &[&Path], auto_scan: AutoScanSetting) -> LibraryConfig {
+            LibraryConfig {
+                paths: paths.clone(),
+                folders: LibraryFolders {
+                    all_local_disks: false,
+                    roots: roots.iter().map(|p| p.to_path_buf()).collect(),
+                    auto_scan,
+                },
+            }
         }
-    }
 
-    #[cfg(unix)]
-    #[test]
-    fn symlinked_root_ancestor_dedup_and_interior_symlinks() {
-        use std::os::unix::fs::symlink;
+        #[test]
+        fn symlinked_root_ancestor_dedup_and_interior_symlinks() {
+            let tmp_dir = tempfile::tempdir().unwrap();
+            let tmp = tmp_dir.path().canonicalize().unwrap();
+            let real_parent = tmp.join("real-parent");
+            let real_root = real_parent.join("photos");
+            let outside = tmp.join("outside");
+            fs::create_dir_all(&real_root).unwrap();
+            fs::create_dir_all(&outside).unwrap();
+            write_bytes(&real_root.join("ok.jpg"), &make_jpeg(32, 24));
+            write_bytes(&outside.join("secret.jpg"), &make_jpeg(32, 24));
 
-        let tmp_dir = tempfile::tempdir().unwrap();
-        let tmp = tmp_dir.path().canonicalize().unwrap();
-        let real_parent = tmp.join("real-parent");
-        let real_root = real_parent.join("photos");
-        let outside = tmp.join("outside");
-        fs::create_dir_all(&real_root).unwrap();
-        fs::create_dir_all(&outside).unwrap();
-        write_bytes(&real_root.join("ok.jpg"), &make_jpeg(32, 24));
-        write_bytes(&outside.join("secret.jpg"), &make_jpeg(32, 24));
-
-        // Interior symlinks must stay unfollowed during scanning.
-        symlink(&outside, real_root.join("ext_dir")).unwrap();
-        symlink(outside.join("secret.jpg"), real_root.join("ext.jpg")).unwrap();
-        symlink(&real_root, real_root.join("loop_dir")).unwrap();
-        symlink(
-            real_root.join("missing.jpg"),
-            real_root.join("dangling.jpg"),
-        )
-        .unwrap();
-
-        // Both symlinked root and symlinked ancestor, plus a relative symlink chain.
-        let ancestor_link = tmp.join("ancestor-link");
-        symlink(&real_parent, &ancestor_link).unwrap();
-        let direct_link = tmp.join("photos-link");
-        symlink(Path::new("real-parent/photos"), &direct_link).unwrap();
-        let chained_link = tmp.join("chain-link");
-        symlink(&direct_link, &chained_link).unwrap();
-
-        let paths = EnginePaths::new(tmp.join("data"), tmp.join("cache"));
-        let via_ancestor = ancestor_link.join("photos");
-        let (mut handle, events) = CoreHandle::start_library(cfg(
-            &paths,
-            &[&via_ancestor, &direct_link, &chained_link, &real_root],
-            AutoScanSetting::Live,
-        ));
-        assert!(!wait_for_scan(&mut handle, &events));
-        assert_eq!(handle.item_count(), 1);
-        assert_eq!(handle.item_by_index(0).unwrap().filename, "ok.jpg");
-        assert_eq!(handle.local_path(0), Some(real_root.join("ok.jpg")));
-
-        // Verify duplicate `[link, real]` roots produced only one volume row.
-        let reader = albumen_db::open_index_reader(&paths.index_db_path()).unwrap();
-        let volumes = reader.list_volumes().unwrap();
-        assert_eq!(volumes.len(), 1);
-        assert_eq!(PathBuf::from(&volumes[0].mount_point), real_root);
-        drop(reader);
-
-        // Mark favorite and verify live watcher picks up a new file through the symlink.
-        let id = handle.item_by_index(0).unwrap().id;
-        handle.send(CoreCommand::Edit(LibraryEdit::SetFavorite {
-            items: vec![id],
-            favorite: true,
-        }));
-        wait_for_edit(&mut handle, &events);
-        write_bytes(&real_root.join("added.jpg"), &make_jpeg(24, 24));
-        assert!(!wait_for_scan(&mut handle, &events));
-        assert_eq!(handle.item_count(), 2);
-        handle.shutdown();
-
-        // Reopen with only chained symlink; favorite still matches.
-        let (mut reopened, events) =
-            CoreHandle::start_library(cfg(&paths, &[&chained_link], AutoScanSetting::Startup));
-        assert!(!wait_for_scan(&mut reopened, &events));
-        assert_eq!(reopened.item_count(), 2);
-        let fav_count = (0..reopened.item_count())
-            .filter(|&i| reopened.item_by_index(i).unwrap().is_favorite)
-            .count();
-        assert_eq!(fav_count, 1);
-        reopened.shutdown();
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn legacy_symlink_index_row_shows_before_rescan_and_retires_without_duplicates() {
-        use std::os::unix::fs::symlink;
-
-        let tmp_dir = tempfile::tempdir().unwrap();
-        let tmp = tmp_dir.path().canonicalize().unwrap();
-        let real_root = tmp.join("real");
-        let link_root = tmp.join("link");
-        fs::create_dir_all(&real_root).unwrap();
-        symlink(&real_root, &link_root).unwrap();
-        let img = make_jpeg(32, 24);
-        write_bytes(&real_root.join("keep.jpg"), &img);
-        let hash = albumen_scan::hash_bytes(&img);
-
-        let paths = EnginePaths::new(tmp.join("data"), tmp.join("cache"));
-        let mut idx = albumen_db::IndexDb::open(&paths.index_db_path())
-            .unwrap()
-            .db;
-        let legacy_vol = idx
-            .upsert_volume(
-                &format!("path:{}", link_root.display()),
-                link_root.to_str().unwrap(),
-                None,
-                1000,
-                true,
+            // Interior symlinks must stay unfollowed during scanning.
+            symlink(&outside, real_root.join("ext_dir")).unwrap();
+            symlink(outside.join("secret.jpg"), real_root.join("ext.jpg")).unwrap();
+            symlink(&real_root, real_root.join("loop_dir")).unwrap();
+            symlink(
+                real_root.join("missing.jpg"),
+                real_root.join("dangling.jpg"),
             )
             .unwrap();
-        idx.upsert_items(&[model::ItemRecord {
-            entry: model::MediaEntry {
-                id: model::FileId(0),
-                content_hash: Some(hash),
-                volume_id: legacy_vol,
-                kind: model::MediaKind::Image,
-                time: model::DualTime {
-                    local_wall_ms: 1000,
-                    utc_sort_ms: 1000,
-                    tz_offset_min: Some(0),
-                    source: model::TimeSource::FileMtime,
+
+            // Both symlinked root and symlinked ancestor, plus a relative symlink chain.
+            let ancestor_link = tmp.join("ancestor-link");
+            symlink(&real_parent, &ancestor_link).unwrap();
+            let direct_link = tmp.join("photos-link");
+            symlink(Path::new("real-parent/photos"), &direct_link).unwrap();
+            let chained_link = tmp.join("chain-link");
+            symlink(&direct_link, &chained_link).unwrap();
+
+            let paths = EnginePaths::new(tmp.join("data"), tmp.join("cache"));
+            let via_ancestor = ancestor_link.join("photos");
+            let (mut handle, events) = CoreHandle::start_library(cfg(
+                &paths,
+                &[&via_ancestor, &direct_link, &chained_link, &real_root],
+                AutoScanSetting::Live,
+            ));
+            assert!(!wait_for_scan(&mut handle, &events));
+            assert_eq!(handle.item_count(), 1);
+            assert_eq!(handle.item_by_index(0).unwrap().filename, "ok.jpg");
+            assert_eq!(handle.local_path(0), Some(real_root.join("ok.jpg")));
+
+            // Verify duplicate `[link, real]` roots produced only one volume row.
+            let reader = albumen_db::open_index_reader(&paths.index_db_path()).unwrap();
+            let volumes = reader.list_volumes().unwrap();
+            assert_eq!(volumes.len(), 1);
+            assert_eq!(PathBuf::from(&volumes[0].mount_point), real_root);
+            drop(reader);
+
+            // Mark favorite and verify live watcher picks up a new file through the symlink.
+            let id = handle.item_by_index(0).unwrap().id;
+            handle.send(CoreCommand::Edit(LibraryEdit::SetFavorite {
+                items: vec![id],
+                favorite: true,
+            }));
+            wait_for_edit(&mut handle, &events);
+            write_bytes(&real_root.join("added.jpg"), &make_jpeg(24, 24));
+            assert!(!wait_for_scan(&mut handle, &events));
+            assert_eq!(handle.item_count(), 2);
+            handle.shutdown();
+
+            // Reopen with only chained symlink; favorite still matches.
+            let (mut reopened, events) =
+                CoreHandle::start_library(cfg(&paths, &[&chained_link], AutoScanSetting::Startup));
+            assert!(!wait_for_scan(&mut reopened, &events));
+            assert_eq!(reopened.item_count(), 2);
+            let fav_count = (0..reopened.item_count())
+                .filter(|&i| reopened.item_by_index(i).unwrap().is_favorite)
+                .count();
+            assert_eq!(fav_count, 1);
+            reopened.shutdown();
+        }
+
+        #[test]
+        fn legacy_symlink_index_row_shows_before_rescan_and_retires_without_duplicates() {
+            let tmp_dir = tempfile::tempdir().unwrap();
+            let tmp = tmp_dir.path().canonicalize().unwrap();
+            let real_root = tmp.join("real");
+            let link_root = tmp.join("link");
+            fs::create_dir_all(&real_root).unwrap();
+            symlink(&real_root, &link_root).unwrap();
+            let img = make_jpeg(32, 24);
+            write_bytes(&real_root.join("keep.jpg"), &img);
+            let hash = albumen_scan::hash_bytes(&img);
+
+            let paths = EnginePaths::new(tmp.join("data"), tmp.join("cache"));
+            let mut idx = albumen_db::IndexDb::open(&paths.index_db_path())
+                .unwrap()
+                .db;
+            let legacy_vol = idx
+                .upsert_volume(
+                    &format!("path:{}", link_root.display()),
+                    link_root.to_str().unwrap(),
+                    None,
+                    1000,
+                    true,
+                )
+                .unwrap();
+            idx.upsert_items(&[model::ItemRecord {
+                entry: model::MediaEntry {
+                    id: model::FileId(0),
+                    content_hash: Some(hash),
+                    volume_id: legacy_vol,
+                    kind: model::MediaKind::Image,
+                    time: model::DualTime {
+                        local_wall_ms: 1000,
+                        utc_sort_ms: 1000,
+                        tz_offset_min: Some(0),
+                        source: model::TimeSource::FileMtime,
+                    },
+                    width: Some(32),
+                    height: Some(24),
+                    orientation: model::Orientation::IDENTITY,
+                    status: model::FileStatus::Online,
+                    is_cloud_placeholder: false,
                 },
-                width: Some(32),
-                height: Some(24),
-                orientation: model::Orientation::IDENTITY,
-                status: model::FileStatus::Online,
-                is_cloud_placeholder: false,
-            },
-            rel_path: "keep.jpg".to_owned(),
-            file_size: img.len() as u64,
-            mtime_ns: 1_000_000_000,
-            format: model::ImageFormat::Jpeg,
-            grid_thumb: None,
-            preview_thumb: None,
-        }])
-        .unwrap();
-        drop(idx);
-        let mut lib =
-            albumen_db::LibraryDb::open(&paths.library_db_path(), &paths.backups_dir()).unwrap();
-        lib.set_favorite(hash, true, 10).unwrap();
-        drop(lib);
+                rel_path: "keep.jpg".to_owned(),
+                file_size: img.len() as u64,
+                mtime_ns: 1_000_000_000,
+                format: model::ImageFormat::Jpeg,
+                grid_thumb: None,
+                preview_thumb: None,
+            }])
+            .unwrap();
+            drop(idx);
+            let mut lib =
+                albumen_db::LibraryDb::open(&paths.library_db_path(), &paths.backups_dir())
+                    .unwrap();
+            lib.set_favorite(hash, true, 10).unwrap();
+            drop(lib);
 
-        // Before first rescan (`AutoScanSetting::Off`), legacy row is still visible with favorite.
-        let (mut off, events) =
-            CoreHandle::start_library(cfg(&paths, &[&link_root], AutoScanSetting::Off));
-        assert!(!wait_for_scan(&mut off, &events));
-        assert_eq!(off.item_count(), 1);
-        assert!(off.item_by_index(0).unwrap().is_favorite);
-        off.shutdown();
+            // Before first rescan (`AutoScanSetting::Off`), legacy row is still visible with favorite.
+            let (mut off, events) =
+                CoreHandle::start_library(cfg(&paths, &[&link_root], AutoScanSetting::Off));
+            assert!(!wait_for_scan(&mut off, &events));
+            assert_eq!(off.item_count(), 1);
+            assert!(off.item_by_index(0).unwrap().is_favorite);
+            off.shutdown();
 
-        // Once scanned, legacy row is cleanly retired and replaced by canonical row (no duplicate).
-        let (mut live, events) =
-            CoreHandle::start_library(cfg(&paths, &[&link_root], AutoScanSetting::Startup));
-        assert!(!wait_for_scan(&mut live, &events));
-        assert_eq!(live.item_count(), 1);
-        assert!(live.item_by_index(0).unwrap().is_favorite);
-        assert_eq!(live.local_path(0), Some(real_root.join("keep.jpg")));
-        live.shutdown();
+            // Once scanned, legacy row is cleanly retired and replaced by canonical row (no duplicate).
+            let (mut live, events) =
+                CoreHandle::start_library(cfg(&paths, &[&link_root], AutoScanSetting::Startup));
+            assert!(!wait_for_scan(&mut live, &events));
+            assert_eq!(live.item_count(), 1);
+            assert!(live.item_by_index(0).unwrap().is_favorite);
+            assert_eq!(live.local_path(0), Some(real_root.join("keep.jpg")));
+            live.shutdown();
 
-        let reader = albumen_db::open_index_reader(&paths.index_db_path()).unwrap();
-        let volumes = reader.list_volumes().unwrap();
-        assert_eq!(volumes.len(), 1);
-        assert_eq!(PathBuf::from(&volumes[0].mount_point), real_root);
-    }
+            let reader = albumen_db::open_index_reader(&paths.index_db_path()).unwrap();
+            let volumes = reader.list_volumes().unwrap();
+            assert_eq!(volumes.len(), 1);
+            assert_eq!(PathBuf::from(&volumes[0].mount_point), real_root);
+        }
 
-    #[cfg(unix)]
-    #[test]
-    fn unplugged_symlinked_root_stays_offline_and_invalid_roots_are_rejected() {
-        use std::os::unix::fs::symlink;
+        #[test]
+        fn unplugged_symlinked_root_stays_offline_and_invalid_roots_are_rejected() {
+            let tmp_dir = tempfile::tempdir().unwrap();
+            let tmp = tmp_dir.path().canonicalize().unwrap();
+            let real_root = tmp.join("usb");
+            let unplugged = tmp.join("usb-unplugged");
+            let link_root = tmp.join("usb-link");
+            fs::create_dir_all(&real_root).unwrap();
+            symlink(&real_root, &link_root).unwrap();
+            write_bytes(&real_root.join("trip.jpg"), &make_jpeg(32, 24));
 
-        let tmp_dir = tempfile::tempdir().unwrap();
-        let tmp = tmp_dir.path().canonicalize().unwrap();
-        let real_root = tmp.join("usb");
-        let unplugged = tmp.join("usb-unplugged");
-        let link_root = tmp.join("usb-link");
-        fs::create_dir_all(&real_root).unwrap();
-        symlink(&real_root, &link_root).unwrap();
-        write_bytes(&real_root.join("trip.jpg"), &make_jpeg(32, 24));
+            let paths = EnginePaths::new(tmp.join("data"), tmp.join("cache"));
+            let (mut first, events) =
+                CoreHandle::start_library(cfg(&paths, &[&link_root], AutoScanSetting::Startup));
+            assert!(!wait_for_scan(&mut first, &events));
+            assert_eq!(first.item_count(), 1);
+            let original_id = first.item_by_index(0).unwrap().id;
+            first.shutdown();
 
-        let paths = EnginePaths::new(tmp.join("data"), tmp.join("cache"));
-        let (mut first, events) =
-            CoreHandle::start_library(cfg(&paths, &[&link_root], AutoScanSetting::Startup));
-        assert!(!wait_for_scan(&mut first, &events));
-        assert_eq!(first.item_count(), 1);
-        let original_id = first.item_by_index(0).unwrap().id;
-        first.shutdown();
+            // Unplug target behind the symlink: volume MUST stay offline, not retired.
+            fs::rename(&real_root, &unplugged).unwrap();
+            let (mut offline, events) =
+                CoreHandle::start_library(cfg(&paths, &[&link_root], AutoScanSetting::Startup));
+            assert!(wait_for_scan(&mut offline, &events));
+            assert_eq!(offline.item_count(), 1);
+            let offline_item = offline.item_by_index(0).unwrap();
+            assert_eq!(offline_item.id, original_id);
+            assert!(offline_item.is_offline);
+            offline.shutdown();
 
-        // Unplug target behind the symlink: volume MUST stay offline, not retired.
-        fs::rename(&real_root, &unplugged).unwrap();
-        let (mut offline, events) =
-            CoreHandle::start_library(cfg(&paths, &[&link_root], AutoScanSetting::Startup));
-        assert!(wait_for_scan(&mut offline, &events));
-        assert_eq!(offline.item_count(), 1);
-        let offline_item = offline.item_by_index(0).unwrap();
-        assert_eq!(offline_item.id, original_id);
-        assert!(offline_item.is_offline);
-        offline.shutdown();
+            // Reconnect target: same volume ID comes back online.
+            fs::rename(&unplugged, &real_root).unwrap();
+            let (mut back, events) =
+                CoreHandle::start_library(cfg(&paths, &[&link_root], AutoScanSetting::Startup));
+            assert!(!wait_for_scan(&mut back, &events));
+            let restored = back.item_by_index(0).unwrap();
+            assert_eq!(restored.id, original_id);
+            assert!(!restored.is_offline);
+            back.shutdown();
 
-        // Reconnect target: same volume ID comes back online.
-        fs::rename(&unplugged, &real_root).unwrap();
-        let (mut back, events) =
-            CoreHandle::start_library(cfg(&paths, &[&link_root], AutoScanSetting::Startup));
-        assert!(!wait_for_scan(&mut back, &events));
-        let restored = back.item_by_index(0).unwrap();
-        assert_eq!(restored.id, original_id);
-        assert!(!restored.is_offline);
-        back.shutdown();
+            // Symlink loop, dangling symlink, symlink-to-file, relative, and `..` roots fail cleanly.
+            let loop_a = tmp.join("loop-a");
+            let loop_b = tmp.join("loop-b");
+            symlink(&loop_b, &loop_a).unwrap();
+            symlink(&loop_a, &loop_b).unwrap();
+            let dangling = tmp.join("dangling");
+            symlink(tmp.join("nowhere"), &dangling).unwrap();
+            let file_target = tmp.join("photo.jpg");
+            write_bytes(&file_target, &make_jpeg(8, 8));
+            let file_link = tmp.join("file-link");
+            symlink(&file_target, &file_link).unwrap();
+            let parent_seg = tmp.join("real").join("..").join("usb");
+            let rel = PathBuf::from("relative-folder");
 
-        // Symlink loop, dangling symlink, symlink-to-file, relative, and `..` roots fail cleanly.
-        let loop_a = tmp.join("loop-a");
-        let loop_b = tmp.join("loop-b");
-        symlink(&loop_b, &loop_a).unwrap();
-        symlink(&loop_a, &loop_b).unwrap();
-        let dangling = tmp.join("dangling");
-        symlink(tmp.join("nowhere"), &dangling).unwrap();
-        let file_target = tmp.join("photo.jpg");
-        write_bytes(&file_target, &make_jpeg(8, 8));
-        let file_link = tmp.join("file-link");
-        symlink(&file_target, &file_link).unwrap();
-        let parent_seg = tmp.join("real").join("..").join("usb");
-        let rel = PathBuf::from("relative-folder");
-
-        let bad_paths = EnginePaths::new(tmp.join("bad-data"), tmp.join("bad-cache"));
-        let (mut bad, events) = CoreHandle::start_library(cfg(
-            &bad_paths,
-            &[&loop_a, &dangling, &file_link, &parent_seg, &rel],
-            AutoScanSetting::Startup,
-        ));
-        assert!(wait_for_scan(&mut bad, &events));
-        assert_eq!(bad.item_count(), 0);
-        bad.shutdown();
+            let bad_paths = EnginePaths::new(tmp.join("bad-data"), tmp.join("bad-cache"));
+            let (mut bad, events) = CoreHandle::start_library(cfg(
+                &bad_paths,
+                &[&loop_a, &dangling, &file_link, &parent_seg, &rel],
+                AutoScanSetting::Startup,
+            ));
+            assert!(wait_for_scan(&mut bad, &events));
+            assert_eq!(bad.item_count(), 0);
+            bad.shutdown();
+        }
     }
 }
