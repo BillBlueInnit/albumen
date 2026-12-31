@@ -333,19 +333,25 @@ export component PhotoViewer inherits FocusScope {
             root.coast = ViewerState.fling;
         }
     }
-    Timer {
-        interval: 16ms;
-        running: root.coast != 0;
-        triggered => {
-            root.coasted += root.coast * 0.016;
-            root.coast = abs(root.coast) < 2 || (root.coast > 0 ? !ViewerState.has-next : !ViewerState.has-prev)
-                ? 0 : root.coast * 0.966;
-            if abs(root.coasted) >= 1 {
-                let by = root.coasted > 0 ? 1 : -1;
-                root.coasted -= by;
-                root.wake();
-                ViewerState.go(by);
-            }
+    // Once for every picture on the screen, like the strip, and by the time that has passed.
+    private property <duration> frame: root.coast != 0 ? animation-tick() : 0ms;
+    private property <duration> last-frame;
+    changed frame => {
+        if root.coast == 0 {
+            root.last-frame = 0ms;
+            return;
+        }
+        let time = root.last-frame == 0ms ? 16ms : clamp(root.frame - root.last-frame, 0ms, 50ms);
+        root.last-frame = root.frame;
+        let slowed = Motion.slowed(root.coast, time);
+        root.coasted += Motion.rolled(root.coast, slowed);
+        root.coast = abs(slowed) < 2 || (slowed > 0 ? !ViewerState.has-next : !ViewerState.has-prev) ? 0 : slowed;
+        // Several at once if they fly past faster than pictures are shown.
+        let by = root.coasted > 0 ? floor(root.coasted) : ceil(root.coasted);
+        if by != 0 {
+            root.coasted -= by;
+            root.wake();
+            ViewerState.go(by);
         }
     }
     function stop-navigation() {

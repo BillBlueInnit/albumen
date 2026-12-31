@@ -272,5 +272,9 @@ nothing that grows, shrinks or slides has any of the three around it:
 3. Nothing animates while nobody does anything. Idle means no frames.
 4. With reduced motion, movement is gone and short fades remain. The setting follows the
    system and can be changed in the app.
-5. Animate `x`, `y`, `opacity` or a color. Animating the size of the photo grid would lay it
+5. A movement that no `animate` describes goes on once for every picture on the screen, by the time
+   that has passed. Reading `animation-tick()` does that, and only while something moves. Timers
+   have a rate of their own. What rolls out uses `Motion.slowed` and `Motion.rolled`, so it goes as
+   far on every screen.
+6. Animate `x`, `y`, `opacity` or a color. Animating the size of the photo grid would lay it
    out again for each frame.

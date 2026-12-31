@@ -102,7 +102,15 @@ fn numbered_photos_stay_in_order_through_bursts_reversals_and_refresh() {
     check(5);
     advance(600);
     check(5);
-    assert_eq!(trace, [1, 3, 4, 5, 4, 5, 7, 8, 9, 9, 8, 7, 5, 7, 3, 8, 8]);
+    // Photos that fly past faster than the screen shows them, and not past the last one.
+    for (by, at) in [(-3, 2), (9, 6), (2, 6)] {
+        state.invoke_go(by);
+        check(at);
+    }
+    assert_eq!(
+        trace,
+        [1, 3, 4, 5, 4, 5, 7, 8, 9, 9, 8, 7, 5, 7, 3, 8, 8, 4, 9, 9]
+    );
     AppShell::close();
 }
 
@@ -213,6 +221,72 @@ fn a_flick_lets_photos_fly_past_until_they_slow_down_or_are_held() {
             (state.get_strip_place() - held).abs() <= 1,
             "fingers hold it"
         );
+    }
+    AppShell::close();
+}
+
+/// Edits that were not saved can keep the photo open.
+#[test]
+fn a_strip_that_may_not_go_on_does_not_roll() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let (ui, _) = setup(window, UiLocale::En);
+    let state = ui.global::<ViewerState>();
+    state.set_open(true);
+    state.set_has_strip(true);
+    state.set_strip_first(-60);
+    state.set_strip_last(60);
+    let asked = std::rc::Rc::new(Cell::new(0));
+    let calls = asked.clone();
+    state.on_skim_to(move |_| calls.set(calls.get() + 1));
+    advance(500);
+    state.set_fling(40.);
+    state.set_fling_count(state.get_fling_count() + 1);
+    (0..100).for_each(|_| advance(16));
+    assert_eq!(asked.get(), 1);
+    AppShell::close();
+}
+
+/// A screen with 320 pictures per second and one that only gets 30 show the same movement.
+#[test]
+fn a_fling_goes_as_far_and_as_fast_on_every_screen() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let (ui, _) = setup(window.clone(), UiLocale::En);
+    let state = ui.global::<ViewerState>();
+    state.set_open(true);
+    state.set_has_prev(true);
+    state.set_has_next(true);
+    state.set_strip_first(-60);
+    state.set_strip_last(60);
+    let weak = ui.as_weak();
+    state.on_go(move |by| {
+        let ui = weak.unwrap();
+        let state = ui.global::<ViewerState>();
+        state.set_strip_place(state.get_strip_place() + by);
+    });
+    let weak = ui.as_weak();
+    state.on_skim_to(move |at| weak.unwrap().global::<ViewerState>().set_strip_place(at));
+    for has_strip in [true, false] {
+        state.set_has_strip(has_strip);
+        let places = [3, 8, 16, 33].map(|step| {
+            state.set_strip_place(0);
+            advance(500);
+            state.set_fling(40.);
+            state.set_fling_count(state.get_fling_count() + 1);
+            advance(0);
+            let mut after = |ms: u64| {
+                (0..ms / step).for_each(|_| advance(step));
+                state.get_strip_place()
+            };
+            [after(198), after(297), after(3_000)]
+        });
+        let [_, _, end] = places[0];
+        assert!((16..=19).contains(&end), "{places:?}");
+        for other in places {
+            assert_eq!(other[2], end, "{has_strip}: {places:?}");
+            for (was, is) in places[0].iter().zip(other) {
+                assert!((was - is).abs() <= 1, "{has_strip}: {places:?}");
+            }
+        }
     }
     AppShell::close();
 }

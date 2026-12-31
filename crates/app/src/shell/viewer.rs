@@ -718,6 +718,14 @@ impl AppShell {
         viewer.is_ok_and(|viewer| viewer.sibling(by as isize).is_some())
     }
 
+    /// Several at once while photos fly past faster than the screen shows them.
+    fn go(&self, by: i32) {
+        let reached = (1..=by.abs()).rev().map(|steps| steps * by.signum());
+        if let Some(by) = reached.into_iter().find(|&by| self.has_sibling(by)) {
+            self.navigate_viewer(by as isize);
+        }
+    }
+
     pub(super) fn navigate_viewer(&self, delta: isize) {
         if !self
             .viewer
@@ -1199,9 +1207,7 @@ pub(super) fn wire(ui: &AppWindow) {
             forget_leaving(&ui);
         }
     });
-    state.on_go(|delta| {
-        with_shell(|shell| shell.navigate_viewer(if delta < 0 { -1 } else { 1 }));
-    });
+    state.on_go(|by| with_shell(|shell| shell.go(by)));
     state.on_toggle_fullscreen(|| {
         with_shell(|shell| {
             shell.with_ui(|shell, ui| {

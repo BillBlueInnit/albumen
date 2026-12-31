@@ -216,9 +216,12 @@ export component Filmstrip inherits TouchArea {
             if abs(root.held - root.current) < 0.01 && abs(root.resting - root.current) < 0.01 { root.homing = false; }
             return;
         }
-        root.pull-to(root.held + root.speed * (time / 1s));
-        root.speed = abs(root.speed) < 2 || root.held < root.first || root.held > root.last
-            ? 0 : root.speed * pow(0.966, time / 16ms);
+        let slowed = Motion.slowed(root.speed, time);
+        let by = Motion.rolled(root.speed, slowed);
+        root.speed = abs(slowed) < 2 ? 0 : slowed;
+        // Comes last, because it stops the strip if going on is refused.
+        root.pull-to(root.held + by);
+        if root.held < root.first || root.held > root.last { root.speed = 0; }
     }
 
     Rectangle {

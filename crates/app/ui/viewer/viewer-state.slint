@@ -121,7 +121,8 @@ export global ViewerState {
     callback show-clip(bool);
 
     callback close();
-    callback go(int /* -1 or 1 */);
+    // -1 or 1, or more while photos fly past.
+    callback go(int);
     callback toggle-fullscreen();
     callback toggle-info();
     callback toggle-favorite();

@@ -28,6 +28,12 @@ export global Motion {
     out property <easing> spatial-curve: spring(0.1);
     out property <easing> effects-curve: spring(0);
 
+    // What rolls out by itself loses 3.4 % of its speed in 16 ms. The way follows from the speeds
+    // alone, so it goes as far with 30 pictures per second as with 320. The factor is
+    // 0.016 s / (1 - 0.966), and `shell/viewer/gestures.rs` counts on it.
+    public pure function slowed(speed: float, time: duration) -> float { speed * pow(0.966, time / 16ms) }
+    public pure function rolled(from: float, to: float) -> float { (from - to) * 0.4706 }
+
     // How far a page or dialog travels while it fades in.
     out property <length> rise: Metrics.reduced-motion ? 0px : 16px;
 }
