@@ -11,11 +11,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use albumen_decode::{DecodeRequest, DecoderRegistry, JpegSource};
+use albumen_decode::{
+    AreaDownscaler, DecodeRequest, DecodedMeta, DecoderRegistry, GifDecoder, JpegDecoder,
+    JpegSource, PixelSink, PngDecoder, ScaledDecode, WebpDecoder, orient_in_place,
+};
 use albumen_jobs::{PoisonJournal, PoisonKey, read_unmatched_begins};
-use albumen_model::{DecodeErrorKind, ImageFormat, MediaKind};
-use albumen_scan::read_local_file;
-use albumen_thumb::{apply_orientation_rgba_owned, color::to_display, cover_size, downscale_rgba};
+use albumen_model::{ColorSpaceHint, DecodeErrorKind, ImageFormat, MediaKind, Orientation};
+use albumen_thumb::{color::to_display, cover_size, downscale_rgba};
 
 /// A conservative limit before a native context exists. Do not budget more than
 /// 32 MiB per upload even on drivers advertising 16K textures.
@@ -101,6 +103,31 @@ impl Detail {
     }
 
     pub fn extract(self, source: &ViewerFrame) -> Result<ViewerFrame, ViewerError> {
+        let Some((meta, rgba8)) = self.extract_into(source, &|| false, alloc_vec)? else {
+            return Err(ViewerError::CorruptData);
+        };
+        Ok(ViewerFrame {
+            path: meta.path,
+            width: meta.width,
+            height: meta.height,
+            full_size: meta.full_size,
+            rgba8,
+            format: meta.format,
+            jpeg: None,
+        })
+    }
+
+    /// Extracts this region directly into a caller-allocated RGBA8 buffer,
+    /// returning `Ok(None)` when `cancelled()` becomes `true`.
+    pub fn extract_into<T: RgbaTarget>(
+        self,
+        source: &ViewerFrame,
+        cancelled: &dyn Fn() -> bool,
+        alloc: impl FnOnce(u32, u32) -> T,
+    ) -> Result<Option<(ViewerMeta, T)>, ViewerError> {
+        if cancelled() {
+            return Ok(None);
+        }
         let [x, y, w, h] = self.rect;
         let (sx, sy) = source.full_size;
         if sx == 0
@@ -116,7 +143,7 @@ impl Detail {
             return Err(ViewerError::CorruptData);
         }
         if let Some(jpeg) = &source.jpeg {
-            return jpeg.tile(&source.path, self);
+            return jpeg.tile_into(&source.path, self, cancelled, alloc);
         }
         let axis = |start: u32, len: u32, dim: u32, full: u32| {
             let v = |n| u64::from(dim) * u64::from(n);
@@ -127,22 +154,33 @@ impl Detail {
         let (x, w) = axis(x, w, source.width, sx);
         let (y, h) = axis(y, h, source.height, sy);
         let (width, height) = (self.output.0.min(w), self.output.1.min(h));
-        let rgba8 = albumen_thumb::resize::region_rgba(
-            (source.width, source.height),
-            &source.rgba8,
-            [x, y, w, h],
-            (width, height),
-        )
-        .map_err(|_| ViewerError::CorruptData)?;
-        Ok(ViewerFrame {
-            path: source.path.clone(),
-            width,
-            height,
-            full_size: source.full_size,
-            rgba8,
-            format: source.format,
-            jpeg: None,
-        })
+        let mut target = alloc(width, height);
+        let dst = target.as_bytes_mut();
+        let expected = width as usize * height as usize * 4;
+        if dst.len() < expected {
+            return Err(ViewerError::CorruptData);
+        }
+        let src_stride = source.width as usize * 4;
+        let mut scaler =
+            AreaDownscaler::new((w, h), (width, height)).map_err(|_| ViewerError::CorruptData)?;
+        for row in 0..h as usize {
+            if cancelled() {
+                return Ok(None);
+            }
+            let start = (y as usize + row) * src_stride + x as usize * 4;
+            let row_slice = &source.rgba8[start..start + w as usize * 4];
+            scaler.push_rgba_row(row_slice, false, &mut dst[..expected]);
+        }
+        Ok(Some((
+            ViewerMeta {
+                path: source.path.clone(),
+                width,
+                height,
+                full_size: source.full_size,
+                format: source.format,
+            },
+            target,
+        )))
     }
 }
 
@@ -151,8 +189,6 @@ use thiserror::Error;
 /// Default maximum pixel count for fast viewer decode (128 MP ≈ 512 MiB RGBA).
 pub const DEFAULT_VIEWER_MAX_PIXELS: u64 = 128_000_000;
 
-/// Larger files are decoded from disk at full size.
-const MAX_IN_MEMORY: u64 = 256 << 20;
 /// Up to this size, photos get a few more pixels than the window needs, so that they stay
 /// sharp when it grows a little. In a large window that would cost too much memory.
 const ROOM_TO_GROW: u32 = 1440;
@@ -199,6 +235,57 @@ impl ViewerError {
             DecodeErrorKind::Io => Self::Io(msg),
         }
     }
+}
+
+/// Metadata returned alongside caller-owned RGBA8 pixels from
+/// [`fast_open_image_into`] and [`Detail::extract_into`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ViewerMeta {
+    pub path: PathBuf,
+    pub width: u32,
+    pub height: u32,
+    pub full_size: (u32, u32),
+    pub format: ImageFormat,
+}
+
+/// Caller-owned tightly packed RGBA8 destination buffer (for example Slint's
+/// `SharedPixelBuffer<Rgba8Pixel>`).
+pub trait RgbaTarget {
+    /// Returns a mutable RGBA8 byte slice of length at least `width * height * 4`.
+    fn as_bytes_mut(&mut self) -> &mut [u8];
+}
+
+impl RgbaTarget for Vec<u8> {
+    fn as_bytes_mut(&mut self) -> &mut [u8] {
+        self.as_mut_slice()
+    }
+}
+
+struct TargetSink<T, F> {
+    alloc: Option<F>,
+    target: Option<T>,
+}
+
+impl<T, F> TargetSink<T, F> {
+    fn new(alloc: F) -> Self {
+        Self {
+            alloc: Some(alloc),
+            target: None,
+        }
+    }
+}
+
+impl<T: RgbaTarget, F: FnOnce(u32, u32) -> T> PixelSink for TargetSink<T, F> {
+    fn alloc(&mut self, w: u32, h: u32, orient: Orientation) -> Option<&mut [u8]> {
+        let alloc = self.alloc.take()?;
+        let (uw, uh) = if orient.swaps_axes() { (h, w) } else { (w, h) };
+        let slot = self.target.insert(alloc(uw, uh));
+        Some(slot.as_bytes_mut())
+    }
+}
+
+fn alloc_vec(w: u32, h: u32) -> Vec<u8> {
+    vec![0u8; w as usize * h as usize * 4]
 }
 
 /// Upright frame in the current display space. Only `detail_source` may
@@ -248,7 +335,16 @@ struct StreamingJpeg {
 }
 
 impl StreamingJpeg {
-    fn tile(&self, path: &Path, detail: Detail) -> Result<ViewerFrame, ViewerError> {
+    fn tile_into<T: RgbaTarget>(
+        &self,
+        path: &Path,
+        detail: Detail,
+        cancelled: &dyn Fn() -> bool,
+        alloc: impl FnOnce(u32, u32) -> T,
+    ) -> Result<Option<(ViewerMeta, T)>, ViewerError> {
+        if cancelled() {
+            return Ok(None);
+        }
         let journal = self
             .journal
             .as_deref()
@@ -267,34 +363,64 @@ impl StreamingJpeg {
                 (x, y)
             }
         };
-        let target = upright(output);
+        let target_stored = upright(output);
         let rect = stored_rect(detail.rect, &self.source)?;
-        let pixels = albumen_thumb::resize::jpeg_region(&self.source, rect, target).map_err(
-            |e| match e {
-                albumen_thumb::ThumbError::Decode(e) => {
-                    ViewerError::from_decode_kind(e.kind(), e.to_string())
-                }
-                _ => ViewerError::CorruptData,
-            },
+        let mut target = alloc(output.0, output.1);
+        let dst = target.as_bytes_mut();
+        let expected = output.0 as usize * output.1 as usize * 4;
+        if dst.len() < expected {
+            return Err(ViewerError::CorruptData);
+        }
+        let finished = jpeg_region_into(
+            &self.source,
+            rect,
+            target_stored,
+            &mut dst[..expected],
+            cancelled,
         )?;
-        let (width, height, mut rgba8) =
-            apply_orientation_rgba_owned(target.0, target.1, pixels, orientation)
-                .map_err(|_| ViewerError::CorruptData)?;
-        to_display(
-            &mut rgba8,
-            self.source.icc_profile(),
-            albumen_model::ColorSpaceHint::Unknown,
+        if !finished || cancelled() {
+            return Ok(None);
+        }
+        let (width, height) = orient_in_place(
+            target_stored.0,
+            target_stored.1,
+            &mut dst[..expected],
+            orientation,
         );
-        Ok(ViewerFrame {
-            path: path.to_owned(),
-            width,
-            height,
-            full_size: upright(self.source.size()),
-            rgba8,
-            format: ImageFormat::Jpeg,
-            jpeg: None,
-        })
+        to_display(
+            &mut dst[..expected],
+            self.source.icc_profile(),
+            ColorSpaceHint::Unknown,
+        );
+        Ok(Some((
+            ViewerMeta {
+                path: path.to_owned(),
+                width,
+                height,
+                full_size: upright(self.source.size()),
+                format: ImageFormat::Jpeg,
+            },
+            target,
+        )))
     }
+}
+
+fn jpeg_region_into(
+    source: &JpegSource,
+    rect: [u32; 4],
+    (dst_w, dst_h): (u32, u32),
+    dst: &mut [u8],
+    cancelled: &dyn Fn() -> bool,
+) -> Result<bool, ViewerError> {
+    let [_, _, w, h] = rect;
+    let mut scaler =
+        AreaDownscaler::new((w, h), (dst_w, dst_h)).map_err(|_| ViewerError::CorruptData)?;
+    let finished = source
+        .read_rows_cancellable(rect, cancelled, |row| {
+            scaler.push_rgba_row(row, true, dst);
+        })
+        .map_err(|e| ViewerError::from_decode_kind(e.kind(), e.to_string()))?;
+    Ok(finished)
 }
 
 /// Loads unmatched poison keys recorded in `poison_journal_path` without
@@ -345,6 +471,30 @@ pub fn fast_open_image(
     open_pixels(path, max_pixels, short_edge, poison_journal_path, true)
 }
 
+/// Decodes `path` directly into a caller-allocated RGBA8 buffer (eliminating
+/// an intermediate full-frame copy into e.g. Slint's `SharedPixelBuffer`).
+///
+/// Returns `Ok(None)` when `cancelled()` becomes `true` before decoding finishes.
+/// The `alloc` callback receives the final upright `(width, height)` and must
+/// return a [`RgbaTarget`] whose mutable slice holds at least `width * height * 4` bytes.
+pub fn fast_open_image_into<T: RgbaTarget>(
+    path: &Path,
+    max_pixels: u64,
+    short_edge: Option<u32>,
+    poison_journal_path: Option<&Path>,
+    cancelled: &dyn Fn() -> bool,
+    alloc: impl FnOnce(u32, u32) -> T,
+) -> Result<Option<(ViewerMeta, T)>, ViewerError> {
+    open_pixels_into(
+        path,
+        max_pixels,
+        short_edge,
+        poison_journal_path,
+        cancelled,
+        alloc,
+    )
+}
+
 /// The CPU detail backing stays on the decode worker. Never send this buffer to the renderer.
 pub fn detail_source(
     path: &Path,
@@ -354,6 +504,245 @@ pub fn detail_source(
     open_pixels(path, DEFAULT_VIEWER_MAX_PIXELS, short_edge, journal, false)
 }
 
+fn target_for_size(w: u32, h: u32, short_edge: Option<u32>, upload: bool) -> (u32, u32) {
+    let has = w.min(h);
+    let edge = short_edge.map_or(has, |edge| edge_to_keep(edge, has));
+    let target = cover_size(w, h, edge);
+    if upload {
+        bounded(target, texture_edge())
+    } else {
+        target
+    }
+}
+
+fn finalize_target<T: RgbaTarget>(
+    path: &Path,
+    format: ImageFormat,
+    meta: DecodedMeta,
+    mut target: T,
+) -> Result<(ViewerMeta, T), ViewerError> {
+    let full_size = if meta.orientation.swaps_axes() {
+        (meta.source_size.1, meta.source_size.0)
+    } else {
+        meta.source_size
+    };
+    let expected = meta.width as usize * meta.height as usize * 4;
+    let dst = target.as_bytes_mut();
+    if dst.len() < expected {
+        return Err(ViewerError::CorruptData);
+    }
+    let (width, height) = orient_in_place(
+        meta.width,
+        meta.height,
+        &mut dst[..expected],
+        meta.orientation,
+    );
+    to_display(
+        &mut dst[..expected],
+        meta.icc_profile.as_deref(),
+        meta.color_hint,
+    );
+    if format != ImageFormat::Jpeg {
+        albumen_thumb::premultiply(&mut dst[..expected]);
+    }
+    Ok((
+        ViewerMeta {
+            path: path.to_path_buf(),
+            width,
+            height,
+            full_size,
+            format,
+        },
+        target,
+    ))
+}
+
+fn check_open_prelude(
+    path: &Path,
+    poison_journal_path: Option<&Path>,
+) -> Result<(ImageFormat, Option<PoisonKey>, Option<PoisonJournal>), ViewerError> {
+    let poisoned = known_crashes(poison_journal_path);
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+    let format = ImageFormat::from_extension(ext);
+    if format == ImageFormat::Unknown {
+        return Err(ViewerError::UnsupportedFormat);
+    }
+    let meta_key = poison_key(VIEWER_POISON_SCOPE, path);
+    if let Some(key) = meta_key
+        && poisoned.contains(&key)
+    {
+        return Err(ViewerError::Poisoned);
+    }
+    let journal = poison_journal_path.and_then(|p| PoisonJournal::open(p).ok());
+    Ok((format, meta_key, journal))
+}
+
+fn open_pixels_into<T: RgbaTarget>(
+    path: &Path,
+    max_pixels: u64,
+    short_edge: Option<u32>,
+    poison_journal_path: Option<&Path>,
+    cancelled: &dyn Fn() -> bool,
+    alloc: impl FnOnce(u32, u32) -> T,
+) -> Result<Option<(ViewerMeta, T)>, ViewerError> {
+    if cancelled() {
+        return Ok(None);
+    }
+    let (format, meta_key, journal) = check_open_prelude(path, poison_journal_path)?;
+    let _poison_guard = journal.as_ref().zip(meta_key).and_then(|(journal, key)| {
+        match format {
+            ImageFormat::Heif | ImageFormat::Avif => journal.guard(key),
+            _ => journal.guard_without_sync(key),
+        }
+        .ok()
+    });
+
+    let req = DecodeRequest {
+        path: Some(path.to_path_buf()),
+        bytes: None,
+        format,
+        short_edge,
+        max_pixels,
+        is_cloud_placeholder: false,
+    };
+    let mut target_size = |w, h| target_for_size(w, h, short_edge, true);
+    let map_err =
+        |e: albumen_decode::DecodeError| ViewerError::from_decode_kind(e.kind(), e.to_string());
+    let mut sink = TargetSink::new(alloc);
+
+    let meta = match format {
+        ImageFormat::Png => PngDecoder
+            .decode_into_sink(&req, &mut target_size, cancelled, &mut sink)
+            .map_err(map_err)?,
+        ImageFormat::WebP => WebpDecoder
+            .decode_into_sink(&req, &mut target_size, cancelled, &mut sink)
+            .map_err(map_err)?,
+        ImageFormat::Gif => GifDecoder
+            .decode_into_sink(&req, &mut target_size, cancelled, &mut sink)
+            .map_err(map_err)?,
+        ImageFormat::Jpeg => {
+            if let Some(edge) = short_edge {
+                match JpegDecoder
+                    .try_decode_scaled_sink(&req, edge, &mut target_size, cancelled, &mut sink)
+                    .map_err(map_err)?
+                {
+                    ScaledDecode::Decoded(meta) => Some(meta),
+                    ScaledDecode::Cancelled => return Ok(None),
+                    ScaledDecode::NeedsFull => {
+                        let source = JpegSource::open(&req).map_err(map_err)?;
+                        let (w, h) = source.size();
+                        if u64::from(w) * u64::from(h) > 8 * 1024 * 1024 {
+                            let alloc = sink.alloc.take().ok_or(ViewerError::CorruptData)?;
+                            let (uw, uh) = if source.orientation().swaps_axes() {
+                                (h, w)
+                            } else {
+                                (w, h)
+                            };
+                            let output = target_size(uw, uh);
+                            let jpeg = StreamingJpeg {
+                                source,
+                                journal: None,
+                                key: None,
+                            };
+                            return jpeg.tile_into(
+                                path,
+                                Detail {
+                                    rect: [0, 0, uw, uh],
+                                    output,
+                                },
+                                cancelled,
+                                alloc,
+                            );
+                        }
+                        JpegDecoder
+                            .decode_full_sink(&req, &mut target_size, cancelled, &mut sink)
+                            .map_err(map_err)?
+                    }
+                }
+            } else {
+                let source = JpegSource::open(&req).map_err(map_err)?;
+                let (w, h) = source.size();
+                if u64::from(w) * u64::from(h) > 8 * 1024 * 1024 {
+                    let alloc = sink.alloc.take().ok_or(ViewerError::CorruptData)?;
+                    let (uw, uh) = if source.orientation().swaps_axes() {
+                        (h, w)
+                    } else {
+                        (w, h)
+                    };
+                    let output = target_size(uw, uh);
+                    let jpeg = StreamingJpeg {
+                        source,
+                        journal: None,
+                        key: None,
+                    };
+                    return jpeg.tile_into(
+                        path,
+                        Detail {
+                            rect: [0, 0, uw, uh],
+                            output,
+                        },
+                        cancelled,
+                        alloc,
+                    );
+                }
+                JpegDecoder
+                    .decode_full_sink(&req, &mut target_size, cancelled, &mut sink)
+                    .map_err(map_err)?
+            }
+        }
+        _ => {
+            let registry = DecoderRegistry::default_registry();
+            let decoded = registry.decode(&req).map_err(map_err)?;
+            if cancelled() {
+                return Ok(None);
+            }
+            let (dst_w, dst_h) = target_size(decoded.width, decoded.height);
+            let dst = sink
+                .alloc(dst_w, dst_h, decoded.orientation)
+                .ok_or(ViewerError::CorruptData)?;
+            let expected = dst_w as usize * dst_h as usize * 4;
+            if dst.len() < expected {
+                return Err(ViewerError::CorruptData);
+            }
+            if (dst_w, dst_h) == (decoded.width, decoded.height) {
+                dst[..expected].copy_from_slice(&decoded.rgba);
+            } else {
+                let mut scaler =
+                    AreaDownscaler::new((decoded.width, decoded.height), (dst_w, dst_h))
+                        .map_err(|e| ViewerError::Decode(e.to_string()))?;
+                let stride = decoded.width as usize * 4;
+                for y in 0..decoded.height as usize {
+                    if cancelled() {
+                        return Ok(None);
+                    }
+                    scaler.push_rgba_row(
+                        &decoded.rgba[y * stride..(y + 1) * stride],
+                        false,
+                        &mut dst[..expected],
+                    );
+                }
+            }
+            Some(DecodedMeta {
+                width: dst_w,
+                height: dst_h,
+                source_size: decoded.source_size,
+                orientation: decoded.orientation,
+                icc_profile: decoded.icc_profile,
+                color_hint: decoded.color_hint,
+            })
+        }
+    };
+
+    let Some(meta) = meta else {
+        return Ok(None);
+    };
+    if cancelled() {
+        return Ok(None);
+    }
+    let target = sink.target.ok_or(ViewerError::CorruptData)?;
+    Ok(Some(finalize_target(path, format, meta, target)?))
+}
+
 fn open_pixels(
     path: &Path,
     max_pixels: u64,
@@ -361,22 +750,7 @@ fn open_pixels(
     poison_journal_path: Option<&Path>,
     upload: bool,
 ) -> Result<ViewerFrame, ViewerError> {
-    let poisoned = known_crashes(poison_journal_path);
-    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-    let format = ImageFormat::from_extension(ext);
-    if format == ImageFormat::Unknown {
-        return Err(ViewerError::UnsupportedFormat);
-    }
-
-    let meta_key = poison_key(VIEWER_POISON_SCOPE, path);
-
-    if let Some(key) = meta_key
-        && poisoned.contains(&key)
-    {
-        return Err(ViewerError::Poisoned);
-    }
-
-    let journal = poison_journal_path.and_then(|p| PoisonJournal::open(p).ok());
+    let (format, meta_key, journal) = check_open_prelude(path, poison_journal_path)?;
     let _poison_guard = journal.as_ref().zip(meta_key).and_then(|(journal, key)| {
         // Only system codecs can take down the whole computer. Waiting for the disk with
         // every photo would be felt when going through a folder.
@@ -387,103 +761,175 @@ fn open_pixels(
         .ok()
     });
 
-    let registry = DecoderRegistry::default_registry();
-    let mut req = DecodeRequest::from_path(path.to_path_buf(), format, max_pixels);
-    req.short_edge = short_edge;
-    if format == ImageFormat::Jpeg && (!upload || short_edge.is_none_or(|edge| edge >= 1000)) {
-        let source = JpegSource::open(&req)
-            .map_err(|e| ViewerError::from_decode_kind(e.kind(), e.to_string()))?;
+    let map_err =
+        |e: albumen_decode::DecodeError| ViewerError::from_decode_kind(e.kind(), e.to_string());
+    let req = DecodeRequest {
+        path: Some(path.to_path_buf()),
+        bytes: None,
+        format,
+        short_edge,
+        max_pixels,
+        is_cloud_placeholder: false,
+    };
+
+    if format == ImageFormat::Jpeg && !upload {
+        let source = JpegSource::open(&req).map_err(map_err)?;
         let (width, height) = source.size();
         let (width, height) = if source.orientation().swaps_axes() {
             (height, width)
         } else {
             (width, height)
         };
-        let full_size = (width, height);
-        if !upload {
-            return Ok(ViewerFrame {
-                path: path.to_owned(),
-                width,
-                height,
-                full_size,
-                rgba8: Vec::new(),
-                format,
-                jpeg: Some(Arc::new(StreamingJpeg {
-                    source,
-                    journal: poison_journal_path.map(Path::to_owned),
-                    key: meta_key,
-                })),
-            });
-        }
-        // A large half-size decode can hold multiple intermediate planes.
-        // At smaller IDCT scales the existing reduced path is fast and bounded.
-        let short = width.min(height);
-        if u64::from(width) * u64::from(height) > 8 * 1024 * 1024
-            && short_edge.is_none_or(|edge| edge > short / 4)
-        {
-            let edge = short_edge.map_or(short, |v| edge_to_keep(v, short));
-            let output = bounded(cover_size(width, height, edge), texture_edge());
+        return Ok(ViewerFrame {
+            path: path.to_owned(),
+            width,
+            height,
+            full_size: (width, height),
+            rgba8: Vec::new(),
+            format,
+            jpeg: Some(Arc::new(StreamingJpeg {
+                source,
+                journal: poison_journal_path.map(Path::to_owned),
+                key: meta_key,
+            })),
+        });
+    }
+
+    if upload
+        && format == ImageFormat::Jpeg
+        && let Some(edge) = short_edge
+        && let ScaledDecode::Decoded(decoded) = JpegDecoder
+            .try_decode_scaled_owned(&req, edge, &|| false)
+            .map_err(map_err)?
+    {
+        let target = target_for_size(decoded.width, decoded.height, short_edge, true);
+        let pixels = if (decoded.width, decoded.height) == target {
+            decoded.rgba
+        } else {
+            downscale_rgba((decoded.width, decoded.height), &decoded.rgba, target)
+                .map_err(|e| ViewerError::Decode(e.to_string()))?
+        };
+        let meta = DecodedMeta {
+            width: target.0,
+            height: target.1,
+            source_size: decoded.source_size,
+            orientation: decoded.orientation,
+            icc_profile: decoded.icc_profile,
+            color_hint: decoded.color_hint,
+        };
+        let (vm, rgba8) = finalize_target(path, format, meta, pixels)?;
+        return Ok(ViewerFrame {
+            path: vm.path,
+            width: vm.width,
+            height: vm.height,
+            full_size: vm.full_size,
+            rgba8,
+            format: vm.format,
+            jpeg: None,
+        });
+    }
+
+    if upload && format == ImageFormat::Jpeg {
+        let source = JpegSource::open(&req).map_err(map_err)?;
+        let (width, height) = source.size();
+        if u64::from(width) * u64::from(height) > 8 * 1024 * 1024 {
+            let (uw, uh) = if source.orientation().swaps_axes() {
+                (height, width)
+            } else {
+                (width, height)
+            };
+            let output = target_for_size(uw, uh, short_edge, true);
             let jpeg = StreamingJpeg {
                 source,
                 journal: None,
                 key: None,
             };
-            return jpeg.tile(
+            let Some((vm, rgba8)) = jpeg.tile_into(
                 path,
                 Detail {
-                    rect: [0, 0, width, height],
+                    rect: [0, 0, uw, uh],
                     output,
                 },
-            );
+                &|| false,
+                alloc_vec,
+            )?
+            else {
+                return Err(ViewerError::CorruptData);
+            };
+            return Ok(ViewerFrame {
+                path: vm.path,
+                width: vm.width,
+                height: vm.height,
+                full_size: vm.full_size,
+                rgba8,
+                format: vm.format,
+                jpeg: None,
+            });
         }
     }
-    if short_edge.is_some() && format == ImageFormat::Jpeg {
-        // Only with the whole file in memory can the decoder leave out detail.
-        req.bytes = read_local_file(path, MAX_IN_MEMORY).ok().flatten();
-    }
-    let decoded = registry
-        .decode(&req)
-        .map_err(|e| ViewerError::from_decode_kind(e.kind(), e.to_string()))?;
 
-    // Free encoded input before the pixels may be needed twice.
-    drop(req);
-    let full_size = if decoded.orientation.swaps_axes() {
-        (decoded.source_size.1, decoded.source_size.0)
-    } else {
-        decoded.source_size
-    };
-    let has = decoded.width.min(decoded.height);
-    let edge = short_edge.map_or(has, |edge| edge_to_keep(edge, has));
-    let size = (decoded.width, decoded.height);
-    let mut target = cover_size(size.0, size.1, edge);
-    if upload {
-        target = bounded(target, texture_edge());
+    if upload
+        && matches!(
+            format,
+            ImageFormat::Png | ImageFormat::WebP | ImageFormat::Gif
+        )
+    {
+        let mut target_size = |w, h| target_for_size(w, h, short_edge, true);
+        let mut sink = TargetSink::new(alloc_vec);
+        let decoded = match format {
+            ImageFormat::Png => PngDecoder
+                .decode_into_sink(&req, &mut target_size, &|| false, &mut sink)
+                .map_err(map_err)?,
+            ImageFormat::WebP => WebpDecoder
+                .decode_into_sink(&req, &mut target_size, &|| false, &mut sink)
+                .map_err(map_err)?,
+            _ => GifDecoder
+                .decode_into_sink(&req, &mut target_size, &|| false, &mut sink)
+                .map_err(map_err)?,
+        };
+        let Some(meta) = decoded else {
+            return Err(ViewerError::CorruptData);
+        };
+        let pixels = sink.target.ok_or(ViewerError::CorruptData)?;
+        let (vm, rgba8) = finalize_target(path, format, meta, pixels)?;
+        return Ok(ViewerFrame {
+            path: vm.path,
+            width: vm.width,
+            height: vm.height,
+            full_size: vm.full_size,
+            rgba8,
+            format: vm.format,
+            jpeg: None,
+        });
     }
+
+    let registry = DecoderRegistry::default_registry();
+    let decoded = registry.decode(&req).map_err(map_err)?;
+    drop(req);
+    let size = (decoded.width, decoded.height);
+    let target = target_for_size(size.0, size.1, short_edge, upload);
     let pixels = if size == target {
         decoded.rgba
     } else {
         downscale_rgba(size, &decoded.rgba, target)
             .map_err(|e| ViewerError::Decode(e.to_string()))?
     };
-    let (width, height, mut rgba8) =
-        apply_orientation_rgba_owned(target.0, target.1, pixels, decoded.orientation)
-            .map_err(|e| ViewerError::Decode(e.to_string()))?;
-    to_display(
-        &mut rgba8,
-        decoded.icc_profile.as_deref(),
-        decoded.color_hint,
-    );
-    if format != ImageFormat::Jpeg {
-        albumen_thumb::premultiply(&mut rgba8);
-    }
-
+    let meta = DecodedMeta {
+        width: target.0,
+        height: target.1,
+        source_size: decoded.source_size,
+        orientation: decoded.orientation,
+        icc_profile: decoded.icc_profile,
+        color_hint: decoded.color_hint,
+    };
+    let (vm, rgba8) = finalize_target(path, format, meta, pixels)?;
     Ok(ViewerFrame {
-        path: path.to_path_buf(),
-        width,
-        height,
-        full_size,
+        path: vm.path,
+        width: vm.width,
+        height: vm.height,
+        full_size: vm.full_size,
         rgba8,
-        format,
+        format: vm.format,
         jpeg: None,
     })
 }
@@ -822,6 +1268,7 @@ fn sanitize_dim(v: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use albumen_thumb::apply_orientation_rgba_owned;
 
     #[test]
     fn detail_never_uploads_the_full_sensor_or_an_oversized_panorama() {
@@ -1200,5 +1647,82 @@ mod tests {
         .expect_err("poisoned file must be blocked");
         assert!(matches!(err, ViewerError::Poisoned));
         assert_eq!(fs::metadata(&journal_path).unwrap().len(), before_len);
+    }
+
+    #[test]
+    fn fast_open_image_into_and_extract_into_match_owned_and_cancel_cleanly() {
+        struct CustomBuf(Vec<u8>);
+        impl RgbaTarget for CustomBuf {
+            fn as_bytes_mut(&mut self) -> &mut [u8] {
+                &mut self.0
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let (width, height) = (120u32, 80u32);
+        let rgba: Vec<u8> = (0..width * height)
+            .flat_map(|i| [(i * 7) as u8, (i * 13) as u8, (i * 29) as u8, 255])
+            .collect();
+        let jpg_path = dir.path().join("sample.jpg");
+        let jpeg = albumen_thumb::encode_srgb_jpeg(width, height, &rgba, 92).unwrap();
+        std::io::Write::write_all(&mut fs::File::create(&jpg_path).unwrap(), &jpeg).unwrap();
+
+        let expected =
+            fast_open_image(&jpg_path, DEFAULT_VIEWER_MAX_PIXELS, Some(40), None).unwrap();
+        let mut alloc_dims = None;
+        let (meta, buf) = fast_open_image_into(
+            &jpg_path,
+            DEFAULT_VIEWER_MAX_PIXELS,
+            Some(40),
+            None,
+            &|| false,
+            |w, h| {
+                alloc_dims = Some((w, h));
+                CustomBuf(vec![0u8; w as usize * h as usize * 4])
+            },
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(alloc_dims, Some((expected.width, expected.height)));
+        assert_eq!((meta.width, meta.height), (expected.width, expected.height));
+        assert_eq!(meta.full_size, expected.full_size);
+        assert_eq!(buf.0, expected.rgba8);
+
+        let cancelled = fast_open_image_into(
+            &jpg_path,
+            DEFAULT_VIEWER_MAX_PIXELS,
+            Some(40),
+            None,
+            &|| true,
+            |w, h| CustomBuf(vec![0u8; w as usize * h as usize * 4]),
+        )
+        .unwrap();
+        assert!(cancelled.is_none());
+
+        let source = detail_source(&jpg_path, None, None).unwrap();
+        let detail = Detail {
+            rect: [10, 12, 48, 32],
+            output: (24, 16),
+        };
+        let exp_tile = detail.extract(&source).unwrap();
+        let (tile_meta, tile_buf) = detail
+            .extract_into(&source, &|| false, |w, h| {
+                CustomBuf(vec![0u8; w as usize * h as usize * 4])
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (tile_meta.width, tile_meta.height),
+            (exp_tile.width, exp_tile.height)
+        );
+        assert_eq!(tile_buf.0, exp_tile.rgba8);
+        assert!(
+            detail
+                .extract_into(&source, &|| true, |w, h| {
+                    CustomBuf(vec![0u8; w as usize * h as usize * 4])
+                })
+                .unwrap()
+                .is_none()
+        );
     }
 }

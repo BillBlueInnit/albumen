@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use albumen_db::{FileContents, ItemSearchMeta, PendingItem, VideoContents};
-use albumen_decode::{DecodeRequest, DecoderRegistry};
+use albumen_decode::{DecodeRequest, DecoderRegistry, PngDecoder, WebpDecoder};
 use albumen_jobs::{PoisonJournal, PoisonKey};
 use albumen_metadata::{MetadataSnapshot, detect_format_from_bytes, read_embedded_fields};
 use albumen_model::{
@@ -15,8 +15,8 @@ use albumen_model::{
 };
 use albumen_scan::{compute_content_hash, hash_bytes, open_local, read_local_file};
 use albumen_thumb::{
-    BuiltThumbnail, PackWriter, ThumbError, build_thumbnail_from_rgba, decode_and_build_thumbnail,
-    encode_frame_bytes,
+    BuiltThumbnail, PackWriter, ThumbError, build_thumbnail_from_decoded,
+    build_thumbnail_from_rgba, decode_and_build_thumbnail, encode_frame_bytes,
 };
 
 use crate::capture_time::{capture_time, container_time};
@@ -107,7 +107,25 @@ impl ReadContext {
             max_pixels: self.max_pixels,
             is_cloud_placeholder: false,
         };
-        let built = decode_and_build_thumbnail(&self.decoders, &request, ThumbTier::Grid);
+        let built = match format {
+            ImageFormat::Png | ImageFormat::WebP => {
+                let target = |w, h| ThumbTier::Grid.target_size(w, h);
+                let alloc = |w: u32, h: u32, _| vec![0u8; w as usize * h as usize * 4];
+                let decoded = if format == ImageFormat::Png {
+                    PngDecoder.decode_into(&request, target, &|| false, alloc)
+                } else {
+                    WebpDecoder.decode_into(&request, target, &|| false, alloc)
+                };
+                match decoded {
+                    Ok(Some((meta, rgba))) => {
+                        build_thumbnail_from_decoded(meta.with_rgba(rgba), ThumbTier::Grid)
+                    }
+                    Ok(None) => return None,
+                    Err(err) => Err(ThumbError::Decode(err)),
+                }
+            }
+            _ => decode_and_build_thumbnail(&self.decoders, &request, ThumbTier::Grid),
+        };
         drop(request);
         guard.finish().ok()?;
 
