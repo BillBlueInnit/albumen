@@ -164,6 +164,7 @@ dependencies = [
  "slint",
  "slint-borderless",
  "slint-build",
+ "tracing",
  "winresource",
 ]
 
