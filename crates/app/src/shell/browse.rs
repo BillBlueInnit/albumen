@@ -185,6 +185,7 @@ impl AppShell {
 
     fn go_to(&self, spot: Spot) {
         let before = self.browse.spot.replace(spot.clone());
+        eprintln!("T   go_to {:?} -> {:?}", before.album, spot.album);
         if before == spot {
             return;
         }
@@ -329,8 +330,10 @@ impl AppShell {
     /// Shows the current place, after moving there or after the library changed.
     pub(super) fn show_place(&self) {
         let Ok(mut grid) = self.grid.try_borrow_mut() else {
+            eprintln!("T   show_place: BUSY");
             return;
         };
+        eprintln!("T   show_place {:?}", self.browse.album());
         let collection = self.collection();
         if let Some(collection) = &collection {
             grid.open(collection.clone());

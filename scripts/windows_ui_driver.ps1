@@ -460,7 +460,8 @@ function Start-IsolatedAppInstance {
         'check_updates_on_startup = false'
     ) -join "`n"
     [System.IO.File]::WriteAllText((Join-Path $dataDir 'config.toml'), $config, [System.Text.UTF8Encoding]::new($false))
-    $p = Start-Process -FilePath $runExe -WorkingDirectory $runDir -ArgumentList (@('--theme', $Theme) + $ExtraArgs) -PassThru
+    $p = Start-Process -FilePath $runExe -WorkingDirectory $runDir -ArgumentList (@('--theme', $Theme) + $ExtraArgs) -PassThru `
+        -RedirectStandardError (Join-Path $runDir 'stderr.log') -RedirectStandardOutput (Join-Path $runDir 'stdout.log')
     $handle = Wait-AppWindow -Process $p
     [void][AlbumenUiWin32]::ForceForeground($handle)
     $ci = Get-WindowClientInfo $handle
@@ -468,6 +469,19 @@ function Start-IsolatedAppInstance {
     Start-Sleep -Milliseconds 150
     [void][AlbumenUiWin32]::ForceForeground($handle)
     return [pscustomobject]@{ Process = $p; Handle = $handle; RunDir = $runDir }
+}
+
+function Write-AppTrace {
+    param($Instance, [int] $Lines = 120)
+    $path = Join-Path $Instance.RunDir 'stderr.log'
+    try {
+        $stream = [System.IO.File]::Open($path, 'Open', 'Read', 'ReadWrite')
+        $text = (New-Object System.IO.StreamReader($stream)).ReadToEnd()
+        $stream.Dispose()
+        Write-Host "--- the last things the app has heard"
+        $text -split "`n" | Select-Object -Last $Lines | ForEach-Object { Write-Host $_.TrimEnd() }
+        Write-Host '---'
+    } catch { Write-Warning $_ }
 }
 
 function Close-IsolatedAppInstance {

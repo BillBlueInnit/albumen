@@ -235,6 +235,7 @@ export component AppWindow inherits Window {
                 return EventResult.reject;
             }
             if event.text == Key.Space {
+                debug("T   space", event.repeat, Peek.held, root.covered, Peek.by-pointer, root.on-page(), watch.has-hover, watch.mouse-x, watch.mouse-y);
                 if event.repeat || Peek.held { return root.space-taken || Peek.held ? EventResult.accept : EventResult.reject; }
                 root.space-taken = !event.modifiers.control && !event.modifiers.shift && !event.modifiers.alt
                     && !event.modifiers.meta && root.look();

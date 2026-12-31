@@ -629,6 +629,17 @@ mod win_subclass {
             Rc::clone(&borrowed)
         };
 
+        // TRACE: taken out again before the release.
+        if matches!(
+            msg,
+            0x0006 | 0x0007 | 0x0008 | 0x001F | 0x0100 | 0x0101 | 0x0200..=0x0203 | 0x0215 | 0x02A3
+        ) {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() % 1_000_000);
+            let (x, y) = (lparam.0 & 0xffff, (lparam.0 >> 16) & 0xffff);
+            eprintln!("T {now} win msg={msg:#x} w={:#x} at {x},{y}", wparam.0);
+        }
         crate::touchpad::on_message(hwnd, msg, lparam);
         if msg == WM_NCHITTEST && state.fullscreen.get() {
             return LRESULT(HTCLIENT as isize);

@@ -316,7 +316,7 @@ function Test-AlbumenSpaceQuickLook {
                     }
                     # The clicks alone, to tell a lost click from a look that did not end.
                     $lost = 0
-                    for ($click = 0; $click -lt 30; $click++) {
+                    for ($click = 0; $click -lt 60; $click++) {
                         $albumY = if (($click % 2) -eq 0) { $layout.FirstAlbumY } else { $layout.SecondAlbumY }
                         Invoke-ClientClick $ci 100.0 $albumY
                         Move-ClientPointer $ci $layout.Tile0X $layout.Tile0Y
@@ -324,9 +324,10 @@ function Test-AlbumenSpaceQuickLook {
                         if (-not (Test-ColorClose (Read-QuickSample $ci $layout).Center $albumBase[$albumY].Center 24.0)) {
                             $lost++
                             Write-Host "Click $click had no effect: $([AlbumenUiWin32]::InputState($hwnd))"
+                            Write-AppTrace $inst 40
                         }
                     }
-                    Write-Host "Clicks on albums without effect: $lost of 30"
+                    Write-Host "Clicks on albums without effect: $lost of 60"
                 }
 
                 if ($seq -eq 'switch-window-back-space') {
@@ -470,6 +471,8 @@ $f.Show()
                 if ($env:GITHUB_STEP_SUMMARY) { $line | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8 }
                 $allLatencies[$seq] = $line
             } catch {
+                Write-Host "At the failure: $([AlbumenUiWin32]::InputState($hwnd))"
+                Write-AppTrace $inst
                 $failShot = Join-Path $failureDir ($seq + '-iteration-aborted-state.png')
                 try { Save-WindowImage $hwnd $failShot } catch { Write-Warning $_ }
                 throw
