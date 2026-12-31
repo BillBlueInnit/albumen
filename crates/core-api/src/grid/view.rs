@@ -166,7 +166,7 @@ impl Snapshot {
                 is_offline: !root.is_online,
             })
             .collect();
-        for row in &self.rows {
+        for row in self.rows.iter() {
             if let Some(folder) = folders.get_mut(usize::from(row.root)) {
                 folder.add(row.id, row.has_picture());
             }
@@ -180,8 +180,13 @@ impl Snapshot {
             return Vec::new();
         };
         let mut folders: BTreeMap<&str, FolderSummary> = BTreeMap::new();
-        for row in self.rows.iter().filter(|row| usize::from(row.root) == root) {
-            let Some(rest) = below(&row.rel_path, dir) else {
+        for (i, row) in self
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| usize::from(row.root) == root)
+        {
+            let Some(rest) = below(self.rows.path(i), dir) else {
                 continue;
             };
             let Some((name, _)) = rest.split_once('/') else {
@@ -209,15 +214,12 @@ impl Snapshot {
     /// All folders with photos at any depth, each right before the folders inside of it.
     pub(super) fn folder_tree(&self) -> Vec<FolderSummary> {
         let mut tree = self.root_folders();
-        // Photos are counted per folder first. There are far fewer folders than photos.
-        let mut direct: HashMap<(u16, &str), usize> = HashMap::new();
-        for row in &self.rows {
-            if let Some((dir, _)) = row.rel_path.rsplit_once('/') {
-                *direct.entry((row.root, dir)).or_default() += 1;
-            }
-        }
         let mut counts: HashMap<(u16, &str), usize> = HashMap::new();
-        for ((root, dir), count) in direct {
+        for (root, path, rows) in self.album_paths() {
+            let Some((dir, _)) = path.rsplit_once('/') else {
+                continue;
+            };
+            let count = rows.len();
             let mut above = Some(dir);
             while let Some(dir) = above {
                 *counts.entry((root, dir)).or_default() += count;
@@ -245,11 +247,28 @@ impl Snapshot {
         tree
     }
 
-    fn folder_rows(&self, volume: VolumeId, dir: &str) -> Vec<u32> {
-        let root = self.roots.iter().position(|root| root.volume == volume);
-        self.rows_where(|row| {
-            Some(usize::from(row.root)) == root && below(&row.rel_path, dir).is_some()
+    /// One representative file per immediate parent, with all its timeline
+    /// positions. Prefix matching is identical for every photo in that album.
+    fn album_paths(&self) -> impl Iterator<Item = (u16, &str, &[u32])> {
+        self.albums.iter().filter_map(|album| {
+            let first = *album.rows.first()? as usize;
+            Some((
+                self.rows[first].root,
+                self.rows.path(first),
+                album.rows.as_slice(),
+            ))
         })
+    }
+
+    fn folder_rows(&self, volume: VolumeId, dir: &str) -> Vec<u32> {
+        let mut result = Vec::new();
+        for (root, path, rows) in self.album_paths() {
+            if self.roots[usize::from(root)].volume == volume && below(path, dir).is_some() {
+                result.extend_from_slice(rows);
+            }
+        }
+        result.sort_unstable();
+        result
     }
 
     fn cover(&self, rows: impl Iterator<Item = u32> + Clone) -> Option<FileId> {

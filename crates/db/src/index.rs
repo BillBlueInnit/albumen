@@ -368,13 +368,15 @@ impl IndexDb {
     }
 }
 
-/// Opens a concurrent read-only connection to `cache/index.db` with a 16 MiB cache.
+/// Opens a concurrent read-only connection to `cache/index.db` with a 2 MiB page cache.
+/// Timeline reads stream in rowid order. Avoid retaining a writer-sized cache
+/// alongside the in-memory snapshot on every reader.
 pub fn open_index_reader(db_path: &Path) -> Result<IndexReader, DbError> {
     let conn = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .map_err(map_sqlite)?;
     conn.execute_batch(
         "PRAGMA busy_timeout = 5000;
-         PRAGMA cache_size = -16384;",
+         PRAGMA cache_size = -2048;",
     )
     .map_err(map_sqlite)?;
     Ok(IndexReader { conn })
@@ -418,20 +420,62 @@ impl IndexReader {
         volume: VolumeId,
         after: FileId,
     ) -> Result<Vec<ItemRecord>, DbError> {
+        let mut items = Vec::new();
+        self.visit_page(volume, after, |row| {
+            items.push(row_to_item(row)?);
+            Ok(())
+        })?;
+        Ok(items)
+    }
+
+    /// Stream a page into the timeline without allocating a path, hash and
+    /// full ItemRecord per photo. The cursor always advances past skipped rows.
+    pub fn visit_timeline_page(
+        &self,
+        volume: VolumeId,
+        after: FileId,
+        mut visit: impl FnMut(MediaEntry, &str, Option<ThumbLocation>, Option<u32>),
+    ) -> Result<Option<FileId>, DbError> {
+        let mut last = None;
+        self.visit_page(volume, after, |row| {
+            let entry = row_to_entry(row)?;
+            last = Some(entry.id);
+            visit(
+                entry,
+                row.get_ref(2)?.as_str()?,
+                read_thumb_loc(row, 17, 18, 19)?,
+                row.get::<_, Option<i64>>(24)?
+                    .and_then(|ms| u32::try_from(ms).ok()),
+            );
+            Ok(())
+        })?;
+        Ok(last)
+    }
+
+    fn visit_page(
+        &self,
+        volume: VolumeId,
+        after: FileId,
+        mut visit: impl FnMut(&Row<'_>) -> rusqlite::Result<()>,
+    ) -> Result<(), DbError> {
         // Without this hint SQLite can choose idx_files_dir, then sort the
         // remaining volume into a temporary B-tree for every page. The integer
         // primary key is the rowid, so NOT INDEXED still permits a range seek.
         let sql = format!(
-            "SELECT {ITEM_SELECT_COLS} FROM files f NOT INDEXED WHERE f.volume_id=?1 AND f.id>?2 AND f.status != ?3 AND f.photo_id IS NULL ORDER BY f.id LIMIT 1024"
+            "SELECT {ITEM_SELECT_COLS}, f.duration_ms FROM files f NOT INDEXED WHERE f.volume_id=?1 AND f.id>?2 AND f.status != ?3 AND f.photo_id IS NULL ORDER BY f.id LIMIT 1024"
         );
         let mut stmt = self.conn.prepare_cached(&sql).map_err(map_sqlite)?;
-        stmt.query_map(
-            params![volume.0, after.0, file_status_to_i64(FileStatus::Missing)],
-            row_to_item,
-        )
-        .map_err(map_sqlite)?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(map_sqlite)
+        let mut rows = stmt
+            .query(params![
+                volume.0,
+                after.0,
+                file_status_to_i64(FileStatus::Missing)
+            ])
+            .map_err(map_sqlite)?;
+        while let Some(row) = rows.next().map_err(map_sqlite)? {
+            visit(row).map_err(map_sqlite)?;
+        }
+        Ok(())
     }
 
     /// Looks up the cached directory `mtime_ns` for incremental scan pruning.
@@ -1316,10 +1360,11 @@ pub(crate) fn get_item_search_meta_conn(
     .map_err(map_sqlite)
 }
 
-pub(crate) fn row_to_item(row: &Row<'_>) -> rusqlite::Result<ItemRecord> {
-    let hash_bytes: Option<Vec<u8>> = row.get(5)?;
-    let content_hash = hash_bytes
-        .and_then(|bytes| <[u8; 32]>::try_from(bytes.as_slice()).ok())
+fn row_to_entry(row: &Row<'_>) -> rusqlite::Result<MediaEntry> {
+    let content_hash = row
+        .get_ref(5)?
+        .as_blob_or_null()?
+        .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok())
         .map(ContentHash);
     let orient_raw: i64 = row.get(10)?;
     let orient_u8 = u8::try_from(orient_raw).unwrap_or(1);
@@ -1351,6 +1396,11 @@ pub(crate) fn row_to_item(row: &Row<'_>) -> rusqlite::Result<ItemRecord> {
         is_cloud_placeholder: row.get::<_, i64>(16)? != 0,
     };
 
+    Ok(entry)
+}
+
+pub(crate) fn row_to_item(row: &Row<'_>) -> rusqlite::Result<ItemRecord> {
+    let entry = row_to_entry(row)?;
     let grid_thumb = read_thumb_loc(row, 17, 18, 19)?;
     let preview_thumb = read_thumb_loc(row, 20, 21, 22)?;
 

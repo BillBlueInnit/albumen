@@ -370,13 +370,22 @@ impl SharedState {
         index: &IndexReader,
         library: &LibraryDb,
     ) -> Result<bool, DbError> {
-        let snapshot = Snapshot::load(index, library, &visible.online, &visible.configured)?;
-        let mut newest = self.newest.lock().unwrap_or_else(PoisonError::into_inner);
-        let changed = **newest != snapshot;
-        if changed {
-            *newest = Arc::new(snapshot);
+        // Publishers already serialize on visible. Keep comparison and destruction
+        // of the old snapshot out of the lock taken by refresh and the tile workers.
+        let previous = self.newest();
+        let snapshot = Snapshot::load(
+            index,
+            library,
+            &visible.online,
+            &visible.configured,
+            &previous,
+        )?;
+        if *previous == snapshot {
+            return Ok(false);
         }
-        Ok(changed)
+        let next = Arc::new(snapshot);
+        *self.newest.lock().unwrap_or_else(PoisonError::into_inner) = next;
+        Ok(true)
     }
 
     /// Like [`Self::publish`] with connections of its own.
