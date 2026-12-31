@@ -366,6 +366,34 @@ impl WindowThemeGuard {
         )
     }
 
+    /// Registers a callback fired when the window moves to another monitor
+    /// (`WM_MOVE` with a changed `HMONITOR`) or when display configuration or
+    /// DPI changes (`WM_DISPLAYCHANGE`, `WM_DPICHANGED`).
+    ///
+    /// Replaces any previously registered monitor-change callback. Invoked on
+    /// the UI thread after `DefSubclassProc` so `MonitorFromWindow` sees the
+    /// updated window position.
+    #[cfg(windows)]
+    pub fn set_on_monitor_change(&self, on_monitor_change: impl Fn() + 'static) {
+        self.state
+            .on_monitor_change
+            .replace(Some(std::rc::Rc::new(on_monitor_change)));
+    }
+
+    /// Registers what happens after the window has got the keyboard.
+    #[cfg(windows)]
+    pub fn set_on_focus(&self, on_focus: impl Fn() + 'static) {
+        self.state
+            .on_focus
+            .replace(Some(std::rc::Rc::new(on_focus)));
+    }
+
+    /// Clears any previously registered monitor-change callback.
+    #[cfg(windows)]
+    pub fn clear_on_monitor_change(&self) {
+        self.state.on_monitor_change.replace(None);
+    }
+
     /// Non-Windows stub returning `None`.
     #[cfg(not(windows))]
     pub fn attach(_hwnd: isize, _on_change: impl Fn(OsAppearance) + 'static) -> Option<Self> {
@@ -381,6 +409,18 @@ impl WindowThemeGuard {
     ) -> Option<Self> {
         None
     }
+
+    /// Non-Windows no-op stub.
+    #[cfg(not(windows))]
+    pub fn set_on_monitor_change(&self, _on_monitor_change: impl Fn() + 'static) {}
+
+    /// Non-Windows no-op stub.
+    #[cfg(not(windows))]
+    pub fn clear_on_monitor_change(&self) {}
+
+    /// Non-Windows no-op stub.
+    #[cfg(not(windows))]
+    pub fn set_on_focus(&self, _on_focus: impl Fn() + 'static) {}
 
     /// Returns `true` if the subclass listener is currently installed.
     #[cfg(windows)]
@@ -450,18 +490,25 @@ mod win_subclass {
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::rc::Rc;
 
-    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+    use windows::Win32::Graphics::Gdi::{
+        MONITOR_DEFAULTTONEAREST, MonitorFromWindow, ScreenToClient,
+    };
     use windows::Win32::System::Threading::GetCurrentThreadId;
     use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetWindowThreadProcessId, HTCLIENT, IsWindow, IsZoomed, SIZE_MAXIMIZED, SIZE_RESTORED,
-        SPI_SETCLIENTAREAANIMATION, WM_NCDESTROY, WM_NCHITTEST, WM_SETTINGCHANGE, WM_SIZE,
-        WM_SYSCOLORCHANGE,
+        GetMessagePos, GetWindowThreadProcessId, HTCLIENT, IsWindow, IsZoomed, SIZE_MAXIMIZED,
+        SIZE_RESTORED, SPI_SETCLIENTAREAANIMATION, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_KEYDOWN,
+        WM_LBUTTONDOWN, WM_MBUTTONDBLCLK, WM_MOUSEMOVE, WM_MOVE, WM_NCDESTROY, WM_NCHITTEST,
+        WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOLORCHANGE, WM_XBUTTONDBLCLK,
+        WM_XBUTTONDOWN, WindowFromPoint,
     };
 
     use super::{OsAppearance, THEME_SUBCLASS_ID, is_theme_setting_param, query_os_appearance};
 
     const MAX_SETTING_NAME_UNITS: usize = 128;
+    /// Belongs to the common controls, which nothing else here needs.
+    const WM_MOUSELEAVE: u32 = 0x02A3;
 
     thread_local! {
         static SUBCLASSED_HWNDS: RefCell<HashSet<isize>> = RefCell::new(HashSet::new());
@@ -474,6 +521,15 @@ mod win_subclass {
         raw_self: Cell<*const SubclassState>,
         on_change: Box<dyn Fn(OsAppearance)>,
         on_maximized: Option<Box<dyn Fn(bool)>>,
+        pub(super) on_monitor_change: RefCell<Option<Rc<dyn Fn()>>>,
+        pub(super) on_focus: RefCell<Option<Rc<dyn Fn()>>>,
+        last_monitor: Cell<isize>,
+        pointer_has_left: Cell<bool>,
+    }
+
+    fn current_monitor(hwnd: HWND) -> isize {
+        // SAFETY: `hwnd` is the live window receiving the subclass message.
+        unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) }.0 as isize
     }
 
     pub(super) fn install(
@@ -509,6 +565,10 @@ mod win_subclass {
             raw_self: Cell::new(std::ptr::null()),
             on_change,
             on_maximized,
+            on_monitor_change: RefCell::new(None),
+            on_focus: RefCell::new(None),
+            last_monitor: Cell::new(current_monitor(handle)),
+            pointer_has_left: Cell::new(false),
         });
         let raw_ref = Rc::into_raw(Rc::clone(&state));
         state.raw_self.set(raw_ref);
@@ -596,6 +656,22 @@ mod win_subclass {
             return LRESULT(HTCLIENT as isize);
         }
 
+        match msg {
+            WM_MOUSELEAVE => state.pointer_has_left.set(true),
+            WM_MOUSEMOVE => come_back(hwnd, &state, lparam),
+            // Both messages carry the place in the same way.
+            WM_LBUTTONDOWN..=WM_MBUTTONDBLCLK | WM_XBUTTONDOWN..=WM_XBUTTONDBLCLK => {
+                point_at(hwnd, &state, lparam);
+            }
+            // Bit 30 tells that the key was down already.
+            WM_KEYDOWN if lparam.0 & (1 << 30) == 0 => {
+                if let Some(place) = pointer_place(hwnd, &state) {
+                    point_at(hwnd, &state, place);
+                }
+            }
+            _ => {}
+        }
+
         let should_notify = match msg {
             WM_SYSCOLORCHANGE => true,
             WM_SETTINGCHANGE => {
@@ -626,11 +702,81 @@ mod win_subclass {
         // SAFETY: Always delegate message processing down the subclass chain.
         let result = unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
 
+        if matches!(msg, WM_MOVE | WM_DISPLAYCHANGE | WM_DPICHANGED) {
+            let monitor = current_monitor(hwnd);
+            let moved_screen = state.last_monitor.replace(monitor) != monitor;
+            let notify = moved_screen || matches!(msg, WM_DISPLAYCHANGE | WM_DPICHANGED);
+            let cb = notify
+                .then(|| state.on_monitor_change.borrow().clone())
+                .flatten();
+            if let Some(cb) = cb {
+                let _ = catch_unwind(AssertUnwindSafe(|| {
+                    cb();
+                }));
+            }
+        }
+
+        if msg == WM_SETFOCUS {
+            let cb = state.on_focus.borrow().clone();
+            if let Some(cb) = cb {
+                let _ = catch_unwind(AssertUnwindSafe(|| cb()));
+            }
+        }
+
         if msg == WM_NCDESTROY {
             uninstall(&state);
         }
 
         result
+    }
+
+    /// Windows makes the message of a movement up when it is asked for one, which can be after a
+    /// button or a key that was pressed there. The toolkit goes by the last movement and would
+    /// press what was below the pointer before. It ignores a place that it knows.
+    fn point_at(hwnd: HWND, state: &SubclassState, place: LPARAM) {
+        come_back(hwnd, state, place);
+        // SAFETY: a message with values only, for the window whose message is handled right now.
+        unsafe { DefSubclassProc(hwnd, WM_MOUSEMOVE, WPARAM(0), place) };
+    }
+
+    /// The toolkit does not forget the place when the pointer leaves. If it is still there when
+    /// the window comes to the front again, nobody would hear of it. So it comes from beside.
+    fn come_back(hwnd: HWND, state: &SubclassState, place: LPARAM) {
+        if state.pointer_has_left.take() {
+            let beside = LPARAM(place.0 ^ 1);
+            // SAFETY: as above.
+            unsafe { DefSubclassProc(hwnd, WM_MOUSEMOVE, WPARAM(0), beside) };
+        }
+    }
+
+    /// Where the pointer was in the window when the message that is handled right now was made,
+    /// unless it was above another window or above the frame.
+    fn pointer_place(hwnd: HWND, state: &SubclassState) -> Option<LPARAM> {
+        // SAFETY: the function has no preconditions.
+        let screen = unsafe { GetMessagePos() };
+        let mut point = POINT {
+            x: i32::from(screen as i16),
+            y: i32::from((screen >> 16) as i16),
+        };
+        // SAFETY: only the place is passed on.
+        if unsafe { WindowFromPoint(point) } != hwnd {
+            return None;
+        }
+        let hit = || {
+            let place = LPARAM(screen as i32 as isize);
+            // SAFETY: as above.
+            unsafe { DefSubclassProc(hwnd, WM_NCHITTEST, WPARAM(0), place) }
+        };
+        if !state.fullscreen.get() && hit().0 != HTCLIENT as isize {
+            return None;
+        }
+        // SAFETY: a live window, and a point that this function owns.
+        unsafe { ScreenToClient(hwnd, &raw mut point) }
+            .as_bool()
+            .then(|| {
+                let (x, y) = (point.x as u16, point.y as u16);
+                LPARAM(((u32::from(y) << 16) | u32::from(x)) as i32 as isize)
+            })
     }
 
     fn setting_change_matches_theme(wparam: WPARAM, lparam: LPARAM) -> bool {
@@ -981,6 +1127,153 @@ mod tests {
         // SAFETY: The window is still live and belongs to the calling thread.
         unsafe { DestroyWindow(hwnd) }.expect("destroy window");
         assert!(!guard.is_active());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn monitor_change_messages_fire_callback_without_polling() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+        use windows::Win32::Foundation::{LPARAM, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, HWND_MESSAGE, SendMessageW, WM_DISPLAYCHANGE,
+            WM_DPICHANGED, WM_MOVE, WM_SETFOCUS,
+        };
+        use windows::core::w;
+
+        // SAFETY: STATIC is a predefined class; message-only window is owned by this test.
+        let hwnd = unsafe {
+            CreateWindowExW(
+                Default::default(),
+                w!("STATIC"),
+                w!(""),
+                Default::default(),
+                0,
+                0,
+                0,
+                0,
+                Some(HWND_MESSAGE),
+                None,
+                None,
+                None,
+            )
+        }
+        .expect("test window");
+        let guard = WindowThemeGuard::attach(hwnd.0 as isize, |_| {}).expect("theme subclass");
+        let count = Rc::new(Cell::new(0u32));
+        let seen = Rc::clone(&count);
+        guard.set_on_monitor_change(move || seen.set(seen.get() + 1));
+        let focused = Rc::new(Cell::new(false));
+        let has_focus = Rc::clone(&focused);
+        guard.set_on_focus(move || has_focus.set(true));
+        // SAFETY: Messages carry values only to our live test window.
+        unsafe {
+            SendMessageW(hwnd, WM_DISPLAYCHANGE, Some(WPARAM(32)), Some(LPARAM(0)));
+            SendMessageW(hwnd, WM_DPICHANGED, Some(WPARAM(0)), Some(LPARAM(0)));
+            // Same-monitor WM_MOVE must stay quiet.
+            SendMessageW(hwnd, WM_MOVE, Some(WPARAM(0)), Some(LPARAM(0)));
+        }
+        assert_eq!(count.get(), 2);
+        assert!(!focused.get());
+        // SAFETY: as above.
+        unsafe { SendMessageW(hwnd, WM_SETFOCUS, Some(WPARAM(0)), Some(LPARAM(0))) };
+        assert!(focused.get());
+        guard.clear_on_monitor_change();
+        // SAFETY: Window is live and owned by this thread.
+        unsafe {
+            SendMessageW(hwnd, WM_DISPLAYCHANGE, Some(WPARAM(32)), Some(LPARAM(0)));
+            DestroyWindow(hwnd).expect("destroy window");
+        }
+        assert_eq!(count.get(), 2);
+        assert!(!guard.is_active());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_button_is_pressed_where_the_pointer_is() {
+        use std::cell::RefCell;
+        use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_MESSAGE, RegisterClassW,
+            SendMessageW, UnregisterClassW, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+            WM_MOUSEWHEEL, WNDCLASSW,
+        };
+        use windows::core::w;
+
+        thread_local! {
+            static HEARD: RefCell<Vec<(u32, isize)>> = const { RefCell::new(Vec::new()) };
+        }
+        unsafe extern "system" fn hear(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+            if (WM_MOUSEMOVE..=WM_MOUSEWHEEL).contains(&msg) {
+                HEARD.with_borrow_mut(|heard| heard.push((msg, l.0)));
+            }
+            // SAFETY: the arguments are those of the message that is handled right now.
+            unsafe { DefWindowProcW(hwnd, msg, w, l) }
+        }
+
+        let name = w!("AlbumenPointerTest");
+        let class = WNDCLASSW {
+            lpfnWndProc: Some(hear),
+            lpszClassName: name,
+            ..Default::default()
+        };
+        // SAFETY: the class only lives in this test, and its window belongs to this thread.
+        let hwnd = unsafe {
+            assert_ne!(RegisterClassW(&class), 0);
+            CreateWindowExW(
+                Default::default(),
+                name,
+                w!(""),
+                Default::default(),
+                0,
+                0,
+                0,
+                0,
+                Some(HWND_MESSAGE),
+                None,
+                None,
+                None,
+            )
+        }
+        .expect("test window");
+        let guard = WindowThemeGuard::attach(hwnd.0 as isize, |_| {}).expect("theme subclass");
+        let place = (218 << 16) | 100;
+        // SAFETY: the messages carry values only, to a live window of this thread.
+        unsafe {
+            // The pointer leaves in the end and comes back to the same place. A key belongs to
+            // another window than the one below the pointer.
+            for msg in [
+                WM_LBUTTONDOWN,
+                WM_LBUTTONUP,
+                WM_MOUSEWHEEL,
+                WM_KEYDOWN,
+                0x02A3,
+            ] {
+                SendMessageW(hwnd, msg, Some(WPARAM(0)), Some(LPARAM(place)));
+            }
+            for _ in 0..2 {
+                SendMessageW(hwnd, WM_MOUSEMOVE, Some(WPARAM(0)), Some(LPARAM(place)));
+            }
+        }
+        assert_eq!(
+            HEARD.take(),
+            [
+                (WM_MOUSEMOVE, place),
+                (WM_LBUTTONDOWN, place),
+                (WM_MOUSEMOVE, place),
+                (WM_LBUTTONUP, place),
+                (WM_MOUSEWHEEL, place),
+                (WM_MOUSEMOVE, place + 1),
+                (WM_MOUSEMOVE, place),
+                (WM_MOUSEMOVE, place),
+            ]
+        );
+        drop(guard);
+        // SAFETY: made above and not used again.
+        unsafe {
+            DestroyWindow(hwnd).expect("destroy window");
+            let _ = UnregisterClassW(name, None);
+        }
     }
 
     #[cfg(windows)]

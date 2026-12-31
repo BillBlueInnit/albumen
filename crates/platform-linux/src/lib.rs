@@ -10,6 +10,7 @@
 pub mod activate;
 pub mod clock;
 pub mod desktop;
+pub mod hdr;
 pub mod heif;
 pub mod ipc;
 pub mod memory;
@@ -17,6 +18,7 @@ pub mod mounts;
 pub mod playback;
 pub mod portal;
 pub mod power;
+pub mod process;
 pub mod touchpad;
 pub mod trash;
 pub mod watch;

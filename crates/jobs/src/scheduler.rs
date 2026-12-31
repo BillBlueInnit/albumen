@@ -322,65 +322,42 @@ fn execute_isolated(shared: &SharedState, job: QueuedJob) {
 }
 
 fn pop_foreground(shared: &SharedState) -> Option<QueuedJob> {
-    let mut dropped = Vec::new();
-    let mut state = shared.state.lock().unwrap_or_else(PoisonError::into_inner);
-
-    let next = loop {
-        if state.shutdown {
-            break None;
-        }
-        if let Some(job) = state.visible.pop() {
-            if job.token.is_cancelled() {
-                shared.dropped_cancelled.fetch_add(1, Ordering::Relaxed);
-                dropped.push(job);
-                continue;
-            }
-            break Some(job);
-        }
-        if let Some(job) = state.prefetch.pop_front() {
-            if job.token.is_cancelled() {
-                shared.dropped_cancelled.fetch_add(1, Ordering::Relaxed);
-                dropped.push(job);
-                continue;
-            }
-            break Some(job);
-        }
-        state = shared
-            .fg_cond
-            .wait(state)
-            .unwrap_or_else(PoisonError::into_inner);
-    };
-
-    drop(state);
-    drop(dropped);
-    next
+    pop(shared, &shared.fg_cond, |state| {
+        state.visible.pop().or_else(|| state.prefetch.pop_front())
+    })
 }
 
 fn pop_background(shared: &SharedState) -> Option<QueuedJob> {
-    let mut dropped = Vec::new();
-    let mut state = shared.state.lock().unwrap_or_else(PoisonError::into_inner);
+    pop(shared, &shared.bg_cond, |state| {
+        state.background.pop_front()
+    })
+}
 
-    let next = loop {
+/// Waits for the next job that is still wanted. `None` once the scheduler shuts down.
+fn pop(
+    shared: &SharedState,
+    wakeup: &Condvar,
+    take: impl Fn(&mut QueueState) -> Option<QueuedJob>,
+) -> Option<QueuedJob> {
+    let lock = || shared.state.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut state = lock();
+    loop {
         if state.shutdown {
-            break None;
+            return None;
         }
-        if let Some(job) = state.background.pop_front() {
-            if job.token.is_cancelled() {
+        match take(&mut state) {
+            Some(job) if job.token.is_cancelled() => {
                 shared.dropped_cancelled.fetch_add(1, Ordering::Relaxed);
-                dropped.push(job);
-                continue;
+                // Outside of the lock, and never after waiting for another job. Dropping it can
+                // be what somebody waits for before there are any others.
+                drop(state);
+                drop(job);
+                state = lock();
             }
-            break Some(job);
+            Some(job) => return Some(job),
+            None => state = wakeup.wait(state).unwrap_or_else(PoisonError::into_inner),
         }
-        state = shared
-            .bg_cond
-            .wait(state)
-            .unwrap_or_else(PoisonError::into_inner);
-    };
-
-    drop(state);
-    drop(dropped);
-    next
+    }
 }
 
 #[cfg(test)]
@@ -396,6 +373,40 @@ mod tests {
             foreground_threads: 1,
             background_threads: 1,
             on_background_thread_start: None,
+        }
+    }
+
+    /// Whoever hands out jobs may wait until each of them has run or is gone.
+    #[test]
+    fn cancelled_jobs_are_dropped_although_no_other_job_follows() {
+        for lane in [JobLane::Visible, JobLane::Prefetch, JobLane::Background] {
+            let scheduler = JobScheduler::new(test_config()).unwrap();
+            let token = CancelToken::standalone();
+            let (entered_tx, entered_rx) = mpsc::channel();
+            let (release_tx, release_rx) = mpsc::channel::<()>();
+            scheduler
+                .submit(lane, CancelToken::standalone(), move |_| {
+                    entered_tx.send(()).unwrap();
+                    let _ = release_rx.recv();
+                })
+                .unwrap();
+            entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            let (held_by_jobs, all_gone) = mpsc::channel::<()>();
+            for _ in 0..3 {
+                let held = held_by_jobs.clone();
+                scheduler
+                    .submit(lane, token.clone(), move |_| drop(held))
+                    .unwrap();
+            }
+            drop(held_by_jobs);
+            token.cancel();
+            release_tx.send(()).unwrap();
+            assert_eq!(
+                all_gone.recv_timeout(Duration::from_secs(5)),
+                Err(mpsc::RecvTimeoutError::Disconnected),
+                "{lane:?}: a sleeping worker still holds them"
+            );
+            scheduler.shutdown();
         }
     }
 

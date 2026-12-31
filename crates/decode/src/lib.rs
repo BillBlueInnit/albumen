@@ -14,6 +14,7 @@
 //!   allocating pixel buffers.
 #![forbid(unsafe_code)]
 
+mod cancel;
 mod embedded;
 mod gif;
 pub mod hdr;
@@ -25,6 +26,7 @@ mod jpeg;
 mod orient;
 mod png;
 mod registry;
+mod resize;
 mod webp;
 #[cfg(windows)]
 mod wic;
@@ -40,10 +42,11 @@ pub use gif::GifDecoder;
 pub use heif::HeifDecoder;
 #[cfg(target_os = "macos")]
 pub use image_io::ImageIoDecoder;
-pub use jpeg::{JpegDecoder, JpegSource};
+pub use jpeg::{JpegDecoder, JpegSource, ScaledDecode};
 pub use orient::parse_exif_orientation;
 pub use png::PngDecoder;
 pub use registry::DecoderRegistry;
+pub use resize::{AreaDownscaler, cover_size, orient_in_place};
 pub use webp::WebpDecoder;
 #[cfg(windows)]
 pub use wic::WicDecoder;
@@ -120,6 +123,69 @@ pub struct DecodedImage {
     pub icc_profile: Option<Vec<u8>>,
     /// Coarse source color-space hint derived from metadata.
     pub color_hint: ColorSpaceHint,
+}
+
+/// Decoded image metadata returned alongside caller-owned pixel storage.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DecodedMeta {
+    /// Decoded pixel width (before orientation).
+    pub width: u32,
+    /// Decoded pixel height (before orientation).
+    pub height: u32,
+    /// Size of the original before orientation.
+    pub source_size: (u32, u32),
+    /// Raw EXIF orientation tag normalized to `1..=8`.
+    pub orientation: Orientation,
+    /// Embedded ICC color profile bytes, when present.
+    pub icc_profile: Option<Vec<u8>>,
+    /// Coarse source color-space hint derived from metadata.
+    pub color_hint: ColorSpaceHint,
+}
+
+impl DecodedMeta {
+    /// Wraps `rgba` into a [`DecodedImage`].
+    pub fn with_rgba(self, rgba: Vec<u8>) -> DecodedImage {
+        DecodedImage {
+            width: self.width,
+            height: self.height,
+            source_size: self.source_size,
+            rgba,
+            orientation: self.orientation,
+            icc_profile: self.icc_profile,
+            color_hint: self.color_hint,
+        }
+    }
+}
+
+/// Destination allocator invoked once a decoder knows the stored output size.
+/// Keeping the hot decoder loops behind `&mut dyn PixelSink` ensures they stay
+/// non-generic inside `albumen-decode` (`opt-level = 3`) even when called from
+/// size-optimized crates (`opt-level = "z"`).
+pub trait PixelSink {
+    /// Allocates and returns a mutable RGBA8 slice of length at least `width * height * 4`.
+    fn alloc(&mut self, width: u32, height: u32, orientation: Orientation) -> Option<&mut [u8]>;
+}
+
+pub(crate) struct FnSink<T, F> {
+    pub(crate) alloc: Option<F>,
+    pub(crate) target: Option<T>,
+}
+
+impl<T, F> FnSink<T, F> {
+    pub(crate) fn new(alloc: F) -> Self {
+        Self {
+            alloc: Some(alloc),
+            target: None,
+        }
+    }
+}
+
+impl<T: AsMut<[u8]>, F: FnOnce(u32, u32, Orientation) -> T> PixelSink for FnSink<T, F> {
+    fn alloc(&mut self, width: u32, height: u32, orientation: Orientation) -> Option<&mut [u8]> {
+        let alloc = self.alloc.take()?;
+        let slot = self.target.insert(alloc(width, height, orientation));
+        Some(slot.as_mut())
+    }
 }
 
 /// Typed decode failure carrying a stable [`DecodeErrorKind`].

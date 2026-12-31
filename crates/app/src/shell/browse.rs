@@ -32,7 +32,7 @@ const COVER_SIZE: f32 = 204.0;
 const MAX_HISTORY: usize = 50;
 /// How long after the last picture arrived, or another page was opened, memory is given
 /// back. Going back and forth within this time is as quick as ever.
-const REST_AFTER: Duration = Duration::from_secs(8);
+const REST_AFTER: Duration = Duration::from_secs(2);
 /// Folders in the row above the photos. No window is wide enough for more.
 const MAX_FOLDER_CHIPS: usize = 30;
 /// Subfolders in the navigation. The page of the folder offers all of them.
@@ -215,6 +215,24 @@ impl AppShell {
             self.end_search();
         }
         self.show_place();
+    }
+
+    /// Opens what a look into it has shown.
+    pub(super) fn open_looked_into(&self, in_navigation: bool, index: i32) {
+        if in_navigation {
+            self.open_nav_album(index);
+        } else {
+            self.open_card(index);
+        }
+    }
+
+    fn open_nav_album(&self, index: i32) {
+        let album = usize::try_from(index)
+            .ok()
+            .and_then(|index| Some(self.browse.albums.borrow().get(index)?.id));
+        if let Some(album) = album {
+            self.open_album(album);
+        }
     }
 
     fn open_card(&self, index: i32) {
@@ -427,7 +445,7 @@ impl AppShell {
         match self.browse.view() {
             AppView::Timeline => pick("Timeline", "时间轴"),
             AppView::Favorites => pick("Favorites", "收藏"),
-            AppView::Duplicates => pick("Duplicates", "去重"),
+            AppView::Duplicates => pick("Duplicates", "查重"),
             AppView::Search => pick("Search", "搜索"),
             AppView::Settings => pick("Settings", "设置"),
             AppView::Albums => {
@@ -863,7 +881,7 @@ impl AppShell {
             grid.local_path(index)
         });
         if let Some(path) = path {
-            self.spawn_task(
+            self.look_up(
                 "albumen-show-in-folder",
                 move || show_in_folder(&path).is_ok(),
                 |shell, shown| {
@@ -948,14 +966,7 @@ pub(super) fn wire(ui: &AppWindow) {
     with_shell(|shell| library.set_cards(ModelRc::from(shell.browse.cards.clone())));
     library.on_open_view(|view| with_shell(|shell| shell.open_view(view)));
     library.on_open_album(|index| {
-        with_shell(|shell| {
-            let album = usize::try_from(index)
-                .ok()
-                .and_then(|index| Some(shell.browse.albums.borrow().get(index)?.id));
-            if let Some(album) = album {
-                shell.open_album(album);
-            }
-        });
+        with_shell(|shell| shell.open_nav_album(index));
     });
     library.on_open_folder(|index| {
         with_shell(|shell| {

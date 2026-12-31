@@ -18,9 +18,9 @@ Read [what the owner has asked for and what is done](docs/ROADMAP.md) and [how a
 
 Use the [contributor setup and safety guide](CONTRIBUTING.md) for the development environment and test data. Keep the M0 100,000-item benchmark at 60 fps, under 200 MB working set, near-zero idle CPU and incremental builds below five seconds. Report regressions against ADR 0002.
 
-### Beta 3 interaction and release requirements
+### Interaction and release requirements
 
-- Continue the existing `feat/beta3` draft PR #7. Fetch the tip and check local changes first. Commit and push verified stages without force. Record the tested revision, remaining gaps and evidence in the PR and [roadmap](docs/ROADMAP.md). Keep it a draft until the [release gates](docs/RELEASE.md) pass. Reuse the tested packages for the same commit.
+- Beta 4 is released. Start the next branch at `main`. Fetch the tip and check local changes first. Commit and push verified stages without force. Record the tested revision, remaining gaps and evidence in the PR and [roadmap](docs/ROADMAP.md). Keep the PR a draft until the [release gates](docs/RELEASE.md) pass. Reuse the tested packages for the same commit.
 - One frozen list of local file identities drives viewer titles, positions, thumbnails and pixels. Arrow keys advance one item per event. Dragging can jump. Test rapid reversals, a refreshed grid with missing rows, slow decoders, focus loss and interrupted motion on numbered fixtures. Never log personal paths.
 - In the grid, holding Space over a photo shows Quick Look without changing the selection. Live Photos and videos play automatically there. Letting go of Space, Escape or losing the keyboard ends it and releases playback. Holding Space over an album shows what is in it. Space never selects photos. In the full viewer hold Space for Live playback, release for the cover, or click to play once. Video retains play/pause.
 - Ignore vertical trackpad scrolling over photos. Keep pinch zoom, controlled horizontal paging and mouse wheel zoom distinct. Fade controls sooner on first open than after interaction. Align the scan control, Duplicates and Settings in the collapsed pane. Use one visual language for Quick Look, viewer and editor. Follow [the motion references](docs/NATIVE-UI.md#motion), test reduced motion and inspect actual light/dark captures.

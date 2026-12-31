@@ -15,8 +15,8 @@ export struct StripItem {
     label: string,
 }
 
-// The picture in the middle is the open photo. Pulling the strip along brings other photos to
-// the middle and opens them on the way. Let go while it moves, and it rolls out.
+// A frame stands in the middle, and the photos pass below it. The one inside is open. Pulling the
+// strip along opens others on the way. Let go while it moves, and it rolls out.
 export component Filmstrip inherits TouchArea {
     in property <[StripItem]> items;
     // The open photo, and how far the strip goes. It is a whole number, but not an `int`:
@@ -24,9 +24,8 @@ export component Filmstrip inherits TouchArea {
     in property <float> current;
     in property <int> first;
     in property <int> last;
-    in property <bool> glides;
-    // Photos follow each other quickly, so gliding must not fall behind.
-    in property <bool> quick;
+    // The open photo was reached from the one before. Otherwise the strip starts over at it.
+    in property <bool> glides: true;
     // Size of the open photo's picture: 0 for none, then small, medium and large.
     in property <int> size-step: 1;
     out property <length> full-height: root.size-step == 0 ? 0px : root.picture + 14px;
@@ -52,12 +51,14 @@ export component Filmstrip inherits TouchArea {
     // Let go between two photos, it moves on to the open one.
     private property <bool> homing;
 
-    // Only this one is animated. The hand moves the strip without any delay.
+    // Only this one is animated. The hand moves the strip without any delay. The spring keeps its
+    // speed from one photo to the next, so a held key moves the strip evenly. It takes as long as
+    // the photo above takes to come in.
     private property <float> resting: root.current;
-    animate resting { duration: root.quick ? Motion.spatial-fast / 2 : Motion.spatial; easing: Motion.effects-curve; }
-    // Interrupted animations must never leave a different thumbnail in the middle.
-    private property <float> place: root.busy ? root.held : root.glides
-        ? clamp(root.resting, root.current - 0.45, root.current + 0.45) : root.current;
+    animate resting { duration: root.glides ? Motion.spatial-fast : 0ms; easing: Motion.effects-curve; }
+    // Followed even while the strip is hidden, so that it never comes back in an old place.
+    changed resting => { }
+    private property <float> place: root.busy ? root.held : root.resting;
     private property <length> picture: root.size-step <= 1 ? 40px : root.size-step == 2 ? 52px : 64px;
     animate picture { duration: Motion.spatial; easing: Motion.effects-curve; }
     private property <length> others: root.picture * 0.76;
@@ -110,11 +111,17 @@ export component Filmstrip inherits TouchArea {
         lift.restart();
         root.pull-to(root.held - by / root.pitch);
     }
+    // How fast it goes on by itself. The pace is measured every 30 ms, so whoever turned back in
+    // the last moment, and did not only tremble, would throw it the wrong way.
+    pure function thrown() -> float {
+        let turned = (root.held - root.sampled) * (root.pace < 0 ? -1 : 1) < -0.15;
+        Metrics.reduced-motion || abs(root.pace) < 3 || turned ? 0 : clamp(root.pace, -70, 70)
+    }
     function let-go() {
         if !root.pushed { return; }
+        root.speed = root.thrown();
         root.pushed = false;
         root.dragging = false;
-        root.speed = Metrics.reduced-motion || abs(root.pace) < 3 ? 0 : clamp(root.pace, -70, 70);
         root.homing = true;
     }
 
@@ -161,7 +168,7 @@ export component Filmstrip inherits TouchArea {
             root.pressing = true;
         } else if event.kind == PointerEventKind.up && root.pressing {
             if root.dragging {
-                root.speed = Metrics.reduced-motion || abs(root.pace) < 3 ? 0 : clamp(root.pace, -70, 70);
+                root.speed = root.thrown();
                 root.homing = true;
             } else if !root.caught && root.at-point(self.mouse-x) != root.current
                 && root.at-point(self.mouse-x) >= root.first && root.at-point(self.mouse-x) <= root.last {
@@ -250,15 +257,21 @@ export component Filmstrip inherits TouchArea {
                 height: parent.height;
                 source: item.image;
                 image-fit: cover;
-                opacity: item.has-image ? (item.at == root.current || item.at == root.pointed ? 1 : 0.65) : 0;
-                animate opacity { duration: Motion.effects-fast; easing: Motion.effects-curve; }
+                private property <float> lit: item.at == root.pointed ? 1 : 0;
+                animate lit { duration: Motion.effects-fast; easing: Motion.effects-curve; }
+                private property <float> there: item.has-image ? 1 : 0;
+                animate there { duration: Motion.effects-fast; easing: Motion.effects-curve; }
+                // The brightness goes with the place and not with the time, like the size.
+                opacity: self.there * (0.65 + 0.35 * max(self.lit, parent.near));
             }
             if item.is-video : Glyph { width: 14px; height: 14px; name: "play"; ink: Theme.glass-ink; }
-            if item.at == root.current : Rectangle {
-                border-radius: parent.border-radius;
-                border-width: 2px;
-                border-color: Theme.glass-ink;
-            }
+        }
+        Rectangle {
+            width: root.picture;
+            height: root.picture;
+            border-radius: Metrics.radius-tile;
+            border-width: 2px;
+            border-color: Theme.glass-ink;
         }
     }
 }

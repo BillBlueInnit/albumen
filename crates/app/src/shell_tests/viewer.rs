@@ -781,7 +781,10 @@ fn a_swipe_over_the_controls_of_a_video_reaches_the_photo() {
     state.set_swiping(true);
     state.set_swipe(60.);
     advance(16);
-    assert_eq!(left_edge(&window), Some(60));
+    let edge = left_edge(&window).expect("the picture");
+    assert!((36..60).contains(&edge), "most of the way at once: {edge}");
+    advance(48);
+    assert_eq!(left_edge(&window), Some(60), "and all of it soon");
 }
 
 /// Whoever opens a photo wants to see it. The bars leave soon unless the pointer really moves,
@@ -893,4 +896,214 @@ fn two_fingers_pull_the_strip_and_let_it_roll() {
         advance(16);
     }
     assert!(state.get_strip_place() < left - 5, "it rolls on");
+}
+
+/// Pictures for a strip. All are gray except for the one at `marked`, which is green.
+fn marked_strip(marked: i32) -> slint::ModelRc<crate::StripItem> {
+    let paint = |pixel: [u8; 3]| {
+        let pixels = pixel.repeat(16);
+        slint::Image::from_rgb8(slint::SharedPixelBuffer::clone_from_slice(&pixels, 4, 4))
+    };
+    let (gray, green) = (paint([90, 90, 90]), paint([0, 255, 0]));
+    let items = (-20..=20).map(|at| crate::StripItem {
+        valid: true,
+        at,
+        has_image: true,
+        image: if at == marked { &green } else { &gray }.clone(),
+        ..Default::default()
+    });
+    slint::ModelRc::new(slint::VecModel::from_iter(items))
+}
+
+/// The middle of everything that is green.
+fn mark(window: &MinimalSoftwareWindow) -> Option<LogicalPosition> {
+    let frame = draw(window);
+    let width = frame.width() as usize;
+    let (mut x, mut y, mut count) = (0., 0., 0.);
+    for (i, pixel) in frame.as_slice().iter().enumerate() {
+        if pixel.g > 120 && pixel.r < 100 && pixel.b < 100 && pixel.g - pixel.r > 80 {
+            x += (i % width) as f32 + 0.5;
+            y += (i / width) as f32 + 0.5;
+            count += 1.;
+        }
+    }
+    (count > 100.).then(|| LogicalPosition::new(x / count, y / count))
+}
+
+/// One press moves the strip by one photo without a jump, and a held key keeps it in even motion.
+/// The strip in the settings is there to show that, so it does the same.
+#[test]
+fn the_strip_glides_with_the_arrow_keys_in_the_viewer_and_in_the_settings() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    platform::set_platform(Box::new(TestPlatform(window.clone()))).expect("software backend");
+    let ui = AppWindow::new().unwrap();
+    chrome::apply_desktop_style(&ui, UiLocale::En);
+    ui.global::<Metrics>().set_reduced_motion(false);
+    ui.show().unwrap();
+    window.set_size(LogicalSize::new(1700., 800.));
+    window.dispatch_event(WindowEvent::WindowActiveChanged(true));
+    follow_navigation(&ui);
+
+    /// From one small picture to the next.
+    const STEP: f32 = 34.4;
+    let trace = |keys: &[usize], count: usize| -> Vec<f32> {
+        let mut last = mark(&window).expect("the marked picture").x;
+        let moved = (0..count).map(|frame| {
+            if keys.contains(&frame) {
+                press(&window, platform::Key::RightArrow);
+            }
+            advance(16);
+            let x = mark(&window).expect("the marked picture").x;
+            std::mem::replace(&mut last, x) - x
+        });
+        moved.collect()
+    };
+    let glides = |place: &str| {
+        let once = trace(&[0], 20);
+        let far: f32 = once.iter().sum();
+        assert!((far - STEP).abs() < 1.5, "{place}: {far} px, {once:?}");
+        let largest = once.iter().copied().fold(0., f32::max);
+        assert!(largest < 12., "{place}: it jumps by {largest} px, {once:?}");
+        assert!(once.iter().all(|&by| by > -0.6), "{place}: {once:?}");
+        assert!(once[14..].iter().sum::<f32>() < 1.5, "{place}: {once:?}");
+
+        // As fast as a keyboard repeats.
+        let held = trace(&[0, 2, 4, 6, 8], 30);
+        let far: f32 = held.iter().sum();
+        assert!((far - STEP * 5.).abs() < 1.5, "{place}: {far} px, {held:?}");
+        let even = held[5..10].iter().all(|by| (11. ..20.).contains(by));
+        assert!(even, "{place}: {held:?}");
+        (once, held)
+    };
+
+    let viewer = ui.global::<ViewerState>();
+    viewer.set_strip(marked_strip(7));
+    viewer.set_has_strip(true);
+    viewer.set_has_next(true);
+    viewer.set_strip_size(1);
+    viewer.set_strip_first(-20);
+    viewer.set_strip_last(20);
+    viewer.set_strip_glides(true);
+    let weak = ui.as_weak();
+    viewer.on_go(move |by| {
+        let ui = weak.unwrap();
+        let state = ui.global::<ViewerState>();
+        state.set_strip_place(state.get_strip_place() + by);
+    });
+    viewer.set_open(true);
+    frames(&window, 40);
+    let in_viewer = glides("viewer");
+    viewer.set_open(false);
+    frames(&window, 40);
+
+    let settings = ui.global::<crate::SettingsState>();
+    settings.set_strip(marked_strip(7));
+    settings.set_strip_reach(20);
+    settings.set_has_sample(true);
+    ui.global::<Library>().invoke_open_view(AppView::Settings);
+    frames(&window, 60);
+    let place = mark(&window).expect("the strip in the settings");
+    window.dispatch_event(WindowEvent::PointerMoved { position: place });
+    frames(&window, 20);
+    assert_eq!(glides("settings"), in_viewer);
+}
+
+/// The bright version of a photo lies above the window, so it may only be there while nothing
+/// else is, and has to leave room for the controls.
+#[test]
+fn the_light_of_a_photo_waits_for_it_and_makes_way() {
+    use slint::Model;
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    platform::set_platform(Box::new(TestPlatform(window.clone()))).expect("software backend");
+    let ui = AppWindow::new().unwrap();
+    chrome::apply_desktop_style(&ui, UiLocale::En);
+    ui.global::<Metrics>().set_reduced_motion(false);
+    ui.show().unwrap();
+    window.set_size(LogicalSize::new(1000., 700.));
+    let state = ui.global::<ViewerState>();
+    let told: Rc<RefCell<Option<crate::PhotoLight>>> = Rc::default();
+    let seen = told.clone();
+    state.on_place_light(move |light| {
+        seen.replace(Some(light));
+    });
+    let strength = || told.borrow().as_ref().map_or(0., |light| light.strength);
+    let picture = slint::SharedPixelBuffer::<Rgb8Pixel>::new(100, 70);
+    state.set_image(slint::Image::from_rgb8(picture));
+    state.set_has_image(true);
+    state.set_image_w(1000.);
+    state.set_image_h(700.);
+    state.set_source_w(120.);
+    state.set_source_h(120.);
+    state.set_has_next(true);
+    frames(&window, 2);
+    state.set_open(true);
+    state.set_has_light(true);
+    frames(&window, 6);
+    assert_eq!(strength(), 0., "the photo is still on its way");
+    frames(&window, 40);
+    let half = strength();
+    assert!(half > 0. && half < 1., "it comes up slowly: {half}");
+    frames(&window, 60);
+    assert_eq!(strength(), 1.);
+    let holes = |light: &crate::PhotoLight| -> Vec<_> {
+        let holes = light.holes.iter();
+        holes.filter(|h| h.opacity > 0. && h.width > 0.).collect()
+    };
+    // The bars leave by themselves after a second, and the light takes their place.
+    let light = told.borrow().clone().expect("light");
+    assert_eq!((light.x, light.y), (0., 0.));
+    assert_eq!((light.width, light.height), (1000., 700.));
+    assert!(holes(&light).is_empty(), "{:?}", holes(&light));
+    for x in [500., 540., 580.] {
+        window.dispatch_event(WindowEvent::PointerMoved {
+            position: LogicalPosition::new(x, 350.),
+        });
+        frames(&window, 20);
+    }
+    let light = told.borrow().clone().expect("light");
+    assert_eq!(light.strength, 1.);
+    let there = holes(&light);
+    let covers = |x: f32, y: f32| {
+        let is_in = |h: &crate::PhotoHole| {
+            (h.x..h.x + h.width).contains(&x) && (h.y..h.y + h.height).contains(&y)
+        };
+        there.iter().any(is_in)
+    };
+    assert!(
+        covers(20., 28.) && covers(980., 28.),
+        "both bars: {there:?}"
+    );
+    assert!(covers(962., 350.), "the button for the next photo");
+    assert!(!covers(38., 350.), "there is no photo before this one");
+    assert!(!covers(500., 350.));
+
+    // Whatever else happens, it is gone within a frame, and comes back afterwards.
+    let is_gone = |why: &str| {
+        frames(&window, 1);
+        assert_eq!(strength(), 0., "{why}");
+    };
+    let comes_back = |why: &str| {
+        frames(&window, 90);
+        assert_eq!(strength(), 1., "{why}");
+    };
+    ui.global::<Library>().set_dialog(LibraryDialog::Recycle);
+    is_gone("below a dialog");
+    ui.global::<Library>().set_dialog(LibraryDialog::None);
+    comes_back("the dialog has closed");
+    state.set_page_moves(true);
+    state.set_page(state.get_page() + 1.);
+    is_gone("while the photo moves");
+    comes_back("the photo has arrived");
+    state.set_status("Loading…".into());
+    is_gone("below a message");
+    state.set_status(Default::default());
+    comes_back("the message has gone");
+    ui.set_status_text("Saved".into());
+    frames(&window, 20);
+    let light = told.borrow().clone().expect("light");
+    assert_eq!(light.strength, 1.);
+    let toast = holes(&light).into_iter().any(|h| h.y > 600. && h.x < 500.);
+    assert!(toast, "a message below leaves a hole: {:?}", holes(&light));
+    state.set_open(false);
+    is_gone("the viewer closes");
 }

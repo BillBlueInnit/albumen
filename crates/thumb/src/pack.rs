@@ -399,6 +399,19 @@ impl PackReader {
 
     /// Reads and CRC-32 validates the payload referenced by `loc`.
     pub fn read(&self, loc: ThumbLocation) -> Result<Vec<u8>, ThumbError> {
+        let mut frame = Vec::new();
+        self.read_into(loc, &mut frame)?;
+        frame.copy_within(FRAME_HEADER_LEN.., 0);
+        frame.truncate(loc.len as usize);
+        Ok(frame)
+    }
+
+    /// Validate a record in reusable storage and borrow just its JPEG payload.
+    pub fn read_into<'a>(
+        &self,
+        loc: ThumbLocation,
+        frame: &'a mut Vec<u8>,
+    ) -> Result<&'a [u8], ThumbError> {
         if loc.len > MAX_PACK_PAYLOAD_BYTES {
             return Err(ThumbError::CorruptRecord {
                 pack_id: loc.pack_id,
@@ -440,8 +453,8 @@ impl PackReader {
             });
         }
 
-        let mut frame = vec![0u8; frame_len];
-        read_exact_at(&file, loc.offset, &mut frame).map_err(|err| {
+        frame.resize(frame_len, 0);
+        read_exact_at(&file, loc.offset, frame).map_err(|err| {
             if err.kind() == io::ErrorKind::UnexpectedEof {
                 ThumbError::CorruptRecord {
                     pack_id: loc.pack_id,
@@ -480,9 +493,7 @@ impl PackReader {
                 ),
             });
         }
-        frame.copy_within(FRAME_HEADER_LEN.., 0);
-        frame.truncate(loc.len as usize);
-        Ok(frame)
+        Ok(&frame[FRAME_HEADER_LEN..])
     }
 
     fn handle_for(&self, pack_id: PackId) -> Result<Arc<File>, ThumbError> {
@@ -764,6 +775,12 @@ mod tests {
         let reader = PackReader::new(tmp.path(), ThumbTier::Grid);
         assert_eq!(reader.read(loc1).expect("read 1"), p1);
         assert_eq!(reader.read(loc2).expect("read 2"), p2);
+
+        let mut frame = Vec::new();
+        assert_eq!(reader.read_into(loc2, &mut frame).expect("large"), p2);
+        let capacity = frame.capacity();
+        assert_eq!(reader.read_into(loc1, &mut frame).expect("small"), p1);
+        assert_eq!(frame.capacity(), capacity);
 
         let pack1 = tmp.path().join(pack_filename(ThumbTier::Grid, PackId(1)));
         let recs: Vec<_> = scan_pack_records(&pack1)

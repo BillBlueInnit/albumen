@@ -159,7 +159,7 @@ impl AppShell {
             state.set_error(SharedString::default());
             state.set_open(true);
         });
-        self.spawn_task(
+        self.look_up(
             "albumen-editor-open",
             move || {
                 let editor = Editor::open(path)?;
@@ -269,7 +269,7 @@ impl AppShell {
         };
         let revision = self.next_revision();
         self.with_ui(|_, ui| ui.global::<EditState>().set_drawing(true));
-        self.spawn_task(
+        self.look_up(
             "albumen-editor-draw",
             move || canvas.render(),
             move |shell, picture| {

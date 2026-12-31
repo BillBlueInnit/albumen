@@ -9,32 +9,12 @@ use super::*;
 fn bench_library_100k() {
     use crate::search::{SearchFilter, SearchService};
     use crate::{EngineConfig, HeadlessEngine};
-    use std::time::UNIX_EPOCH;
 
     const COUNT: usize = 100_000;
     let tmp = TempDir::new().unwrap();
     let photos = tmp.path().join("photos");
     let paths = EnginePaths::new(tmp.path().join("data"), tmp.path().join("cache"));
-    let mut jpeg = make_jpeg(8, 8);
-    // JPEG comment with a unique sequence number. Spread times over ten years.
-    jpeg.splice(2..2, [0xff, 0xfe, 0, 6, 0, 0, 0, 0]);
-    let mut favorites = Vec::new();
-    for dir in 0..100 {
-        let folder = photos.join(format!("year{:02}/trip{dir:02}", dir / 10));
-        fs::create_dir_all(&folder).unwrap();
-        for n in 0..1000 {
-            let id = dir * 1000 + n;
-            jpeg[6..10].copy_from_slice(&(id as u32).to_be_bytes());
-            if id % 100 == 0 {
-                favorites.push(albumen_scan::hash_bytes(&jpeg));
-            }
-            let mut file = File::create(folder.join(format!("IMG_{id:05}.jpg"))).unwrap();
-            file.write_all(&jpeg).unwrap();
-            let day = (id as u64 * 7919) % 3650;
-            file.set_modified(UNIX_EPOCH + Duration::from_secs(1_400_000_000 + day * 86400))
-                .unwrap();
-        }
-    }
+    let favorites = populate(&photos, 3650);
     let engine = HeadlessEngine::open(EngineConfig::new(paths.clone())).unwrap();
     let start = Instant::now();
     let first = engine.scan_and_index(&photos, false, false).unwrap();
@@ -65,7 +45,8 @@ fn bench_library_100k() {
     let mut loads = [Duration::ZERO; 5];
     for sample in &mut loads {
         let start = Instant::now();
-        let snapshot = Snapshot::load(&index, &library, &online, &configured).unwrap();
+        let snapshot =
+            Snapshot::load(&index, &library, &online, &configured, &Snapshot::default()).unwrap();
         *sample = start.elapsed();
         assert_eq!(snapshot.len(), COUNT);
     }
@@ -147,4 +128,165 @@ fn bench_library_100k() {
         eprintln!("idle CPU ticks in 2 s: {}", ticks() - start);
     }
     handle.shutdown();
+}
+
+fn populate(photos: &Path, full_from: u64) -> Vec<model::ContentHash> {
+    use std::time::UNIX_EPOCH;
+    let mut small = make_jpeg(8, 8);
+    let mut full = make_jpeg(512, 384);
+    // JPEG comment with a unique sequence number. Spread times over ten years.
+    for jpeg in [&mut small, &mut full] {
+        jpeg.splice(2..2, [0xff, 0xfe, 0, 6, 0, 0, 0, 0]);
+    }
+    let mut favorites = Vec::new();
+    for dir in 0..100 {
+        let folder = photos.join(format!("year{:02}/trip{dir:02}", dir / 10));
+        fs::create_dir_all(&folder).unwrap();
+        for n in 0..1000 {
+            let id = dir * 1000 + n;
+            let day = (id as u64 * 7919) % 3650;
+            let jpeg = if day >= full_from {
+                &mut full
+            } else {
+                &mut small
+            };
+            jpeg[6..10].copy_from_slice(&(id as u32).to_be_bytes());
+            if id % 100 == 0 {
+                favorites.push(albumen_scan::hash_bytes(jpeg));
+            }
+            let mut file = File::create(folder.join(format!("IMG_{id:05}.jpg"))).unwrap();
+            file.write_all(jpeg).unwrap();
+            file.set_modified(UNIX_EPOCH + Duration::from_secs(1_400_000_000 + day * 86400))
+                .unwrap();
+        }
+    }
+    favorites
+}
+
+/// The newest 100 days have full-size grid JPEGs. The remaining files are tiny
+/// so that this can run on a laptop. Keep the scan's allocator out of idle RSS.
+#[test]
+#[ignore = "scans 100,000 synthetic photos and times 40 pairs of 60-tile viewports"]
+fn bench_scroll_100k() {
+    const CHILD: &str = "ALBUMEN_BENCH_CACHED_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        cached_scroll(&std::env::current_dir().unwrap());
+        return;
+    }
+    let tmp = TempDir::new().unwrap();
+    let photos = tmp.path().join("photos");
+    populate(&photos, 3550);
+    let paths = EnginePaths::new(tmp.path().join("data"), tmp.path().join("cache"));
+    let (mut handle, events) = CoreHandle::start_library(config(&paths, &[&photos]));
+    let start = Instant::now();
+    let mut generation = 0;
+    LOCK_WAITS.set([(0, Duration::ZERO); 3]);
+    let mut ready = 0;
+    'scan: loop {
+        for event in events.try_iter() {
+            match event {
+                CoreEvent::ScanFinished { incomplete: false } => break 'scan,
+                CoreEvent::ScanFinished { .. } | CoreEvent::LibraryFailed => panic!("scan failed"),
+                CoreEvent::ThumbnailReady(_) => ready += 1,
+                _ => {}
+            }
+        }
+        handle.refresh();
+        generation += 1;
+        let first = (generation as usize * 8) % 2300;
+        request_screen(&handle, first, generation);
+        assert!(start.elapsed() < Duration::from_secs(600));
+        thread::sleep(Duration::from_millis(8));
+    }
+    handle.refresh();
+    assert_eq!(handle.item_count(), 100_000);
+    let [visible, newest, queue] = LOCK_WAITS.get();
+    eprintln!(
+        "scan {:?}, {generation} frames, {ready} ready, (count, max) visible {visible:?} newest {newest:?} queue {queue:?}",
+        start.elapsed()
+    );
+    assert_eq!(visible.0, 0, "a UI operation acquired the publisher lock");
+    assert!(newest.0 > 0 && queue.0 > 0);
+    rss("scan");
+    handle.shutdown();
+    assert!(
+        std::process::Command::new(std::env::current_exe().unwrap())
+            .current_dir(tmp.path())
+            .env(CHILD, "1")
+            .args(["bench_scroll_100k", "--ignored", "--nocapture"])
+            .status()
+            .unwrap()
+            .success()
+    );
+}
+
+fn request_screen(handle: &CoreHandle, first: usize, generation: u64) {
+    handle.send(CoreCommand::RequestThumbnails {
+        generation,
+        tier: ThumbTier::Grid,
+        target_px: 160,
+        visible: handle.query_item_ids(first, 60),
+        prefetch: Vec::new(),
+    });
+}
+
+fn cached_scroll(dir: &Path) {
+    let paths = EnginePaths::new(dir.join("data"), dir.join("cache"));
+    assert!(paths.index_db_path().is_file());
+    rss("empty");
+    let start = Instant::now();
+    let (mut handle, events) = CoreHandle::start_library(LibraryConfig {
+        folders: folders(&[&dir.join("photos")], AutoScanSetting::Off),
+        paths: paths.clone(),
+    });
+    assert!(!wait_for_scan(&mut handle, &events));
+    assert_eq!(handle.item_count(), 100_000);
+    eprintln!(
+        "opened {:?}, row {} bytes, workers {}",
+        start.elapsed(),
+        size_of::<snapshot::Row>(),
+        handle.workers.len() - 1
+    );
+    rss("loaded");
+    // First requests are disjoint (cold in the app, OS cache not controlled).
+    let mut samples = [[Duration::ZERO; 40]; 2];
+    for i in 0..40 {
+        for (pass, times) in samples.iter_mut().enumerate() {
+            let generation = (2 * i + pass + 1) as u64;
+            let mut expected: HashSet<_> = handle.query_item_ids(i * 60, 60).into_iter().collect();
+            let start = Instant::now();
+            request_screen(&handle, i * 60, generation);
+            for _ in 0..60 {
+                let CoreEvent::ThumbnailReady(tile) = events.recv_timeout(TIMEOUT).unwrap() else {
+                    panic!("missing picture")
+                };
+                assert_eq!(tile.generation, generation);
+                assert!(expected.remove(&tile.item_id));
+                assert_eq!(tile.height, 160);
+            }
+            times[i] = start.elapsed();
+        }
+    }
+    for (label, mut times) in ["first", "repeat"].into_iter().zip(samples) {
+        times.sort_unstable();
+        eprintln!("{label} p50 {:?} p95 {:?}", times[19], times[37]);
+    }
+    rss("scroll");
+    thread::sleep(Duration::from_secs(5));
+    rss("idle");
+    handle.shutdown();
+    rss("closed");
+}
+
+fn rss(label: &str) {
+    #[cfg(target_os = "linux")]
+    if let Ok(status) = fs::read_to_string("/proc/self/status") {
+        for line in status.lines().filter(|s| {
+            s.starts_with("VmRSS:") || s.starts_with("VmHWM:") || s.starts_with("RssAnon:")
+        }) {
+            eprintln!("{label} {line}");
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = label;
 }

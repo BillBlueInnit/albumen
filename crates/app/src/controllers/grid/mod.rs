@@ -423,11 +423,6 @@ impl GridController {
             .filter(|&(width, height)| width > 0 && height > 0)
     }
 
-    #[cfg(test)]
-    pub(crate) fn scrolled_to(&self) -> f64 {
-        self.scroll_y
-    }
-
     /// The photo at a place in the grid as it is scrolled now. The date at the top covers it.
     pub(crate) fn item_at(&self, x: f64, y: f64) -> Option<usize> {
         let below_date = self.metrics.section_header_height..self.viewport_height;
@@ -439,11 +434,14 @@ impl GridController {
 
     /// Returns the thumbnail of `idx` if it is still cached.
     pub(crate) fn thumbnail(&self, idx: usize) -> Option<Image> {
-        let id = self.item_for_index(idx)?.id;
-        self.thumb_cache.peek(id).map(|thumb| thumb.image.clone())
+        self.cached_thumbnail(self.item_for_index(idx)?.id)
     }
 
     /// Scrolls the grid so `idx` is fully visible beneath the sticky header.
+    pub(crate) fn cached_thumbnail(&self, id: FileId) -> Option<Image> {
+        self.thumb_cache.peek(id).map(|thumb| thumb.image.clone())
+    }
+
     pub(crate) fn ensure_item_visible(&mut self, idx: usize) {
         if idx >= self.layout.item_count() || self.viewport_height <= 0.0 {
             return;
@@ -1432,47 +1430,55 @@ impl GridController {
             return;
         }
 
-        while self.header_pool.row_count() < slice.headers.len() {
-            self.header_pool.push(HeaderData::default());
+        let flow = self.flow.as_ref().filter(|_| self.tiles_move);
+        let mut headings: Vec<(u32, [f32; 2])> = Vec::new();
+        for shown in &slice.headers {
+            let y = (shown.doc_y - self.origin_y) as f32;
+            let start = flow.and_then(|flow| flow.header_y(shown.section_index));
+            let from = start.map_or(y, |start| start as f32);
+            headings.push((shown.section_index, [from, y]));
+        }
+        let staying = headings.len();
+        if let Some(flow) = flow {
+            let sticky = slice.sticky_header.map(|h| h.section_index);
+            let is_shown = |section| {
+                Some(section) == sticky || slice.headers.iter().any(|h| h.section_index == section)
+            };
+            let leaving = flow.leaving_headings(is_shown).into_iter();
+            headings.extend(leaving.map(|(section, way)| (section, way.map(|y| y as f32))));
         }
 
+        while self.header_pool.row_count() < headings.len() {
+            self.header_pool.push(HeaderData::default());
+        }
         self.active_headers.clear();
-        for (slot, vh) in slice.headers.iter().enumerate() {
-            if let Some(sec) = sections.get(vh.section_index as usize) {
-                let y = (vh.doc_y - self.origin_y) as f32;
-                let flow = self.flow.as_ref().filter(|_| self.tiles_move);
-                let start = flow.and_then(|flow| flow.header_y(vh.section_index));
-                let data = HeaderData {
-                    valid: true,
-                    y,
-                    from_y: start.map_or(y, |start| start as f32),
-                    title: format_day_heading(
-                        self.locale,
-                        (sec.year, sec.month, sec.day),
-                        local_today(),
-                    )
-                    .into(),
-                    count_label: SharedString::from(format_item_count(self.locale, sec.item_count)),
-                    accessible_label: SharedString::from(format_header_accessible_label(
-                        self.locale,
-                        sec.year,
-                        sec.month,
-                        sec.day,
-                        sec.item_count,
-                    )),
-                };
-                self.header_pool.set_row_data(slot, data);
-                self.active_headers.push((vh.section_index, slot));
+        for (slot, &(section, [from_y, y])) in headings.iter().enumerate() {
+            let Some(sec) = sections.get(section as usize) else {
+                continue;
+            };
+            let day = (sec.year, sec.month, sec.day);
+            let data = HeaderData {
+                valid: true,
+                y,
+                from_y,
+                title: format_day_heading(self.locale, day, local_today()).into(),
+                count_label: format_item_count(self.locale, sec.item_count).into(),
+                accessible_label: SharedString::from(format_header_accessible_label(
+                    self.locale,
+                    sec.year,
+                    sec.month,
+                    sec.day,
+                    sec.item_count,
+                )),
+            };
+            self.header_pool.set_row_data(slot, data);
+            // Those that leave end out of sight, and are gone as soon as other dates are shown.
+            if slot < staying {
+                self.active_headers.push((section, slot));
             }
         }
-        for slot in slice.headers.len()..self.header_pool.row_count() {
-            self.header_pool.set_row_data(
-                slot,
-                HeaderData {
-                    valid: false,
-                    ..HeaderData::default()
-                },
-            );
+        for slot in headings.len()..self.header_pool.row_count() {
+            self.header_pool.set_row_data(slot, HeaderData::default());
         }
     }
 

@@ -205,3 +205,157 @@ fn many_photos_are_changed_and_put_back() {
     let stopped = writer.apply(items, &edit, &mut |_| {});
     assert!(stopped.stopped && stopped.changed.is_empty());
 }
+
+#[test]
+fn undo_matches_windows_verbatim_prefix_receipts() {
+    let tmp = TempDir::new().unwrap();
+    let mut db =
+        LibraryDb::open(&tmp.path().join("data/library.db"), &tmp.path().join("b")).unwrap();
+    let expected = FileState {
+        hash: [0u8; 32],
+        image: [1u8; 32],
+        sidecar: None,
+        overrides: Vec::new(),
+    };
+
+    for (stored, lookup) in [
+        (r"\\?\C:\Photos\shot.jpg", r"C:\Photos\shot.jpg"),
+        (r"C:\Photos\shot2.jpg", r"\\?\C:\Photos\shot2.jpg"),
+        (r"\\?\UNC\nas\share\shot3.jpg", r"\\nas\share\shot3.jpg"),
+    ] {
+        let receipt = InfoUndo {
+            path: PathBuf::from(stored),
+            edits: Vec::new(),
+            expected: expected.clone(),
+        };
+        let row = serde_json::to_string(&receipt).unwrap();
+        db.record_info_change(stored, &row, true).unwrap();
+        let mut stored_keys = load_receipt_keys(&db);
+        forget_matching_receipts(&db, &mut stored_keys, Path::new(lookup)).unwrap();
+        assert!(
+            previous_batch(&db).unwrap().is_empty(),
+            "receipt {stored} was not cleared when undoing {lookup}"
+        );
+    }
+    let volume = Path::new(r"\\?\Volume{12345678-1234-1234-1234-1234567890ab}\shot.jpg");
+    assert_eq!(receipt_key(volume), volume);
+}
+
+#[cfg(unix)]
+#[test]
+fn undo_matches_symlink_and_real_paths() {
+    struct FailOnSidecarReplace<'a> {
+        inner: &'a dyn MetadataHooks,
+        sidecar: PathBuf,
+    }
+
+    impl MetadataHooks for FailOnSidecarReplace<'_> {
+        fn before_replace(&self, path: &Path) -> Result<(), MetadataError> {
+            self.inner.before_replace(path)
+        }
+        fn replace_atomic(&self, path: &Path, staged: &Path) -> Result<(), MetadataError> {
+            if path == self.sidecar {
+                return Err(MetadataError::new(
+                    MetadataErrorCode::HookFailed,
+                    "simulate sidecar replace failure",
+                ));
+            }
+            self.inner.replace_atomic(path, staged)
+        }
+    }
+
+    let tmp = TempDir::new().unwrap();
+    let real_dir = tmp.path().join("real");
+    let link_dir = tmp.path().join("link");
+    fs::create_dir(&real_dir).unwrap();
+    std::os::unix::fs::symlink(&real_dir, &link_dir).unwrap();
+    let real_photo = fs::canonicalize(&real_dir).unwrap().join("photo.jpg");
+    let link_photo = link_dir.join("photo.jpg");
+    File::create(&real_photo)
+        .unwrap()
+        .write_all(&jpeg())
+        .unwrap();
+
+    let mut db =
+        LibraryDb::open(&tmp.path().join("data/library.db"), &tmp.path().join("b")).unwrap();
+    let hooks = PlatformMetadataHooks::new(Arc::new(SelfWriteSuppressor::new()));
+    let stop = AtomicBool::new(false);
+    let edit = InfoEdit {
+        author: "alice".into(),
+        ..InfoEdit::default()
+    };
+
+    // Case 1: applied via symlink path, undone via real path.
+    let mut writer = InfoWriter {
+        library: &mut db,
+        hooks: &hooks,
+        now_ms: 1,
+        stop: &stop,
+    };
+    let out = writer.apply(
+        vec![item(&link_photo, ImageFormat::Jpeg)],
+        &edit,
+        &mut |_| {},
+    );
+    assert_eq!(out.changed.len(), 1);
+    let mut undo_via_real = out.changed[0].clone();
+    undo_via_real.path = real_photo.clone();
+    let undone = writer.undo(vec![undo_via_real], &mut |_| {});
+    assert!(undone.failed.is_empty());
+    assert!(
+        previous_batch(writer.library).unwrap().is_empty(),
+        "symlink receipt remained after undoing via real path"
+    );
+
+    // Case 2: applied via real path, undone via symlink path.
+    let out = writer.apply(
+        vec![item(&real_photo, ImageFormat::Jpeg)],
+        &edit,
+        &mut |_| {},
+    );
+    assert_eq!(out.changed.len(), 1);
+    let mut undo_via_link = out.changed[0].clone();
+    undo_via_link.path = link_photo.clone();
+    let undone = writer.undo(vec![undo_via_link], &mut |_| {});
+    assert!(undone.failed.is_empty());
+    assert!(
+        previous_batch(writer.library).unwrap().is_empty(),
+        "real receipt remained after undoing via symlink path"
+    );
+
+    // Case 3: partial undo via real path replaces symlink receipt instead of duplicating it.
+    let sidecar = sidecar_path_for(&real_photo);
+    File::create(&sidecar)
+        .unwrap()
+        .write_all(
+            br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"/></x:xmpmeta>"#,
+        )
+        .unwrap();
+    let out = writer.apply(
+        vec![item(&link_photo, ImageFormat::Jpeg)],
+        &edit,
+        &mut |_| {},
+    );
+    assert_eq!(out.changed.len(), 1);
+    let mut undo_partial = out.changed[0].clone();
+    undo_partial.path = real_photo.clone();
+    let partial_hooks = FailOnSidecarReplace {
+        inner: &hooks,
+        sidecar,
+    };
+    let mut writer = InfoWriter {
+        library: &mut db,
+        hooks: &partial_hooks,
+        now_ms: 2,
+        stop: &stop,
+    };
+    let undone = writer.undo(vec![undo_partial], &mut |_| {});
+    assert_eq!(undone.failed[0].1, InfoProblem::Partial);
+    let remaining = previous_batch(writer.library).unwrap();
+    assert_eq!(
+        remaining.len(),
+        1,
+        "partial undo duplicated receipt across symlink and real paths"
+    );
+    assert_eq!(remaining[0].path, real_photo);
+}

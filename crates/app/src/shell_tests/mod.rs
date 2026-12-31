@@ -15,6 +15,8 @@ use crate::format::UiLocale;
 use crate::{AppView, AppWindow, Library, LibraryDialog, Metrics, SearchState, Theme};
 
 pub(crate) mod library;
+mod paging;
+mod peek;
 mod viewer;
 
 thread_local! {
@@ -54,7 +56,7 @@ fn render(window: &MinimalSoftwareWindow, tag: &str) {
     save(&draw(window), window.size(), tag);
 }
 
-fn draw(window: &MinimalSoftwareWindow) -> slint::SharedPixelBuffer<Rgb8Pixel> {
+pub(crate) fn draw(window: &MinimalSoftwareWindow) -> slint::SharedPixelBuffer<Rgb8Pixel> {
     window.request_redraw();
     let size = window.size();
     let mut buffer = slint::SharedPixelBuffer::<Rgb8Pixel>::new(size.width, size.height);
@@ -64,7 +66,11 @@ fn draw(window: &MinimalSoftwareWindow) -> slint::SharedPixelBuffer<Rgb8Pixel> {
     buffer
 }
 
-fn save(buffer: &slint::SharedPixelBuffer<Rgb8Pixel>, size: slint::PhysicalSize, tag: &str) {
+pub(crate) fn save(
+    buffer: &slint::SharedPixelBuffer<Rgb8Pixel>,
+    size: slint::PhysicalSize,
+    tag: &str,
+) {
     if let Some(dir) = std::env::var_os("ALBUMEN_TEST_FRAMES") {
         use std::io::Write;
         let name = format!("{tag}-{}x{}.rgb", size.width, size.height);

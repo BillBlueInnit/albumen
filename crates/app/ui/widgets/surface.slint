@@ -1,0 +1,42 @@
+// Round corners and shadows that cost the same at every size. A clip with round corners draws
+// what it holds into a texture first, and a `drop-shadow` is blurred in one that is larger still.
+// Both start over whenever the size changes, so neither belongs on something that grows, shrinks
+// or fades. See docs/NATIVE-UI.md#what-an-animation-may-cost.
+import { Theme, Metrics } from "../theme.slint";
+
+// Rounds the corners of a picture that lies on a plain color, with a frame of that color around it.
+export component RoundCorners inherits Rectangle {
+    in property <length> radius: Metrics.radius-tile;
+    in property <color> ground: Theme.canvas;
+    // The corner of a square is this much further away than the arc in it.
+    private property <length> frame: ceil(root.radius / 1px * 0.415) * 1px;
+    Rectangle {
+        x: -root.frame;
+        y: -root.frame;
+        width: root.width + 2 * root.frame;
+        height: root.height + 2 * root.frame;
+        border-width: root.frame;
+        border-radius: root.radius + root.frame;
+        border-color: root.ground;
+    }
+}
+
+// The shadow of what fills the same place above it. The pictures come from scripts/make_icons.py,
+// and only their middle is stretched, so the place has at least 32 px on each side, or 96 px if
+// the shadow is wide.
+export component SoftShadow inherits Rectangle {
+    in property <float> strength: 1;
+    // For panels. Without it, for what lifts off the page a little.
+    in property <bool> wide;
+    private property <length> room: root.wide ? 40px : 16px;
+    Image {
+        x: -root.room;
+        y: -root.room + (root.wide ? 8px : 4px);
+        width: root.width + 2 * root.room;
+        height: root.height + 2 * root.room;
+        visible: self.opacity > 0.004;
+        opacity: root.strength * Theme.shadow-strength;
+        source: root.wide ? @image-url("../../assets/shadow-wide.png", nine-slice(88))
+            : @image-url("../../assets/shadow-near.png", nine-slice(32));
+    }
+}

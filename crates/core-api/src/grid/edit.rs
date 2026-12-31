@@ -4,7 +4,8 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, SyncSender};
+use std::sync::atomic::Ordering;
+use std::sync::mpsc::Receiver;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use albumen_db::{LibraryDb, open_index_reader};
@@ -13,6 +14,7 @@ use albumen_model::{ContentHash, FileId};
 use super::{CoreEvent, SharedState};
 use crate::EnginePaths;
 use crate::albums::{AlbumsError, AlbumsService, FavoriteUpdate};
+use crate::closing::Unwritten;
 use crate::dedupe::{DedupeService, ResolvedDuplicatePath};
 
 /// A change to the library that the user asked for.
@@ -65,33 +67,35 @@ impl From<AlbumsError> for EditError {
 
 #[derive(Debug)]
 pub(super) enum EditJob {
-    Apply(LibraryEdit),
+    Apply(LibraryEdit, Unwritten),
     /// The databases were changed by another part of the app.
     Reload,
     Stop,
 }
 
-pub(super) fn run(
-    paths: &EnginePaths,
-    shared: &Arc<SharedState>,
-    events: &SyncSender<CoreEvent>,
-    inbox: &Receiver<EditJob>,
-) {
+pub(super) fn run(paths: &EnginePaths, shared: &Arc<SharedState>, inbox: &Receiver<EditJob>) {
     while let Ok(job) = inbox.recv() {
         let report = match job {
-            EditJob::Apply(edit) => Some(EditReport {
-                result: apply(paths, &edit),
-                edit,
-            }),
+            EditJob::Apply(edit, unwritten) => {
+                let result = apply(paths, &edit);
+                drop(unwritten);
+                Some(EditReport { result, edit })
+            }
             EditJob::Reload => None,
             EditJob::Stop => return,
         };
+        if report.is_some() {
+            shared.pending_edits.fetch_sub(1, Ordering::Release);
+        }
+        if shared.shutdown_flag.load(Ordering::Acquire) {
+            continue;
+        }
         let failed = report.as_ref().is_some_and(|report| report.result.is_err());
         if !failed && matches!(shared.republish(paths), Ok(true)) {
-            shared.emit(events, CoreEvent::LibraryChanged, None);
+            shared.emit(CoreEvent::LibraryChanged, None);
         }
         if let Some(report) = report {
-            shared.emit(events, CoreEvent::EditFinished(Box::new(report)), None);
+            shared.emit(CoreEvent::EditFinished(Box::new(report)), None);
         }
     }
 }

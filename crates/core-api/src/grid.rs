@@ -5,11 +5,11 @@
 use std::collections::{HashSet, VecDeque};
 use std::fmt;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use albumen_db::{DbError, IndexReader, LibraryDb};
 use albumen_decode::{DecodeRequest, DecoderRegistry};
@@ -17,6 +17,8 @@ use albumen_model::{self as model, ThumbTier};
 use albumen_scan::read_local_file;
 use albumen_thumb::PackReader;
 
+#[cfg(test)]
+mod closing_audit_tests;
 mod edit;
 mod files;
 mod service;
@@ -36,6 +38,7 @@ use snapshot::{Snapshot, ThumbSource};
 use view::View;
 pub use view::{AlbumSummary, Collection, FolderSummary};
 
+use crate::closing::Unwritten;
 use crate::engine::ScanScope;
 
 /// Anchor civil date (`2026-12-27`) for synthetic newest-first timelines.
@@ -43,6 +46,11 @@ const ANCHOR_DAY_INDEX: i64 = days_from_civil(2026, 12, 27);
 const MIN_TARGET_PX: u16 = 1;
 const MAX_TARGET_PX: u16 = 2048;
 const MAX_WORKER_THREADS: usize = 16;
+// Extra threads only drain visible grid tiles. Keep the original limit on
+// full-size decodes, shell previews and videos opened from a folder.
+const GENERAL_WORKERS: usize = 2;
+const MAX_GRID_WORKERS: usize = 6;
+const RELEASE_AFTER: Duration = Duration::from_secs(1);
 const SLEEP_SLICE_MS: u64 = 2;
 const EVENT_CHANNEL_CAPACITY: usize = 32;
 const MAX_VISIBLE_QUEUE: usize = 512;
@@ -317,6 +325,8 @@ struct QueueState {
     shutdown: bool,
     visible: VecDeque<ThumbJob>,
     prefetch: VecDeque<ThumbJob>,
+    spare: Vec<TileBuffers>,
+    release_at: Option<Instant>,
 }
 
 /// Reads the pictures of a real library.
@@ -333,6 +343,10 @@ struct Visible {
 }
 
 struct SharedState {
+    // The bridge must disconnect on close even if a native worker never returns.
+    // Never hold this lock over a wait, file access or codec call.
+    events: Mutex<Option<SyncSender<CoreEvent>>>,
+    pending_edits: AtomicUsize,
     thumbs: Option<LibraryThumbs>,
     /// The newest state of the library. Pictures always come from this one, whatever the
     /// interface shows, because items keep their ID.
@@ -351,16 +365,47 @@ struct SharedState {
     cv: Condvar,
 }
 
+enum GridLock {
+    Visible,
+    Newest,
+    Queue,
+}
+
+#[cfg(test)]
+thread_local! {
+    // Only the benchmark's calling thread counts. Background publication
+    // can legitimately hold visible for a complete read transaction.
+    static LOCK_WAITS: std::cell::Cell<[(usize, Duration); 3]> =
+        const { std::cell::Cell::new([(0, Duration::ZERO); 3]) };
+}
+
+fn acquire<T>(mutex: &Mutex<T>, _which: GridLock) -> std::sync::MutexGuard<'_, T> {
+    #[cfg(test)]
+    let started = Instant::now();
+    let guard = mutex.lock().unwrap_or_else(PoisonError::into_inner);
+    #[cfg(test)]
+    {
+        let elapsed = started.elapsed();
+        let mut waits = LOCK_WAITS.get();
+        let (count, peak) = &mut waits[_which as usize];
+        *count += 1;
+        *peak = (*peak).max(elapsed);
+        LOCK_WAITS.set(waits);
+    }
+    guard
+}
+
 impl SharedState {
     fn lock_queue(&self) -> std::sync::MutexGuard<'_, QueueState> {
-        match self.queue.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        }
+        acquire(&self.queue, GridLock::Queue)
     }
 
     fn newest(&self) -> Arc<Snapshot> {
-        Arc::clone(&self.newest.lock().unwrap_or_else(PoisonError::into_inner))
+        Arc::clone(&acquire(&self.newest, GridLock::Newest))
+    }
+
+    fn lock_visible(&self) -> std::sync::MutexGuard<'_, Visible> {
+        acquire(&self.visible, GridLock::Visible)
     }
 
     /// Publishes the library as it is in the databases. Returns `false` if nothing changed.
@@ -370,18 +415,27 @@ impl SharedState {
         index: &IndexReader,
         library: &LibraryDb,
     ) -> Result<bool, DbError> {
-        let snapshot = Snapshot::load(index, library, &visible.online, &visible.configured)?;
-        let mut newest = self.newest.lock().unwrap_or_else(PoisonError::into_inner);
-        let changed = **newest != snapshot;
-        if changed {
-            *newest = Arc::new(snapshot);
+        // Publishers already serialize on visible. Keep comparison and destruction
+        // of the old snapshot out of the lock taken by refresh and the tile workers.
+        let previous = self.newest();
+        let snapshot = Snapshot::load(
+            index,
+            library,
+            &visible.online,
+            &visible.configured,
+            &previous,
+        )?;
+        if *previous == snapshot {
+            return Ok(false);
         }
-        Ok(changed)
+        let next = Arc::new(snapshot);
+        *acquire(&self.newest, GridLock::Newest) = next;
+        Ok(true)
     }
 
     /// Like [`Self::publish`] with connections of its own.
     fn republish(&self, paths: &crate::EnginePaths) -> Result<bool, DbError> {
-        let visible = self.visible.lock().unwrap_or_else(PoisonError::into_inner);
+        let visible = self.lock_visible();
         let index = albumen_db::open_index_reader(&paths.index_db_path())?;
         let library = LibraryDb::open(&paths.library_db_path(), &paths.backups_dir())?;
         self.publish(&visible, &index, &library)
@@ -389,7 +443,7 @@ impl SharedState {
 
     /// Delivers `event` unless the library is closing or `generation` is outdated.
     /// Returns `false` when nobody is listening any more.
-    fn emit(&self, tx: &SyncSender<CoreEvent>, event: CoreEvent, generation: Option<u64>) -> bool {
+    fn emit(&self, event: CoreEvent, generation: Option<u64>) -> bool {
         let mut event = event;
         loop {
             if self.shutdown_flag.load(Ordering::Acquire) {
@@ -399,7 +453,14 @@ impl SharedState {
                 self.stale_dropped_count.fetch_add(1, Ordering::Relaxed);
                 return true;
             }
-            match tx.try_send(event) {
+            let sent = {
+                let events = self.events.lock().unwrap_or_else(PoisonError::into_inner);
+                let Some(tx) = &*events else {
+                    return false;
+                };
+                tx.try_send(event)
+            };
+            match sent {
                 Ok(()) => return true,
                 Err(TrySendError::Full(returned)) => {
                     event = returned;
@@ -451,6 +512,7 @@ pub struct CoreHandle {
     library: Option<View>,
     requests: Option<Sender<Request>>,
     edits: Option<Sender<EditJob>>,
+    edit_worker: Option<JoinHandle<()>>,
     shared: Arc<SharedState>,
     workers: Vec<JoinHandle<()>>,
 }
@@ -472,7 +534,7 @@ impl CoreHandle {
     ///
     /// `config.item_count` must fit in `u32`; `config.worker_threads` is clamped to `1..=16`.
     pub fn start_synthetic(config: SyntheticConfig) -> (Self, Receiver<CoreEvent>) {
-        Self::start(config, None)
+        Self::start(config, None, crate::disks::Disks::discover)
     }
 
     /// Opens the library in the configured folders. Everything happens on other threads,
@@ -481,16 +543,21 @@ impl CoreHandle {
         Self::start(
             SyntheticConfig {
                 item_count: 0,
+                worker_threads: thread::available_parallelism()
+                    .map_or(GENERAL_WORKERS, |n| n.get().saturating_sub(1))
+                    .clamp(GENERAL_WORKERS, MAX_GRID_WORKERS),
                 simulated_decode_ms: 0,
                 ..Default::default()
             },
             Some(config),
+            crate::disks::Disks::discover,
         )
     }
 
     fn start(
         config: SyntheticConfig,
         library: Option<LibraryConfig>,
+        discover: impl Fn() -> crate::disks::Disks + Send + 'static,
     ) -> (Self, Receiver<CoreEvent>) {
         assert!(
             u32::try_from(config.item_count).is_ok(),
@@ -498,7 +565,10 @@ impl CoreHandle {
         );
         let (sections, items) = generate_timeline(config.item_count, config.seed, config.days_span);
 
+        let (tx, rx) = mpsc::sync_channel(EVENT_CHANNEL_CAPACITY);
         let shared = Arc::new(SharedState {
+            events: Mutex::new(Some(tx)),
+            pending_edits: AtomicUsize::new(0),
             thumbs: library.as_ref().map(|library| LibraryThumbs {
                 packs: PackReader::new(library.paths.thumbs_dir(), ThumbTier::Grid),
                 decoders: DecoderRegistry::default_registry(),
@@ -515,19 +585,20 @@ impl CoreHandle {
                 shutdown: false,
                 visible: VecDeque::new(),
                 prefetch: VecDeque::new(),
+                spare: Vec::new(),
+                release_at: None,
             }),
             cv: Condvar::new(),
         });
 
-        let (tx, rx) = mpsc::sync_channel(EVENT_CHANNEL_CAPACITY);
         let worker_count = config.worker_threads.clamp(1, MAX_WORKER_THREADS);
         let mut workers = Vec::with_capacity(worker_count);
         for worker_idx in 0..worker_count {
+            let grid_only = library.is_some() && workers.len() >= GENERAL_WORKERS;
             let shared_ref = Arc::clone(&shared);
-            let tx_clone = tx.clone();
             let spawn_res = thread::Builder::new()
                 .name(format!("albumen-thumb-{worker_idx}"))
-                .spawn(move || worker_loop(shared_ref, tx_clone));
+                .spawn(move || worker_loop(shared_ref, grid_only));
             if let Ok(handle) = spawn_res {
                 workers.push(handle);
             }
@@ -537,13 +608,14 @@ impl CoreHandle {
             "failed to spawn any thumbnail worker thread"
         );
         let shown = library.is_some().then(View::default);
+        let mut edit_worker = None;
         let edits = library.as_ref().map(|config| {
             let (edits, inbox) = mpsc::channel();
-            let (paths, state, events) = (config.paths.clone(), Arc::clone(&shared), tx.clone());
-            let spawned = thread::Builder::new()
+            let (paths, state) = (config.paths.clone(), Arc::clone(&shared));
+            edit_worker = thread::Builder::new()
                 .name("albumen-edits".into())
-                .spawn(move || edit::run(&paths, &state, &events, &inbox));
-            workers.extend(spawned);
+                .spawn(move || edit::run(&paths, &state, &inbox))
+                .ok();
             edits
         });
         let requests = library.map(|config| {
@@ -552,7 +624,7 @@ impl CoreHandle {
                 paths: config.paths,
                 folders: config.folders,
                 shared: Arc::clone(&shared),
-                events: tx.clone(),
+                discover: Box::new(discover),
                 requests: requests.clone(),
                 away: Arc::default(),
             };
@@ -562,12 +634,11 @@ impl CoreHandle {
             {
                 Ok(worker) => workers.push(worker),
                 Err(_) => {
-                    let _ = tx.try_send(CoreEvent::LibraryFailed);
+                    shared.emit(CoreEvent::LibraryFailed, None);
                 }
             }
             requests
         });
-        drop(tx);
 
         let handle = Self {
             sections,
@@ -575,6 +646,7 @@ impl CoreHandle {
             library: shown,
             requests,
             edits,
+            edit_worker,
             shared,
             workers,
         };
@@ -733,6 +805,13 @@ impl CoreHandle {
         library.snapshot.local_path(library.row(index)?)
     }
 
+    /// Where a photo of the library is, whether it is part of what is shown or not. `None`
+    /// unless it can be opened here.
+    pub fn local_path_of(&self, id: model::FileId) -> Option<std::path::PathBuf> {
+        let library = self.snapshot()?;
+        library.local_path(library.row_of(id)? as usize)
+    }
+
     /// An item of the library, whether it is part of what is shown or not.
     pub fn item(&self, id: model::FileId) -> Option<TimelineItem> {
         let library = self.snapshot()?;
@@ -760,6 +839,9 @@ impl CoreHandle {
     /// Enqueues a command, synchronously advancing `latest_generation` on the caller thread
     /// before queuing so workers drop stale work immediately.
     pub fn send(&self, cmd: CoreCommand) {
+        if self.shared.shutdown_flag.load(Ordering::Acquire) {
+            return;
+        }
         match cmd {
             CoreCommand::RequestThumbnails {
                 generation,
@@ -785,35 +867,39 @@ impl CoreHandle {
                 }
 
                 let clamped_px = target_px.clamp(MIN_TARGET_PX, MAX_TARGET_PX);
+                // Filter a burst before taking the workers' lock. Retaining
+                // the first occurrence preserves viewport priority.
+                let mut seen = HashSet::with_capacity(visible.len().min(MAX_VISIBLE_QUEUE));
+                let mut visible = visible;
+                visible.retain(|id| seen.insert(*id));
+                if visible.len() > MAX_VISIBLE_QUEUE {
+                    self.shared.stale_dropped_count.fetch_add(
+                        (visible.len() - MAX_VISIBLE_QUEUE) as u64,
+                        Ordering::Relaxed,
+                    );
+                    visible.truncate(MAX_VISIBLE_QUEUE);
+                }
                 let mut queue = self.shared.lock_queue();
                 if queue.shutdown {
                     return;
                 }
                 self.shared.prune_stale_locked(&mut queue, active_latest);
-
-                // Deduplicate preserving first-seen order, then push reversed so
-                // LIFO `pop_back` serves the first visible item first.
-                let mut dedup_visible = Vec::with_capacity(visible.len());
-                for item_id in visible {
-                    if !dedup_visible.contains(&item_id) {
-                        dedup_visible.push(item_id);
-                    }
-                }
-                for item_id in dedup_visible.into_iter().rev() {
+                // LIFO pop_back serves the first visible item first.
+                for item_id in visible.into_iter().rev() {
                     let job = ThumbJob {
                         item_id,
                         generation,
                         target_px: clamped_px,
                     };
                     if !queue.visible.contains(&job) {
+                        if queue.visible.len() == MAX_VISIBLE_QUEUE {
+                            queue.visible.pop_front();
+                            self.shared
+                                .stale_dropped_count
+                                .fetch_add(1, Ordering::Relaxed);
+                        }
                         queue.visible.push_back(job);
                     }
-                }
-                while queue.visible.len() > MAX_VISIBLE_QUEUE {
-                    queue.visible.pop_front();
-                    self.shared
-                        .stale_dropped_count
-                        .fetch_add(1, Ordering::Relaxed);
                 }
                 for item_id in prefetch {
                     let job = ThumbJob {
@@ -855,7 +941,10 @@ impl CoreHandle {
             }
             CoreCommand::Edit(edit) => {
                 if let Some(edits) = &self.edits {
-                    let _ = edits.send(EditJob::Apply(edit));
+                    self.shared.pending_edits.fetch_add(1, Ordering::Relaxed);
+                    if edits.send(EditJob::Apply(edit, Unwritten::new())).is_err() {
+                        self.shared.pending_edits.fetch_sub(1, Ordering::Relaxed);
+                    }
                 }
             }
             CoreCommand::Reload => {
@@ -927,13 +1016,21 @@ impl CoreHandle {
         self.shared.stale_dropped_count.load(Ordering::Relaxed)
     }
 
-    /// Signals all workers to stop and joins them cleanly.
-    pub fn shutdown(mut self) {
-        self.stop_and_join();
+    /// Disconnect the UI immediately. User edits drain in order, while reads
+    /// and scans get a single grace period, including blocked native calls.
+    pub fn shutdown(self) {
+        drop(self);
     }
 
     fn signal_shutdown(&self) {
-        self.shared.shutdown_flag.store(true, Ordering::Release);
+        if self.shared.shutdown_flag.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        self.shared
+            .events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
         self.shared.interrupt.store(true, Ordering::Release);
         if let Some(requests) = &self.requests {
             let _ = requests.send(Request::Stop);
@@ -948,49 +1045,107 @@ impl CoreHandle {
         self.shared.cv.notify_all();
     }
 
-    fn stop_and_join(&mut self) {
+    /// Ends the library and returns only when nothing of it can touch its files any more. For
+    /// whoever moves or deletes them next. Not on the thread of the interface, because a scan
+    /// needs a moment to stop and a drive that does not answer takes longer.
+    pub fn release(mut self) {
         self.signal_shutdown();
-        for worker in self.workers.drain(..) {
+        for worker in self
+            .edit_worker
+            .take()
+            .into_iter()
+            .chain(self.workers.drain(..))
+        {
             let _ = worker.join();
         }
+    }
+
+    fn stop_workers(&mut self) {
+        self.signal_shutdown();
+        if let Some(worker) = self.edit_worker.take() {
+            // A favorite or recycle request accepted before close must not be
+            // abandoned. A mere reload can be stuck behind a scan or a disk.
+            if self.shared.pending_edits.load(Ordering::Acquire) != 0 {
+                let _ = worker.join();
+            } else {
+                self.workers.push(worker);
+            }
+        }
+        albumen_jobs::finish_workers(self.workers.drain(..), Duration::from_millis(80));
     }
 }
 
 impl Drop for CoreHandle {
     fn drop(&mut self) {
-        self.stop_and_join();
+        self.stop_workers();
     }
 }
 
-fn worker_loop(shared: Arc<SharedState>, tx: SyncSender<CoreEvent>) {
-    loop {
-        let job = {
-            let mut queue = shared.lock_queue();
-            loop {
-                if queue.shutdown {
-                    return;
-                }
-                // The viewer and the settings cover the grid, so what they show does not wait
-                // for tiles. During the first scan there can be hundreds of them.
-                if let Some(job) = queue.prefetch.pop_front_if(|job| {
-                    matches!(job.generation, PREVIEW_GENERATION | STRIP_GENERATION)
-                }) {
-                    break job;
-                }
-                // LIFO for `Visible` so newest viewport requests win immediately (ADR 0012).
-                if let Some(job) = queue.visible.pop_back() {
-                    break job;
-                }
-                if let Some(job) = queue.prefetch.pop_front() {
-                    break job;
-                }
-                queue = match shared.cv.wait(queue) {
-                    Ok(guard) => guard,
-                    Err(poisoned) => poisoned.into_inner(),
-                };
-            }
-        };
+impl QueueState {
+    fn take_job(&mut self, grid_only: bool) -> Option<ThumbJob> {
+        if grid_only {
+            return self.visible.pop_back_if(|job| {
+                !FolderFiles::is_file(job.item_id)
+                    && u32::from(job.target_px) <= ThumbTier::GRID_SHORT_EDGE
+            });
+        }
+        // The viewer and settings cover the grid. Give them priority over
+        // visible tiles, then serve newer viewports first (ADR 0012).
+        self.prefetch
+            .pop_front_if(|job| matches!(job.generation, PREVIEW_GENERATION | STRIP_GENERATION))
+            .or_else(|| self.visible.pop_back())
+            .or_else(|| self.prefetch.pop_front())
+    }
+}
 
+fn next_job(shared: &SharedState, grid_only: bool, buffers: &mut TileBuffers) -> Option<ThumbJob> {
+    let mut queue = shared.lock_queue();
+    loop {
+        if queue.shutdown {
+            return None;
+        }
+        if let Some(job) = queue.take_job(grid_only) {
+            if buffers.frame.capacity() == 0
+                && let Some(spare) = queue.spare.pop()
+            {
+                *buffers = spare;
+            }
+            return Some(job);
+        }
+        // Pool scratch buffers only between bursts. One sleeper frees the
+        // entire pool outside the UI lock, then all sleep without a timer.
+        if buffers.frame.capacity() != 0 {
+            queue.spare.push(std::mem::take(buffers));
+            queue.release_at = Some(Instant::now() + RELEASE_AFTER);
+        }
+        if let Some(deadline) = queue.release_at {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                queue.release_at = None;
+                let spare = std::mem::take(&mut queue.spare);
+                drop(queue);
+                drop(spare);
+                crate::return_unused_memory();
+                queue = shared.lock_queue();
+            } else {
+                queue = shared
+                    .cv
+                    .wait_timeout(queue, remaining)
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .0;
+            }
+        } else {
+            queue = shared
+                .cv
+                .wait(queue)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+}
+
+fn worker_loop(shared: Arc<SharedState>, grid_only: bool) {
+    let mut buffers = TileBuffers::default();
+    while let Some(job) = next_job(&shared, grid_only, &mut buffers) {
         if shared.is_stale(job.generation) {
             shared.stale_dropped_count.fetch_add(1, Ordering::Relaxed);
             continue;
@@ -1042,7 +1197,12 @@ fn worker_loop(shared: Arc<SharedState>, tx: SyncSender<CoreEvent>) {
             let picture = files.load(library, job.item_id, u32::from(job.target_px));
             loaded(picture.and_then(|picture| fit_to_job(picture, job)))
         } else if let Some(thumbs) = &shared.thumbs {
-            loaded(thumbs.load(&shared.newest(), job))
+            let picture = thumbs.load(&shared.newest(), job, &mut buffers, &shared);
+            // A damaged pack or a panorama must not permanently grow each worker.
+            if buffers.frame.capacity() > 512 * 1024 || buffers.pixels.capacity() > 1024 * 1024 {
+                buffers = TileBuffers::default();
+            }
+            loaded(picture)
         } else {
             CoreEvent::ThumbnailReady(generate_synthetic_thumbnail(
                 job.item_id,
@@ -1059,7 +1219,7 @@ fn worker_loop(shared: Arc<SharedState>, tx: SyncSender<CoreEvent>) {
             continue;
         }
 
-        if !shared.emit(&tx, event, Some(job.generation)) {
+        if !shared.emit(event, Some(job.generation)) {
             return;
         }
     }
@@ -1085,23 +1245,41 @@ fn fit_to_job(
     })
 }
 
+#[derive(Default)]
+struct TileBuffers {
+    frame: Vec<u8>,
+    pixels: Vec<u8>,
+}
+
 impl LibraryThumbs {
-    fn load(&self, library: &Snapshot, job: ThumbJob) -> Option<ThumbnailPixels> {
+    fn load(
+        &self,
+        library: &Snapshot,
+        job: ThumbJob,
+        buffers: &mut TileBuffers,
+        shared: &SharedState,
+    ) -> Option<ThumbnailPixels> {
         let edge = u32::from(job.target_px);
-        let sharper = || {
-            if edge <= ThumbTier::GRID_SHORT_EDGE {
-                return None;
-            }
-            self.decode_original(library.quick_source(job.item_id)?, edge)
-        };
-        let picture = match sharper() {
-            Some(image) => image,
-            None => self.stored(library, job.item_id)?,
-        };
+        if edge > ThumbTier::GRID_SHORT_EDGE
+            && let Some(source) = library.quick_source(job.item_id)
+            && let Some(image) = self.decode_original(source, edge)
+        {
+            return fit_to_job(image, job);
+        }
+        let canceled =
+            || shared.is_stale(job.generation) || shared.shutdown_flag.load(Ordering::Acquire);
+        let picture = self.stored(library, job.item_id, edge, buffers, canceled)?;
         fit_to_job(picture, job)
     }
 
-    fn stored(&self, library: &Snapshot, id: model::FileId) -> Option<(u32, u32, Vec<u8>)> {
+    fn stored(
+        &self,
+        library: &Snapshot,
+        id: model::FileId,
+        edge: u32,
+        buffers: &mut TileBuffers,
+        canceled: impl Fn() -> bool,
+    ) -> Option<(u32, u32, Vec<u8>)> {
         match library.thumb_source(id)? {
             ThumbSource::System(path) => {
                 let edge = ThumbTier::GRID_SHORT_EDGE;
@@ -1122,17 +1300,35 @@ impl LibraryThumbs {
                 }
             }
             ThumbSource::Pack(location) => {
-                let bytes = self.packs.read(location).ok()?;
-                let request =
-                    DecodeRequest::from_bytes(bytes, model::ImageFormat::Jpeg, MAX_STORED_PIXELS);
-                let image = self.decoders.decode(&request).ok()?;
-                let mut rgba = image.rgba;
+                let bytes = self.packs.read_into(location, &mut buffers.frame).ok()?;
+                if canceled() {
+                    return None;
+                }
+                // Leave room for cover_size to round the long edge up by one.
+                let mut image = albumen_decode::JpegDecoder::thumbnail(
+                    bytes,
+                    MAX_STORED_PIXELS,
+                    edge + 1,
+                    std::mem::take(&mut buffers.pixels),
+                )
+                .ok()?;
+                if canceled() {
+                    return None;
+                }
                 albumen_thumb::color::to_display(
-                    &mut rgba,
+                    &mut image.rgba,
                     image.icc_profile.as_deref(),
                     image.color_hint,
                 );
-                Some((image.width, image.height, rgba))
+                let target =
+                    albumen_thumb::cover_size(image.source_size.0, image.source_size.1, edge);
+                let size = (image.width, image.height);
+                if target == size {
+                    return Some((size.0, size.1, image.rgba));
+                }
+                buffers.pixels = image.rgba;
+                let rgba = albumen_thumb::downscale_rgba(size, &buffers.pixels, target).ok()?;
+                Some((target.0, target.1, rgba))
             }
         }
     }

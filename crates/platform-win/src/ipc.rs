@@ -149,6 +149,7 @@ mod win_impl {
         FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OPEN_NO_RECALL, FILE_READ_ATTRIBUTES,
         PIPE_ACCESS_INBOUND, ReadFile, SECURITY_ANONYMOUS, SECURITY_SQOS_PRESENT,
     };
+    use windows::Win32::System::IO::CancelSynchronousIo;
     use windows::Win32::System::Pipes::{
         ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeServerProcessId,
         PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT, WaitNamedPipeW,
@@ -555,11 +556,28 @@ mod win_impl {
             return;
         }
         server.stop_flag.store(true, Ordering::Release);
-        wake_server(&server.pipe_name);
-        if let Some(handle) = server.worker.take() {
-            let _ = handle.join();
+        let Some(worker) = server.worker.take() else {
+            return;
+        };
+        // One wakeup is not enough. The thread can be on its way back to waiting, when nothing can
+        // connect, or wait for a program that has connected and says nothing.
+        let started = std::time::Instant::now();
+        while !worker.is_finished() {
+            if started.elapsed() > STOPS_WITHIN {
+                return;
+            }
+            // SAFETY: `worker` owns the handle of its thread, which stays valid while it is
+            // borrowed here. The call only cancels a read or a wait of that thread, and it does
+            // nothing if there is none.
+            let _ = unsafe { CancelSynchronousIo(HANDLE(worker.as_raw_handle())) };
+            wake_server(&server.pipe_name);
+            thread::sleep(std::time::Duration::from_millis(5));
         }
+        let _ = worker.join();
     }
+
+    /// The thread holds nothing that would be missed after this.
+    const STOPS_WITHIN: std::time::Duration = std::time::Duration::from_secs(1);
 }
 
 #[cfg(not(windows))]

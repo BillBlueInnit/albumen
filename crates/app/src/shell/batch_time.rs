@@ -79,7 +79,7 @@ impl AppShell {
         let Some(paths) = self.paths.clone() else {
             return;
         };
-        self.spawn_task(
+        self.look_up(
             "albumen-time-shift-items",
             move || {
                 let library =

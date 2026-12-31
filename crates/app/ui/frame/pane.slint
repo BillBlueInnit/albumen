@@ -4,8 +4,7 @@ import { Motion } from "../motion.slint";
 import { Theme, Metrics, FocusRing, DesktopStyle } from "../theme.slint";
 import { Glyph } from "../widgets/glyph.slint";
 import { Caption, IconButton, Pressable, Tip } from "../widgets/controls.slint";
-import { Pointer } from "../pointer.slint";
-import { LookTarget } from "../pages/album-look.slint";
+import { PeekKind, PeekTarget } from "../peek.slint";
 import { Library, AppView, NavItem } from "../pages/library.slint";
 
 // Widths of the narrow and of the open pane, and what is left between the margins.
@@ -24,9 +23,15 @@ component NavButton inherits FocusScope {
     in property <bool> nested;
     // Its place among the albums, if it is one.
     in property <int> album: -1;
+    // Where the list of them starts and ends in the window.
+    in property <length> list-start: 0px;
+    in property <length> list-end: 1000000px;
     // 0 shows icons only, 1 everything. What is written keeps its place in between, so the
     // edge of the pane uncovers it and nothing is laid out again for every frame.
     in property <float> openness: 1;
+    // How much of an entry there is while its group unfolds. Each part fades by itself: fading
+    // the group as a whole would need a texture of another size for every frame.
+    in property <float> presence: 1;
     // Room at the right for the button that unfolds a group.
     in property <length> trailing;
     callback clicked();
@@ -39,7 +44,6 @@ component NavButton inherits FocusScope {
     accessible-action-default => { root.clicked(); }
     changed has-focus => { if self.has-focus { self.ensure-visible(ScrollBehavior.instant); } }
     key-pressed(event) => {
-        if event.text == Key.Space && Pointer.album >= 0 { return EventResult.reject; }
         if event.text == Key.Return || event.text == Key.Space {
             root.clicked();
         } else if event.text == Key.UpArrow {
@@ -59,17 +63,19 @@ component NavButton inherits FocusScope {
 
     Rectangle {
         border-radius: Metrics.radius-control;
+        opacity: root.presence;
         background: root.selected ? Theme.nav-selected : hit.has-hover ? Theme.nav-hover : transparent;
         animate background { duration: Motion.effects-fast; easing: Motion.effects-curve; }
-        // Windows marks the current page with a bar that grows out of its middle.
-        if Theme.style == DesktopStyle.windows : Rectangle {
-            x: 0px;
-            width: 3px;
-            height: root.selected ? 16px : 0px;
-            animate height { duration: Motion.spatial-fast; easing: Motion.spatial-curve; }
-            border-radius: 1.5px;
-            background: Theme.high-contrast ? Theme.hc-highlight-text : Theme.accent;
-        }
+    }
+    // Windows marks the current page with a bar that grows out of its middle.
+    if Theme.style == DesktopStyle.windows : Rectangle {
+        x: 0px;
+        width: 3px;
+        height: root.selected ? 16px : 0px;
+        animate height { duration: Motion.spatial-fast; easing: Motion.spatial-curve; }
+        border-radius: 1.5px;
+        opacity: root.presence;
+        background: Theme.high-contrast ? Theme.hc-highlight-text : Theme.accent;
     }
     Glyph {
         x: root.nested ? 40px : (PaneSize.rail - self.width) / 2;
@@ -77,11 +83,11 @@ component NavButton inherits FocusScope {
         width: root.nested ? 16px : 18px;
         height: self.width;
         name: root.icon;
-        ink: root.selected && !Theme.high-contrast ? Theme.accent-text : root.ink;
+        ink: (root.selected && !Theme.high-contrast ? Theme.accent-text : root.ink).transparentize(1 - root.presence);
     }
     Text {
         visible: root.openness > 0.01;
-        opacity: root.openness;
+        opacity: root.openness * root.presence;
         x: root.nested ? 66px : 44px;
         width: PaneSize.content - self.x - (root.hint == "" ? 12px : 62px) - root.trailing;
         height: parent.height;
@@ -95,7 +101,7 @@ component NavButton inherits FocusScope {
     }
     if root.hint != "" : Caption {
         visible: root.openness > 0.01;
-        opacity: root.openness;
+        opacity: root.openness * root.presence;
         x: PaneSize.content - 62px;
         width: 50px;
         height: parent.height;
@@ -104,21 +110,14 @@ component NavButton inherits FocusScope {
         color: root.selected || hit.has-hover ? (Theme.high-contrast ? root.ink : Theme.text-secondary) : Theme.text-secondary;
     }
     if root.has-focus : FocusRing {}
-    LookTarget {
-        visible: root.album >= 0;
-        in-navigation: true;
+    PeekTarget {
+        visible: root.album >= 0 && root.presence > 0.5;
+        kind: PeekKind.navigation;
         index: root.album;
-        hovered: hit.has-hover && root.album >= 0;
+        above: root.list-start;
+        below: root.list-end;
     }
-    hit := TouchArea {
-        clicked => { root.clicked(); }
-        pointer-event(event) => {
-            if event.kind == PointerEventKind.move {
-                Pointer.x = self.absolute-position.x + self.mouse-x;
-                Pointer.y = self.absolute-position.y + self.mouse-y;
-            }
-        }
-    }
+    hit := TouchArea { clicked => { root.clicked(); } }
 }
 
 // A page with places of its own below it. They unfold downwards and push the rest along.
@@ -130,6 +129,8 @@ component NavGroup inherits Rectangle {
     in property <bool> active;
     in property <bool> unfolded: true;
     in property <bool> has-albums;
+    in property <length> list-start;
+    in property <length> list-end;
     in property <string> unfold-label;
     callback chosen(int);
     callback fold();
@@ -160,13 +161,15 @@ component NavGroup inherits Rectangle {
         y: 39px;
         height: max(0px, root.height - self.y);
         clip: root.out < 1;
-        opacity: root.out;
         for item[index] in root.places : NavButton {
+            presence: root.out;
             y: index * 33px - (1 - root.out) * Motion.rise;
             width: parent.width;
             enabled: root.interactive && root.out > 0.5;
             nested: true;
             album: root.has-albums ? index : -1;
+            list-start: root.list-start;
+            list-end: root.list-end;
             icon: item.is-offline ? "offline" : root.icon;
             label: item.label;
             hint: item.count;
@@ -280,7 +283,7 @@ export component Pane inherits Rectangle {
     private property <bool> dense: root.height < 260px;
 
     TouchArea {}
-    Flickable {
+    list := Flickable {
         x: 4px;
         y: 4px;
         width: max(0px, root.width - 8px);
@@ -313,6 +316,8 @@ export component Pane inherits Rectangle {
             NavGroup {
                 places: Library.nav-albums;
                 has-albums: true;
+                list-start: list.absolute-position.y;
+                list-end: footer.absolute-position.y;
                 icon: "albums";
                 openness: root.openness;
                 interactive: root.interactive;

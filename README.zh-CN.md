@@ -8,7 +8,15 @@
 
 ## 界面预览
 
-待 beta.3 界面定稿后，将使用合成照片在 [`docs/images/`](docs/images/README.md) 放置截图（`home-light.png`、`home-dark.png`、`viewer-dark.png`、`quick-view.png`、`editor.png`）。
+界面截图仅使用合成照片，文件说明见 [`docs/images/`](docs/images/README.md)。
+
+| 图库（浅色） | 图库（深色） |
+| --- | --- |
+| ![浅色模式下的 Albumen 时间轴](docs/images/home-light.png) | ![深色模式下的 Albumen 时间轴](docs/images/home-dark.png) |
+
+| 看图 | 速览 |
+| --- | --- |
+| ![看图页面](docs/images/viewer-dark.png) | ![按住空格速览一张照片](docs/images/quick-look.png) |
 
 ## 下载
 
@@ -38,7 +46,7 @@
 - 单击打开照片；按住 Ctrl/Cmd 或进入选择模式可多选。
 - 指针停在缩略图上**按住空格**显示**速览**（视频和实况照片自动播放），松开就收起，选择和滚动位置不变。停在相册上则显示里面的照片。
 - 左右方向键或触控板双指横滑翻页，双指捏合缩放。在完整查看器中，按住空格播放实况照片、松开恢复封面，或点击实况按钮播放一次。
-- 视频播放、实况照片与动态照片识别、精确与相似图片去重。
+- 视频播放、实况照片与动态照片识别、精确与相似图片查重。
 - EXIF/XMP 元数据编辑、批量修改与撤销，信息面板中显示只读 RGB 和亮度直方图。
 - 整页编辑器支持裁剪框、校正角度标尺、旋转、调整尺寸、涂鸦与打码（马赛克不含原内容，无法还原，仅导出扁平化 PNG 副本）。点击保存后优先另存副本，覆盖可写原图需单独确认。
 - 便携模式、离线磁盘记录保留，索引时不会自动下载云端占位文件。
@@ -47,7 +55,7 @@
 
 - JPEG、PNG、WebP、GIF 使用 Rust 解码器；HEIF/HEIC、AVIF 使用系统解码器（Linux 使用可选的 `libheif`）。
 - 视频播放在 Windows 使用 Media Foundation，在 Linux 使用 GStreamer，在 macOS 使用实验性 AVFoundation。H.264 与 HEVC 可用性取决于系统编解码器，不内置 FFmpeg 或 libmpv。
-- **HDR 输出尚未完成。** 共享的 8 位查看器支持将源 ICC 转换到 SDR，目前在 HDR 显示器上也输出 SDR。
+- **HDR 照片**（PQ、HLG、Ultra HDR 和 Apple 增益图）在打开了 HDR 的屏幕上显示真实高光：Windows 10 以上、macOS 14 以上，以及支持 `color-management-v1` 的 Wayland 合成器。其他情况显示 SDR。Windows 暂不支持 HEIC 里的增益图。这项功能还没有在真实的 HDR 屏幕上验证过。
 - **HEIF 元数据原位写入为只读**，相关修改保存在图库数据库中。
 
 ## 从源码构建

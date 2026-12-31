@@ -34,6 +34,11 @@ impl GridController {
         self.core.as_ref()?.local_path(idx)
     }
 
+    /// A file of the library, even if it is not part of what is shown.
+    pub(crate) fn local_path_of(&self, id: FileId) -> Option<PathBuf> {
+        self.core.as_ref()?.local_path_of(id)
+    }
+
     /// The newest photos of an album or folder and how many there are.
     pub(crate) fn peek(&self, collection: Collection, count: usize) -> (Vec<TimelineItem>, usize) {
         let core = self.core.as_ref();

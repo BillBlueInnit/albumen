@@ -16,6 +16,12 @@ export global Motion {
     out property <duration> spatial-slow: Metrics.reduced-motion ? 0ms : 420ms;
     out property <duration> effects-fast: 120ms;
     out property <duration> effects: 200ms;
+    // What was there leaves within `effects-out`. What comes next waits for `handover`, so the two
+    // are never seen through each other.
+    out property <duration> effects-out: 60ms;
+    out property <duration> handover: 30ms;
+    // The highlights of an HDR photo open up like an eye does.
+    out property <duration> glow: 500ms;
     // A quick look follows the key. It is there at once and leaves even faster.
     out property <duration> look: Metrics.reduced-motion ? 80ms : 150ms;
     out property <duration> look-away: Metrics.reduced-motion ? 80ms : 110ms;
@@ -38,7 +44,8 @@ export component Page inherits FocusScope {
     visible: self.opacity > 0.01 || root.active;
     y: (1 - self.opacity) * Motion.rise;
     animate opacity {
-        duration: root.active ? Motion.effects : Motion.effects-fast;
+        delay: root.active ? Motion.handover : 0ms;
+        duration: root.active ? Motion.effects : Motion.effects-out;
         easing: Motion.effects-curve;
     }
 
@@ -47,9 +54,18 @@ export component Page inherits FocusScope {
 
 // Fades in once when an `if` element is created. Bind `opacity` to `progress`.
 export component Entrance inherits Rectangle {
+    in property <duration> after;
     private property <bool> entered: false;
     out property <float> progress: root.entered ? 1 : 0;
-    animate progress { duration: Motion.effects; easing: Motion.effects-curve; }
+    animate progress { delay: root.after; duration: Motion.effects; easing: Motion.effects-curve; }
     // Reading the property first gives the animation a starting value.
     init => { if root.progress == 0 { root.entered = true; } }
+}
+
+// One of the things that share a page. It comes in like a page of its own.
+export component Arrival inherits Entrance {
+    after: Motion.handover;
+    opacity: root.progress;
+    y: (1 - root.progress) * Motion.rise;
+    @children
 }

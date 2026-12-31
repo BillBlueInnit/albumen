@@ -56,7 +56,7 @@ impl AppShell {
         let journal = self.paths.as_ref().map(AppPaths::poison_journal_path);
         let paths = self.paths.clone();
         let opened = opened.to_path_buf();
-        self.spawn_task(
+        self.look_up(
             "albumen-list-folder",
             move || {
                 let decisions = paths
@@ -126,7 +126,7 @@ impl AppShell {
             return;
         }
         let photo = photo.to_path_buf();
-        self.spawn_task(
+        self.look_up(
             "albumen-find-clip",
             move || {
                 let part = clip_inside(&photo);

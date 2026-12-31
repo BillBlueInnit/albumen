@@ -69,6 +69,43 @@ fn move_to_recycle_bin_empty_slice_returns_ok() {
     assert!(move_to_recycle_bin(&[]).is_ok());
 }
 
+#[test]
+fn rename_reparse_dir_allows_cloud_files_and_rejects_links() {
+    use crate::fs::{
+        FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, IO_REPARSE_TAG_MOUNT_POINT,
+        IO_REPARSE_TAG_SYMLINK,
+    };
+
+    let dir = FILE_ATTRIBUTE_DIRECTORY;
+    let reparse_dir = FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT;
+    let onedrive_cloud_tag: u32 = 0x9000_001A;
+    let cloud_placeholder_tag: u32 = 0x9000_601A;
+
+    assert!(!is_disallowed_reparse_dir(dir, None));
+    assert!(!is_disallowed_reparse_dir(
+        dir,
+        Some(IO_REPARSE_TAG_SYMLINK)
+    ));
+    assert!(!is_disallowed_reparse_dir(
+        reparse_dir,
+        Some(onedrive_cloud_tag)
+    ));
+    assert!(!is_disallowed_reparse_dir(
+        reparse_dir,
+        Some(cloud_placeholder_tag)
+    ));
+    assert!(is_disallowed_reparse_dir(
+        reparse_dir,
+        Some(IO_REPARSE_TAG_SYMLINK)
+    ));
+    assert!(is_disallowed_reparse_dir(
+        reparse_dir,
+        Some(IO_REPARSE_TAG_MOUNT_POINT)
+    ));
+    assert!(is_disallowed_reparse_dir(reparse_dir, Some(0xA000_001D)));
+    assert!(is_disallowed_reparse_dir(reparse_dir, None));
+}
+
 #[cfg(windows)]
 mod win_tests {
     use std::fs::{self, File};

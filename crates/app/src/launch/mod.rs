@@ -12,15 +12,17 @@ pub(crate) mod ipc_client;
 use std::process::{Command, ExitCode};
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use albumen_core_api::appearance::ThemeMode;
 use albumen_core_api::ipc::SingleInstanceServer;
 use albumen_core_api::paths::AppPaths;
 use albumen_core_api::settings::load_settings;
 use albumen_core_api::viewer::is_video;
-use albumen_core_api::{CoreHandle, SyntheticConfig, diagnostics, shell_integration, updater};
-use slint::ComponentHandle;
+use albumen_core_api::{
+    CoreHandle, SyntheticConfig, closing, diagnostics, shell_integration, updater,
+};
+use slint::{CloseRequestResponse, ComponentHandle};
 
 use crate::chrome::{self, AppChrome};
 use crate::controllers::grid::GridController;
@@ -35,6 +37,8 @@ use harness::{GridStats, Harness};
 
 pub(crate) const DEFAULT_WINDOW_WIDTH_PX: f64 = 1160.0;
 pub(crate) const DEFAULT_WINDOW_HEIGHT_PX: f64 = 760.0;
+/// The process is gone at the latest this long after its window.
+const CLOSES_WITHIN: Duration = Duration::from_secs(3);
 const MIN_WINDOW_SIZE_PX: (f32, f32) = (360.0, 240.0);
 
 pub(crate) fn run() -> ExitCode {
@@ -234,24 +238,40 @@ fn run_window(
         join_events();
         return renderer_failed(opts, "window.show() failed", &err);
     }
+    tracing::info!(ms = started.elapsed().as_millis() as u64, "window shown");
     with_shell(|shell| {
         shell.window_shown();
         start_content(opts, shell);
     });
+    tracing::info!(ms = started.elapsed().as_millis() as u64, "content started");
     #[cfg(target_os = "macos")]
     follow_finder();
     let ipc = opts.is_normal_launch().then(start_ipc).flatten();
+    if opts.is_normal_launch() {
+        // Nothing may keep the process longer, not even what still belongs to the window.
+        ui.window().on_close_requested(|| {
+            closing::exit_within(CLOSES_WITHIN);
+            closing::step("window");
+            CloseRequestResponse::HideWindow
+        });
+    }
     let harness = Harness::start(opts, &ui, &grid, started);
 
     let result = slint::run_event_loop();
 
+    if opts.is_normal_launch() {
+        closing::exit_within(CLOSES_WITHIN);
+        closing::step("other launches");
+    }
     // Stop the IPC server and every worker before a restarted binary can start
     // (`arch C-03`, `arch H-06`).
     let stats = GridStats::capture(&grid);
+    // First, so that a launch from now on opens a window of its own.
     if let Some(server) = ipc {
         server.shutdown();
     }
-    let restart = AppShell::close();
+    // A scripted run should show that something hangs instead of hiding it.
+    let restart = AppShell::close_within(opts.is_normal_launch().then_some(CLOSES_WITHIN));
     join_events();
     if let Some(exe) = restart
         && let Err(err) = Command::new(exe).spawn()

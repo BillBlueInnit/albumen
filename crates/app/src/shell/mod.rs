@@ -17,7 +17,9 @@ pub(crate) mod editor;
 mod folders;
 mod hydration;
 mod library;
+mod light;
 mod metadata;
+mod peek;
 mod periods;
 mod sample;
 mod scenery;
@@ -38,12 +40,14 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use albumen_core_api::SelfWriteSuppressor;
 use albumen_core_api::cloud::CloudHydrationController;
 use albumen_core_api::metadata_api::TagLocale;
 use albumen_core_api::model::FileId;
 use albumen_core_api::paths::AppPaths;
+use albumen_core_api::{closing, updater};
 use slint::{SharedString, Timer};
 
 use crate::AppWindow;
@@ -134,10 +138,11 @@ pub(crate) struct AppShell {
     strip: strip::Strip,
     sample: sample::Sample,
     look: album_look::Look,
+    peek: peek::Peek,
+    light: light::Light,
     viewer_clear_timer: Timer,
-    viewer_nav_timer: Timer,
     viewer_reduce_timer: Timer,
-    monitor_timer: Timer,
+    screen: window::Screen,
     skim: viewer::Skim,
     gestures: RefCell<viewer::Gestures>,
     swipe_timer: Timer,
@@ -221,10 +226,11 @@ impl AppShell {
             strip: strip::Strip::default(),
             sample: sample::Sample::default(),
             look: album_look::Look::default(),
+            peek: peek::Peek::default(),
+            light: light::Light::default(),
             viewer_clear_timer: Timer::default(),
-            viewer_nav_timer: Timer::default(),
             viewer_reduce_timer: Timer::default(),
-            monitor_timer: Timer::default(),
+            screen: window::Screen::default(),
             skim: viewer::Skim::default(),
             gestures: RefCell::default(),
             swipe_timer: Timer::default(),
@@ -243,55 +249,11 @@ impl AppShell {
         })));
         with_shell(|shell| {
             shell.set_software_rendering(renderer == "software");
+            slint::ComponentHandle::global::<crate::Metrics>(ui)
+                .set_software(renderer == "software");
             shell.sync_all(ui);
         });
         wire(ui);
-        with_shell(|shell| {
-            let last = std::cell::Cell::new(None);
-            let busy = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-            shell.monitor_timer.start(
-                slint::TimerMode::Repeated,
-                std::time::Duration::from_millis(600),
-                move || {
-                    with_shell(|shell| {
-                        shell.with_ui(|shell, ui| {
-                            use slint::ComponentHandle;
-                            use std::sync::atomic::Ordering;
-                            if ui.window().is_minimized() || busy.load(Ordering::Acquire) {
-                                return;
-                            }
-                            let pos = ui.window().position();
-                            let size = ui.window().size();
-                            let center = (
-                                pos.x.saturating_add((size.width / 2) as i32),
-                                pos.y.saturating_add((size.height / 2) as i32),
-                            );
-                            if last.replace(Some(center)) == Some(center) {
-                                return;
-                            }
-                            let hwnd =
-                                crate::chrome::extract_win32_hwnd(ui.window()).unwrap_or_default();
-                            busy.store(true, Ordering::Release);
-                            let finished = busy.clone();
-                            shell.spawn_task(
-                                "albumen-color",
-                                move || {
-                                    albumen_core_api::appearance::update_monitor(
-                                        hwnd, center.0, center.1,
-                                    )
-                                },
-                                move |shell, changed| {
-                                    finished.store(false, Ordering::Release);
-                                    if changed {
-                                        shell.monitor_changed();
-                                    }
-                                },
-                            );
-                        })
-                    });
-                },
-            );
-        });
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         Self::follow_desktop_appearance();
     }
@@ -331,30 +293,48 @@ impl AppShell {
     /// Stops every worker and detaches the shell. Returns the executable to start
     /// next when the user asked to restart into an update.
     pub(crate) fn close() -> Option<PathBuf> {
+        Self::close_within(None)
+    }
+
+    /// Like [`Self::close`], but the process ends after `limit` even if something hangs. Only what
+    /// the user has asked to be written may take longer.
+    pub(crate) fn close_within(limit: Option<Duration>) -> Option<PathBuf> {
         let shell = ACTIVE_SHELL.take()?;
         // It uses the connection of the window, which is still open.
         shell.touchpad.stop();
+        shell.light.stop();
         shell.swipe_timer.stop();
+        shell.viewer_clear_timer.stop();
+        shell.viewer_reduce_timer.stop();
+        shell.skim.stop();
+        shell.peek.stop();
+        shell.browse.stop();
         shell.stop_info();
+        if let Some(limit) = limit {
+            closing::exit_within(limit);
+        }
+        closing::step("changes to files");
         for task in shell.tasks.take() {
             let _ = task.join();
         }
-        shell.viewer_clear_timer.stop();
-        shell.viewer_nav_timer.stop();
-        shell.viewer_reduce_timer.stop();
-        shell.monitor_timer.stop();
-        shell.skim.stop();
-        shell.browse.stop();
-        shell.dedupe.borrow_mut().shutdown();
-        shell.search.borrow_mut().shutdown();
         shell.metadata.borrow_mut().shutdown();
+        updater::stop();
+        closing::step("duplicates");
+        shell.dedupe.borrow_mut().shutdown();
+        closing::step("search");
+        shell.search.borrow_mut().shutdown();
+        closing::step("decoder");
         shell.viewer.borrow_mut().shutdown();
+        closing::step("video");
         shell.video.shutdown();
+        closing::step("window frame");
         shell.chrome.detach();
+        closing::step("library");
         shell.grid.borrow_mut().shutdown();
         if let Some(events) = shell.library_events.take() {
             let _ = events.join();
         }
+        closing::step("the rest");
         shell
             .restart_after_exit
             .get()
@@ -386,34 +366,59 @@ impl AppShell {
         self.with_ui(|_, ui| ui.set_status_text(text.into()));
     }
 
-    /// Runs `work` on its own thread and `done` with its result on the UI thread.
-    /// [`Self::close`] waits for tasks that are still running.
+    /// Runs `work` on its own thread and `done` with its result on the UI thread. It writes
+    /// something, so [`Self::close`] waits until it is done.
     fn spawn_task<T: Send + 'static>(
         &self,
         name: &str,
         work: impl FnOnce() -> T + Send + 'static,
         done: impl FnOnce(&Self, T) + Send + 'static,
     ) {
-        let task = thread::Builder::new().name(name.to_owned()).spawn(move || {
+        let unwritten = closing::Unwritten::new();
+        let work = move || {
             let result = work();
-            let _ = slint::invoke_from_event_loop(move || with_shell(|shell| done(shell, result)));
-        });
-        if let Ok(task) = task {
+            drop(unwritten);
+            result
+        };
+        if let Some(task) = start_task(name, work, done) {
             let mut tasks = self.tasks.borrow_mut();
             tasks.retain(|t| !t.is_finished());
             tasks.push(task);
         }
     }
+
+    /// The same for work that only finds something out or asks another program. It can wait for a
+    /// network or a drive that does not answer, so nobody waits for it when the app closes.
+    fn look_up<T: Send + 'static>(
+        &self,
+        name: &str,
+        work: impl FnOnce() -> T + Send + 'static,
+        done: impl FnOnce(&Self, T) + Send + 'static,
+    ) {
+        drop(start_task(name, work, done));
+    }
+}
+
+fn start_task<T: Send + 'static>(
+    name: &str,
+    work: impl FnOnce() -> T + Send + 'static,
+    done: impl FnOnce(&AppShell, T) + Send + 'static,
+) -> Option<JoinHandle<()>> {
+    let run = move || {
+        let result = work();
+        let _ = slint::invoke_from_event_loop(move || with_shell(|shell| done(shell, result)));
+    };
+    thread::Builder::new().name(name.to_owned()).spawn(run).ok()
 }
 
 fn wire(ui: &AppWindow) {
     window::wire(ui);
+    light::wire(ui);
     timeline::wire(ui);
     browse::wire(ui);
     folders::wire(ui);
     periods::wire(ui);
-    sample::wire(ui);
-    album_look::wire(ui);
+    peek::wire(ui);
     settings::wire(ui);
     storage::wire(ui);
     batch_info::wire(ui);

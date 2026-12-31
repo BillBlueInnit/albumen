@@ -109,7 +109,7 @@ Use the [KDE HIG](https://develop.kde.org/hig/), [Kirigami components](https://d
 | 首页与索引 | 空图库显示「建立照片索引」。点「开始索引」才出现「扫描本地磁盘？」，取消不保存，只在设置中添加目录。侧栏所有图标在 48 px 栏的中线上，展开收起时不移动。扫描是一行普通条目：图标、上次更新时间，扫描时图标变成进度圆环，点击暂停。查重紧邻设置上方。 | [窗口](../crates/app/ui/app-window.slint)、[侧栏 `ScanRow`](../crates/app/ui/frame/pane.slint)、[标题栏](../crates/app/ui/frame/header.slint)、[设置](../crates/app/ui/pages/settings-view.slint) |
 | 图库和速览 | 悬停的图块由 `GridState.hovered-index` 标识。按住空格，照片从图块长出来，松开就缩回图块，照片本身不变透明，只有背景淡入淡出。无关闭按钮，按 Esc、点外侧或窗口失去焦点也会收起，保留选择和滚动位置。视频与已配对的实况自动播放，退出释放播放器。快速滚动时顶部日期固定为月份（`Rush`）。宽度或图块大小改变时整行平移，换行的照片从一边滑出、从下一行滑入，中途可以反向（[`flow.rs`](../crates/app/src/controllers/grid/flow.rs)）。速览有三档大小，在设置里可以试。按住空格时，指针下的相册（卡片或侧栏条目）以同样的方式显示里面最多 24 张照片（[`album-look.slint`](../crates/app/ui/pages/album-look.slint)）。指针位置记在 [`pointer.slint`](../crates/app/ui/pointer.slint)，因为内容会在静止的指针下滚动。设置里的示例图由 [`scenery.rs`](../crates/app/src/shell/scenery.rs) 绘制，不联网。 | [网格](../crates/app/ui/pages/timeline-grid.slint)、[速览](../crates/app/ui/viewer/quick-view.slint)、[网格回调](../crates/app/src/shell/timeline.rs)、[播放](../crates/app/src/shell/video.rs) |
 | 查看器 | 首次打开 1 秒后淡出控件，指针恰好停在控件上也一样。指针移动超过 12 px 才算操作，之后延长到 3 秒，停在控件上时不隐藏。实况按钮和其他按钮同一样式：同心圆加「实况」，播放时变黄，窄窗只留图标。点一次播放一遍，空格按住播放、松开还原封面。单独播放视频时空格仍为暂停或继续。提示条在胶片条上方。 | [查看器和 `LiveButton`](../crates/app/ui/viewer/viewer.slint)、[状态](../crates/app/ui/viewer/viewer-state.slint)、[玻璃和角落的工具条](../crates/app/ui/viewer/glass.slint)、[视频控制器](../crates/app/src/controllers/video.rs) |
-| 翻页与手势 | 普通键、系统重复键和屏幕按钮都按相邻项目翻页，主图、序号和胶片条使用同一序列，拖动胶片条允许跨图。双指横滑时照片跟着手指移动，慢滑一张张看；快速一甩，照片继续飞过并逐渐慢下来，越快飞得越远，手指再放上去就停。手画弧线也不断。甩动由 `Gestures::release` 决定，胶片条的 `fling` 执行，与拖动胶片条同一套减速；Windows 和 macOS 的惯性由系统提供。看图时触控板上下滑动不起作用，滚轮缩放。图库里捏合按约三分之一一档改变图块大小，滑动松手后有惯性，手指再放上去就停。 | [胶片条](../crates/app/ui/viewer/filmstrip.slint)、[看图手势](../crates/app/src/shell/viewer/gestures.rs)、[触控板事件](../crates/app/src/shell/touchpad.rs)、[图库滚动](../crates/app/src/controllers/grid/mod.rs)、[解码和代次](../crates/app/src/controllers/viewer.rs) |
+| 翻页与手势 | 普通键、系统重复键和屏幕按钮都按相邻项目翻页，主图、序号和胶片条使用同一序列，拖动胶片条允许跨图。双指横滑时照片跟着手指移动，慢滑一张张看；快速一甩，照片继续飞过并逐渐慢下来，越快飞得越远，手指再放上去就停。手画弧线也不断。甩动由 `Gestures::release` 决定，胶片条的 `fling` 执行，与拖动胶片条同一套减速；Windows 和 macOS 的惯性由系统提供。看图时触控板上下滑动不起作用，滚轮缩放。图库里捏合按约三分之一一档改变图块大小，滑动松手后有惯性，手指再放上去就停。 | [胶片条](../crates/app/ui/viewer/filmstrip.slint)、[看图手势](../crates/app/src/shell/viewer/gestures.rs)、[触控板事件](../crates/app/src/shell/touchpad.rs)、[图库滚动](../crates/app/src/controllers/grid/mod.rs)、[解码和代次](../crates/app/src/controllers/viewer.rs) 翻页途中关闭、缩放、改变窗口大小都不会跳：两页作为一个整体缩回（`viewer.slint` 的 `page-scale-*`），离开的那张从它当时显示的位置出发（`AppWindow.photo-place`）。手指往回划时照片不离开手指，第一张和最后一张有阻力（`Gestures::carried`、`follow_swipe`）。 |
 | 编辑 | 编辑页就是换了控件的查看器：同样的背景，同样位置的玻璃条，照片从原位缩小进框。左上返回、文件名和尺寸，右上撤销、重做、保存。底部工具条左边是左右转 90°，随时可用，与所选工具无关；右边依次为裁剪、涂鸦、打码、尺寸，选项直接放在背景上。裁剪框拖边角，拖中间移动照片，松手后画面重新铺满；标尺 ±45°，拖动时显示三分线，角度的数字对准中线，正负号和度数符号挂在两侧。点保存弹出菜单，先列保存副本，覆盖再次确认。有改动时返回会询问。打码只能另存。 | [控件](../crates/app/ui/viewer/photo-editor.slint)、[画布和标尺](../crates/app/ui/viewer/edit-stage.slint)、[状态和布局](../crates/app/ui/viewer/edit-state.slint)、[回调](../crates/app/src/shell/editor.rs) |
 | 详情 | 直方图固定在信息栏底部，不随内容滚动，由矢量曲线绘制，三个通道重叠处颜色相加，亮度是一条线。最高的一点正好到顶，任何通道都不削平。没有背景框，只有底线。「全部」展开时字段按最终宽度排好，由移动的边缘露出（`final-width`）。编辑器不显示直方图。统计的是查看器预览像素，不能用它测量原片 HDR 亮度。 | [信息布局 `Histogram`](../crates/app/ui/viewer/metadata-editor.slint)、[统计](../crates/core-api/src/editor/histogram.rs)、[曲线](../crates/app/src/shell/editor.rs) |
 
@@ -132,6 +132,19 @@ Use the [KDE HIG](https://develop.kde.org/hig/), [Kirigami components](https://d
 | Linux X11 | 按步长猜 | 没有 | 没有 |
 | macOS | 按步长猜 | 系统手势 | 系统自带 |
 
+### HDR 照片怎样显示
+
+界面始终用 8 位颜色绘制，照片先以 SDR 显示。照片停稳后，系统把它的高亮度版本精确叠在上面，500 毫秒内渐亮。这一层在整个窗口之上，不接收任何输入，所以盖住照片的东西都要留出缺口：`viewer.slint` 的 `light` 列出每个控件的位置和透明度，`glows` 决定什么时候可以亮。翻页、菜单、对话框、编辑、实况播放时立即收起。新增会盖住照片的控件时，必须加进这个列表。
+
+| 系统 | 做法 | 屏幕能亮多少 |
+| --- | --- | --- |
+| Windows 10 1703 以上 | [DirectComposition 上的 scRGB 半精度交换链](../crates/platform-win/src/hdr.rs)，白色按用户设置的 SDR 亮度换算 | DXGI 报告的峰值除以 SDR 白 |
+| macOS 14 以上 | [带扩展动态范围的图层](../crates/platform-mac/src/hdr.rs)，1 就是界面的白 | `NSScreen` 的最大潜在值 |
+| Linux Wayland | [子表面加 `color-management-v1`](../crates/platform-linux/src/hdr.rs)，线性 BT.2020，参考白 203 cd/m² | 合成器给出的目标亮度除以参考白 |
+| X11、其他 Wayland 合成器、SDR 屏幕 | 保持 SDR | |
+
+解码在 [`hdr/photo.rs`](../crates/core-api/src/hdr/photo.rs)：PQ、HLG（PNG、HEIF、AVIF）和增益图（Ultra HDR、ISO 21496-1、Apple）。比屏幕更亮的内容按 BT.2390 压缩。元数据缺失或矛盾时按普通照片显示。Windows 还不能读取 HEIC 里的增益图。放大时，1600 万像素以内的照片读取全部像素，更大的只在适合窗口时显示高光。在设置里可以关闭。
+
 ### 图标
 
 [`glyph.slint`](../crates/app/ui/widgets/glyph.slint) 里自绘的图标占满 24 网格的 3.5 到 20.5，线宽统一，Windows 上与系统符号字体一致。新增图标先和相邻图标并排放大检查，不能单独加大尺寸来补偿。
@@ -139,6 +152,8 @@ Use the [KDE HIG](https://develop.kde.org/hig/), [Kirigami components](https://d
 ### 调整样式和验证
 
 - 在 Linux 上看其他系统的样子：调试版设置 `ALBUMEN_STYLE=windows`、`mac`、`gnome` 或 `plasma`。它不含 Segoe 图标字体，也不能代替真机。
+- 判断键盘归谁时，不要靠计数或记录焦点：持有焦点的控件可能直接消失，没有任何通知。`Peek.who` 会让一个没人使用的按键走一遍窗口，当场得到答案。
+- 鼠标点击按钮不拿走键盘焦点，焦点框只给用 Tab 走过来的人看。
 - 动画属性在关闭时也要被读取，否则打开时直接跳到终点。写 `visible` 时不要用短路条件挡住它。
 
 - 在 [theme.slint](../crates/app/ui/theme.slint) 调整 `Theme.glass-opacity` 和 `Metrics.radius-overlay`。玻璃统一使用 0.76 透明通道值，明暗模式允许底色不同，高对比度优先保证可读性。Windows 悬浮面板、菜单和弹窗统一 8 个逻辑像素。圆形播放和翻页按钮保留圆形。
@@ -170,6 +185,9 @@ If an animation answers none, it is left out. The guidelines that this follows:
 | `spatial-fast` | 200 ms | Small things that move: switches, a selected tile, zoom steps |
 | `spatial` | 300 ms | Panels, the sidebar, tiles that change their place |
 | `spatial-slow` | 420 ms | A photo that opens to the whole window |
+| `look`, `look-away` | 150 ms, 110 ms | Quick Look, which follows a key |
+| `effects-out`, `handover` | 60 ms, 30 ms | A page that leaves, and how long the next one waits for it |
+| `glow` | 500 ms | The highlights of an HDR photo |
 
 The curves are springs, so an animation that is interrupted goes on from where it is at the
 speed it has. `spatial-curve` may overshoot slightly. `effects-curve` never does, because
@@ -180,7 +198,7 @@ menu travels while it fades in.
 
 - **Editing.** Follow [Microsoft Photos](https://support.microsoft.com/en-us/windows/apps/photos/edit-photos-and-videos-in-windows) for crop handles and straightening. Use the whole page. Keep the save choice behind one action and require confirmation before replacing an eligible original. The RGB and luminance plot belongs below the Info rows. It is read-only.
 - **Surface geometry.** Share one opacity for viewer glass and one radius for all overlays. [DWM exposes a corner preference](https://learn.microsoft.com/en-us/windows/win32/api/dwmapi/ne-dwmapi-dwm_window_corner_preference). Use [Windows 11's 8 logical pixel radius](https://learn.microsoft.com/en-us/windows/apps/design/signature-experiences/geometry) for dialogs, viewer panels and Quick Look on Windows. Leave top-level maximized window clipping to the system.
-- **Quick Look.** Holding Space over a grid tile shows a preview, and letting go ends it. Keep the selection and scroll position. Start the movie of a Live Photo or video automatically and stop it on dismissal. Escape and a click outside return to the grid as well. Start at the tile and let the transition reverse mid-flight. Use the spatial spring for bounds, a non-overshooting effects curve for the backdrop, and only a fade with reduced motion. See [Apple, Animate with springs](https://developer.apple.com/videos/play/wwdc2023/10158/) and [Google, Material 3 MotionScheme](https://developer.android.com/reference/kotlin/androidx/compose/material3/MotionScheme).
+- **Quick Look.** Holding Space shows what is below the pointer: a photo, an album, a duplicate or the picture in the settings. Space can be pressed first and the pointer moved there afterwards. While it is held, moving on or an arrow key shows the next one, and a click or Enter opens it from where it is. Letting go ends it. Keep the selection and scroll position. Start the movie of a Live Photo or video automatically and stop it on dismissal. Escape and a click outside return to the grid as well. Start at the tile and let the transition reverse mid-flight. Use the spatial spring for bounds, a non-overshooting effects curve for the backdrop, and only a fade with reduced motion. See [Apple, Animate with springs](https://developer.apple.com/videos/play/wwdc2023/10158/) and [Google, Material 3 MotionScheme](https://developer.android.com/reference/kotlin/androidx/compose/material3/MotionScheme).
 - **Opening a photo.** The photo grows out of its tile and returns to the tile of the photo
   that is shown last. Decoding starts when the mouse button goes down.
 - **Buttons of the window.** Where the app draws them (Windows), there is one set. When a photo
@@ -194,16 +212,21 @@ menu travels while it fades in.
   they shrink. The switch itself never moves.
 - **A new layout.** Tiles slide to their new place when their size changes, a panel opens or
   photos are deleted. While the edge of the window is dragged, they follow without delay.
-- **Other photos.** Switching to another page, folder or album fades the new photos in while
-  they settle.
+- **Other photos.** Switching to another page, folder or album takes the old content away first.
+  Then the new one fades in while it settles. The two are never seen through each other.
+- **HDR.** The highlights of a photo open up slowly once it has come to rest. Whatever moves or
+  covers the photo takes them away within a frame.
 - **Scrolling.** A turn of the wheel glides to its target (a critically damped spring of 0.3 s).
   Slow notches are small and all alike, fast ones cover up to six times the distance. Touchpads
   report the movement of the finger and are followed directly.
 - **Many photos at once.** The system repeats arrow keys. Each event takes one step through
-  the same local files as the strip. Holding an on-screen button accelerates. A horizontal
+  the same local files as the strip. Photos lie side by side like in the strip, so going on pushes
+  the open one out on one side while the next comes in on the other, without getting darker.
+  Photos that follow each other within 250 ms change at once. Holding an on-screen button accelerates. A horizontal
   swipe accumulates steps with a smooth speed curve. Pinch magnifies around the pointer.
-  Ignore continuous vertical scrolling over photos. What is in the middle is
-  the open photo, so the frame around it never leaves the middle by more than half a picture.
+  Ignore continuous vertical scrolling over photos. In the strip, a frame stands in the middle
+  and the pictures pass below it on one spring, with a size and brightness that depend on their
+  place only. The strip in the settings is the same component with the same rules.
   Let go while it moves, and it rolls out. Photos that pass by are shown from their thumbnails.
   Decoding, metadata and playback wait until one of them stays for 120 ms.
 - **Live Photos.** A click plays once. Holding Space plays until release or the end of the clip.
@@ -213,6 +236,20 @@ menu travels while it fades in.
 - **Controls above a photo** fade after 1.2 s on first open and after 3 s of inactivity following interaction. Moving the pointer or navigating by button,
   key or filmstrip resets the timer. Closing the viewer gives pointer input back to the grid
   immediately, even while the previous photo is still returning to its tile.
+
+### What an animation may cost
+
+A clip with round corners, a `drop-shadow` and an `opacity` on something with children are drawn
+into a texture of their own first. While the size stays the same, that texture is used again. If
+the size changes, every frame needs a new one, and on Windows that showed as black blocks. So
+nothing that grows, shrinks or slides has any of the three around it:
+
+- Corners of photos are covered by a frame in the color of the ground (`RoundCorners`), and the
+  shadows of panels are stretched pictures (`SoftShadow`), both in
+  [`surface.slint`](../crates/app/ui/widgets/surface.slint).
+- The content next to the sidebar is cut off by a plain rectangle, and groups fade part by part.
+- `scripts/bench_ui.py` reports the layers of each frame. At rest and in motion there should be
+  the same few.
 
 ### Rules
 

@@ -73,6 +73,22 @@ fn folders(roots: &[&Path], auto_scan: AutoScanSetting) -> LibraryFolders {
     }
 }
 
+/// Keep the configured path (possibly through a symlink) as test input.
+/// Compare library output with the resolved directory. On Windows the
+/// scanner also removes the verbatim prefix added by canonicalize.
+fn expected_root(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        albumen_scan::VolumeTracker::resolve_root(path)
+            .unwrap()
+            .root_path
+    }
+    #[cfg(not(windows))]
+    {
+        path.canonicalize().unwrap()
+    }
+}
+
 fn config(paths: &EnginePaths, roots: &[&Path]) -> LibraryConfig {
     LibraryConfig {
         paths: paths.clone(),
@@ -428,7 +444,7 @@ fn folders_can_be_added_and_removed_while_the_library_is_open() {
     assert!(
         handle
             .local_path(0)
-            .is_some_and(|path| path.starts_with(&b))
+            .is_some_and(|path| path.starts_with(expected_root(&b)))
     );
     handle.shutdown();
 }
@@ -518,6 +534,8 @@ fn collections_share_one_timeline() {
 
     let albums = handle.albums();
     assert_eq!(albums.len(), 2);
+    let photos = expected_root(&photos);
+    let trip = photos.join("旅行/第一天");
     let direct = albums.iter().find(|a| a.path == photos).unwrap();
     let nested = albums.iter().find(|a| a.path == trip).unwrap();
     assert_eq!(direct.count, 1);
@@ -575,6 +593,7 @@ fn a_live_photo_is_one_photo_with_a_moving_part() {
     let (mut handle, events) = CoreHandle::start_library(config(&paths, &[&photos]));
     wait_for_scan(&mut handle, &events);
 
+    let resolved = expected_root(&photos);
     let mut shown = handle.query_items(0, usize::MAX);
     shown.sort_by(|a, b| a.filename.cmp(&b.filename));
     let kinds: Vec<_> = shown
@@ -592,14 +611,14 @@ fn a_live_photo_is_one_photo_with_a_moving_part() {
     );
     assert_eq!(
         handle.live_clip(shown[0].id),
-        Some((photos.join("IMG_1.MOV"), None))
+        Some((resolved.join("IMG_1.MOV"), None))
     );
     assert_eq!(handle.live_clip(shown[1].id), None);
     let len = live_movie().len() as u64;
     assert_eq!(
         handle.live_clip(shown[2].id),
         Some((
-            photos.join("motion.jpg"),
+            resolved.join("motion.jpg"),
             Some(model::ByteRange {
                 offset: movie_at,
                 len
@@ -610,7 +629,7 @@ fn a_live_photo_is_one_photo_with_a_moving_part() {
     // Whoever deletes the photo deletes its movie. Here that happens elsewhere.
     let movies =
         crate::dedupe::DedupeService::live_movies(&paths.index_db_path(), &[shown[0].id]).unwrap();
-    assert_eq!(movies[&shown[0].id].path, photos.join("IMG_1.MOV"));
+    assert_eq!(movies[&shown[0].id].path, resolved.join("IMG_1.MOV"));
     fs::remove_file(photos.join("IMG_1.JPG")).unwrap();
     handle.send(CoreCommand::Rescan(ScanScope {
         full: true,
@@ -670,7 +689,7 @@ fn empty_scope_without_consent_never_scans_or_retires_existing_volumes() {
     assert_eq!(volumes.len(), 1);
     assert_eq!(
         PathBuf::from(&volumes[0].mount_point),
-        photos,
+        expected_root(&photos),
         "empty unconsented scope must not retire existing volume"
     );
     let stored = reader.get_item_by_id(item.id).unwrap().unwrap();
@@ -793,4 +812,220 @@ fn an_unplugged_drive_is_away_and_a_former_folder_is_not() {
     // Folders that were removed from the library have no place any more.
     volume.mount_point.clear();
     assert!(!super::service::is_away(&volume));
+}
+
+#[test]
+fn reduced_pack_decodes_keep_odd_cover_sizes_and_reject_oversized_sources() {
+    let (w, h) = (513, 383);
+    let jpeg = make_jpeg(w, h);
+    let decode = |edge, scratch| {
+        albumen_decode::JpegDecoder::thumbnail(&jpeg, MAX_STORED_PIXELS, edge, scratch).unwrap()
+    };
+    let mut scratch = Vec::with_capacity((w * h * 4) as usize);
+    let capacity = scratch.capacity();
+    for (edge, size) in [(80, (129, 96)), (160, (257, 192)), (193, (513, 383))] {
+        let image = decode(edge, scratch);
+        assert_eq!(image.source_size, (w, h));
+        assert_eq!((image.width, image.height), size);
+        assert_eq!(image.rgba.capacity(), capacity);
+        assert_eq!(image.rgba.len(), (size.0 * size.1 * 4) as usize);
+        assert!(image.rgba.as_chunks::<4>().0.iter().all(|px| px[3] == 255));
+        scratch = image.rgba;
+    }
+    assert!(albumen_decode::JpegDecoder::thumbnail(&jpeg, 100, 80, scratch).is_err());
+
+    let dir = TempDir::new().unwrap();
+    let photos = dir.path().join("photos");
+    fs::create_dir(&photos).unwrap();
+    write_bytes(&photos.join("odd.jpg"), &jpeg);
+    let paths = EnginePaths::new(dir.path().join("data"), dir.path().join("cache"));
+    let (mut handle, events) = CoreHandle::start_library(config(&paths, &[&photos]));
+    assert!(!wait_for_scan(&mut handle, &events));
+    for edge in [80, 160, 191, 192, 384] {
+        handle.send(CoreCommand::RequestThumbnails {
+            generation: u64::from(edge),
+            tier: ThumbTier::Grid,
+            target_px: edge,
+            visible: handle.query_item_ids(0, 1),
+            prefetch: Vec::new(),
+        });
+        let CoreEvent::ThumbnailReady(image) = events.recv_timeout(TIMEOUT).unwrap() else {
+            panic!("no tile")
+        };
+        assert_eq!(
+            (image.width, image.height),
+            albumen_thumb::cover_size(w, h, u32::from(edge))
+        );
+    }
+    handle.shutdown();
+}
+
+fn shutdown_within_budget(handle: CoreHandle, events: Receiver<CoreEvent>) {
+    let start = Instant::now();
+    handle.shutdown();
+    let elapsed = start.elapsed();
+    eprintln!("shutdown {elapsed:?}");
+    assert!(elapsed < Duration::from_millis(200), "{elapsed:?}");
+    // No worker may keep the window's event bridge waiting for a sender.
+    while events.try_recv().is_ok() {}
+    assert_eq!(events.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+}
+
+#[test]
+fn shutdown_during_first_scan() {
+    let tmp = TempDir::new().unwrap();
+    let photos = tmp.path().join("photos");
+    fs::create_dir(&photos).unwrap();
+    let jpeg = make_jpeg(96, 64);
+    for i in 0..600 {
+        write_bytes(&photos.join(format!("image-{i}.jpg")), &jpeg);
+    }
+    let paths = EnginePaths::new(tmp.path().join("data"), tmp.path().join("cache"));
+    let (handle, events) = CoreHandle::start_library(config(&paths, &[&photos]));
+    loop {
+        match events.recv_timeout(TIMEOUT).unwrap() {
+            CoreEvent::LibraryChanged => break,
+            CoreEvent::ScanFinished { .. } | CoreEvent::LibraryFailed => {
+                panic!("expected a scan in progress")
+            }
+            _ => {}
+        }
+    }
+    shutdown_within_budget(handle, events);
+}
+
+#[test]
+fn shutdown_during_thumbnail_read() {
+    let tmp = TempDir::new().unwrap();
+    let paths = EnginePaths::new(tmp.path().join("data"), tmp.path().join("cache"));
+    let (mut handle, events) = CoreHandle::start_library(config(&paths, &[]));
+    assert!(!wait_for_scan(&mut handle, &events));
+    // Stall the worker between dequeuing the request and reading its source.
+    let state = handle.shared.clone();
+    let blocked = state.newest.lock().unwrap();
+    handle.send(CoreCommand::RequestThumbnails {
+        generation: 1,
+        tier: ThumbTier::Grid,
+        target_px: 160,
+        visible: vec![model::FileId(1)],
+        prefetch: Vec::new(),
+    });
+    let start = Instant::now();
+    while !state.lock_queue().visible.is_empty() {
+        assert!(start.elapsed() < TIMEOUT);
+        thread::yield_now();
+    }
+    shutdown_within_budget(handle, events);
+    drop(blocked);
+}
+
+#[test]
+fn shutdown_during_blocked_disk_discovery() {
+    let tmp = TempDir::new().unwrap();
+    let paths = EnginePaths::new(tmp.path().join("data"), tmp.path().join("cache"));
+    let mut library = config(&paths, &[]);
+    library.folders.all_local_disks = true;
+    let (entered, started) = mpsc::channel();
+    let (release, blocked) = mpsc::channel();
+    let (handle, events) = CoreHandle::start(
+        SyntheticConfig {
+            item_count: 0,
+            ..Default::default()
+        },
+        Some(library),
+        move || {
+            entered.send(()).unwrap();
+            let _ = blocked.recv_timeout(Duration::from_secs(2));
+            crate::disks::Disks::default()
+        },
+    );
+    started.recv_timeout(TIMEOUT).unwrap();
+    let state = Arc::downgrade(&handle.shared);
+    shutdown_within_budget(handle, events);
+    release.send(()).unwrap();
+    let deadline = Instant::now() + TIMEOUT;
+    while state.upgrade().is_some() {
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(1));
+    }
+    assert!(!paths.index_db_path().exists());
+}
+
+#[test]
+fn shutdown_commits_an_accepted_favorite_before_returning() {
+    let tmp = TempDir::new().unwrap();
+    let photos = tmp.path().join("photos");
+    fs::create_dir(&photos).unwrap();
+    write_bytes(&photos.join("first.jpg"), &make_jpeg(32, 24));
+    let paths = EnginePaths::new(tmp.path().join("data"), tmp.path().join("cache"));
+    let (mut handle, events) = CoreHandle::start_library(config(&paths, &[&photos]));
+    assert!(!wait_for_scan(&mut handle, &events));
+    handle.send(CoreCommand::Edit(LibraryEdit::SetFavorite {
+        items: handle.query_item_ids(0, 1),
+        favorite: true,
+    }));
+    handle.shutdown();
+    let library = LibraryDb::open(&paths.library_db_path(), &paths.backups_dir()).unwrap();
+    assert_eq!(library.list_favorites().unwrap().len(), 1);
+}
+
+/// Moving the library and clearing the cache start right after this.
+#[test]
+fn a_released_library_does_not_touch_its_files_any_more() {
+    let dir = TempDir::new().unwrap();
+    let photos = dir.path().join("photos");
+    fs::create_dir(&photos).unwrap();
+    for n in 0..200 {
+        let mut jpeg = make_jpeg(64, 48);
+        jpeg.splice(2..2, [0xff, 0xfe, 0, 6, 0, 0, 0, n]);
+        write_bytes(&photos.join(format!("{n}.jpg")), &jpeg);
+    }
+    for round in 0..5 {
+        let place = dir.path().join(format!("round{round}"));
+        let paths = EnginePaths::new(place.join("data"), place.join("cache"));
+        let (handle, events) = CoreHandle::start_library(config(&paths, &[&photos]));
+        // Somewhere in the middle of the first scan.
+        let _ = events.recv_timeout(TIMEOUT);
+        thread::sleep(Duration::from_millis(round * 7));
+        let shared = Arc::downgrade(&handle.shared);
+        handle.release();
+        assert_eq!(shared.strong_count(), 0, "a thread is still there");
+        let state = || {
+            let files = fs::read_dir(&paths.cache_dir).unwrap().flatten();
+            let mut files: Vec<_> = files
+                .map(|file| (file.file_name(), file.metadata().unwrap().len()))
+                .collect();
+            files.sort();
+            files
+        };
+        let before = state();
+        thread::sleep(Duration::from_millis(30));
+        assert_eq!(state(), before);
+    }
+}
+
+/// Nobody has to write a folder like Windows does.
+#[cfg(windows)]
+#[test]
+fn a_folder_that_is_away_is_known_under_another_spelling() {
+    let tmp = TempDir::new().unwrap();
+    let photos = tmp.path().join("Photos");
+    fs::create_dir_all(&photos).unwrap();
+    write_bytes(&photos.join("keep.jpg"), &make_jpeg(32, 24));
+    let paths = EnginePaths::new(tmp.path().join("data"), tmp.path().join("cache"));
+    let written = PathBuf::from(photos.to_string_lossy().to_uppercase());
+    let (mut first, events) = CoreHandle::start_library(config(&paths, &[&written]));
+    assert!(!wait_for_scan(&mut first, &events));
+    let id = first.item_by_index(0).unwrap().id;
+    first.shutdown();
+    fs::rename(&photos, tmp.path().join("unplugged")).unwrap();
+    for spelling in [written, photos] {
+        let (mut away, events) = CoreHandle::start_library(config(&paths, &[&spelling]));
+        assert!(wait_for_scan(&mut away, &events));
+        assert_eq!(away.item_count(), 1, "{spelling:?}");
+        let item = away.item_by_index(0).unwrap();
+        assert_eq!(item.id, id);
+        assert!(item.is_offline);
+        away.shutdown();
+    }
 }

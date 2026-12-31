@@ -233,6 +233,11 @@ pub fn pictures_dir() -> Option<PathBuf> {
     None
 }
 
+/// Where a folder really is, if it was reached through a link. As it is, if it is not there.
+pub fn real_folder(path: PathBuf) -> PathBuf {
+    albumen_scan::resolve_user_root(&path).unwrap_or(path)
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs::File;

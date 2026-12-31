@@ -1,11 +1,10 @@
 // The photo grid. Rust places a fixed set of reused tiles, so its cost does not depend on
 // the size of the library (`src/controllers/grid/mod.rs`).
-import { ViewerState } from "../viewer/viewer-state.slint";
-import { AlbumLook } from "album-look.slint";
-import { Pointer } from "../pointer.slint";
 import { Motion } from "../motion.slint";
+import { Peek } from "../peek.slint";
 import { Theme, Metrics, FocusRing } from "../theme.slint";
 import { Glyph } from "../widgets/glyph.slint";
+import { RoundCorners } from "../widgets/surface.slint";
 
 export enum MediaBadgeKind {
     none,
@@ -95,13 +94,6 @@ export global GridState {
     callback tile-clicked(int /* item */, bool /* ctrl */, bool /* shift */);
     // The button went down, so the photo will probably open.
     callback tile-pressed(int);
-    in-out property <int> hovered-index: -1;
-    // Shown while Space is held, for a tile or with -1 for the one that the keyboard is at. The
-    // key can be let go before the preview has the keyboard.
-    callback quick-view(int);
-    // For what is there now, which is not what the pointer entered if the photos have moved.
-    callback quick-view-at(length, length);
-    callback end-quick-view();
     // Prepares the menu of a photo, or of the selection if the photo belongs to it.
     callback prepare-menu(int);
     callback go-back();
@@ -192,46 +184,54 @@ component TileMark inherits Rectangle {
 component TileFace inherits Rectangle {
     in property <TileData> tile;
     in property <bool> shaded;
-    border-radius: Metrics.radius-tile;
-    clip: true;
-    background: Theme.placeholder;
+    // What is behind the photo.
+    in property <color> ground: Theme.canvas;
+    // Fades it in. An opacity of the whole tile would need a texture for each one.
+    in property <float> presence: 1;
 
-    // A thumbnail that arrives late fades in. A recycled tile must not fade out.
-    Image {
-        visible: tile.has-image;
-        source: tile.image;
-        width: parent.width;
-        height: parent.height;
-        image-fit: cover;
-        opacity: tile.has-image ? 1 : 0;
-        animate opacity { duration: tile.has-image ? Motion.effects : 0ms; easing: Motion.effects-curve; }
-    }
-    if !tile.has-image && (tile.is-offline || tile.is-cloud || tile.media-badge == MediaBadgeKind.video) : Glyph {
-        width: 28px;
-        height: 28px;
-        name: tile.is-offline ? "offline" : tile.is-cloud ? "cloud" : "play";
-        ink: Theme.text-disabled;
-    }
-    // Shade at the top, behind the selection mark.
     Rectangle {
-        y: 0px;
-        height: 48px;
-        background: @linear-gradient(180deg, Theme.tile-shade 0%, Theme.tile-shade.with-alpha(0) 100%);
-        opacity: root.shaded && !tile.selected && tile.has-image ? 1 : 0;
-        animate opacity { duration: Motion.effects-fast; easing: Motion.effects-curve; }
+        clip: true;
+        background: Theme.placeholder.transparentize(1 - root.presence);
+
+        // A thumbnail that arrives late fades in. A recycled tile must not fade out.
+        Image {
+            visible: tile.has-image;
+            source: tile.image;
+            width: parent.width;
+            height: parent.height;
+            image-fit: cover;
+            private property <float> loaded: tile.has-image ? 1 : 0;
+            animate loaded { duration: tile.has-image ? Motion.effects : 0ms; easing: Motion.effects-curve; }
+            opacity: self.loaded * root.presence;
+        }
+        if !tile.has-image && (tile.is-offline || tile.is-cloud || tile.media-badge == MediaBadgeKind.video) : Glyph {
+            width: 28px;
+            height: 28px;
+            name: tile.is-offline ? "offline" : tile.is-cloud ? "cloud" : "play";
+            ink: Theme.text-disabled;
+        }
+        // Shade at the top, behind the selection mark.
+        Rectangle {
+            y: 0px;
+            height: 48px;
+            background: @linear-gradient(180deg, Theme.tile-shade 0%, Theme.tile-shade.with-alpha(0) 100%);
+            opacity: root.shaded && !tile.selected && tile.has-image ? 1 : 0;
+            animate opacity { duration: Motion.effects-fast; easing: Motion.effects-curve; }
+        }
     }
-    if tile.is-offline || tile.is-cloud : TileMark {
+    RoundCorners { ground: root.ground; }
+    if root.presence >= 0.99 && (tile.is-offline || tile.is-cloud) : TileMark {
         x: parent.width - self.width - 6px;
         y: parent.height - self.height - 6px;
         icon: tile.is-offline ? "offline" : "cloud";
     }
-    if tile.media-badge != MediaBadgeKind.none : TileMark {
+    if root.presence >= 0.99 && tile.media-badge != MediaBadgeKind.none : TileMark {
         x: parent.width - self.width - 6px;
         y: 6px;
         icon: tile.media-badge == MediaBadgeKind.video ? "play" : "live";
         label: GridState.tile-size < 110px ? "" : tile.duration-label;
     }
-    if tile.is-favorite : Glyph {
+    if root.presence >= 0.99 && tile.is-favorite : Glyph {
         x: 8px;
         y: parent.height - self.height - 8px;
         width: 16px;
@@ -246,20 +246,10 @@ component GridTile inherits Rectangle {
     in property <bool> grid-has-focus: true;
     in property <float> arrival: 1;
     callback pressed();
-    callback pointed();
     callback menu-requested(length, length);
     private property <bool> pending-ctrl;
     private property <bool> pending-shift;
     private property <bool> hovered: touch.has-hover || check-touch.has-hover;
-    // Slots are recycled while scrolling. Forget the old index even if the
-    // mouse hasn't moved since this slot was assigned a different tile.
-    private property <int> under-pointer: root.hovered && tile.valid ? tile.item-index : -1;
-    private property <int> reported: -1;
-    changed under-pointer => {
-        if GridState.hovered-index == root.reported { GridState.hovered-index = -1; }
-        root.reported = root.under-pointer;
-        if root.reported >= 0 { GridState.hovered-index = root.reported; }
-    }
     // A selected photo steps back inside its tile, so the selection reads at a glance.
     private property <float> picked: tile.selected ? 1 : 0;
     animate picked { duration: Motion.spatial-fast; easing: Motion.spatial-curve; }
@@ -273,9 +263,8 @@ component GridTile inherits Rectangle {
     animate x, y { duration: root.travel; easing: Motion.effects-curve; }
     width: root.size;
     height: root.size;
-    opacity: tile.arrives ? root.arrival : 1;
     border-radius: Metrics.radius-tile;
-    background: tile.selected ? Theme.selection : transparent;
+    background: tile.selected ? Theme.selection-ground : transparent;
 
     accessible-role: list-item;
     accessible-label: tile.accessible-label;
@@ -286,11 +275,6 @@ component GridTile inherits Rectangle {
 
     touch := TouchArea {
         pointer-event(event) => {
-            if event.kind == PointerEventKind.move {
-                Pointer.x = self.absolute-position.x + self.mouse-x;
-                Pointer.y = self.absolute-position.y + self.mouse-y;
-                root.pointed();
-            }
             if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
                 root.pending-ctrl = event.modifiers.control;
                 root.pending-shift = event.modifiers.shift;
@@ -314,6 +298,9 @@ component GridTile inherits Rectangle {
         height: parent.height - 2 * root.inset;
         tile: root.tile;
         shaded: root.hovered;
+        presence: tile.arrives ? root.arrival : 1;
+        // A picked photo has stepped back onto the color of the selection.
+        ground: root.picked > 0.5 ? Theme.selection-ground : Theme.canvas;
     }
 
     // Appears under the pointer and stays while the photo is selected.
@@ -391,8 +378,6 @@ export component TimelineGrid inherits FocusScope {
 
     // The focus ring appears once a key was used and goes away with the next click.
     private property <bool> keyboard;
-    // The arrow keys were used after the pointer had moved.
-    private property <bool> by-keys;
     // How far a date can be pushed away by the next one, from not at all (0) to entirely (1).
     private property <float> pushed: GridState.rushing ? 0 : 1;
     animate pushed { duration: Motion.effects-fast; easing: Motion.effects-curve; }
@@ -411,65 +396,44 @@ export component TimelineGrid inherits FocusScope {
         GridState.viewport-resized(self.width, self.height);
     }
 
-    key-released(event) => {
-        if event.text == Key.Space { GridState.end-quick-view(); AlbumLook.end(); }
-        EventResult.reject
-    }
     key-pressed(event) => {
-        if event.text == Key.Space {
-            // The photo that was pointed at last, with the mouse or the arrow keys. Space does
-            // nothing else here.
-            if !event.repeat && !event.modifiers.control && !event.modifiers.shift && !event.modifiers.alt {
-                if Pointer.album >= 0 { AlbumLook.asked += 1; }
-                else if root.by-keys { GridState.quick-view(-1); }
-                else if GridState.hovered-index >= 0 || ground.has-hover || ViewerState.quick-pointed {
-                    GridState.quick-view-at(Pointer.x - root.absolute-position.x, Pointer.y - root.absolute-position.y);
-                }
-            }
-            return EventResult.accept;
-        }
+        if event.text == Peek.probe { return EventResult.reject; }
+        // Holding it shows a photo (`AppWindow`). It does nothing else here.
+        if event.text == Key.Space { return EventResult.accept; }
         root.keyboard = true;
         if event.modifiers.control && (event.text == "a" || event.text == "A") {
             GridState.select-all();
             return EventResult.accept;
         }
         if event.text == Key.LeftArrow {
-            root.by-keys = true;
             GridState.move-focus(-1, 0, event.modifiers.control, event.modifiers.shift);
             return EventResult.accept;
         }
         if event.text == Key.RightArrow {
-            root.by-keys = true;
             GridState.move-focus(1, 0, event.modifiers.control, event.modifiers.shift);
             return EventResult.accept;
         }
         if event.text == Key.UpArrow {
-            root.by-keys = true;
             GridState.move-focus(0, -1, event.modifiers.control, event.modifiers.shift);
             return EventResult.accept;
         }
         if event.text == Key.DownArrow {
-            root.by-keys = true;
             GridState.move-focus(0, 1, event.modifiers.control, event.modifiers.shift);
             return EventResult.accept;
         }
         if event.text == Key.PageUp {
-            root.by-keys = true;
             GridState.page-focus(-1, event.modifiers.control, event.modifiers.shift);
             return EventResult.accept;
         }
         if event.text == Key.PageDown {
-            root.by-keys = true;
             GridState.page-focus(1, event.modifiers.control, event.modifiers.shift);
             return EventResult.accept;
         }
         if event.text == Key.Home {
-            root.by-keys = true;
             GridState.home-focus(event.modifiers.control, event.modifiers.shift);
             return EventResult.accept;
         }
         if event.text == Key.End {
-            root.by-keys = true;
             GridState.end-focus(event.modifiers.control, event.modifiers.shift);
             return EventResult.accept;
         }
@@ -535,10 +499,6 @@ export component TimelineGrid inherits FocusScope {
             GridState.clear-selection();
         }
         pointer-event(event) => {
-            if event.kind == PointerEventKind.move {
-                Pointer.x = self.absolute-position.x + self.mouse-x;
-                Pointer.y = self.absolute-position.y + self.mouse-y;
-            }
             if event.kind == PointerEventKind.down {
                 root.keyboard = false;
                 root.focus();
@@ -580,8 +540,7 @@ export component TimelineGrid inherits FocusScope {
             grid-has-focus: root.keyboard && root.has-focus;
             arrival: root.travelled;
             tile: tile;
-            pressed => { root.keyboard = false; root.by-keys = false; root.focus(); }
-            pointed => { root.by-keys = false; }
+            pressed => { root.keyboard = false; root.focus(); }
             menu-requested(x, y) => { root.menu-requested(x, y); }
         }
     }

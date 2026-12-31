@@ -1,5 +1,6 @@
 // The controls every page is built from. Shapes and colors follow the desktop through
 // `Theme` and `Metrics`, so no page draws a button of its own.
+import { Peek } from "../peek.slint";
 import { Motion, Entrance } from "../motion.slint";
 import { Theme, Metrics, FocusRing, DesktopStyle } from "../theme.slint";
 import { Glyph } from "glyph.slint";
@@ -45,6 +46,9 @@ export component Pressable inherits FocusScope {
     callback clicked();
 
     enabled: root.is-enabled;
+    // A click leaves the keyboard where it is, with the photos. The ring is for those who came
+    // here with the Tab key.
+    focus-on-click: false;
     accessible-role: button;
     accessible-label: root.name;
     accessible-enabled: root.is-enabled;
@@ -501,6 +505,11 @@ export component TextField inherits Rectangle {
         accessible-role: text-input;
         accessible-label: root.name != "" ? root.name : root.placeholder;
         accessible-read-only: root.read-only;
+        key-pressed(event) => {
+            if event.text != Peek.probe { return EventResult.reject; }
+            Peek.typing = !root.read-only;
+            EventResult.accept
+        }
         edited => { root.edited(self.text); }
         accepted => { root.accepted(self.text); }
     }

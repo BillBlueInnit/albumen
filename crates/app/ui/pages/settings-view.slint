@@ -1,5 +1,6 @@
 // Settings as one page of cards. Everything is visible at once, so nothing has to be
 // searched for behind a heading.
+import { Peek, PeekKind, PeekTarget } from "../peek.slint";
 import { ViewerState } from "../viewer/viewer-state.slint";
 import { Filmstrip, StripItem } from "../viewer/filmstrip.slint";
 import { Motion } from "../motion.slint";
@@ -57,9 +58,8 @@ export global SettingsState {
     callback set-filmstrip(int);
     callback set-quick-look(int);
     callback set-language(int);
-    // Where the photo is in the window, so that the look can grow out of it.
-    callback look-at-sample(length, length, length, length);
-    callback end-look();
+    in property <bool> hdr-photos: true;
+    callback toggle-hdr();
     callback toggle-high-contrast();
     callback remove-folder(int);
     callback enable-integration();
@@ -146,14 +146,27 @@ component StripPreview inherits FocusScope {
         strip.stop();
         root.tried = clamp(root.tried + by, -SettingsState.strip-reach, SettingsState.strip-reach);
     }
+    // Only the key that was pressed last repeats, like in the viewer.
+    private property <int> arrow;
     key-pressed(event) => {
         if event.text == Key.LeftArrow || event.text == Key.RightArrow {
+            let by = event.text == Key.LeftArrow ? -1 : 1;
+            if event.repeat && root.arrow != by { return EventResult.accept; }
+            root.arrow = by;
             root.keyed = true;
-            root.go(event.text == Key.LeftArrow ? -1 : 1);
+            root.go(by);
             return EventResult.accept;
         }
         EventResult.reject
     }
+    key-released(event) => {
+        if event.text == Key.LeftArrow || event.text == Key.RightArrow {
+            if root.arrow == (event.text == Key.LeftArrow ? -1 : 1) { root.arrow = 0; }
+            return EventResult.accept;
+        }
+        EventResult.reject
+    }
+    changed has-focus => { if !self.has-focus { root.arrow = 0; strip.stop(); } }
     Rectangle {
         clip: root.shown < 1;
         Rectangle {
@@ -172,7 +185,6 @@ component StripPreview inherits FocusScope {
                 current: root.tried;
                 first: -SettingsState.strip-reach;
                 last: SettingsState.strip-reach;
-                glides: true;
                 private property <bool> pointed-at: self.has-hover;
                 changed pointed-at => { if self.pointed-at { root.focus(); } }
                 grabbed => { root.keyed = false; root.focus(); }
@@ -189,32 +201,23 @@ component StripPreview inherits FocusScope {
 component QuickPreview inherits FocusScope {
     in property <length> window-width;
     in property <length> window-height;
+    in property <length> page-top;
+    in property <length> page-bottom;
     private property <float> ratio: SettingsState.sample.width > 0 && SettingsState.sample.height > 0
         ? SettingsState.sample.width / max(1, SettingsState.sample.height) : 1.5;
     private property <float> zoom: min(min(232px, (root.width - 48px) * 0.6) / max(1px, root.window-width), 128px / max(1px, root.window-height));
     private property <length> room-w: ViewerState.quick-room-w(root.window-width) * root.zoom;
     private property <length> room-h: ViewerState.quick-room-h(root.window-height) * root.zoom;
     animate room-w, room-h { duration: Motion.spatial; easing: Motion.spatial-curve; }
-    private property <bool> keyed;
-    private property <bool> looking: ViewerState.open;
     height: window.height + 34px;
 
-    // The page takes the keyboard back after a look. The photo gets it again if it is pointed at.
-    changed looking => { if !self.looking && hover.has-hover { back.start(); } }
-    back := Timer { interval: 10ms; running: false; triggered => { self.stop(); root.focus(); } }
+    // Only for the keyboard. The pointer gives it no focus, and Space works without.
+    focus-on-click: false;
     key-pressed(event) => {
         if event.text == Key.Space {
-            if !event.repeat && SettingsState.has-sample {
-                root.keyed = !hover.has-hover;
-                SettingsState.look-at-sample(tile.absolute-position.x, tile.absolute-position.y, tile.width, tile.height);
-            }
+            if !event.repeat { target.look(); }
             return EventResult.accept;
         }
-        if event.text == Key.Tab || event.text == Key.Backtab { root.keyed = true; }
-        EventResult.reject
-    }
-    key-released(event) => {
-        if event.text == Key.Space { SettingsState.end-look(); }
         EventResult.reject
     }
     accessible-role: button;
@@ -267,12 +270,16 @@ component QuickPreview inherits FocusScope {
         background: Theme.placeholder;
         clip: true;
         Image { width: parent.width; height: parent.height; source: SettingsState.sample; image-fit: cover; }
-        hover := TouchArea {
-            changed has-hover => { if self.has-hover { root.keyed = false; root.focus(); } }
-            clicked => { root.keyed = false; root.focus(); }
+        target := PeekTarget {
+            kind: PeekKind.sample;
+            above: root.page-top;
+            below: root.page-bottom;
+            private property <bool> beneath: self.is-below-pointer();
+            changed beneath => { Peek.on-sample = self.beneath; }
+            init => { Peek.on-sample = self.beneath; }
         }
     }
-    if root.has-focus && root.keyed : FocusRing {
+    if root.has-focus : FocusRing {
         x: tile.x;
         y: tile.y;
         width: tile.width;
@@ -401,7 +408,7 @@ export component SettingsView inherits Flickable {
             title: @tr("Appearance");
             Row {
                 first: true;
-                icon: "general";
+                icon: "language";
                 title: @tr("Language");
                 Trailing {
                     Choice {
@@ -480,7 +487,7 @@ export component SettingsView inherits Flickable {
             Row {
                 icon: "fullscreen";
                 title: @tr("Quick Look");
-                description: @tr("Shows a photo of the library for as long as you point at it and hold Space");
+                description: @tr("Point at a photo and hold Space to see it large. Move on for others, click to open it.");
                 Trailing {
                     Choice {
                         width: root.choice-width;
@@ -492,7 +499,25 @@ export component SettingsView inherits Flickable {
                     }
                 }
             }
-            QuickPreview { window-width: root.window-width; window-height: root.window-height; }
+            QuickPreview {
+                window-width: root.window-width;
+                window-height: root.window-height;
+                page-top: root.absolute-position.y;
+                page-bottom: root.absolute-position.y + root.height;
+            }
+            Row {
+                icon: "light";
+                title: @tr("HDR photos");
+                description: @tr("Shows their highlights brighter than the rest, if the screen has HDR turned on.");
+                Trailing {
+                    Switch {
+                        name: @tr("HDR photos");
+                        checked: SettingsState.hdr-photos;
+                        is-enabled: !SettingsState.read-only;
+                        clicked => { SettingsState.toggle-hdr(); }
+                    }
+                }
+            }
             Row {
                 icon: "general";
                 title: @tr("High contrast");

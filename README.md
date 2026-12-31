@@ -8,7 +8,15 @@ A local photo library and image viewer built with Rust and Slint for **Windows a
 
 ## Screenshots
 
-Screenshots using synthetic photos will be added under [`docs/images/`](docs/images/README.md) once the beta.3 interface is finalized (`home-light.png`, `home-dark.png`, `viewer-dark.png`, `quick-view.png`, `editor.png`).
+Screenshots use synthetic photos only. See [`docs/images/`](docs/images/README.md) for the files.
+
+| Library (light) | Library (dark) |
+| --- | --- |
+| ![Albumen timeline in light mode](docs/images/home-light.png) | ![Albumen timeline in dark mode](docs/images/home-dark.png) |
+
+| Viewer | Quick Look |
+| --- | --- |
+| ![Photo viewer](docs/images/viewer-dark.png) | ![A quick look at a photo while Space is held](docs/images/quick-look.png) |
 
 ## Download
 
@@ -47,7 +55,7 @@ Albums map directly to folders on disk. Renaming an album renames its real folde
 
 - JPEG, PNG, WebP, and GIF use Rust decoders. HEIF/HEIC and AVIF use OS codecs (optional `libheif` on Linux).
 - Video playback uses Media Foundation on Windows, GStreamer on Linux, and experimental AVFoundation on macOS. H.264 and HEVC support depends on installed system codecs. No FFmpeg or libmpv is bundled.
-- **HDR output is not implemented yet.** The shared 8-bit viewer converts ICC profiles for SDR and outputs SDR even on HDR displays.
+- **HDR photos** (PQ, HLG, Ultra HDR and Apple gain maps) show their highlights on screens with HDR turned on: Windows 10 and newer, macOS 14 and newer, and Wayland compositors with `color-management-v1`. Everywhere else they are SDR. Gain maps in HEIC files are not read on Windows yet. This has not been verified on a real HDR screen.
 - **HEIF files are read-only** for in-place metadata edits; edits are stored in the library database instead.
 
 ## Build from source

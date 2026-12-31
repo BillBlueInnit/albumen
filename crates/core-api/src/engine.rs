@@ -456,30 +456,19 @@ impl Drop for HeadlessEngine {
 
 /// Rejects empty, absolute, drive-prefixed, or parent-traversal relative paths.
 pub(crate) fn validate_rel_path(rel_path: &str) -> Option<PathBuf> {
-    if rel_path.is_empty()
-        || rel_path.starts_with('/')
-        || rel_path.starts_with('\\')
-        || rel_path.contains(':')
-        || rel_path.contains('\0')
-    {
-        return None;
-    }
-    let mut out = PathBuf::new();
-    for segment in rel_path.split(['/', '\\']) {
-        if segment.is_empty() || segment == "." || segment == ".." {
-            return None;
-        }
-        let mut comps = Path::new(segment).components();
-        match (comps.next(), comps.next()) {
-            (Some(Component::Normal(part)), None) => out.push(part),
-            _ => return None,
-        }
-    }
-    if out.as_os_str().is_empty() {
-        None
-    } else {
-        Some(out)
-    }
+    valid_rel_path(rel_path).then(|| rel_path.split(['/', '\\']).collect())
+}
+
+/// A timeline refresh only needs validation, not 100,000 temporary PathBufs.
+pub(crate) fn valid_rel_path(rel_path: &str) -> bool {
+    !rel_path.contains([':', '\0'])
+        && rel_path.split(['/', '\\']).all(|segment| {
+            let mut parts = Path::new(segment).components();
+            matches!(
+                (parts.next(), parts.next()),
+                (Some(Component::Normal(_)), None)
+            )
+        })
 }
 
 /// A rebuilt index refers to no thumbnail, so the old ones would only take up space.

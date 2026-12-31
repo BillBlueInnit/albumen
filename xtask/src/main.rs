@@ -286,6 +286,7 @@ fn lint() -> ExitCode {
     check_crates(&root, &mut errors);
     check_layering(&root, &mut errors);
     check_colors(&root, &mut errors);
+    check_translations(&root, &mut errors);
     check_lockfile(&root, &mut errors);
 
     if errors.is_empty() {
@@ -1488,6 +1489,339 @@ fn collect_ext(dir: &Path, ext: &str, out: &mut Vec<PathBuf>) {
     }
 }
 
+fn check_translations(root: &Path, errors: &mut Vec<String>) {
+    let ui = root.join("crates/app/ui");
+    let mut files = Vec::new();
+    collect_slint(&ui, &mut files);
+    files.sort();
+
+    let mut used = std::collections::BTreeMap::new();
+    for file in files {
+        let rel = file
+            .strip_prefix(root)
+            .unwrap_or(&file)
+            .display()
+            .to_string();
+        let Some(src) = read(&file, errors) else {
+            continue;
+        };
+        match extract_slint_translations(&src) {
+            Ok(entries) => {
+                for (line, msgid) in entries {
+                    used.entry(msgid).or_insert_with(|| format!("{rel}:{line}"));
+                }
+            }
+            Err(err) => errors.push(format!("{rel}: {err}")),
+        }
+    }
+
+    for lang in ["en", "zh_CN"] {
+        let rel = format!("crates/app/translations/{lang}/LC_MESSAGES/albumen.po");
+        let path = root.join(&rel);
+        let Some(src) = read(&path, errors) else {
+            continue;
+        };
+        match parse_po_catalog(&src) {
+            Ok(catalog) => {
+                for problem in check_catalog_entries(&rel, &used, &catalog) {
+                    errors.push(problem);
+                }
+            }
+            Err(err) => errors.push(format!("{rel}: {err}")),
+        }
+    }
+}
+
+fn check_catalog_entries(
+    catalog_label: &str,
+    used: &std::collections::BTreeMap<String, String>,
+    catalog: &std::collections::BTreeMap<String, String>,
+) -> Vec<String> {
+    let mut problems = Vec::new();
+    for (msgid, location) in used {
+        if !catalog.contains_key(msgid) {
+            problems.push(format!(
+                "{catalog_label}: missing msgid {msgid:?} (used at {location})"
+            ));
+        }
+    }
+    for msgid in catalog.keys() {
+        if !used.contains_key(msgid) {
+            problems.push(format!(
+                "{catalog_label}: unused msgid {msgid:?} (no @tr reference in crates/app/ui)"
+            ));
+        }
+    }
+    problems
+}
+
+fn hex_digit(b: u8) -> Option<u32> {
+    match b {
+        b'0'..=b'9' => Some(u32::from(b - b'0')),
+        b'a'..=b'f' => Some(u32::from(b - b'a' + 10)),
+        b'A'..=b'F' => Some(u32::from(b - b'A' + 10)),
+        _ => None,
+    }
+}
+
+fn push_char_utf8(out: &mut Vec<u8>, value: u32) -> Result<(), String> {
+    let Some(c) = char::from_u32(value) else {
+        return Err(format!("invalid unicode escape U+{value:04X}"));
+    };
+    let mut buf = [0u8; 4];
+    out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
+    Ok(())
+}
+
+fn parse_quoted_string(bytes: &[u8], pos: &mut usize) -> Result<String, String> {
+    if bytes.get(*pos) != Some(&b'"') {
+        return Err(format!("expected string literal at byte {pos}"));
+    }
+    *pos += 1;
+    let mut out = Vec::new();
+    while let Some(&b) = bytes.get(*pos) {
+        *pos += 1;
+        match b {
+            b'"' => {
+                return String::from_utf8(out)
+                    .map_err(|err| format!("invalid UTF-8 string: {err}"));
+            }
+            b'\\' => {
+                let Some(&esc) = bytes.get(*pos) else {
+                    return Err("unterminated escape sequence".to_string());
+                };
+                *pos += 1;
+                match esc {
+                    b'n' => out.push(b'\n'),
+                    b'r' => out.push(b'\r'),
+                    b't' => out.push(b'\t'),
+                    b'0' => out.push(0),
+                    b'\\' => out.push(b'\\'),
+                    b'"' => out.push(b'"'),
+                    b'\'' => out.push(b'\''),
+                    b'x' => {
+                        let hi = bytes
+                            .get(*pos)
+                            .and_then(|b| hex_digit(*b))
+                            .ok_or_else(|| "bad \\x escape".to_string())?;
+                        let lo = bytes
+                            .get(*pos + 1)
+                            .and_then(|b| hex_digit(*b))
+                            .ok_or_else(|| "bad \\x escape".to_string())?;
+                        *pos += 2;
+                        out.push(((hi << 4) | lo) as u8);
+                    }
+                    b'u' if bytes.get(*pos) == Some(&b'{') => {
+                        *pos += 1;
+                        let start = *pos;
+                        let mut value = 0u32;
+                        while bytes.get(*pos) != Some(&b'}') {
+                            let Some(&digit) = bytes.get(*pos) else {
+                                return Err("unterminated \\u{...} escape".to_string());
+                            };
+                            let Some(d) = hex_digit(digit) else {
+                                return Err("bad hex digit in \\u{...}".to_string());
+                            };
+                            value = value
+                                .checked_mul(16)
+                                .and_then(|v| v.checked_add(d))
+                                .ok_or_else(|| "unicode escape overflow".to_string())?;
+                            *pos += 1;
+                        }
+                        if *pos == start {
+                            return Err("empty \\u{} escape".to_string());
+                        }
+                        *pos += 1;
+                        push_char_utf8(&mut out, value)?;
+                    }
+                    b'u' => {
+                        let mut value = 0u32;
+                        for _ in 0..4 {
+                            let Some(&digit) = bytes.get(*pos) else {
+                                return Err("short \\uXXXX escape".to_string());
+                            };
+                            let Some(d) = hex_digit(digit) else {
+                                return Err("bad hex digit in \\uXXXX".to_string());
+                            };
+                            value = (value << 4) | d;
+                            *pos += 1;
+                        }
+                        push_char_utf8(&mut out, value)?;
+                    }
+                    other => return Err(format!("unknown string escape \\{}", char::from(other))),
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    Err("unterminated string literal".to_string())
+}
+
+fn skip_slint_space_and_comments(bytes: &[u8], mut i: usize) -> Result<usize, String> {
+    loop {
+        while bytes.get(i).is_some_and(|b| b.is_ascii_whitespace()) {
+            i += 1;
+        }
+        if bytes[i..].starts_with(b"//") {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+        } else if bytes[i..].starts_with(b"/*") {
+            let start = i;
+            i += 2;
+            while i < bytes.len() && !bytes[i..].starts_with(b"*/") {
+                i += 1;
+            }
+            if i >= bytes.len() {
+                return Err(format!("unterminated block comment at byte {start}"));
+            }
+            i += 2;
+        } else {
+            return Ok(i);
+        }
+    }
+}
+
+/// Returns `(line, msgid)` for every `@tr(...)` outside comments and strings.
+fn extract_slint_translations(src: &str) -> Result<Vec<(usize, String)>, String> {
+    let bytes = src.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'"' {
+            i = parse_quoted_end(bytes, i)?;
+            continue;
+        }
+        if bytes[i..].starts_with(b"//") || bytes[i..].starts_with(b"/*") {
+            i = skip_slint_space_and_comments(bytes, i)?;
+            continue;
+        }
+        if bytes[i..].starts_with(b"@tr") {
+            let line = 1 + bytes[..i].iter().filter(|&&b| b == b'\n').count();
+            let mut p = skip_slint_space_and_comments(bytes, i + 3)?;
+            if bytes.get(p) != Some(&b'(') {
+                i += 3;
+                continue;
+            }
+            p = skip_slint_space_and_comments(bytes, p + 1)?;
+            if bytes.get(p) != Some(&b'"') {
+                return Err(format!(
+                    "line {line}: @tr requires a literal string first argument"
+                ));
+            }
+            let mut msgid = parse_quoted_string(bytes, &mut p)?;
+            p = skip_slint_space_and_comments(bytes, p)?;
+            if bytes[p..].starts_with(b"=>") {
+                p = skip_slint_space_and_comments(bytes, p + 2)?;
+                msgid = parse_quoted_string(bytes, &mut p)
+                    .map_err(|err| format!("line {line}: {err}"))?;
+            }
+            out.push((line, msgid));
+            i = p;
+            continue;
+        }
+        i += 1;
+    }
+    Ok(out)
+}
+
+fn parse_quoted_end(bytes: &[u8], mut i: usize) -> Result<usize, String> {
+    let _ = parse_quoted_string(bytes, &mut i)?;
+    Ok(i)
+}
+
+fn flush_po_entry(
+    cur_id: &mut Option<String>,
+    cur_str: &mut Option<String>,
+    out: &mut std::collections::BTreeMap<String, String>,
+) -> Result<(), String> {
+    if let Some(id) = cur_id.take() {
+        let value = cur_str.take().unwrap_or_default();
+        if !id.is_empty() && out.insert(id.clone(), value).is_some() {
+            return Err(format!("duplicate msgid {id:?}"));
+        }
+    } else {
+        *cur_str = None;
+    }
+    Ok(())
+}
+
+fn parse_po_catalog(src: &str) -> Result<std::collections::BTreeMap<String, String>, String> {
+    let mut out = std::collections::BTreeMap::new();
+    let mut cur_id: Option<String> = None;
+    let mut cur_str: Option<String> = None;
+    // 0 = other, 1 = msgid, 2 = msgstr
+    let mut field = 0u8;
+
+    for (index, raw_line) in src.lines().enumerate() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let bytes = line.as_bytes();
+        let mut p = 0;
+        let value = if let Some(rest) = line.strip_prefix("msgid ") {
+            flush_po_entry(&mut cur_id, &mut cur_str, &mut out)?;
+            let rest_bytes = rest.as_bytes();
+            let mut q = 0;
+            let text = parse_quoted_string(rest_bytes, &mut q)
+                .map_err(|err| format!("line {}: {err}", index + 1))?;
+            if !rest_bytes[q..].iter().all(u8::is_ascii_whitespace) {
+                return Err(format!(
+                    "line {}: trailing characters after msgid",
+                    index + 1
+                ));
+            }
+            cur_id = Some(text);
+            field = 1;
+            continue;
+        } else if let Some(rest) = line.strip_prefix("msgstr ") {
+            if cur_id.is_none() {
+                return Err(format!("line {}: msgstr without msgid", index + 1));
+            }
+            let rest_bytes = rest.as_bytes();
+            let mut q = 0;
+            let text = parse_quoted_string(rest_bytes, &mut q)
+                .map_err(|err| format!("line {}: {err}", index + 1))?;
+            if !rest_bytes[q..].iter().all(u8::is_ascii_whitespace) {
+                return Err(format!(
+                    "line {}: trailing characters after msgstr",
+                    index + 1
+                ));
+            }
+            cur_str = Some(text);
+            field = 2;
+            continue;
+        } else if bytes.first() == Some(&b'"') {
+            parse_quoted_string(bytes, &mut p)
+                .map_err(|err| format!("line {}: {err}", index + 1))?
+        } else if line.starts_with("msgctxt ") {
+            flush_po_entry(&mut cur_id, &mut cur_str, &mut out)?;
+            field = 0;
+            continue;
+        } else {
+            return Err(format!(
+                "line {}: unsupported PO syntax `{line}`",
+                index + 1
+            ));
+        };
+
+        if !bytes[p..].iter().all(u8::is_ascii_whitespace) {
+            return Err(format!(
+                "line {}: trailing characters after string",
+                index + 1
+            ));
+        }
+        match field {
+            1 => cur_id.get_or_insert_with(String::new).push_str(&value),
+            2 => cur_str.get_or_insert_with(String::new).push_str(&value),
+            _ => {}
+        }
+    }
+    flush_po_entry(&mut cur_id, &mut cur_str, &mut out)?;
+    Ok(out)
+}
+
 /// Blanks out string contents, drops `//` comments, and tracks `/* ... */`
 /// block comments across lines.
 fn strip_slint_strings_and_comments(line: &str, in_block_comment: &mut bool) -> String {
@@ -1771,6 +2105,67 @@ fn check_target_graph(target: &str, tree_stdout: &str, errors: &mut Vec<String>)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slint_translations_skip_comments_and_decode_literals() {
+        let src = r#"
+// @tr("comment fake")
+/* @tr("block fake") */
+let a = "@tr(\"string fake\")";
+title: @tr("Simple"),
+other: @tr ( "{}% downloaded" , percent ),
+escaped: @tr("Quote \" and \\ and \n and \u{4F60}\u597D"),
+ctx: @tr("dialog context" => "Message"),
+"#;
+        let found = extract_slint_translations(src).expect("extract translations");
+        let keys: Vec<&str> = found.iter().map(|(_, s)| s.as_str()).collect();
+        assert_eq!(
+            keys,
+            vec![
+                "Simple",
+                "{}% downloaded",
+                "Quote \" and \\ and \n and 你好",
+                "Message",
+            ]
+        );
+        assert!(extract_slint_translations("x: @tr(dynamic_key);").is_err());
+    }
+
+    #[test]
+    fn po_catalog_parses_multiline_entries_and_ignores_header() {
+        let src = "# Header\nmsgid \"\"\nmsgstr \"\"\n\"Language: zh_CN\\n\"\n\n\
+                   #, fuzzy\nmsgid \"Album\"\nmsgstr \"\"\n\"相册\"\n\n\
+                   msgid \"Quote \\\"x\\\"\"\nmsgstr \"引号 \\\"x\\\"\"\n";
+        let catalog = parse_po_catalog(src).expect("parse PO");
+        assert_eq!(catalog.len(), 2);
+        assert_eq!(catalog.get("Album").map(String::as_str), Some("相册"));
+        assert_eq!(
+            catalog.get("Quote \"x\"").map(String::as_str),
+            Some("引号 \"x\"")
+        );
+    }
+
+    #[test]
+    fn catalog_check_reports_missing_and_unused_both_ways() {
+        let mut used = std::collections::BTreeMap::new();
+        used.insert("Used".to_string(), "a.slint:1".to_string());
+        used.insert("Missing".to_string(), "a.slint:2".to_string());
+        let mut catalog = std::collections::BTreeMap::new();
+        catalog.insert("Used".to_string(), "Used".to_string());
+        catalog.insert("Unused".to_string(), "Unused".to_string());
+        let problems = check_catalog_entries("en/albumen.po", &used, &catalog);
+        assert_eq!(problems.len(), 2, "{problems:?}");
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.contains("missing msgid \"Missing\""))
+        );
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.contains("unused msgid \"Unused\""))
+        );
+    }
 
     #[test]
     fn named_css_colors_table_is_sorted() {

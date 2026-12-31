@@ -87,7 +87,7 @@ msgid "Apply"
 msgstr "Apply"
 
 msgid "Applying..."
-msgstr "Applying…"
+msgstr "Applying..."
 
 msgid "At startup"
 msgstr "At startup"
@@ -207,7 +207,7 @@ msgid "Download from cloud?"
 msgstr "Download from cloud?"
 
 msgid "Downloading original..."
-msgstr "Downloading original…"
+msgstr "Downloading original..."
 
 msgid "Drag over what nobody should see. It is removed from the saved photo for good."
 msgstr "Drag over what nobody should see. It is removed from the saved photo for good."
@@ -240,7 +240,7 @@ msgid "Export Diagnostic Zip"
 msgstr "Export Diagnostic Zip"
 
 msgid "Exporting..."
-msgstr "Exporting…"
+msgstr "Exporting..."
 
 msgid "Favorites"
 msgstr "Favorites"
@@ -273,7 +273,7 @@ msgid "Follow Theme"
 msgstr "Follow Theme"
 
 msgid "Frees {}. Previews and the index are made again. Albums, favorites and settings stay."
-msgstr "Frees {}. Thumbnails and the index will be regenerated. Albums, favorites and settings stay."
+msgstr "Frees {}. Previews and the index are made again. Albums, favorites and settings stay."
 
 msgid "From"
 msgstr "From"
@@ -289,6 +289,9 @@ msgstr "Green"
 
 msgid "Grey"
 msgstr "Grey"
+
+msgid "HDR photos"
+msgstr "HDR photos"
 
 msgid "Height in pixels"
 msgstr "Height in pixels"
@@ -545,6 +548,9 @@ msgstr "Playback controls"
 msgid "Playback position"
 msgstr "Playback position"
 
+msgid "Point at a photo and hold Space to see it large. Move on for others, click to open it."
+msgstr "Point at a photo and hold Space to see it large. Move on for others, click to open it."
+
 msgid "Populated"
 msgstr "Populated"
 
@@ -555,7 +561,7 @@ msgid "Portable mode: file associations are off, so no stale entries are left be
 msgstr "Portable mode: file associations are off, so no stale entries are left behind."
 
 msgid "Previews and the index, which can be made again"
-msgstr "Thumbnails and the index (regenerated automatically)"
+msgstr "Previews and the index, which can be made again"
 
 msgid "Previous"
 msgstr "Previous"
@@ -713,8 +719,8 @@ msgstr "Show albums"
 msgid "Show in Folder"
 msgstr "Show in Folder"
 
-msgid "Shows a photo of the library for as long as you point at it and hold Space"
-msgstr "Shows a photo of the library for as long as you point at it and hold Space"
+msgid "Shows their highlights brighter than the rest, if the screen has HDR turned on."
+msgstr "Shows their highlights brighter than the rest, if the screen has HDR turned on."
 
 msgid "Similar Photos"
 msgstr "Similar Photos"
@@ -759,13 +765,13 @@ msgid "The cloud provider could not complete this download."
 msgstr "The cloud provider could not complete this download."
 
 msgid "The color around a photo that is open"
-msgstr "Background color behind an open photo"
+msgstr "The color around a photo that is open"
 
 msgid "The data of your library moves next to the program, so you can take both with you. Your photos stay where they are. Albumen starts again afterwards."
-msgstr "Your library data moves next to the program, so you can take both with you. Your photos stay where they are. Albumen restarts afterwards."
+msgstr "The data of your library moves next to the program, so you can take both with you. Your photos stay where they are. Albumen starts again afterwards."
 
 msgid "The data of your library moves to your user folder. Your photos stay where they are. Albumen starts again afterwards."
-msgstr "Your library data moves to your user folder. Your photos stay where they are. Albumen restarts afterwards."
+msgstr "The data of your library moves to your user folder. Your photos stay where they are. Albumen starts again afterwards."
 
 msgid "The file remains online only and was not downloaded."
 msgstr "The file remains online only and was not downloaded."
@@ -774,7 +780,7 @@ msgid "The files leave your folders. You can get them back from the recycle bin.
 msgstr "The files leave your folders. You can get them back from the recycle bin."
 
 msgid "The folder of the program is read-only, so everything stays in your user folder."
-msgstr "The program folder is read-only, so everything stays in your user folder."
+msgstr "The folder of the program is read-only, so everything stays in your user folder."
 
 msgid "The old data is only deleted once the copy has been checked."
 msgstr "The old data is only deleted once the copy has been checked."
@@ -789,7 +795,7 @@ msgid "Theme"
 msgstr "Theme"
 
 msgid "There is a second library that is not used"
-msgstr "Another unused library was found"
+msgstr "There is a second library that is not used"
 
 msgid "Thick"
 msgstr "Thick"
@@ -906,7 +912,7 @@ msgid "Volume"
 msgstr "Volume"
 
 msgid "Waiting for cloud provider..."
-msgstr "Waiting for cloud provider…"
+msgstr "Waiting for cloud provider..."
 
 msgid "What is new"
 msgstr "What is new"

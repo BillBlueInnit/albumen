@@ -1,18 +1,28 @@
 // The pieces that float above an open photo. The viewer and the editor are built from the same
 // ones and put them in the same places, so going from one to the other moves nothing but the photo.
 import { Theme, Metrics } from "../theme.slint";
+import { SoftShadow } from "../widgets/surface.slint";
 
 // A group of controls on top of the photo.
 export component Glass inherits Rectangle {
     in property <bool> interactive: true;
+    // Its width changes while it can be seen.
+    in property <bool> unfolds;
     height: 40px;
     border-radius: Metrics.radius-overlay;
-    background: Theme.glass;
-    border-width: 1px;
+    background: root.unfolds ? transparent : Theme.glass;
+    border-width: root.unfolds ? 0px : 1px;
     border-color: Theme.glass-border;
     drop-shadow-blur: 12px;
     drop-shadow-offset-y: 3px;
-    drop-shadow-color: Theme.shadow;
+    drop-shadow-color: root.unfolds ? transparent : Theme.shadow;
+    if root.unfolds : SoftShadow {}
+    if root.unfolds : Rectangle {
+        border-radius: Metrics.radius-overlay;
+        background: Theme.glass;
+        border-width: 1px;
+        border-color: Theme.glass-border;
+    }
     // What lies below gets no clicks and does not scroll.
     // Swiping goes on to the photo below, even over a bar that has faded out.
     TouchArea { enabled: root.interactive; scroll-event(event) => { event.delta-x == 0px ? EventResult.accept : EventResult.reject } }
@@ -38,9 +48,20 @@ export component CornerBar inherits Glass {
     out property <length> margin: self.buttons == 0px ? 12px : 8px;
     private property <length> buttons: max(0px, root.room - 8px);
 
+    unfolds: self.buttons > 0px;
     y: 8px;
     width: self.buttons == 0px ? root.controls-width
         : self.buttons - 8px + (root.controls-width + 8px) * root.unfolded;
+    // It fades as a whole, in a texture as large as everything in it. This keeps its size the
+    // same while the bar unfolds. One without any color would be left out by the compiler.
+    Rectangle {
+        background: Theme.glass.transparentize(1);
+        private property <length> all: root.buttons + root.controls-width + 40px;
+        x: root.trailing ? root.width - self.width + 20px : -20px;
+        y: -20px;
+        width: self.all;
+        height: root.height + 40px;
+    }
     visible: self.opacity > 0.01;
     hover := TouchArea { enabled: root.interactive; }
     Rectangle {

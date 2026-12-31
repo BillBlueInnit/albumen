@@ -178,6 +178,10 @@ impl SettingsController {
         self.set_option(|settings| &mut settings.quick_look, value)
     }
 
+    pub(crate) fn set_hdr_photos(&mut self, value: bool) -> Result<(), SettingsError> {
+        self.set_option(|settings| &mut settings.hdr_photos, value)
+    }
+
     /// Without a language, the one of the system is used.
     pub(crate) fn set_language(&mut self, value: Option<String>) -> Result<(), SettingsError> {
         self.set_option(|settings| &mut settings.locale, value)
@@ -223,6 +227,8 @@ impl SettingsController {
     /// outer folder replaces those inside it, and an inner one is not added.
     pub(crate) fn add_library_root(&mut self, root: PathBuf) -> Result<AddedRoot, SettingsError> {
         self.ensure_writable()?;
+        // Through a link, the same folder has another name.
+        let root = albumen_core_api::paths::real_folder(root);
         let roots = &mut self.settings.library_roots;
         if let Some(outer) = roots.iter().find(|known| root.starts_with(known)) {
             return Ok(AddedRoot::PartOf(outer.clone()));

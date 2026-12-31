@@ -331,9 +331,10 @@ impl InfoWriter<'_> {
                     return Ok(());
                 }
                 let (undo, partial) = self.write(&path, item.format, edits, &before)?;
+                let receipt_key = undo.path.to_string_lossy().into_owned();
                 let stored = serde_json::to_string(&undo).ok().is_some_and(|row| {
                     self.library
-                        .record_info_change(&path.to_string_lossy(), &row, first)
+                        .record_info_change(&receipt_key, &row, first)
                         .is_ok()
                 });
                 outcome.changed.push(undo);
@@ -363,6 +364,7 @@ impl InfoWriter<'_> {
         on_progress: &mut dyn FnMut(usize),
     ) -> InfoOutcome {
         let mut outcome = InfoOutcome::default();
+        let mut stored_keys = load_receipt_keys(self.library);
         for (i, mut change) in changes.into_iter().enumerate() {
             let path = change.path.clone();
             if self.stop.load(Ordering::Acquire) {
@@ -387,19 +389,28 @@ impl InfoWriter<'_> {
                 .map_err(|e| problem_of(&e, &path))?;
                 let (done, partial) = self.write(&path, snap.format, change.edits.clone(), &now)?;
                 if partial {
+                    change.path = albumen_scan::strip_verbatim_prefix(path.clone());
                     change.expected = done.expected.clone();
-                    if let Ok(row) = serde_json::to_string(&change) {
-                        let _ =
-                            self.library
-                                .record_info_change(&path.to_string_lossy(), &row, false);
+                    let stored_key = change.path.to_string_lossy().into_owned();
+                    let canon = receipt_key(&change.path);
+                    if let Ok(row) = serde_json::to_string(&change)
+                        && self
+                            .library
+                            .record_info_change(&stored_key, &row, false)
+                            .is_ok()
+                    {
+                        for old_key in matching_keys(&stored_keys, &path) {
+                            if old_key != stored_key {
+                                let _ = self.library.forget_info_change(&old_key);
+                            }
+                        }
+                        stored_keys.insert(canon, vec![stored_key]);
                     }
                     outcome.changed.push(done);
                     return Err(InfoProblem::Partial);
                 }
                 outcome.changed.push(done);
-                self.library
-                    .forget_info_change(&path.to_string_lossy())
-                    .map_err(|_| InfoProblem::Library)
+                forget_matching_receipts(self.library, &mut stored_keys, &path)
             })();
             if let Err(problem) = result {
                 outcome.failed.push((path, problem));
@@ -475,7 +486,7 @@ impl InfoWriter<'_> {
         });
         Ok((
             InfoUndo {
-                path: path.to_path_buf(),
+                path: albumen_scan::strip_verbatim_prefix(path.to_path_buf()),
                 edits: reversed.collect(),
                 expected,
             },
@@ -500,6 +511,65 @@ fn problem_of(error: &MetadataApiError, path: &Path) -> InfoProblem {
         MetadataErrorCode::Io | MetadataErrorCode::HookFailed => InfoProblem::Locked,
         _ => InfoProblem::Unsupported,
     }
+}
+
+fn receipt_key(path: &Path) -> PathBuf {
+    let stripped = albumen_scan::strip_verbatim_prefix(path.to_path_buf());
+    #[cfg(windows)]
+    let canonical = {
+        let extended = albumen_platform_win::fs::to_extended_length_path(&stripped);
+        std::fs::canonicalize(Path::new(&extended)).ok()
+    };
+    #[cfg(not(windows))]
+    let canonical = std::fs::canonicalize(&stripped).ok();
+    canonical
+        .map(albumen_scan::strip_verbatim_prefix)
+        .or_else(|| albumen_scan::resolve_path_lexical(&stripped))
+        .unwrap_or(stripped)
+}
+
+fn load_receipt_keys(library: &LibraryDb) -> HashMap<PathBuf, Vec<String>> {
+    let mut by_canonical: HashMap<PathBuf, Vec<String>> = HashMap::new();
+    if let Ok(rows) = library.info_receipts() {
+        for row in rows {
+            if let Ok(existing) = serde_json::from_str::<InfoUndo>(&row) {
+                let raw = existing.path.to_string_lossy().into_owned();
+                let canonical = receipt_key(&existing.path);
+                let bucket = by_canonical.entry(canonical).or_default();
+                if !bucket.contains(&raw) {
+                    bucket.push(raw);
+                }
+            }
+        }
+    }
+    by_canonical
+}
+
+fn matching_keys(stored_keys: &HashMap<PathBuf, Vec<String>>, path: &Path) -> Vec<String> {
+    let raw = path.to_string_lossy().into_owned();
+    let mut keys = stored_keys
+        .get(&receipt_key(path))
+        .cloned()
+        .unwrap_or_default();
+    if !keys.contains(&raw) {
+        keys.push(raw);
+    }
+    keys
+}
+
+fn forget_matching_receipts(
+    library: &LibraryDb,
+    stored_keys: &mut HashMap<PathBuf, Vec<String>>,
+    path: &Path,
+) -> Result<(), InfoProblem> {
+    let canon = receipt_key(path);
+    for key in matching_keys(stored_keys, path) {
+        library
+            .forget_info_change(&key)
+            .map_err(|_| InfoProblem::Library)?;
+    }
+    stored_keys.remove(&canon);
+    Ok(())
 }
 
 #[cfg(test)]

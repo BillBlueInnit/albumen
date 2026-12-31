@@ -243,6 +243,27 @@ impl WindowChrome {
         let _ = fullscreen;
     }
 
+    /// Registers a callback fired when the window moves to another monitor or
+    /// display/DPI settings change (Windows only; no-op elsewhere).
+    pub fn set_on_monitor_change(&self, on_change: impl Fn() + 'static) {
+        #[cfg(windows)]
+        if let Some(guard) = &self.guard {
+            guard.set_on_monitor_change(on_change);
+        }
+        #[cfg(not(windows))]
+        let _ = on_change;
+    }
+
+    /// Registers what happens after the window has got the keyboard (Windows only).
+    pub fn set_on_focus(&self, on_focus: impl Fn() + 'static) {
+        #[cfg(windows)]
+        if let Some(guard) = &self.guard {
+            guard.set_on_focus(on_focus);
+        }
+        #[cfg(not(windows))]
+        let _ = on_focus;
+    }
+
     /// Detaches the live listener before drop.
     #[cfg(windows)]
     pub fn detach(&self) {

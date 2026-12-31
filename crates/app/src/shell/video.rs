@@ -67,7 +67,7 @@ impl AppShell {
             return;
         }
         let path = path.to_path_buf();
-        self.spawn_task(
+        self.look_up(
             "albumen-live-suggestion",
             move || {
                 let movie = albumen_core_api::live::suggestion(&path);

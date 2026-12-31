@@ -13,6 +13,9 @@ pub(crate) struct Gestures {
     last: Option<Instant>,
     speed: f32,
     distance: f32,
+    /// How far they had gone when they turned back. The photo stays below them, but this does
+    /// not have to be made up for before the other way counts.
+    carried: f32,
     stepped: Option<Instant>,
     pinch: Option<Instant>,
     precise: Option<Instant>,
@@ -82,13 +85,14 @@ impl Gestures {
     pub(crate) fn lifted(&mut self) {
         self.last = None;
         self.distance = 0.;
+        self.carried = 0.;
         self.speed = 0.;
     }
 
     /// How far the photo has moved with the fingers, so that a swipe is felt from the start.
     pub(crate) fn offset(&self) -> f32 {
         if self.last.is_some() {
-            -self.distance * Self::FOLLOWS
+            -(self.distance + self.carried) * Self::FOLLOWS
         } else {
             0.
         }
@@ -180,8 +184,14 @@ impl Gestures {
 
     fn horizontal(&mut self, dx: f32, now: Instant) -> Input {
         let elapsed = self.last.replace(now).map(|last| now.duration_since(last));
-        let first = self.speed * dx < 0. || elapsed.is_none_or(|dt| dt >= Self::PAUSE);
+        let is_new = elapsed.is_none_or(|dt| dt >= Self::PAUSE);
+        let first = is_new || self.speed * dx < 0.;
         if first {
+            self.carried = if is_new {
+                0.
+            } else {
+                self.carried + self.distance
+            };
             self.distance = 0.;
             self.speed = 0.;
             self.stepped = None;
@@ -205,6 +215,7 @@ impl Gestures {
             return Input::Ignore;
         }
         self.stepped = Some(now);
+        self.carried = 0.;
         self.distance -= dx.signum() * Self::STEP;
         Input::Page(if dx > 0. { 1 } else { -1 })
     }

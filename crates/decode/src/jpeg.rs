@@ -1,24 +1,40 @@
 //! Pure-Rust JPEG decoding (ADR 0008): `zune-jpeg` for full images, `jpeg-decoder` for
 //! thumbnails because it can decode at a fraction of the size.
 
-use std::io::{BufReader, Seek};
+use std::cell::Cell;
+use std::io::Seek;
 use std::sync::Mutex;
 
 use albumen_model::{DecodeErrorKind, ImageFormat, Orientation};
-use zune_jpeg::zune_core::bytestream::{ZByteReaderTrait, ZCursor};
 use zune_jpeg::zune_core::colorspace::ColorSpace;
 use zune_jpeg::zune_core::options::DecoderOptions;
-use zune_jpeg::{JpegDecoder as ZuneJpegDecoder, ScanlineReadStatus, ScanlineStatus};
+use zune_jpeg::{JpegDecoder as ZuneJpegDecoder, JpegScale, ScanlineReadStatus, ScanlineStatus};
 
+use crate::cancel::{Source, source, source_of_bytes, source_of_file};
+use crate::resize::{
+    downscale_packed_into, expand_gray_to_rgba_in_place, expand_rgb_to_rgba_in_place,
+    expand_row_8bit,
+};
 use crate::{
-    DecodeError, DecodeRequest, DecodedImage, Decoder, MAX_ICC_BYTES, cap_icc_profile,
-    check_pixel_limit, derive_color_hint, open_req_reader, parse_exif_orientation, rgba_from_gray,
-    rgba_from_gray_alpha, rgba_from_rgb, validate_rgba_len,
+    DecodeError, DecodeRequest, DecodedImage, DecodedMeta, Decoder, FnSink, MAX_ICC_BYTES,
+    PixelSink, cap_icc_profile, check_pixel_limit, derive_color_hint, open_req_reader,
+    parse_exif_orientation, rgba_from_gray, rgba_from_gray_alpha, rgba_from_rgb, validate_rgba_len,
 };
 
 const MAX_JPEG_SCANS: usize = 100;
 
-/// JPEG backend powered by `zune-jpeg`.
+/// Outcome of attempting reduced-IDCT JPEG decoding via [`JpegDecoder::try_decode_scaled_into`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScaledDecode<T> {
+    /// Reduced decode succeeded and filled the returned target.
+    Decoded(T),
+    /// The image is too small for reduced decoding or uses an unsupported variant.
+    NeedsFull,
+    /// Cooperative cancellation fired before decoding finished.
+    Cancelled,
+}
+
+/// JPEG backend powered by `zune-jpeg` (with reduced-IDCT streaming via `jpeg-decoder`).
 #[derive(Debug, Default, Clone, Copy)]
 pub struct JpegDecoder;
 
@@ -29,42 +45,242 @@ impl Decoder for JpegDecoder {
 
     fn decode(&self, req: &DecodeRequest) -> Result<DecodedImage, DecodeError> {
         req.check_guards()?;
-        if let (Some(bytes), Some(edge)) = (req.bytes.as_deref(), req.short_edge)
-            && let Some(image) = decode_scaled(bytes, edge, req.max_pixels)?
+        if let Some(edge) = req.short_edge
+            && edge > 0
+            && let ScaledDecode::Decoded(image) = self.decode_scaled_owned(req, edge, &|| false)?
         {
             return Ok(image);
         }
-        if let Some(bytes) = req.bytes.as_deref() {
-            decode_stream(ZCursor::new(bytes), req.max_pixels)
-        } else {
-            let file = open_req_reader(req)?;
-            decode_stream(BufReader::new(file), req.max_pixels)
-        }
+        let hit = Cell::new(false);
+        decode_stream(source(req, &|| false, &hit)?, req.max_pixels)
     }
 }
 
-/// Decodes at the smallest of 1/8, 1/4 or 1/2 size whose shorter side is still at least
-/// `edge` pixels long. This needs a fraction of the memory and leaves almost nothing to scale down afterwards.
-///
-/// Returns `None` when the full decoder has to do it: the image is already small, or
-/// it uses a variant that this one does not handle.
-fn decode_scaled(
-    bytes: &[u8],
+impl JpegDecoder {
+    /// Attempts streaming reduced-IDCT decoding (1/8, 1/4, or 1/2) straight from
+    /// disk or memory without buffering the encoded file in RAM.
+    ///
+    /// Returns [`ScaledDecode::NeedsFull`] when the image is already small enough
+    /// or uses a variant `jpeg-decoder` cannot handle, and [`ScaledDecode::Cancelled`]
+    /// when `cancelled()` becomes `true`.
+    pub fn try_decode_scaled_into<T: AsMut<[u8]>>(
+        &self,
+        req: &DecodeRequest,
+        edge: u32,
+        target_size: impl FnOnce(u32, u32) -> (u32, u32),
+        cancelled: &dyn Fn() -> bool,
+        alloc: &mut impl FnMut(u32, u32, Orientation) -> Option<T>,
+    ) -> Result<ScaledDecode<(DecodedMeta, T)>, DecodeError> {
+        let mut target_once = Some(target_size);
+        let mut target_fn = |w, h| target_once.take().map_or((w, h), |f| f(w, h));
+        struct BorrowSink<'a, T, F> {
+            alloc: &'a mut F,
+            target: Option<T>,
+        }
+        impl<T: AsMut<[u8]>, F: FnMut(u32, u32, Orientation) -> Option<T>> PixelSink
+            for BorrowSink<'_, T, F>
+        {
+            fn alloc(
+                &mut self,
+                width: u32,
+                height: u32,
+                orientation: Orientation,
+            ) -> Option<&mut [u8]> {
+                let target = (self.alloc)(width, height, orientation)?;
+                Some(self.target.insert(target).as_mut())
+            }
+        }
+        let mut sink = BorrowSink {
+            alloc,
+            target: None,
+        };
+        match self.try_decode_scaled_sink(req, edge, &mut target_fn, cancelled, &mut sink)? {
+            ScaledDecode::Decoded(meta) => {
+                let target = sink
+                    .target
+                    .ok_or_else(|| corrupt("JPEG sink did not allocate"))?;
+                Ok(ScaledDecode::Decoded((meta, target)))
+            }
+            ScaledDecode::NeedsFull => Ok(ScaledDecode::NeedsFull),
+            ScaledDecode::Cancelled => Ok(ScaledDecode::Cancelled),
+        }
+    }
+
+    /// Non-generic entry point compiled inside `albumen-decode` (`opt-level = 3`).
+    pub fn try_decode_scaled_sink(
+        &self,
+        req: &DecodeRequest,
+        edge: u32,
+        target_size: &mut dyn FnMut(u32, u32) -> (u32, u32),
+        cancelled: &dyn Fn() -> bool,
+        sink: &mut dyn PixelSink,
+    ) -> Result<ScaledDecode<DecodedMeta>, DecodeError> {
+        req.check_guards()?;
+        if cancelled() {
+            return Ok(ScaledDecode::Cancelled);
+        }
+        if edge == 0 {
+            return Ok(ScaledDecode::NeedsFull);
+        }
+        let hit = Cell::new(false);
+        decode_scaled_into(
+            source(req, cancelled, &hit)?,
+            edge,
+            req.max_pixels,
+            target_size,
+            cancelled,
+            &hit,
+            sink,
+        )
+    }
+
+    /// Streams a full-size JPEG decode via `zune-jpeg` with cooperative
+    /// cancellation and direct downscaling into a caller-owned buffer.
+    pub fn decode_full_into<T: AsMut<[u8]>>(
+        &self,
+        req: &DecodeRequest,
+        target_size: impl FnOnce(u32, u32) -> (u32, u32),
+        cancelled: &dyn Fn() -> bool,
+        alloc: impl FnOnce(u32, u32, Orientation) -> T,
+    ) -> Result<Option<(DecodedMeta, T)>, DecodeError> {
+        let mut target_once = Some(target_size);
+        let mut target_fn = |w, h| target_once.take().map_or((w, h), |f| f(w, h));
+        let mut sink = FnSink::new(alloc);
+        let Some(meta) = self.decode_full_sink(req, &mut target_fn, cancelled, &mut sink)? else {
+            return Ok(None);
+        };
+        let target = sink
+            .target
+            .ok_or_else(|| corrupt("JPEG sink did not allocate"))?;
+        Ok(Some((meta, target)))
+    }
+
+    /// Non-generic entry point compiled inside `albumen-decode` (`opt-level = 3`).
+    pub fn decode_full_sink(
+        &self,
+        req: &DecodeRequest,
+        target_size: &mut dyn FnMut(u32, u32) -> (u32, u32),
+        cancelled: &dyn Fn() -> bool,
+        sink: &mut dyn PixelSink,
+    ) -> Result<Option<DecodedMeta>, DecodeError> {
+        req.check_guards()?;
+        if cancelled() {
+            return Ok(None);
+        }
+        let hit = Cell::new(false);
+        let decoded = decode_buffer_cancellable(
+            source(req, cancelled, &hit)?,
+            req.max_pixels,
+            0,
+            Vec::new(),
+            cancelled,
+            &hit,
+        )?;
+        let Some(decoded) = decoded else {
+            return Ok(None);
+        };
+        let (dst_w, dst_h) = target_size(decoded.width, decoded.height);
+        let dst_w = dst_w.clamp(1, decoded.width);
+        let dst_h = dst_h.clamp(1, decoded.height);
+        let dst = sink
+            .alloc(dst_w, dst_h, decoded.orientation)
+            .ok_or_else(|| corrupt("destination buffer unavailable"))?;
+        if dst.len() < dst_w as usize * dst_h as usize * 4 {
+            return Err(corrupt("destination buffer too small"));
+        }
+        if !downscale_packed_into(
+            (decoded.width, decoded.height),
+            &decoded.rgba,
+            4,
+            (dst_w, dst_h),
+            dst,
+            cancelled,
+        )? {
+            return Ok(None);
+        }
+        Ok(Some(DecodedMeta {
+            width: dst_w,
+            height: dst_h,
+            source_size: decoded.source_size,
+            orientation: decoded.orientation,
+            icc_profile: decoded.icc_profile,
+            color_hint: decoded.color_hint,
+        }))
+    }
+
+    /// Variant of [`Self::try_decode_scaled_into`] returning an owned `Vec<u8>`,
+    /// expanding `RGB24`/`L8` to `RGBA8` in-place to avoid doubling peak memory.
+    pub fn try_decode_scaled_owned(
+        &self,
+        req: &DecodeRequest,
+        edge: u32,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<ScaledDecode<DecodedImage>, DecodeError> {
+        req.check_guards()?;
+        if cancelled() {
+            return Ok(ScaledDecode::Cancelled);
+        }
+        if edge == 0 {
+            return Ok(ScaledDecode::NeedsFull);
+        }
+        self.decode_scaled_owned(req, edge, cancelled)
+    }
+
+    fn decode_scaled_owned(
+        &self,
+        req: &DecodeRequest,
+        edge: u32,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<ScaledDecode<DecodedImage>, DecodeError> {
+        let hit = Cell::new(false);
+        decode_scaled(
+            source(req, cancelled, &hit)?,
+            edge,
+            req.max_pixels,
+            cancelled,
+            &hit,
+        )
+    }
+}
+
+struct PreparedScaled<'a> {
+    decoder: jpeg_decoder::Decoder<Source<'a>>,
+    source_size: (u32, u32),
+    pixel_format: jpeg_decoder::PixelFormat,
+    width: u32,
+    height: u32,
+    pixels: Vec<u8>,
+}
+
+fn prepare_scaled<'a>(
+    reader: Source<'a>,
     edge: u32,
     max_pixels: u64,
-) -> Result<Option<DecodedImage>, DecodeError> {
-    let mut decoder = jpeg_decoder::Decoder::new(bytes);
-    if decoder.read_info().is_err() {
-        return Ok(None);
+    cancelled: &dyn Fn() -> bool,
+    hit: &Cell<bool>,
+) -> Result<ScaledDecode<PreparedScaled<'a>>, DecodeError> {
+    let mut decoder = jpeg_decoder::Decoder::new(reader);
+    let read_res = decoder.read_info();
+    if hit.get() || cancelled() {
+        return Ok(ScaledDecode::Cancelled);
+    }
+    if read_res.is_err() {
+        return Ok(ScaledDecode::NeedsFull);
     }
     let Some(info) = decoder.info() else {
-        return Ok(None);
+        return Ok(ScaledDecode::NeedsFull);
     };
     let source_size = (u32::from(info.width), u32::from(info.height));
     check_pixel_limit(source_size.0, source_size.1, max_pixels)?;
     let short_edge = source_size.0.min(source_size.1);
     if edge == 0 || short_edge < edge.saturating_mul(2) {
-        return Ok(None);
+        return Ok(ScaledDecode::NeedsFull);
+    }
+    if !matches!(
+        info.pixel_format,
+        jpeg_decoder::PixelFormat::RGB24 | jpeg_decoder::PixelFormat::L8
+    ) {
+        return Ok(ScaledDecode::NeedsFull);
     }
     // The library stops as soon as one side is large enough, so ask for the shape of
     // this image instead of a square.
@@ -73,20 +289,55 @@ fn decode_scaled(
         u16::try_from(side.max(1)).unwrap_or(u16::MAX)
     };
     let Ok((width, height)) = decoder.scale(fit(source_size.0), fit(source_size.1)) else {
-        return Ok(None);
+        return Ok(ScaledDecode::NeedsFull);
     };
-    let Ok(pixels) = decoder.decode() else {
-        return Ok(None);
+    let decode_res = decoder.decode();
+    if hit.get() || cancelled() {
+        return Ok(ScaledDecode::Cancelled);
+    }
+    let Ok(pixels) = decode_res else {
+        return Ok(ScaledDecode::NeedsFull);
     };
     let (width, height) = (u32::from(width), u32::from(height));
+    Ok(ScaledDecode::Decoded(PreparedScaled {
+        decoder,
+        source_size,
+        pixel_format: info.pixel_format,
+        width,
+        height,
+        pixels,
+    }))
+}
+
+/// Decodes at the smallest of 1/8, 1/4 or 1/2 size whose shorter side is still at least
+/// `edge` pixels long, expanding RGB24/L8 to RGBA8 in-place.
+fn decode_scaled(
+    reader: Source<'_>,
+    edge: u32,
+    max_pixels: u64,
+    cancelled: &dyn Fn() -> bool,
+    hit: &Cell<bool>,
+) -> Result<ScaledDecode<DecodedImage>, DecodeError> {
+    let PreparedScaled {
+        decoder,
+        source_size,
+        pixel_format,
+        width,
+        height,
+        pixels,
+    } = match prepare_scaled(reader, edge, max_pixels, cancelled, hit)? {
+        ScaledDecode::Decoded(v) => v,
+        ScaledDecode::NeedsFull => return Ok(ScaledDecode::NeedsFull),
+        ScaledDecode::Cancelled => return Ok(ScaledDecode::Cancelled),
+    };
     let pixel_count = check_pixel_limit(width, height, max_pixels)?;
-    let rgba = match info.pixel_format {
-        jpeg_decoder::PixelFormat::RGB24 => rgba_from_rgb(&pixels, pixel_count)?,
-        jpeg_decoder::PixelFormat::L8 => rgba_from_gray(&pixels, pixel_count)?,
-        _ => return Ok(None),
+    let rgba = match pixel_format {
+        jpeg_decoder::PixelFormat::RGB24 => expand_rgb_to_rgba_in_place(pixels, pixel_count)?,
+        jpeg_decoder::PixelFormat::L8 => expand_gray_to_rgba_in_place(pixels, pixel_count)?,
+        _ => return Ok(ScaledDecode::NeedsFull),
     };
     let icc_profile = cap_icc_profile(decoder.icc_profile());
-    Ok(Some(DecodedImage {
+    Ok(ScaledDecode::Decoded(DecodedImage {
         width,
         height,
         source_size,
@@ -94,6 +345,77 @@ fn decode_scaled(
         orientation: decoder
             .exif_data()
             .map_or(Orientation::IDENTITY, parse_exif_orientation),
+        color_hint: derive_color_hint(icc_profile.as_deref(), false),
+        icc_profile,
+    }))
+}
+
+fn decode_scaled_into(
+    reader: Source<'_>,
+    edge: u32,
+    max_pixels: u64,
+    target_size: &mut dyn FnMut(u32, u32) -> (u32, u32),
+    cancelled: &dyn Fn() -> bool,
+    hit: &Cell<bool>,
+    sink: &mut dyn PixelSink,
+) -> Result<ScaledDecode<DecodedMeta>, DecodeError> {
+    let PreparedScaled {
+        decoder,
+        source_size,
+        pixel_format,
+        width,
+        height,
+        pixels,
+    } = match prepare_scaled(reader, edge, max_pixels, cancelled, hit)? {
+        ScaledDecode::Decoded(v) => v,
+        ScaledDecode::NeedsFull => return Ok(ScaledDecode::NeedsFull),
+        ScaledDecode::Cancelled => return Ok(ScaledDecode::Cancelled),
+    };
+    let pixel_count = check_pixel_limit(width, height, max_pixels)?;
+    let channels = match pixel_format {
+        jpeg_decoder::PixelFormat::RGB24 => 3,
+        jpeg_decoder::PixelFormat::L8 => 1,
+        _ => return Ok(ScaledDecode::NeedsFull),
+    };
+    let expected = pixel_count
+        .checked_mul(channels)
+        .ok_or_else(|| corrupt("JPEG pixel buffer overflow"))?;
+    if pixels.len() != expected {
+        return Err(corrupt(format!(
+            "expected {expected} JPEG bytes, got {}",
+            pixels.len()
+        )));
+    }
+    let orientation = decoder
+        .exif_data()
+        .map_or(Orientation::IDENTITY, parse_exif_orientation);
+    let icc_profile = cap_icc_profile(decoder.icc_profile());
+    let (dst_w, dst_h) = target_size(width, height);
+    let dst_w = dst_w.clamp(1, width);
+    let dst_h = dst_h.clamp(1, height);
+    let dst = sink
+        .alloc(dst_w, dst_h, orientation)
+        .ok_or_else(|| corrupt("destination buffer already consumed"))?;
+    if dst.len() < dst_w as usize * dst_h as usize * 4 {
+        return Err(corrupt("destination buffer too small"));
+    }
+    if (dst_w, dst_h) == (width, height) {
+        expand_row_8bit(&pixels, channels, &mut dst[..pixel_count * 4]);
+    } else if !downscale_packed_into(
+        (width, height),
+        &pixels,
+        channels,
+        (dst_w, dst_h),
+        dst,
+        cancelled,
+    )? {
+        return Ok(ScaledDecode::Cancelled);
+    }
+    Ok(ScaledDecode::Decoded(DecodedMeta {
+        width: dst_w,
+        height: dst_h,
+        source_size,
+        orientation,
         color_hint: derive_color_hint(icc_profile.as_deref(), false),
         icc_profile,
     }))
@@ -132,7 +454,9 @@ impl JpegSource {
             return Err(corrupt("expected a local JPEG"));
         }
         let file = open_req_reader(req)?;
-        let mut decoder = ZuneJpegDecoder::new_with_options(BufReader::new(&file), options());
+        let hit = Cell::new(false);
+        let reader = source_of_file(&file, &|| false, &hit);
+        let mut decoder = ZuneJpegDecoder::new_with_options(reader, options());
         decoder.decode_headers().map_err(corrupt)?;
         let info = decoder
             .info()
@@ -165,24 +489,41 @@ impl JpegSource {
 
     /// Visit only the requested columns of each selected, unrotated RGBA row.
     /// Stop at the lower edge unless the caller requested the entire image.
-    pub fn read_rows(
+    pub fn read_rows(&self, rect: [u32; 4], visit: impl FnMut(&[u8])) -> Result<(), DecodeError> {
+        let _ = self.read_rows_cancellable(rect, &|| false, visit)?;
+        Ok(())
+    }
+
+    /// Like [`Self::read_rows`], stopping cooperatively when `cancelled()`
+    /// becomes `true`. Returns `Ok(false)` when cancelled before finishing.
+    pub fn read_rows_cancellable(
         &self,
         [x, y, w, h]: [u32; 4],
+        cancelled: &dyn Fn() -> bool,
         mut visit: impl FnMut(&[u8]),
-    ) -> Result<(), DecodeError> {
+    ) -> Result<bool, DecodeError> {
         let (width, height) = self.size;
         if w == 0 || h == 0 || x >= width || y >= height || w > width - x || h > height - y {
             return Err(corrupt("invalid JPEG region"));
+        }
+        if cancelled() {
+            return Ok(false);
         }
         let mut file = self
             .file
             .lock()
             .map_err(|_| corrupt("JPEG reader unavailable"))?;
         file.rewind().map_err(DecodeError::io)?;
-        let mut decoder = ZuneJpegDecoder::new_with_options(BufReader::new(&*file), options());
+        let hit = Cell::new(false);
+        let reader = source_of_file(&file, cancelled, &hit);
+        let mut decoder = ZuneJpegDecoder::new_with_options(reader, options());
         let mut lines = decoder.scanline_output();
         let stride = width as usize * 4;
-        if lines.start().map_err(corrupt)? != ScanlineStatus::Ready
+        let started = lines.start();
+        if hit.get() || cancelled() {
+            return Ok(false);
+        }
+        if started.map_err(corrupt)? != ScanlineStatus::Ready
             || lines.output_height() != Some(height as usize)
             || lines.output_row_bytes() != Some(stride)
         {
@@ -190,8 +531,15 @@ impl JpegSource {
         }
         let start = y as usize;
         while lines.output_scanline() < start {
-            let remaining = start - lines.output_scanline();
-            if !matches!(lines.skip_scanlines(remaining).map_err(corrupt)?,ScanlineReadStatus::RowsProcessed{rows} if rows>0)
+            if hit.get() || cancelled() {
+                return Ok(false);
+            }
+            let remaining = (start - lines.output_scanline()).min(16);
+            let skipped = lines.skip_scanlines(remaining);
+            if hit.get() || cancelled() {
+                return Ok(false);
+            }
+            if !matches!(skipped.map_err(corrupt)?, ScanlineReadStatus::RowsProcessed { rows } if rows > 0)
             {
                 return Err(corrupt("truncated JPEG before region"));
             }
@@ -200,11 +548,15 @@ impl JpegSource {
         let mut stripe = vec![0; stride * 16];
         let columns = x as usize * 4..(x + w) as usize * 4;
         while lines.output_scanline() < end {
+            if hit.get() || cancelled() {
+                return Ok(false);
+            }
             let len = (end - lines.output_scanline()).min(16) * stride;
-            match lines
-                .read_scanlines(&mut stripe[..len], stride)
-                .map_err(corrupt)?
-            {
+            let read = lines.read_scanlines(&mut stripe[..len], stride);
+            if hit.get() || cancelled() {
+                return Ok(false);
+            }
+            match read.map_err(corrupt)? {
                 ScanlineReadStatus::RowsProcessed { rows } if rows > 0 => {
                     for row in stripe[..rows * stride].chunks_exact(stride) {
                         visit(&row[columns.clone()]);
@@ -213,22 +565,68 @@ impl JpegSource {
                 _ => return Err(corrupt("truncated JPEG region")),
             }
         }
-        if end == height as usize && lines.finish().map_err(corrupt)? != ScanlineStatus::Complete {
-            return Err(corrupt("incomplete JPEG scan"));
+        if end == height as usize {
+            let finished = lines.finish();
+            if hit.get() || cancelled() {
+                return Ok(false);
+            }
+            if finished.map_err(corrupt)? != ScanlineStatus::Complete {
+                return Err(corrupt("incomplete JPEG scan"));
+            }
         }
-        Ok(())
+        Ok(true)
     }
 }
 
-fn decode_stream<R: ZByteReaderTrait>(
-    reader: R,
+fn decode_stream(reader: Source<'_>, max_pixels: u64) -> Result<DecodedImage, DecodeError> {
+    decode_buffer(reader, max_pixels, 0, Vec::new())
+}
+
+impl JpegDecoder {
+    /// Decode an upright packed JPEG into a worker-owned buffer. Reject oversized
+    /// coded dimensions before attempting any reduced decode.
+    pub fn thumbnail(
+        bytes: &[u8],
+        max_pixels: u64,
+        edge: u32,
+        scratch: Vec<u8>,
+    ) -> Result<DecodedImage, DecodeError> {
+        let hit = Cell::new(false);
+        decode_buffer(
+            source_of_bytes(bytes, &|| false, &hit),
+            max_pixels,
+            edge,
+            scratch,
+        )
+    }
+}
+
+fn decode_buffer(
+    reader: Source<'_>,
     max_pixels: u64,
+    edge: u32,
+    scratch: Vec<u8>,
 ) -> Result<DecodedImage, DecodeError> {
+    let hit = Cell::new(false);
+    decode_buffer_cancellable(reader, max_pixels, edge, scratch, &|| false, &hit)?
+        .ok_or_else(|| corrupt("JPEG decode unexpectedly cancelled"))
+}
+
+fn decode_buffer_cancellable(
+    reader: Source<'_>,
+    max_pixels: u64,
+    edge: u32,
+    mut scratch: Vec<u8>,
+    cancelled: &dyn Fn() -> bool,
+    hit: &Cell<bool>,
+) -> Result<Option<DecodedImage>, DecodeError> {
     let mut decoder = ZuneJpegDecoder::new_with_options(reader, options());
 
-    decoder
-        .decode_headers()
-        .map_err(|err| DecodeError::new(DecodeErrorKind::CorruptData, err.to_string()))?;
+    let hdr_res = decoder.decode_headers();
+    if hit.get() || cancelled() {
+        return Ok(None);
+    }
+    hdr_res.map_err(|err| DecodeError::new(DecodeErrorKind::CorruptData, err.to_string()))?;
 
     let info = decoder.info().ok_or_else(|| {
         DecodeError::new(
@@ -253,22 +651,58 @@ fn decode_stream<R: ZByteReaderTrait>(
         )
     })?;
 
-    let pixels = decoder
-        .decode()
-        .map_err(|err| DecodeError::new(DecodeErrorKind::CorruptData, err.to_string()))?;
-
-    let rgba = pixels_to_rgba(output_colorspace, pixels, pixel_count, width, height)?;
+    let source_size = (width, height);
+    let (width, height, rgba) = if edge > 0 && output_colorspace == ColorSpace::RGBA {
+        let short = width.min(height);
+        let scale = if short >= edge.saturating_mul(4) {
+            Some(JpegScale::Quarter)
+        } else if short >= edge.saturating_mul(2) {
+            Some(JpegScale::Half)
+        } else {
+            None
+        };
+        if let Some(scale) = scale
+            && let Some((w, h)) = decoder.scaled_dimensions(scale)
+        {
+            scratch.resize(w * h * 4, 0);
+            let res = decoder.decode_scaled_into(scale, &mut scratch);
+            if hit.get() || cancelled() {
+                return Ok(None);
+            }
+            res.map_err(corrupt)?;
+            (w as u32, h as u32, scratch)
+        } else {
+            scratch.resize(pixel_count * 4, 0);
+            let res = decoder.decode_into(&mut scratch);
+            if hit.get() || cancelled() {
+                return Ok(None);
+            }
+            res.map_err(corrupt)?;
+            (width, height, scratch)
+        }
+    } else {
+        let res = decoder.decode();
+        if hit.get() || cancelled() {
+            return Ok(None);
+        }
+        let pixels = res.map_err(corrupt)?;
+        (
+            width,
+            height,
+            pixels_to_rgba(output_colorspace, pixels, pixel_count, width, height)?,
+        )
+    };
 
     let color_hint = derive_color_hint(icc_profile.as_deref(), false);
-    Ok(DecodedImage {
+    Ok(Some(DecodedImage {
         width,
         height,
-        source_size: (width, height),
+        source_size,
         rgba,
         orientation,
         icc_profile,
         color_hint,
-    })
+    }))
 }
 
 fn pixels_to_rgba(
@@ -485,5 +919,41 @@ pub(crate) mod tests {
         assert_eq!(err_ycck.kind(), DecodeErrorKind::CorruptData);
         let err_len = pixels_to_rgba(ColorSpace::RGBA, vec![1, 2, 3], 1, 1, 1).unwrap_err();
         assert_eq!(err_len.kind(), DecodeErrorKind::CorruptData);
+    }
+
+    #[test]
+    fn scaled_decode_and_read_rows_honor_cancellation() {
+        use std::io::Write;
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("tiny.jpg");
+        std::fs::File::create(&path)
+            .unwrap()
+            .write_all(COLOR_JPEG_1X1)
+            .unwrap();
+        let req = DecodeRequest::from_path(path, ImageFormat::Jpeg, 16);
+
+        // 1x1 is too small for reduced decoding -> NeedsFull.
+        let mut sink = FnSink::new(|w: u32, h: u32, _| vec![0u8; w as usize * h as usize * 4]);
+        assert_eq!(
+            JpegDecoder
+                .try_decode_scaled_sink(&req, 10, &mut |w, h| (w, h), &|| false, &mut sink)
+                .unwrap(),
+            ScaledDecode::NeedsFull
+        );
+        // Immediate cancellation returns Cancelled.
+        assert_eq!(
+            JpegDecoder
+                .try_decode_scaled_sink(&req, 10, &mut |w, h| (w, h), &|| true, &mut sink)
+                .unwrap(),
+            ScaledDecode::Cancelled
+        );
+        // Cancellable row read returns Ok(false) when cancelled.
+        let source = JpegSource::open(&req).unwrap();
+        let mut visited = 0usize;
+        let finished = source
+            .read_rows_cancellable([0, 0, 1, 1], &|| true, |_| visited += 1)
+            .unwrap();
+        assert!(!finished);
+        assert_eq!(visited, 0);
     }
 }

@@ -22,7 +22,7 @@ mod scheduler;
 
 pub use cancel::{CancelToken, ViewportGeneration};
 pub use poison::{
-    MAX_JOURNAL_BYTES, PoisonGuard, PoisonJournal, PoisonKey, compact_journal,
+    MAX_JOURNAL_BYTES, PoisonGuard, PoisonJournal, PoisonKey, compact_journal, forgive_unfinished,
     read_unmatched_begins, replay_and_compact,
 };
 pub use scheduler::{BackgroundThreadHook, JobLane, JobScheduler, SchedulerConfig, SchedulerStats};
@@ -41,4 +41,25 @@ pub enum JobsError {
     /// An internal mutex protecting the poison journal was poisoned.
     #[error("poison journal lock poisoned")]
     LockPoisoned,
+}
+
+/// Give canceled, read-only workers one shared grace period. Dropping a still
+/// running JoinHandle detaches it: a native codec or disconnected disk can
+/// block indefinitely. Never use this for a pending user write.
+pub fn finish_workers(
+    workers: impl IntoIterator<Item = std::thread::JoinHandle<()>>,
+    grace: std::time::Duration,
+) {
+    let start = std::time::Instant::now();
+    for worker in workers {
+        while !worker.is_finished() {
+            let left = grace.saturating_sub(start.elapsed());
+            if left.is_zero() {
+                return;
+            }
+            std::thread::sleep(left.min(std::time::Duration::from_millis(1)));
+        }
+        // is_finished can precede thread-local destructors. Do not wait on
+        // arbitrary platform cleanup, even after the Rust closure returned.
+    }
 }

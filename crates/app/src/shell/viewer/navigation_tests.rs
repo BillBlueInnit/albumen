@@ -2,7 +2,7 @@
 #![forbid(unsafe_code)]
 
 use super::*;
-use crate::shell_tests::{advance, library::setup};
+use crate::shell_tests::{advance, draw, library::setup, save};
 use albumen_core_api::{CoreEvent, STRIP_GENERATION, ThumbnailPixels};
 use slint::Model;
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
@@ -214,5 +214,81 @@ fn a_flick_lets_photos_fly_past_until_they_slow_down_or_are_held() {
             "fingers hold it"
         );
     }
+    AppShell::close();
+}
+
+/// The next photo pushes the open one out. Both move together, and nothing gets darker.
+#[test]
+fn going_on_pushes_the_open_photo_out() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let (ui, _) = setup(window.clone(), UiLocale::En);
+    ui.global::<Metrics>().set_reduced_motion(false);
+    window.set_size(slint::LogicalSize::new(800., 540.));
+    let state = ui.global::<ViewerState>();
+    let paint = |pixel: [u8; 3]| {
+        let pixels = pixel.repeat(16);
+        slint::Image::from_rgb8(slint::SharedPixelBuffer::clone_from_slice(&pixels, 4, 4))
+    };
+    let show = |pixel| {
+        state.set_image(paint(pixel));
+        state.set_has_image(true);
+        state.set_image_x(0.);
+        state.set_image_y(0.);
+        state.set_image_w(800.);
+        state.set_image_h(540.);
+    };
+    let (red, green) = ([200, 0, 0], [0, 200, 0]);
+    show(red);
+    state.set_open(true);
+    for _ in 0..40 {
+        advance(16);
+        draw(&window);
+    }
+    // Opening told the controller about the window, and it has no photo of its own.
+    show(red);
+    // Where red ends and green begins in one row between the controls.
+    let widths = |step: usize| {
+        let frame = draw(&window);
+        save(&frame, window.size(), &format!("page-{step:02}"));
+        let row = &frame.as_slice()[150 * 800..151 * 800];
+        let of = |pixel: [u8; 3]| {
+            let seen = |p: &&slint::Rgb8Pixel| (p.r, p.g, p.b) == (pixel[0], pixel[1], pixel[2]);
+            row.iter().filter(seen).count()
+        };
+        (of(red), of(green), row[0], row[799])
+    };
+    assert_eq!(widths(0).0, 800);
+    for by in [1, -1] {
+        let (old, new) = if by > 0 { (red, green) } else { (green, red) };
+        show(old);
+        let leaving = Leaving::of(&ui);
+        show(new);
+        leaving.push_out(&ui, by);
+        let mut arrived = Vec::new();
+        for step in 1..30 {
+            advance(16);
+            let (red, green, first, last) = widths(step);
+            // The gap between two photos is 24 px wide.
+            assert!(red + green >= 800 - 25, "{step}: {red} + {green}");
+            let (was, is) = if by > 0 { (red, green) } else { (green, red) };
+            if is > 0 && was > 0 {
+                let (entering, left) = if by > 0 { (last, first) } else { (first, last) };
+                assert_eq!([entering.r, entering.g, entering.b], new, "{by}: {step}");
+                assert_eq!([left.r, left.g, left.b], old, "{by}: {step}");
+            }
+            arrived.push(is);
+        }
+        assert!(arrived.is_sorted(), "{arrived:?}");
+        assert!(arrived[0] < 120, "it starts gently: {arrived:?}");
+        assert!(arrived[12] > 700, "{arrived:?}");
+        assert_eq!(arrived[28], 800, "{arrived:?}");
+        assert!(!state.get_has_leaving(), "nothing is kept");
+    }
+    // Photos that follow each other too quickly change without moving.
+    let leaving = Leaving::of(&ui);
+    show(green);
+    leaving.push_out(&ui, 0);
+    advance(1);
+    assert_eq!(widths(40).1, 800);
     AppShell::close();
 }
