@@ -13,8 +13,7 @@ use objc2_core_graphics::{
 use objc2_image_io::{
     CGImageSource, kCGImagePropertyPixelHeight, kCGImagePropertyPixelWidth,
     kCGImageSourceCreateThumbnailFromImageAlways, kCGImageSourceCreateThumbnailWithTransform,
-    kCGImageSourceDecodeRequest, kCGImageSourceDecodeToHDR, kCGImageSourceShouldCache,
-    kCGImageSourceThumbnailMaxPixelSize,
+    kCGImageSourceShouldCache, kCGImageSourceThumbnailMaxPixelSize,
 };
 use thiserror::Error;
 
@@ -98,6 +97,11 @@ pub fn decode_hdr_float(
     max_pixels: u64,
     min_edge: Option<u32>,
 ) -> Result<HdrImage, ImageError> {
+    let decode_request = newer_constant(c"kCGImageSourceDecodeRequest");
+    let decode_hdr = newer_constant(c"kCGImageSourceDecodeToHDR");
+    let (Some(decode_request), Some(decode_hdr)) = (decode_request, decode_hdr) else {
+        return Err(ImageError::Unsupported);
+    };
     let data = CFData::from_bytes(data);
     // SAFETY: there are no options whose types could be wrong.
     let source = unsafe { CGImageSource::with_data(&data, None) }.ok_or(ImageError::Unsupported)?;
@@ -124,11 +128,9 @@ pub fn decode_hdr_float(
             kCGImageSourceCreateThumbnailWithTransform,
             kCGImageSourceShouldCache,
             kCGImageSourceThumbnailMaxPixelSize,
-            kCGImageSourceDecodeRequest,
+            decode_request,
         ]
     };
-    // SAFETY: framework constant value for `kCGImageSourceDecodeRequest`.
-    let decode_hdr: &CFType = unsafe { kCGImageSourceDecodeToHDR };
     let values: [&CFType; 5] = [yes, yes, no, &longest_num, decode_hdr];
     let options = CFDictionary::<CFString, CFType>::from_slices(&keys, &values);
     // SAFETY: each option matches the documented type for `CGImageSourceCreateThumbnailAtIndex`.
@@ -163,6 +165,15 @@ pub fn decode_hdr_float(
         source_size,
         rgba_f32,
     })
+}
+
+/// A constant of Image I/O that came with macOS 14. An app that links to it does not even start
+/// on macOS 13, so it is looked up by name.
+fn newer_constant(name: &std::ffi::CStr) -> Option<&'static CFString> {
+    // SAFETY: the name ends with a zero, and the framework is loaded because this module uses it.
+    let symbol = unsafe { libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr()) };
+    // SAFETY: the symbol is a variable of the framework that holds a string and never changes.
+    unsafe { symbol.cast::<*const CFString>().as_ref()?.as_ref() }
 }
 
 fn draw_extended_linear_f32(image: &CGImage, width: u32, height: u32) -> Option<Vec<f32>> {
