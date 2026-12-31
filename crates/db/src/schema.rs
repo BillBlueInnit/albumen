@@ -134,6 +134,9 @@ CREATE INDEX IF NOT EXISTS idx_files_dir ON files(volume_id, dir_path);
 CREATE INDEX IF NOT EXISTS idx_files_hash ON files(content_hash) WHERE content_hash IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_files_no_grid ON files(volume_id, mtime_ns DESC, id DESC)
     WHERE (grid_pack_id IS NULL OR grid_stale = 1) AND is_cloud_placeholder = 0;
+-- What is in use of the packs, without reading the files.
+CREATE INDEX IF NOT EXISTS idx_files_grid ON files(grid_pack_id, grid_offset, grid_len)
+    WHERE grid_pack_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_files_status ON files(volume_id, status) WHERE status != 0;
 CREATE INDEX IF NOT EXISTS idx_files_size_hash ON files(file_size, content_hash)
     WHERE content_hash IS NOT NULL;
@@ -157,11 +160,14 @@ const INDEX_V8_UPGRADE: &str = "
     DROP INDEX IF EXISTS idx_files_missing_grid;
 ";
 
+/// `checkpoint_fullfsync` makes a difference on macOS only, where a sync otherwise ends in the
+/// cache of the drive.
 pub(crate) fn apply_common_pragmas(conn: &Connection) -> Result<(), DbError> {
     conn.execute_batch(
         "PRAGMA busy_timeout = 5000;
          PRAGMA journal_mode = WAL;
          PRAGMA synchronous = NORMAL;
+         PRAGMA checkpoint_fullfsync = ON;
          PRAGMA foreign_keys = ON;
          PRAGMA cache_size = -16384;",
     )

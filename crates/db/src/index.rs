@@ -380,6 +380,8 @@ impl IndexDb {
         let row = |row: &Row<'_>| Ok((row.get(0)?, row.get(1)?, row.get(2)?));
         let (busy, logged, copied): (i64, i64, i64) =
             self.conn.query_row(sql, [], row).map_err(map_sqlite)?;
+        // Without a log, on a file system that cannot have one, both are -1, and every commit has
+        // been synced by itself.
         Ok(busy == 0 && logged == copied)
     }
 
@@ -599,6 +601,23 @@ impl IndexReader {
             })
             .map_err(map_sqlite)?;
         rows.collect::<Result<_, _>>().map_err(map_sqlite)
+    }
+
+    /// The newest pack that a file refers to, and where the last of its thumbnails ends.
+    pub fn last_grid_pack(&self) -> Result<Option<(PackId, u64)>, DbError> {
+        let sql = "SELECT grid_pack_id, grid_offset + grid_len + ?1 FROM files
+             WHERE grid_pack_id IS NOT NULL
+             ORDER BY grid_pack_id DESC, grid_offset DESC, grid_len DESC LIMIT 1;";
+        let row = |row: &Row<'_>| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?));
+        let last = self
+            .conn
+            .query_row(sql, [ThumbLocation::HEADER_LEN as i64], row)
+            .optional()
+            .map_err(map_sqlite)?;
+        Ok(last.map(|(pack, end)| {
+            let pack = PackId(u32::try_from(pack).unwrap_or(u32::MAX));
+            (pack, u64::try_from(end).unwrap_or(0))
+        }))
     }
 
     /// The files whose grid thumbnail is in `pack`, in the order of the pack.
@@ -1019,7 +1038,8 @@ pub(crate) fn update_thumb_location_conn(
     Ok(())
 }
 
-pub(crate) fn move_thumbs_conn(conn: &Connection, moves: &[ThumbMove]) -> Result<(), DbError> {
+/// Returns how many files have followed.
+pub(crate) fn move_thumbs_conn(conn: &Connection, moves: &[ThumbMove]) -> Result<usize, DbError> {
     let mut stmt = conn
         .prepare_cached(
             "UPDATE files SET grid_pack_id = ?1, grid_offset = ?2, grid_len = ?3
@@ -1027,18 +1047,20 @@ pub(crate) fn move_thumbs_conn(conn: &Connection, moves: &[ThumbMove]) -> Result
         )
         .map_err(map_sqlite)?;
     let offset = |place: &ThumbLocation| i64::try_from(place.offset).unwrap_or(i64::MAX);
+    let mut moved = 0;
     for ThumbMove { id, from, to } in moves {
-        stmt.execute(params![
-            to.map(|to| i64::from(to.pack_id.0)),
-            to.as_ref().map(offset),
-            to.map(|to| i64::from(to.len)),
-            id.0,
-            i64::from(from.pack_id.0),
-            offset(from),
-        ])
-        .map_err(map_sqlite)?;
+        moved += stmt
+            .execute(params![
+                to.map(|to| i64::from(to.pack_id.0)),
+                to.as_ref().map(offset),
+                to.map(|to| i64::from(to.len)),
+                id.0,
+                i64::from(from.pack_id.0),
+                offset(from),
+            ])
+            .map_err(map_sqlite)?;
     }
-    Ok(())
+    Ok(moved)
 }
 
 pub(crate) fn forget_missing_thumbs_conn(conn: &Connection) -> Result<(), DbError> {

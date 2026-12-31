@@ -306,10 +306,16 @@ impl PackWriter {
 
     /// Appends to a new pack file from now on.
     pub fn rotate(&mut self) -> Result<(), ThumbError> {
+        self.start_after(self.current_pack_id)
+    }
+
+    /// Appends to a new pack file with a higher number than this and all others.
+    pub fn start_after(&mut self, last: PackId) -> Result<(), ThumbError> {
         self.file.flush()?;
         self.file.sync_data()?;
         let next_id = PackId(
             self.current_pack_id
+                .max(last)
                 .0
                 .checked_add(1)
                 .ok_or_else(|| io::Error::other("PackId exhausted"))?,
@@ -364,6 +370,9 @@ fn open_or_init_pack(
             }
             file.flush()?;
             file.sync_data()?;
+            // On Unix, the name of a new file is only safe once its folder is.
+            #[cfg(unix)]
+            File::open(dir)?.sync_all()?;
             return Ok((pack_id, file, PACK_HEADER_LEN as u64));
         }
 
@@ -510,11 +519,10 @@ impl PackReader {
         Ok(&frame[FRAME_HEADER_LEN..])
     }
 
-    /// Closes the pack files that were deleted, which take up space for as long as they are open.
-    pub fn close_deleted(&self) {
+    /// Closes pack files that were deleted, which take up space for as long as they are open.
+    pub fn close(&self, deleted: &[PackId]) {
         if let Ok(mut handles) = self.handles.lock() {
-            let is_there = |id| self.dir.join(pack_filename(self.tier, id)).exists();
-            handles.retain(|&id, _| is_there(id));
+            handles.retain(|id, _| !deleted.contains(id));
         }
     }
 

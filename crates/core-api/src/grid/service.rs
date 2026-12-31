@@ -376,15 +376,21 @@ impl Service {
                 let online = engine.read_index(|index| reachable_volumes(index, &configured))?;
                 self.publish(&engine, &online)?;
             }
-            engine.remove_unused_packs()?;
-            if let Some(thumbs) = &self.shared.thumbs {
-                thumbs.packs.close_deleted();
-            }
-        }
-        if !self.stopping() {
-            self.made_since_tidy.set(0);
+            self.remove_unused_packs(&engine, engine.current_pack()?)?;
         }
         engine.shutdown()
+    }
+
+    fn remove_unused_packs(
+        &self,
+        engine: &HeadlessEngine,
+        first: model::PackId,
+    ) -> Result<(), EngineError> {
+        let removed = engine.remove_unused_packs(first)?;
+        if let Some(thumbs) = &self.shared.thumbs {
+            thumbs.packs.close(&removed);
+        }
+        Ok(())
     }
 
     fn scan(&self, scope: &ScanScope, asked: bool) {
@@ -398,6 +404,10 @@ impl Service {
                 self.emit(CoreEvent::ScanFinished { incomplete });
                 if self.made_since_tidy.get() >= TIDY_AFTER {
                     let _ = self.tidy();
+                    // If it failed, as on a full disk, trying again at once would not help.
+                    if !self.stopping() {
+                        self.made_since_tidy.set(0);
+                    }
                 }
             }
             Err(_) => self.emit(CoreEvent::LibraryFailed),
@@ -516,6 +526,7 @@ impl Service {
         };
         let mut next_update = Instant::now() + FIRST_UPDATE;
         let mut next_sweep = SWEEP_AFTER;
+        let first_new = engine.current_pack()?;
         let counts = engine.build_pending(&roots, pace, stop, &mut |counts: &BuildCounts| {
             self.emit(CoreEvent::ScanProgress {
                 done: counts.done(),
@@ -525,7 +536,7 @@ impl Service {
             if !self.stopping() && started >= next_update && counts.done() < counts.total {
                 let published = pair().and_then(|()| self.publish(&engine, &online));
                 if published.is_ok() && counts.built >= next_sweep {
-                    let _ = engine.remove_unused_packs();
+                    let _ = self.remove_unused_packs(&engine, first_new);
                     next_sweep = counts.built + SWEEP_AFTER;
                 }
                 // Stay well below the cost of the scan, however large the library is.

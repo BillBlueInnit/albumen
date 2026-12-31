@@ -61,8 +61,11 @@ pub enum DbWriteCmd {
         tier: ThumbTier,
         location: ThumbLocation,
     },
-    /// Points to copies of grid thumbnails.
-    MoveThumbs(Vec<ThumbMove>),
+    /// Points to copies of grid thumbnails. Replies how many files have followed.
+    MoveThumbs {
+        moves: Vec<ThumbMove>,
+        reply: Sender<Result<usize, DbError>>,
+    },
     /// Files that are gone do not need their thumbnails.
     ForgetMissingThumbs,
     /// Of `pack`, only `size` bytes are on disk.
@@ -145,6 +148,13 @@ impl DbWriterHandle {
         let (reply_tx, reply_rx) = bounded(1);
         self.send(DbWriteCmd::Flush { reply: reply_tx })?;
         reply_rx.recv().map_err(|_| DbError::WriterStopped)?
+    }
+
+    /// Points files to copies of their thumbnails, and waits for that.
+    pub fn move_thumbs(&self, moves: Vec<ThumbMove>) -> Result<usize, DbError> {
+        let (reply, moved) = bounded(1);
+        self.send(DbWriteCmd::MoveThumbs { moves, reply })?;
+        moved.recv().map_err(|_| DbError::WriterStopped)?
     }
 
     /// Waits until everything that was committed is safely on disk. Returns `false` if somebody
@@ -235,6 +245,7 @@ fn apply_batch(
     let mut pending_flushes = Vec::new();
     let mut pending_vols = Vec::new();
     let mut pending_checkpoints = Vec::new();
+    let mut pending_moves = Vec::new();
     let mut saw_shutdown = false;
 
     {
@@ -261,6 +272,9 @@ fn apply_batch(
                 }
                 DbWriteCmd::Flush { reply } => pending_flushes.push(reply.clone()),
                 DbWriteCmd::Checkpoint { reply } => pending_checkpoints.push(reply.clone()),
+                DbWriteCmd::MoveThumbs { moves, reply } => {
+                    pending_moves.push((reply.clone(), move_thumbs_conn(&tx, moves)?));
+                }
                 DbWriteCmd::Shutdown => saw_shutdown = true,
                 other => execute_non_reply_cmd(&tx, other)?,
             }
@@ -276,6 +290,9 @@ fn apply_batch(
     }
     for reply in pending_flushes {
         let _ = reply.send(Ok(()));
+    }
+    for (reply, moved) in pending_moves {
+        let _ = reply.send(Ok(moved));
     }
     for reply in pending_checkpoints {
         let _ = reply.send(db.checkpoint());
@@ -293,6 +310,14 @@ fn apply_single_isolated(db: &mut IndexDb, cmd: DbWriteCmd, draining_after_shutd
         }
         DbWriteCmd::Checkpoint { reply } => {
             let _ = reply.send(db.checkpoint());
+        }
+        DbWriteCmd::MoveThumbs { moves, reply } => {
+            let moved = db.begin_immediate().and_then(|tx| {
+                let moved = move_thumbs_conn(&tx, &moves)?;
+                tx.commit().map_err(crate::map_sqlite)?;
+                Ok(moved)
+            });
+            let _ = reply.send(moved);
         }
         DbWriteCmd::UpsertVolume {
             volume_key,
@@ -383,7 +408,6 @@ fn execute_non_reply_cmd(conn: &Connection, cmd: &DbWriteCmd) -> Result<(), DbEr
             tier,
             location,
         } => update_thumb_location_conn(conn, *file_id, *tier, *location),
-        DbWriteCmd::MoveThumbs(moves) => move_thumbs_conn(conn, moves),
         DbWriteCmd::ForgetMissingThumbs => forget_missing_thumbs_conn(conn),
         DbWriteCmd::ForgetThumbsBeyond { pack, size } => {
             forget_thumbs_beyond_conn(conn, *pack, *size)
@@ -412,6 +436,7 @@ fn execute_non_reply_cmd(conn: &Connection, cmd: &DbWriteCmd) -> Result<(), DbEr
         DbWriteCmd::UpsertVolume { .. }
         | DbWriteCmd::Flush { .. }
         | DbWriteCmd::Checkpoint { .. }
+        | DbWriteCmd::MoveThumbs { .. }
         | DbWriteCmd::Shutdown => Ok(()),
     }
 }
@@ -425,6 +450,9 @@ fn reply_error_to_cmd(cmd: DbWriteCmd, err: &DbError) {
             let _ = reply.send(Err(clone_error(err)));
         }
         DbWriteCmd::Checkpoint { reply } => {
+            let _ = reply.send(Err(clone_error(err)));
+        }
+        DbWriteCmd::MoveThumbs { reply, .. } => {
             let _ = reply.send(Err(clone_error(err)));
         }
         _ => {}

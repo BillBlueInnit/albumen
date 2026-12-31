@@ -3,7 +3,8 @@
 //! Pack files only grow, so the picture of a photo that was deleted or changed stays in them.
 //! What is still in use is copied to a new pack, and the old one goes away. At no point does the
 //! index on disk refer to something that is not there: copies are synced before it learns about
-//! them, and it is synced itself before a pack is deleted.
+//! them, and it is synced itself before a pack is deleted. If anything fails on the way, the old
+//! thumbnails are still in use.
 #![forbid(unsafe_code)]
 
 use std::collections::HashMap;
@@ -52,7 +53,7 @@ impl HeadlessEngine {
             in_use = self.read_index(|index| index.grid_packs())?;
         }
 
-        let current = self.with_packs(|packs| Ok(packs.current_pack_id()))?;
+        let current = self.current_pack()?;
         let used: HashMap<PackId, u64> = in_use.iter().map(|pack| (pack.id, pack.bytes)).collect();
         let is_wasteful = |&(id, size): &(PackId, u64)| {
             let used = used.get(&id).copied().unwrap_or(0);
@@ -68,12 +69,13 @@ impl HeadlessEngine {
         if wasteful.iter().any(|&(id, _)| id == current) {
             self.with_packs(|packs| packs.rotate())?;
         }
+        let mut moved = 0;
         for &(pack, _) in wasteful {
             let thumbs = self.read_index(|index| index.grid_thumbs_in(pack))?;
             let mut last = None;
             for thumbs in thumbs.chunks(MOVES_AT_ONCE) {
                 if stop.load(Ordering::Acquire) {
-                    return Ok(true);
+                    return Ok(moved > 0);
                 }
                 let mut moves = Vec::with_capacity(thumbs.len());
                 for &(id, from) in thumbs {
@@ -86,29 +88,33 @@ impl HeadlessEngine {
                     moves.push(ThumbMove { id, from, to });
                 }
                 self.with_packs(|packs| packs.sync_data())?;
-                writer.send(DbWriteCmd::MoveThumbs(moves))?;
-                writer.flush()?;
+                moved += writer.move_thumbs(moves)?;
             }
         }
-        Ok(true)
+        Ok(moved > 0)
     }
 
-    /// Deletes the packs that nothing refers to. The one that is written to always stays, so that
-    /// a number is never used twice.
-    pub(crate) fn remove_unused_packs(&self) -> Result<(), EngineError> {
+    /// The pack that is written to. All before it are complete.
+    pub(crate) fn current_pack(&self) -> Result<PackId, EngineError> {
+        self.with_packs(|packs| Ok(packs.current_pack_id()))
+    }
+
+    /// Deletes the packs before `first` that nothing refers to, and returns them. While a scan is
+    /// running, later ones may have thumbnails that the index does not know yet.
+    pub(crate) fn remove_unused_packs(&self, first: PackId) -> Result<Vec<PackId>, EngineError> {
         let dir = self.config.paths.thumbs_dir();
-        let current = self.with_packs(|packs| Ok(packs.current_pack_id()))?;
         let in_use = self.read_index(|index| index.grid_packs())?;
-        let mut unused = list_packs(&dir, ThumbTier::Grid)?;
-        unused.retain(|(id, _)| *id != current && in_use.iter().all(|pack| pack.id != *id));
+        let packs = list_packs(&dir, ThumbTier::Grid)?.into_iter();
+        let mut unused: Vec<PackId> = packs.map(|(id, _)| id).collect();
+        unused.retain(|id| *id < first && in_use.iter().all(|pack| pack.id != *id));
         // After a power cut, the index may be as it was a moment ago, but not older than this.
         if unused.is_empty() || !self.writer()?.checkpoint()? {
-            return Ok(());
+            return Ok(Vec::new());
         }
-        for (id, _) in unused {
-            let _ = fs::remove_file(dir.join(pack_filename(ThumbTier::Grid, id)));
-        }
-        Ok(())
+        // Another program may be reading one, on Windows. The next time will do.
+        unused.retain(|&id| fs::remove_file(dir.join(pack_filename(ThumbTier::Grid, id))).is_ok());
+        self.grid_reader.close(&unused);
+        Ok(unused)
     }
 
     /// Returns `None` if the thumbnail is damaged and has to be made again.
