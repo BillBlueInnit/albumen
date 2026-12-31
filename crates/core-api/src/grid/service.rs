@@ -643,6 +643,13 @@ mod tests {
             }));
             wait_for_edit(&mut handle, &events);
             write_bytes(&real_root.join("added.jpg"), &make_jpeg(24, 24));
+            if !cfg!(target_os = "linux") {
+                // Folders are not watched on macOS.
+                handle.send(CoreCommand::Rescan(ScanScope {
+                    full: true,
+                    ..ScanScope::default()
+                }));
+            }
             assert!(!wait_for_scan(&mut handle, &events));
             assert_eq!(handle.item_count(), 2);
             handle.shutdown();
