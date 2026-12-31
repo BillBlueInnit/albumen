@@ -246,6 +246,55 @@ fn a_strip_that_may_not_go_on_does_not_roll() {
     AppShell::close();
 }
 
+/// The window does not wait for the histogram, and one that comes too late belongs to nothing.
+#[test]
+fn a_histogram_is_drawn_elsewhere_and_only_for_the_photo_that_is_shown() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let (ui, _) = setup(window, UiLocale::En);
+    let state = ui.global::<ViewerState>();
+    let meta = ui.global::<crate::MetaState>();
+    let pixels = |value: u8| {
+        SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
+            &[value, value, value, 255].repeat(16),
+            4,
+            4,
+        )
+    };
+    let show = |pixels: &SharedPixelBuffer<Rgba8Pixel>| {
+        let image = Image::from_rgba8_premultiplied(pixels.clone());
+        with_shell(|shell| {
+            let snapshot = ViewerSnapshot::new(&shell.viewer.borrow());
+            snapshot.push_result(&ui, Ok(image), UiLocale::En);
+        });
+    };
+    let drawn = |pixels: &SharedPixelBuffer<Rgba8Pixel>| {
+        let plot = super::super::editor::plot(histogram(pixels.as_bytes()).as_ref());
+        assert!(plot.has_data);
+        with_shell(|shell| shell.histogram_drawn(pixels, plot.clone()));
+        plot
+    };
+    let (dark, light) = (pixels(20), pixels(230));
+    show(&dark);
+    state.invoke_toggle_info();
+    assert!(state.get_info_open());
+    assert!(
+        !meta.get_plot().has_data,
+        "opening the panel has to wait for it"
+    );
+    let plot = drawn(&dark);
+    assert_eq!(meta.get_plot(), plot);
+    // Going on quickly, the one of the photo before arrives last.
+    show(&light);
+    let plot = drawn(&light);
+    let _ = drawn(&dark);
+    assert_eq!(meta.get_plot(), plot);
+    // With the panel closed, nothing is left for the next time it opens.
+    state.invoke_toggle_info();
+    show(&dark);
+    assert!(!meta.get_plot().has_data);
+    AppShell::close();
+}
+
 /// A screen with 320 pictures per second and one that only gets 30 show the same movement.
 #[test]
 fn a_fling_goes_as_far_and_as_fast_on_every_screen() {

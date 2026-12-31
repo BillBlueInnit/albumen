@@ -18,7 +18,9 @@ use albumen_core_api::pointer::scroll_source;
 use albumen_core_api::shell_integration::open_with_another_app;
 use albumen_core_api::viewer::{ViewerError, is_video};
 use albumen_core_api::{LibraryEdit, ScanScope};
-use slint::{ComponentHandle, Image, SharedString, Timer, TimerMode};
+use slint::{
+    ComponentHandle, Image, Rgba8Pixel, SharedPixelBuffer, SharedString, Timer, TimerMode,
+};
 
 use super::{AppShell, on_ui, with_shell};
 use crate::controllers::metadata::PendingMetaAction;
@@ -127,16 +129,16 @@ impl ViewerSnapshot {
         let state = ui.global::<ViewerState>();
         match result {
             Ok(image) => {
-                if state.get_info_open()
-                    && !state.get_quick()
-                    && let Some(bytes) = image.to_rgba8()
-                {
-                    ui.global::<crate::MetaState>()
-                        .set_plot(super::editor::plot(histogram(bytes.as_bytes()).as_ref()));
-                }
                 state.set_image(image);
                 state.set_has_image(true);
                 state.set_status(SharedString::default());
+                if state.get_info_open() && !state.get_quick() {
+                    draw_histogram(ui);
+                } else {
+                    // The one of another photo must not be there when the panel opens.
+                    ui.global::<crate::MetaState>()
+                        .set_plot(crate::Plot::default());
+                }
             }
             Err(err) => {
                 clear_image(ui);
@@ -145,6 +147,28 @@ impl ViewerSnapshot {
         }
         state.set_open(true);
     }
+}
+
+/// Works out how bright the open photo is. Looking at its pixels takes longer than a frame, so a
+/// thread of its own does that. Until it is done, what is shown stays.
+fn draw_histogram(ui: &AppWindow) {
+    let state = ui.global::<ViewerState>();
+    if !state.get_has_image() || state.get_is_video() {
+        return;
+    }
+    // The decoder writes this kind of pixels, so they are shared and not copied.
+    let Some(pixels) = state.get_image().to_rgba8_premultiplied() else {
+        return;
+    };
+    let look = move || {
+        let plot = super::editor::plot(histogram(pixels.as_bytes()).as_ref());
+        (pixels, plot)
+    };
+    drop(super::start_task(
+        "albumen-histogram",
+        look,
+        |shell, (pixels, plot)| shell.histogram_drawn(&pixels, plot),
+    ));
 }
 
 pub(super) fn push_source_rect(ui: &AppWindow, rect: SourceRect) {
@@ -392,11 +416,20 @@ impl AppShell {
         snapshot.push(&ui);
         self.sync_client_areas(&ui);
         self.settle_on(&ui, &path);
-        if let Some(bytes) = state.get_info_open().then(|| state.get_image().to_rgba8()) {
-            let plot = bytes.and_then(|bytes| histogram(bytes.as_bytes()));
-            ui.global::<crate::MetaState>()
-                .set_plot(super::editor::plot(plot.as_ref()));
+        if state.get_info_open() {
+            draw_histogram(&ui);
         }
+    }
+
+    /// The user may have gone on to another photo meanwhile, which has one of its own.
+    fn histogram_drawn(&self, pixels: &SharedPixelBuffer<Rgba8Pixel>, plot: crate::Plot) {
+        self.with_ui(|_, ui| {
+            let shown = ui.global::<ViewerState>().get_image();
+            let shown = shown.to_rgba8_premultiplied();
+            if shown.is_some_and(|shown| shown.as_bytes().as_ptr() == pixels.as_bytes().as_ptr()) {
+                ui.global::<crate::MetaState>().set_plot(plot);
+            }
+        });
     }
 
     /// Space was let go. Anything else that is open stays. Edits in the panel next to the library
@@ -1222,14 +1255,9 @@ pub(super) fn wire(ui: &AppWindow) {
             let open = shell.viewer.try_borrow_mut().map(|mut v| v.toggle_info());
             if let Ok(open) = open {
                 shell.with_ui(|_, ui| {
-                    let state = ui.global::<ViewerState>();
-                    state.set_info_open(open);
-                    if open
-                        && state.get_has_image()
-                        && let Some(bytes) = state.get_image().to_rgba8()
-                    {
-                        ui.global::<crate::MetaState>()
-                            .set_plot(super::editor::plot(histogram(bytes.as_bytes()).as_ref()));
+                    ui.global::<ViewerState>().set_info_open(open);
+                    if open {
+                        draw_histogram(ui);
                     }
                 });
             }
