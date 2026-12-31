@@ -117,10 +117,7 @@ component NavButton inherits FocusScope {
         above: root.list-start;
         below: root.list-end;
     }
-    hit := TouchArea {
-        pointer-event(event) => { debug("T   nav", root.album, event.kind, self.has-hover, self.pressed); }
-        clicked => { debug("T   nav clicked", root.album, root.enabled); root.clicked(); }
-    }
+    hit := TouchArea { clicked => { root.clicked(); } }
 }
 
 // A page with places of its own below it. They unfold downwards and push the rest along.
