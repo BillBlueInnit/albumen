@@ -157,7 +157,7 @@ dependencies = [
 
 [[package]]
 name = "albumen"
-version = "0.0.1-beta.4"
+version = "0.0.1-beta.5"
 dependencies = [
  "albumen-core-api",
  "raw-window-handle",
@@ -171,7 +171,7 @@ dependencies = [
 
 [[package]]
 name = "albumen-core-api"
-version = "0.0.1-beta.4"
+version = "0.0.1-beta.5"
 dependencies = [
  "albumen-db",
  "albumen-decode",
@@ -203,7 +203,7 @@ dependencies = [
 
 [[package]]
 name = "albumen-db"
-version = "0.0.1-beta.4"
+version = "0.0.1-beta.5"
 dependencies = [
  "albumen-model",
  "crossbeam-channel",
@@ -215,7 +215,7 @@ dependencies = [
 
 [[package]]
 name = "albumen-decode"
-version = "0.0.1-beta.4"
+version = "0.0.1-beta.5"
 dependencies = [
  "albumen-model",
  "albumen-platform-linux",
@@ -232,7 +232,7 @@ dependencies = [
 
 [[package]]
 name = "albumen-jobs"
-version = "0.0.1-beta.4"
+version = "0.0.1-beta.5"
 dependencies = [
  "albumen-model",
  "blake3",
@@ -242,7 +242,7 @@ dependencies = [
 
 [[package]]
 name = "albumen-media"
-version = "0.0.1-beta.4"
+version = "0.0.1-beta.5"
 dependencies = [
  "albumen-model",
  "albumen-platform-linux",
@@ -252,7 +252,7 @@ dependencies = [
 
 [[package]]
 name = "albumen-metadata"
-version = "0.0.1-beta.4"
+version = "0.0.1-beta.5"
 dependencies = [
  "albumen-model",
  "blake3",
@@ -264,18 +264,18 @@ dependencies = [
 
 [[package]]
 name = "albumen-metadata-ffi"
-version = "0.0.1-beta.4"
+version = "0.0.1-beta.5"
 dependencies = [
  "albumen-metadata",
 ]
 
 [[package]]
 name = "albumen-model"
-version = "0.0.1-beta.4"
+version = "0.0.1-beta.5"
 
 [[package]]
 name = "albumen-platform-linux"
-version = "0.0.1-beta.4"
+version = "0.0.1-beta.5"
 dependencies = [
  "futures-lite",
  "jiff",
@@ -293,7 +293,7 @@ dependencies = [
 
 [[package]]
 name = "albumen-platform-mac"
-version = "0.0.1-beta.4"
+version = "0.0.1-beta.5"
 dependencies = [
  "dispatch2",
  "libc",
@@ -314,7 +314,7 @@ dependencies = [
 
 [[package]]
 name = "albumen-platform-win"
-version = "0.0.1-beta.4"
+version = "0.0.1-beta.5"
 dependencies = [
  "thiserror 2.0.24",
  "windows 0.101.0",
@@ -323,7 +323,7 @@ dependencies = [
 
 [[package]]
 name = "albumen-scan"
-version = "0.0.1-beta.4"
+version = "0.0.1-beta.5"
 dependencies = [
  "albumen-model",
  "albumen-platform-linux",
@@ -336,7 +336,7 @@ dependencies = [
 
 [[package]]
 name = "albumen-thumb"
-version = "0.0.1-beta.4"
+version = "0.0.1-beta.5"
 dependencies = [
  "albumen-decode",
  "albumen-model",
@@ -6690,7 +6690,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "0.0.1-beta.4"
+version = "0.0.1-beta.5"
 
 [[package]]
 name = "yazi"
