@@ -275,9 +275,9 @@ impl Surface {
     ) -> windows::core::Result<()> {
         self.scaled = None;
         self.photo = None;
-        let samples = width as usize * height as usize * 4;
         let fits = (1..=MAX_SIDE).contains(&width) && (1..=MAX_SIDE).contains(&height);
-        if !fits || pixels.len() != samples {
+        // Check both sides before multiplying, including on 32-bit Windows.
+        if !fits || pixels.len() != width as usize * height as usize * 4 {
             return Err(windows::core::Error::empty());
         }
         let white = light(self.hwnd).map_or(SCRGB_WHITE, |light| light.white);
@@ -578,6 +578,7 @@ mod tests {
         }
         .expect("window");
         let mut surface = Surface::on(hwnd.0 as isize, D3D_DRIVER_TYPE_WARP).expect("surface");
+        assert!(surface.set_photo(u32::MAX, u32::MAX, &[]).is_err());
         // Four times as bright as the interface.
         let pixel = [4., 2., 1., 1.].map(f32_to_half);
         surface.set_photo(8, 6, &pixel.repeat(48)).expect("photo");

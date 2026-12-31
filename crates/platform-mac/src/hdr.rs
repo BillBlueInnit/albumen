@@ -60,6 +60,10 @@ fn can_be_bright(layer: &CALayer) -> bool {
     layer.respondsToSelector(sel!(setWantsExtendedDynamicRangeContent:))
 }
 
+fn fits_rgba(width: usize, height: usize, samples: usize) -> bool {
+    samples != 0 && width.checked_mul(height).and_then(|n| n.checked_mul(4)) == Some(samples)
+}
+
 pub struct Surface {
     view: Retained<NSView>,
     /// Fills the window and has the mask.
@@ -114,7 +118,7 @@ impl Surface {
     /// the interface. Returns `false` if the system cannot use it.
     pub fn set_photo(&mut self, width: u32, height: u32, pixels: &[u16]) -> bool {
         let (width, height) = (width as usize, height as usize);
-        if width == 0 || height == 0 || pixels.len() != width * height * 4 {
+        if !fits_rgba(width, height, pixels.len()) {
             return false;
         }
         let bytes: Vec<u8> = pixels.iter().flat_map(|half| half.to_le_bytes()).collect();
@@ -123,9 +127,14 @@ impl Surface {
                 | CGImageComponentInfo::Float.0
                 | CGImageByteOrderInfo::Order16Little.0,
         );
-        let provider = CGDataProvider::with_cf_data(Some(&CFData::from_bytes(&bytes)));
+        let Some(provider) = CGDataProvider::with_cf_data(Some(&CFData::from_bytes(&bytes))) else {
+            return false;
+        };
         // SAFETY: a constant of the framework.
-        let space = CGColorSpace::with_name(Some(unsafe { kCGColorSpaceExtendedLinearSRGB }));
+        let Some(space) = CGColorSpace::with_name(Some(unsafe { kCGColorSpaceExtendedLinearSRGB }))
+        else {
+            return false;
+        };
         // SAFETY: the provider holds `height` rows of `width * 8` bytes and keeps its own
         // reference to them. There is no decode array.
         let image = unsafe {
@@ -135,9 +144,9 @@ impl Surface {
                 16,
                 64,
                 width * 8,
-                space.as_deref(),
+                Some(&space),
                 info,
-                provider.as_deref(),
+                Some(&provider),
                 std::ptr::null(),
                 true,
                 CGColorRenderingIntent::RenderingIntentDefault,
@@ -238,6 +247,15 @@ impl Drop for Surface {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn check_the_whole_rgba_buffer_before_calling_core_graphics() {
+        assert!(fits_rgba(3, 2, 24));
+        assert!(!fits_rgba(3, 2, 23));
+        assert!(!fits_rgba(0, 2, 0));
+        assert!(!fits_rgba(1 << 31, 1 << 31, 0));
+        assert!(!fits_rgba((1 << 31) + 1, (1 << 31) + 1, (1 << 34) + 4));
+    }
 
     /// Tests run on other threads, where nothing here may touch the interface.
     #[test]
