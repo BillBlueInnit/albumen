@@ -442,7 +442,25 @@ fn the_timeline_is_complete_at_once_when_somebody_comes_back() {
     advance(301_000);
     library.invoke_open_view(AppView::Timeline);
     assert_eq!(pictures(), 0);
+    // The tiles stay out of sight until their pictures are there, and then come in as one.
+    let state = ui.global::<crate::GridState>();
+    assert!(state.get_loading());
+    let blue = || {
+        let frame = draw(&window);
+        let is_blue = |p: &&Rgb8Pixel| p.b > 150 && p.r < 120;
+        frame.as_slice().iter().filter(is_blue).count()
+    };
+    for _ in 0..12 {
+        advance(16);
+        assert!(blue() < 2_000, "an empty tile is seen");
+    }
     pump(&events, || pictures() == 6);
+    assert!(!state.get_loading());
+    for _ in 0..30 {
+        advance(16);
+        draw(&window);
+    }
+    assert!(blue() > 10_000, "{}", blue());
     AppShell::close();
     let _ = std::fs::remove_dir_all(dir);
 }

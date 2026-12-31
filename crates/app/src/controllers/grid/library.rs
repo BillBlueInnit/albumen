@@ -141,7 +141,9 @@ impl GridController {
     /// Fills the grid again before it is shown.
     pub(crate) fn wake(&mut self) {
         if std::mem::take(&mut self.is_resting) {
+            self.arrive();
             self.sync_viewport(true);
+            self.tell_loading();
         }
     }
 
@@ -177,13 +179,27 @@ impl GridController {
         self.scroll_y = 0.0;
         self.origin_y = 0.0;
         self.reflow_anchor = None;
+        self.arrive();
+        self.show_sections();
+        if scroll_y > 0.0 {
+            self.on_scroll_by(scroll_y);
+        }
+        self.tell_loading();
+    }
+
+    /// Other photos come in together, once most of their pictures are there.
+    fn arrive(&self) {
         if let Some(ui) = self.ui.upgrade() {
             let state = ui.global::<GridState>();
             state.set_place(state.get_place().wrapping_add(1));
         }
-        self.show_sections();
-        if scroll_y > 0.0 {
-            self.on_scroll_by(scroll_y);
+    }
+
+    pub(super) fn tell_loading(&self) {
+        let mut visible = self.visible_ids.iter();
+        let is_loading = visible.any(|id| self.in_flight.contains_key(id));
+        if let Some(ui) = self.ui.upgrade() {
+            ui.global::<GridState>().set_loading(is_loading);
         }
     }
 

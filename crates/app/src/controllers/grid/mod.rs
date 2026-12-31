@@ -979,6 +979,7 @@ impl GridController {
                 }
             }
         }
+        self.tell_loading();
         if uploaded_in_batch > self.max_upload_batch {
             self.max_upload_batch = uploaded_in_batch;
         }

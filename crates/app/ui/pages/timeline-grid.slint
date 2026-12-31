@@ -68,6 +68,8 @@ export global GridState {
     in property <length> tile-size: 160px;
     // Changes when other photos are shown than before.
     in property <int> place;
+    // Pictures of tiles in view are on their way.
+    in property <bool> loading;
     // Changes when the same photos are arranged in another way.
     in property <int> arrangement;
     in property <int> item-count;
@@ -348,8 +350,18 @@ export component TimelineGrid inherits FocusScope {
     private property <float> settled: root.arrived ? 1 : 0;
     animate settled { duration: root.arrived ? Motion.effects : 0ms; easing: Motion.effects-curve; }
     private property <int> place: GridState.place;
-    changed place => { root.arrived = false; arrival.start(); }
-    arrival := Timer { interval: 10ms; running: false; triggered => { self.stop(); root.arrived = true; } }
+    // They come as one, and not one by one into an empty page. A slow disk does not hold them up
+    // for longer than anybody would notice.
+    private property <duration> waited;
+    changed place => { root.arrived = false; root.waited = 0ms; arrival.start(); }
+    arrival := Timer {
+        interval: 10ms;
+        running: false;
+        triggered => {
+            root.waited += self.interval;
+            if !GridState.loading || root.waited >= 200ms { self.stop(); root.arrived = true; }
+        }
+    }
     private property <bool> arranged: true;
     private property <float> rearranged: root.arranged ? 1 : 0;
     animate rearranged { duration: root.arranged ? Motion.spatial : 0ms; easing: Motion.effects-curve; }
