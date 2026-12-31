@@ -81,6 +81,15 @@ impl Gestures {
         }
     }
 
+    /// There is no photo in the direction that [`Self::input`] has just returned. The photo stays
+    /// pulled as far as it is. Counted as a step, it would jerk back again and again while the
+    /// fingers go on.
+    pub(crate) fn refused(&mut self, by: i32) {
+        if self.last.is_some() {
+            self.distance += by as f32 * Self::STEP;
+        }
+    }
+
     /// The fingers have left. What they did for the next photo is forgotten.
     pub(crate) fn lifted(&mut self) {
         self.last = None;
@@ -357,6 +366,32 @@ mod tests {
         // By itself, the same movement is none.
         let input = g.input(-10., 14., false, ScrollSource::Touchpad, start);
         assert_eq!((input, g.offset()), (Input::Ignore, 0.));
+    }
+
+    #[test]
+    fn a_swipe_past_the_last_photo_holds_still_until_it_turns_back() {
+        let start = Instant::now();
+        let mut g = Gestures::default();
+        let mut swipe = |x, step: u64, has_next: bool| {
+            let now = start + Duration::from_millis(16 * step);
+            let input = g.input(x, 0., false, ScrollSource::Touchpad, now);
+            if let Input::Page(by) = input
+                && !has_next
+            {
+                g.refused(by);
+            }
+            (input, g.offset())
+        };
+        let mut pulled = 0_f32;
+        for step in 0..60 {
+            let (_, offset) = swipe(-12., step, false);
+            assert!(offset <= pulled, "it jerks back: {pulled} -> {offset}");
+            pulled = offset;
+        }
+        // Back over the way that the photo has moved, and then the photo before comes.
+        let turned = (60..90).map(|step| swipe(12., step, true).0);
+        let pages: Vec<_> = turned.filter(|input| *input != Input::Ignore).collect();
+        assert_eq!(pages.first(), Some(&Input::Page(-1)), "{pages:?}");
     }
 
     #[test]

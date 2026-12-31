@@ -12,6 +12,7 @@ import { FolderStrip, FolderPicker, FolderRow } from "pages/folder-picker.slint"
 import { AlbumLook, AlbumPeek, LookPicture } from "pages/album-look.slint";
 import { Pointer } from "pointer.slint";
 import { Peek, PeekKind } from "peek.slint";
+import { SoftShadow } from "widgets/surface.slint";
 import { TitleBar, WindowButtons } from "frame/title-bar.slint";
 import { Pane } from "frame/pane.slint";
 import { Header } from "frame/header.slint";
@@ -496,9 +497,9 @@ export component AppWindow inherits Window {
             y: Metrics.toolbar-height;
             height: parent.height - self.y;
             visible: self.out > 0.001;
-            drop-shadow-blur: root.info-docked ? 0px : 20px;
-            drop-shadow-color: root.info-docked ? transparent : Theme.shadow;
-            background: Theme.sidebar-background;
+            // Its width changes, so its shadow is a picture. See `surface.slint`.
+            if !root.info-docked : SoftShadow { wide: true; }
+            Rectangle { background: Theme.sidebar-background; }
             TouchArea { scroll-event(event) => { EventResult.accept } }
             info := MetadataEditor {
                 enabled: root.info-open && !root.covered;
@@ -539,7 +540,11 @@ export component AppWindow inherits Window {
         // Rust takes this back before the library can be seen again.
         changed covers-library => { if self.covers-library { Theme.above-photo = true; } }
     }
-    editor := PhotoEditor { enabled: EditState.open && !root.asking; }
+    editor := PhotoEditor {
+        enabled: EditState.open && !root.asking;
+        private property <bool> writes-on-backdrop: self.present;
+        changed writes-on-backdrop => { Theme.on-backdrop = self.writes-on-backdrop; }
+    }
     if Metrics.windows-chrome && !ViewerState.fullscreen : WindowButtons {
         x: parent.width - self.width;
         y: 0px;

@@ -713,6 +713,11 @@ impl AppShell {
         }
     }
 
+    fn has_sibling(&self, by: i32) -> bool {
+        let viewer = self.viewer.try_borrow();
+        viewer.is_ok_and(|viewer| viewer.sibling(by as isize).is_some())
+    }
+
     pub(super) fn navigate_viewer(&self, delta: isize) {
         if !self
             .viewer
@@ -1100,10 +1105,17 @@ impl AppShell {
         strip: bool,
     ) -> i32 {
         let source = scroll_source();
-        let input = self
+        let mut input = self
             .gestures
             .borrow_mut()
             .input(dx, dy, control, source, Instant::now());
+        if let Input::Page(by) = input
+            && !strip
+            && !self.has_sibling(by)
+        {
+            self.gestures.borrow_mut().refused(by);
+            input = Input::Ignore;
+        }
         self.follow_swipe();
         match input {
             Input::Page(by) => by,

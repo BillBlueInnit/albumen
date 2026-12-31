@@ -8,7 +8,7 @@ import { SoftShadow } from "../widgets/surface.slint";
 import { ViewerState } from "viewer-state.slint";
 import { Glass, GlassText } from "glass.slint";
 
-// What fades and grows above the library while Space is held. The size of the panel is the one
+// What fades and grows above the library while Space is held. What is on the panel has the size
 // that it has in the end, and only its drawing is scaled on the way. So nothing is laid out,
 // decoded, blurred or allocated anew for a frame.
 export component PeekPanel inherits Rectangle {
@@ -22,12 +22,25 @@ export component PeekPanel inherits Rectangle {
     out property <float> opened: root.open ? 1 : 0;
     animate opened { duration: root.open ? Motion.look : Motion.look-away; easing: Motion.effects-curve; }
     callback expand();
+    // For what is on the panel. Its `parent` is all of this, which is as large as the window.
+    out property <length> content-w: root.shown-w * root.drawn;
+    out property <length> content-h: root.shown-h * root.drawn;
 
     private property <bool> spatial: !Metrics.reduced-motion && root.source-w > 0px && root.source-h > 0px;
     private property <float> morph: root.spatial ? root.opened : 1;
     // It covers the tile at first and stays centered on it.
     private property <float> smallest: max(root.source-w / max(1px, root.panel-w), root.source-h / max(1px, root.panel-h));
     private property <float> grown: root.smallest + (1 - root.smallest) * root.morph;
+    private property <float> drawn: Metrics.software ? root.grown : 1;
+    // A photo is wider or higher than its square tile, which shows only the middle. So the panel
+    // is cut to the shape of the tile. Otherwise its ends would lie beside the tile until they
+    // vanish with the last frame.
+    private property <float> cut-w: root.spatial ? root.cut(root.source-w, root.panel-w) : 1;
+    private property <float> cut-h: root.spatial ? root.cut(root.source-h, root.panel-h) : 1;
+    pure function cut(tile: length, side: length) -> float {
+        let least = min(1, tile / max(1px, side * root.smallest));
+        least + (1 - least) * root.morph
+    }
     // Another photo can have another shape. The panel follows once it is there.
     private property <bool> stays: root.opened >= 1;
     private property <length> shown-w: root.panel-w;
@@ -49,17 +62,24 @@ export component PeekPanel inherits Rectangle {
         scroll-event(event) => { EventResult.accept }
     }
     panel := Rectangle {
-        width: root.shown-w * (Metrics.software ? root.grown : 1);
-        height: root.shown-h * (Metrics.software ? root.grown : 1);
+        width: root.content-w * root.cut-w;
+        height: root.content-h * root.cut-h;
         x: (root.width - self.width) / 2 + (root.source-x + root.source-w / 2 - root.width / 2) * (1 - root.morph);
         y: (root.height - self.height) / 2 + (root.source-y + root.source-h / 2 - root.height / 2) * (1 - root.morph);
         transform-scale: Metrics.software ? 1 : root.grown;
         opacity: root.spatial ? 1 : root.opened;
         SoftShadow { wide: true; strength: clamp(root.morph, 0, 1); }
+        // The edge that moves is a plain rectangle, which costs nothing. The round corners keep
+        // their size and with it their texture.
         Rectangle {
-            border-radius: Metrics.radius-overlay;
             clip: true;
-            @children
+            Rectangle {
+                width: root.content-w;
+                height: root.content-h;
+                border-radius: Metrics.radius-overlay;
+                clip: true;
+                @children
+            }
         }
     }
 }
@@ -92,41 +112,47 @@ export component QuickView inherits Rectangle {
         panel-w: root.target-w;
         panel-h: root.target-h;
         expand => { root.expand(); }
-        Rectangle { background: Theme.placeholder; }
-        Image { source: root.photo; width: parent.width; height: parent.height; image-fit: cover; }
-        if ViewerState.has-live-frame : Image {
-            opacity: root.playing;
-            source: ViewerState.live-frame;
-            width: parent.width;
-            height: parent.height;
-            image-fit: cover;
-        }
-        // It would hide most of the photo while that is still as small as its tile.
-        Glass {
-            interactive: false;
-            opacity: clamp(look.opened * 2 - 1, 0, 1);
-            visible: self.opacity > 0.01;
-            x: 8px;
-            y: 8px;
-            width: min(max(24px, parent.width - 16px), title.preferred-width + 24px);
-            height: 32px;
-            title := GlassText {
-                x: 12px;
-                width: max(0px, parent.width - 24px);
+        Rectangle {
+            x: 0px;
+            y: 0px;
+            width: look.content-w;
+            height: look.content-h;
+            background: Theme.placeholder;
+            Image { source: root.photo; width: parent.width; height: parent.height; image-fit: cover; }
+            if ViewerState.has-live-frame : Image {
+                opacity: root.playing;
+                source: ViewerState.live-frame;
+                width: parent.width;
                 height: parent.height;
-                font-weight: 600;
-                text: ViewerState.filename;
+                image-fit: cover;
             }
-        }
-        if ViewerState.failed || ViewerState.status != "" : Glass {
-            interactive: false;
-            width: min(problem.preferred-width + 32px, parent.width - 16px);
-            problem := GlassText {
-                x: 16px;
-                width: max(0px, parent.width - 32px);
-                height: parent.height;
-                horizontal-alignment: center;
-                text: ViewerState.is-video && ViewerState.failed ? @tr("Unable to play this video.") : ViewerState.status;
+            // It would hide most of the photo while that is still as small as its tile.
+            Glass {
+                interactive: false;
+                opacity: clamp(look.opened * 2 - 1, 0, 1);
+                visible: self.opacity > 0.01;
+                x: 8px;
+                y: 8px;
+                width: min(max(24px, parent.width - 16px), title.preferred-width + 24px);
+                height: 32px;
+                title := GlassText {
+                    x: 12px;
+                    width: max(0px, parent.width - 24px);
+                    height: parent.height;
+                    font-weight: 600;
+                    text: ViewerState.filename;
+                }
+            }
+            if ViewerState.failed || ViewerState.status != "" : Glass {
+                interactive: false;
+                width: min(problem.preferred-width + 32px, parent.width - 16px);
+                problem := GlassText {
+                    x: 16px;
+                    width: max(0px, parent.width - 32px);
+                    height: parent.height;
+                    horizontal-alignment: center;
+                    text: ViewerState.is-video && ViewerState.failed ? @tr("Unable to play this video.") : ViewerState.status;
+                }
             }
         }
     }

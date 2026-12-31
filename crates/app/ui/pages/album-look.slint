@@ -41,7 +41,7 @@ export component AlbumPeek inherits Rectangle {
     accessible-role: region;
     accessible-label: AlbumLook.title + ", " + AlbumLook.count;
 
-    PeekPanel {
+    look := PeekPanel {
         open: AlbumLook.open;
         source-x: AlbumLook.source-x;
         source-y: AlbumLook.source-y;
@@ -55,7 +55,7 @@ export component AlbumPeek inherits Rectangle {
             x: 16px;
             height: 48px;
             y: 0px;
-            width: min(self.preferred-width, max(0px, parent.width - 32px - count.preferred-width - 10px));
+            width: min(self.preferred-width, max(0px, look.content-w - 32px - count.preferred-width - 10px));
             text: AlbumLook.title;
             color: Theme.text-primary;
             font-family: Metrics.font-family;

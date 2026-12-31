@@ -266,10 +266,11 @@ component Histogram inherits Rectangle {
 }
 
 export component MetadataEditor inherits FocusScope {
-    // Above a photo, the panel has rounded corners and its glass is drawn behind it.
     in property <bool> show-graph;
     in property <color> backdrop: Theme.sidebar-background;
-    in property <length> corner-radius: 0px;
+    // Above a photo, the glass is drawn behind this, and round corners as well. Nothing here
+    // reaches into them.
+    in property <bool> on-glass;
     // The width that the panel has or is on its way to. The fields are laid out for it at once,
     // and the moving edge only uncovers them.
     in property <length> final-width: self.width;
@@ -279,19 +280,25 @@ export component MetadataEditor inherits FocusScope {
     private property <int> columns: max(1, floor((root.final-width - 2 * root.pad + 16px) / 276px));
     private property <length> column-width: (root.final-width - 2 * root.pad - (root.columns - 1) * 16px) / root.columns;
     private property <int> asked-columns: root.enabled ? root.columns : 0;
+    // With more or fewer columns, the fields glide to their new places like photos do. A search or
+    // a filter puts other fields into the same rows, and those must not fly around.
+    private property <int> had-columns;
+    private property <bool> glides;
     changed asked-columns => {
         if self.asked-columns > 0 {
+            root.glides = root.fields-shown && root.had-columns > 0 && root.had-columns != self.asked-columns;
+            if root.glides { glided.restart(); }
             MetaState.columns-changed(self.asked-columns);
-            // Fields in other columns fade in at their places instead of jumping there.
-            // Reading the property gives the animation its start.
-            root.arranged = false;
-            if root.arrived < 1 { arrival.start(); }
         }
+        root.had-columns = self.asked-columns;
     }
-    private property <bool> arranged: true;
-    private property <float> arrived: root.arranged ? 1 : 0;
-    animate arrived { duration: root.arranged ? Motion.effects : 0ms; easing: Motion.effects-curve; }
-    arrival := Timer { interval: 10ms; running: false; triggered => { self.stop(); root.arranged = true; } }
+    glided := Timer { interval: 500ms; running: root.glides; triggered => { root.glides = false; } }
+
+    // There are about a hundred fields. Making all of them at once takes longer than a frame, so
+    // the ones that can be seen come first, and the others when nothing moves.
+    private property <bool> all-made;
+    changed fields-shown => { if !self.fields-shown { root.all-made = false; } }
+    Timer { interval: 400ms; running: root.fields-shown && !root.all-made && !root.glides; triggered => { root.all-made = true; } }
 
     accessible-role: region;
     accessible-label: @tr("Info");
@@ -321,8 +328,8 @@ export component MetadataEditor inherits FocusScope {
     }
 
     Rectangle {
+        // A plain rectangle. With round corners, each new width would need a texture of its own.
         background: root.backdrop;
-        border-radius: root.corner-radius;
         clip: true;
         VerticalLayout {
             Rectangle {
@@ -464,7 +471,7 @@ export component MetadataEditor inherits FocusScope {
                     height: 72px;
                     Caption { text: @tr("No metadata fields match the current filter."); horizontal-alignment: center; }
                 }
-                Flickable {
+                area := Flickable {
                     vertical-stretch: 1;
                     min-height: 0px;
                     content-width: self.width;
@@ -474,21 +481,28 @@ export component MetadataEditor inherits FocusScope {
                         x: 0px;
                         y: section.y;
                         width: root.final-width;
-                        opacity: root.arrived;
+                        animate y { duration: root.glides ? Motion.spatial : 0ms; easing: Motion.effects-curve; }
                     }
-                    for field in MetaState.fields : FieldRow {
-                        field: field;
+                    for field in MetaState.fields : Rectangle {
                         x: root.pad + field.column * (root.column-width + 16px);
                         y: field.y;
                         width: root.column-width;
-                        opacity: root.arrived;
+                        height: 60px;
+                        animate x, y { duration: root.glides ? Motion.spatial : 0ms; easing: Motion.effects-curve; }
+                        // Once made, it stays. It may have the keyboard.
+                        private property <bool> made;
+                        private property <bool> near: root.all-made || (field.y + 60px > -area.content-y
+                            && field.y < area.height - area.content-y);
+                        changed near => { if self.near { self.made = true; } }
+                        init => { if self.near { self.made = true; } }
+                        if self.made || self.near : FieldRow { field: field; }
                     }
                 }
             }
 
             // Appears with the first change.
             if MetaState.unsaved-prompt-open || MetaState.dirty-count > 0 || MetaState.status != "" : Rectangle {
-                background: root.corner-radius > 0px ? transparent : Theme.surface;
+                background: root.on-glass ? transparent : Theme.surface;
                 height: footer.preferred-height;
                 Hairline { y: 0px; }
                 footer := VerticalLayout {

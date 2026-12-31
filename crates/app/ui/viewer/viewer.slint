@@ -10,6 +10,7 @@ import { Filmstrip } from "filmstrip.slint";
 import { ViewerState, PhotoLight, PhotoPlace } from "viewer-state.slint";
 import { EditStage } from "edit-stage.slint";
 import { Glass, GlassText, CornerBar } from "glass.slint";
+import { SoftShadow } from "../widgets/surface.slint";
 
 // The thumb stays under the pointer while the video goes on. Volume follows at once,
 // dragging the playhead seeks only when it is let go.
@@ -262,8 +263,8 @@ export component PhotoViewer inherits FocusScope {
         holes: [
             { x: left-bar.x, y: left-bar.y, width: left-bar.width, height: left-bar.height, radius: left-bar.border-radius, opacity: root.controls-opacity },
             { x: right-bar.x, y: right-bar.y, width: right-bar.width, height: right-bar.height, radius: right-bar.border-radius, opacity: root.controls-opacity },
-            { x: 16px, y: (root.height - 44px) / 2, width: 44px, height: 44px, radius: 22px, opacity: ViewerState.has-prev && !root.tiny ? root.controls-opacity : 0 },
-            { x: root.width - 60px - root.info-room, y: (root.height - 44px) / 2, width: 44px, height: 44px, radius: 22px, opacity: ViewerState.has-next && !root.tiny ? root.controls-opacity : 0 },
+            { x: 16px, y: (root.height - 44px) / 2, width: 44px, height: 44px, radius: 22px, opacity: root.has-others ? root.controls-opacity : 0 },
+            { x: root.width - 60px - root.info-room, y: (root.height - 44px) / 2, width: 44px, height: 44px, radius: 22px, opacity: root.has-others ? root.controls-opacity : 0 },
             { x: strip.x, y: strip.y, width: strip.width, height: strip.height, radius: Metrics.radius-overlay, opacity: root.has-strip ? root.controls-opacity : 0 },
             { x: root.width - (root.info-width + root.info-margin) * root.info-out, y: right-bar.y + right-bar.height + 8px, width: root.info-width,
                 height: max(0px, root.height - right-bar.y - right-bar.height - 8px - root.info-margin), radius: Metrics.radius-overlay, opacity: root.info-out > 0.001 ? 1 : 0 },
@@ -396,6 +397,9 @@ export component PhotoViewer inherits FocusScope {
 
     private property <bool> narrow: root.width < 640px;
     private property <bool> tiny: root.width < 460px;
+    // At the first and the last photo, the button that leads nowhere stays and keeps the clicks. If
+    // it went away, whoever clicks on quickly would hit the photo, and twice means to zoom in.
+    private property <bool> has-others: (ViewerState.has-prev || ViewerState.has-next) && !root.tiny;
     private property <bool> has-strip: ViewerState.has-strip && ViewerState.strip-size > 0 && !root.tiny && root.height >= 380px;
     private property <length> strip-height: root.has-strip ? strip.height + 4px : 0px;
     // What the controls at the bottom take, so that messages stay above them.
@@ -411,13 +415,14 @@ export component PhotoViewer inherits FocusScope {
     private property <length> info-width: root.info-wide(root.info-grown);
     // What the panel takes from the controls next to it.
     // They give way as the panel comes in.
-    private property <float> info-out: ViewerState.info-open && !ViewerState.is-video ? 1 : 0;
+    // It waits until everything above the photo is dark, or it would change its color on the way.
+    private property <float> info-out: ViewerState.info-open && !ViewerState.is-video && Theme.dark ? 1 : 0;
     animate info-out { duration: Motion.spatial; easing: Motion.effects-curve; }
     private property <length> info-room: (root.info-width + root.info-margin) * root.info-out;
 
-    // Both are read while closed. An animated property that was never read would start
-    // at its target when the viewer opens for the first time.
-    visible: !ViewerState.quick && (root.is-open || root.opened > 0.005 || root.shown > 0.01);
+    // Both are read while closed, and during a quick look too, so `quick` comes last. An animated
+    // property that nobody has read would start at its target when the viewer opens.
+    visible: (root.is-open || root.opened > 0.005 || root.shown > 0.01) && !ViewerState.quick;
 
     accessible-role: region;
     accessible-label: ViewerState.filename != "" ? ViewerState.filename : @tr("Photo viewer");
@@ -662,7 +667,7 @@ export component PhotoViewer inherits FocusScope {
         for by in [-1, 1] : Glass {
             interactive: ViewerState.open;
             private property <bool> possible: by < 0 ? ViewerState.has-prev : ViewerState.has-next;
-            visible: self.possible && !root.tiny && self.opacity > 0.01;
+            visible: root.has-others && self.opacity > 0.01;
             opacity: root.controls-opacity;
             x: by < 0 ? 16px : parent.width - self.width - 16px - root.info-room;
             y: (parent.height - self.height) / 2;
@@ -684,6 +689,7 @@ export component PhotoViewer inherits FocusScope {
                 round: true;
                 glass: true;
                 is-enabled: ViewerState.open && parent.possible;
+                dimmed: !parent.possible;
                 icon: by < 0 ? "left" : "right";
                 label: by < 0 ? @tr("Previous") : @tr("Next");
                 // Letting go after that is not another click.
@@ -983,20 +989,21 @@ export component PhotoViewer inherits FocusScope {
             height: max(0px, parent.height - self.y - root.info-margin);
             visible: ViewerState.open && self.out > 0.001;
             opacity: root.shown;
-            border-radius: Metrics.radius-overlay;
-            background: Theme.glass-sheet;
-            border-width: 1px;
-            border-color: Theme.dark ? Theme.glass-border : Theme.subtle-border;
-            drop-shadow-blur: 12px;
-            drop-shadow-offset-y: 3px;
-            drop-shadow-color: Theme.shadow;
+            // The panel changes its width, so its shadow is a picture. See `surface.slint`.
+            SoftShadow {}
+            Rectangle {
+                border-radius: Metrics.radius-overlay;
+                background: Theme.glass;
+                border-width: 1px;
+                border-color: Theme.glass-border;
+            }
             TouchArea { scroll-event(event) => { EventResult.accept } }
             info := MetadataEditor {
                 show-graph: ViewerState.has-image && !ViewerState.is-video;
                 final-width: root.info-wide(MetaState.expanded ? 1 : 0);
                 enabled: ViewerState.open && ViewerState.info-open;
                 backdrop: transparent;
-                corner-radius: parent.border-radius;
+                on-glass: true;
                 close-requested => { ViewerState.toggle-info(); }
             }
         }
