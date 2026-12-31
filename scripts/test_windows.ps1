@@ -84,31 +84,13 @@ function Test-AlbumenWindowClose {
             -RedirectStandardOutput (Join-Path $root 'stdout.log') `
             -RedirectStandardError (Join-Path $root 'stderr.log')
 
-        $deadline = [DateTime]::UtcNow.AddSeconds(15)
-        $handle = [IntPtr]::Zero
-        while ([DateTime]::UtcNow -lt $deadline) {
-            $process.Refresh()
-            if ($process.HasExited) { break }
-            $handle = $process.MainWindowHandle
-            if ($handle -ne [IntPtr]::Zero) { break }
-            Start-Sleep -Milliseconds 50
-        }
-        if ($handle -eq [IntPtr]::Zero) {
-            throw "Window did not appear for run in $root"
-        }
-        if ($ScanRoot) {
-            # start_content() starts the scan after the window is on screen.
-            Start-Sleep -Milliseconds 250
-        }
-
+        # By then, a scan has been running for a while.
+        $handle = Wait-AppWindow -Process $process
         $childIds = @(Get-ChildProcessIds -ParentId $process.Id)
         $posted = [AlbumenWindowTest]::PostMessage($handle, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
         $exited = $process.WaitForExit(5000)
         if (-not $exited) {
             Write-Output ("Asked window 0x{0:x} of:`n{1}" -f $handle.ToInt64(), [AlbumenUiWin32]::WindowsOf([uint32]$process.Id))
-            # An event that only waits for the next message would explain an idle loop.
-            [void][AlbumenWindowTest]::PostMessage($handle, 0, [IntPtr]::Zero, [IntPtr]::Zero)
-            Write-Output "Another message ends it: $($process.WaitForExit(1500))"
             try {
                 $threads = $process.Threads | ForEach-Object { "  tid=$($_.Id) state=$($_.ThreadState) wait=$($_.WaitReason)" }
                 Write-Output "Remaining threads for pid $($process.Id):`n$($threads -join "`n")"
@@ -471,7 +453,11 @@ $f.Show()
     }
 }
 
-Invoke-Check 'Quick Look' { Test-AlbumenSpaceQuickLook -SourceExe $exe }
+if (Set-RoomForWindow) {
+    Invoke-Check 'Quick Look' { Test-AlbumenSpaceQuickLook -SourceExe $exe }
+} else {
+    Write-Output 'SKIPPED Quick Look: the window does not fit on this screen.'
+}
 
 if ($Benchmark) {
     $report = Invoke-AlbumenCheck -Options '--bench-grid' -ExpectedOutput 'bench-grid: .*avg_fps='

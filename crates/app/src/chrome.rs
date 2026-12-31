@@ -14,7 +14,6 @@ use albumen_core_api::appearance::{
     ThemeMode, WindowChrome, WindowChromeStatus, apply_window_chrome, is_window_maximized,
     pick_accent_foreground, query_os_appearance, resolve_appearance,
 };
-use albumen_core_api::closing;
 use albumen_core_api::settings::AnimationSetting;
 #[cfg(windows)]
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -315,11 +314,6 @@ impl AppChrome {
         self.hwnd.set(Some(hwnd));
         self.mica_active.set(status.mica_active);
         chrome.set_fullscreen(self.fullscreen.get());
-        // Whatever becomes of the event in the toolkit, the process ends.
-        chrome.set_on_close(|| {
-            closing::step("window");
-            closing::exit_within(crate::launch::CLOSES_WITHIN);
-        });
         // The window is still busy with the message that tells about it.
         chrome.set_on_monitor_change(|| {
             let _ = slint::invoke_from_event_loop(|| {

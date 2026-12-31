@@ -40,6 +40,7 @@ public static class AlbumenUiWin32 {
     }
 
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] public static extern int GetSystemMetrics(int index);
     [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr hWnd, ref POINT point);
     [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr hWnd, out RECT rect);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
@@ -209,6 +210,43 @@ function Get-GridLayout {
         FirstAlbumY   = 185.0
         SecondAlbumY  = 218.0
     }
+}
+
+# The window that the app keeps. Without a graphics driver, the first one is replaced as soon as
+# the app has found that out, and whatever is sent to it is lost.
+function Wait-AppWindow {
+    param($Process, [double] $TimeoutSec = 15.0)
+    $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSec)
+    $last = [IntPtr]::Zero
+    $since = [DateTime]::UtcNow
+    while ([DateTime]::UtcNow -lt $deadline) {
+        $Process.Refresh()
+        if ($Process.HasExited) { throw "Albumen exited early with $($Process.ExitCode)" }
+        $now = [AlbumenUiWin32]::VisibleWindowForPid([uint32]$Process.Id)
+        if ($now -ne $last) {
+            $last = $now
+            $since = [DateTime]::UtcNow
+        } elseif ($now -ne [IntPtr]::Zero -and ([DateTime]::UtcNow - $since).TotalMilliseconds -ge 600) {
+            return $now
+        }
+        Start-Sleep -Milliseconds 50
+    }
+    throw "Window did not appear within $TimeoutSec s"
+}
+
+# The pixels of a window can only be read while all of it is on the screen. The machines of GitHub
+# start with 1024x768.
+function Set-RoomForWindow {
+    Add-Type -AssemblyName System.Windows.Forms
+    $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+    if ($bounds.Width -lt 1240 -and $env:GITHUB_ACTIONS -and (Get-Command Set-DisplayResolution -ErrorAction SilentlyContinue)) {
+        Set-DisplayResolution -Width 1920 -Height 1080 -Force | Out-Null
+        Start-Sleep -Seconds 2
+    }
+    $width = [AlbumenUiWin32]::GetSystemMetrics(0)
+    $height = [AlbumenUiWin32]::GetSystemMetrics(1)
+    Write-Host "The screen has ${width}x${height} pixels."
+    return ($width -ge 1240 -and $height -ge 840)
 }
 
 function Get-WindowClientInfo {
@@ -399,20 +437,13 @@ function Start-IsolatedAppInstance {
     ) -join "`n"
     [System.IO.File]::WriteAllText((Join-Path $dataDir 'config.toml'), $config, [System.Text.UTF8Encoding]::new($false))
     $p = Start-Process -FilePath $runExe -WorkingDirectory $runDir -ArgumentList (@('--theme', $Theme) + $ExtraArgs) -PassThru
-    $deadline = [DateTime]::UtcNow.AddSeconds(15)
-    while ([DateTime]::UtcNow -lt $deadline) {
-        $p.Refresh()
-        if ($p.HasExited) { throw "Albumen exited early with $($p.ExitCode) during startup in $runDir" }
-        if ($p.MainWindowHandle -ne [IntPtr]::Zero) { break }
-        Start-Sleep -Milliseconds 50
-    }
-    if ($p.MainWindowHandle -eq [IntPtr]::Zero) { throw "Window did not appear within 15s in $runDir" }
-    [void][AlbumenUiWin32]::ForceForeground($p.MainWindowHandle)
-    $ci = Get-WindowClientInfo $p.MainWindowHandle
-    [void][AlbumenUiWin32]::MoveWindow($p.MainWindowHandle, 40, 40, $ci.PixelW, $ci.PixelH, $true)
+    $handle = Wait-AppWindow -Process $p
+    [void][AlbumenUiWin32]::ForceForeground($handle)
+    $ci = Get-WindowClientInfo $handle
+    [void][AlbumenUiWin32]::MoveWindow($handle, 40, 40, $ci.PixelW, $ci.PixelH, $true)
     Start-Sleep -Milliseconds 150
-    [void][AlbumenUiWin32]::ForceForeground($p.MainWindowHandle)
-    return [pscustomobject]@{ Process = $p; Handle = $p.MainWindowHandle; RunDir = $runDir }
+    [void][AlbumenUiWin32]::ForceForeground($handle)
+    return [pscustomobject]@{ Process = $p; Handle = $handle; RunDir = $runDir }
 }
 
 function Close-IsolatedAppInstance {

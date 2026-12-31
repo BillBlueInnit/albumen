@@ -254,16 +254,6 @@ impl WindowChrome {
         let _ = on_change;
     }
 
-    /// Registers what happens as soon as the window is asked to close (Windows only).
-    pub fn set_on_close(&self, on_close: impl Fn() + 'static) {
-        #[cfg(windows)]
-        if let Some(guard) = &self.guard {
-            guard.set_on_close(on_close);
-        }
-        #[cfg(not(windows))]
-        let _ = on_close;
-    }
-
     /// Detaches the live listener before drop.
     #[cfg(windows)]
     pub fn detach(&self) {
