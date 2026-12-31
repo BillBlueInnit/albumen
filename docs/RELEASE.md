@@ -27,13 +27,16 @@ A release has few files, and each of them is for somebody. Everything that only 
 | `albumen.exe` | ≤ 20,000,000 bytes |
 | Windows ZIP | ≤ 10,000,000 bytes |
 
-MB is decimal. Judge official MSVC builds only: local builds for `windows-gnu` are smaller. All targets are met since the dictionaries were left out:
+MB is decimal. Judge official MSVC builds only: local builds for `windows-gnu` are smaller. Only `albumen.exe` for x64 misses its target, by 4 %:
 
 | Bytes | x64 | ARM64 | x86 |
 | --- | ---: | ---: | ---: |
-| `albumen.exe` | 19,106,816 | 16,963,072 | 14,961,664 |
-| ZIP | 7,577,400 | 7,023,642 | 6,963,454 |
+| `albumen.exe` | 20,802,048 | 18,513,408 | 16,144,384 |
+| ZIP | 8,128,543 | 7,538,949 | 7,448,374 |
+| `albumen.exe` in 0.0.1-beta.3 | 20,868,096 | not noted | not noted |
 | `albumen.exe` in 0.0.1-beta.1 | 21,336,064 | 19,247,104 | not built |
+
+HDR and streaming photos from disk came with 0.0.1-beta.4. The decoders are generic over what they read from, so the JPEG decoder was in the program eight times before all of them read through one buffer. `nm -S --size-sort -C` on a Linux release build shows such copies. The interface that Slint generates and Slint itself are the largest parts by now.
 
 ## How a release is made
 
