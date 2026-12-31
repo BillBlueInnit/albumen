@@ -144,10 +144,15 @@ component StripPreview inherits FocusScope {
         strip.stop();
         root.tried = clamp(root.tried + by, -SettingsState.strip-reach, SettingsState.strip-reach);
     }
+    // Only the key that was pressed last repeats, like in the viewer.
+    private property <int> arrow;
     key-pressed(event) => {
         if event.text == Key.LeftArrow || event.text == Key.RightArrow {
+            let by = event.text == Key.LeftArrow ? -1 : 1;
+            if event.repeat && root.arrow != by { return EventResult.accept; }
+            root.arrow = by;
             root.keyed = true;
-            root.go(event.text == Key.LeftArrow ? -1 : 1);
+            root.go(by);
             return EventResult.accept;
         }
         EventResult.reject
@@ -170,7 +175,6 @@ component StripPreview inherits FocusScope {
                 current: root.tried;
                 first: -SettingsState.strip-reach;
                 last: SettingsState.strip-reach;
-                glides: true;
                 private property <bool> pointed-at: self.has-hover;
                 changed pointed-at => { if self.pointed-at { root.focus(); } }
                 grabbed => { root.keyed = false; root.focus(); }

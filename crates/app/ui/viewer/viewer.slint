@@ -819,7 +819,6 @@ export component PhotoViewer inherits FocusScope {
             first: ViewerState.strip-first;
             last: ViewerState.strip-last;
             glides: ViewerState.strip-glides;
-            quick: ViewerState.strip-quick;
             grabbed => { root.wake(); root.hurry = 0; root.arrow = 0; ViewerState.reset-gestures(); }
             pulled(at) => { root.wake(); ViewerState.skim-to(at); }
             chosen(at) => { root.wake(); ViewerState.open-from-strip(at); }

@@ -462,7 +462,6 @@ impl AppShell {
         self.plays_when_shown.set(false);
         self.video.close(&ui);
         ui.global::<ViewerState>().set_quick(hint.quick);
-        ui.global::<ViewerState>().set_strip_quick(false);
         let size = ui.window().size().to_logical(ui.window().scale_factor());
         let (snapshot, ready) = {
             let Ok(mut viewer) = self.viewer.try_borrow_mut() else {
@@ -681,7 +680,6 @@ impl AppShell {
         }
         let state = ui.global::<ViewerState>();
         state.set_animate_zoom(false);
-        state.set_strip_quick(skims);
         state.set_candidate(SharedString::default());
         self.video.close(&ui);
         if skims {
