@@ -444,6 +444,65 @@ pub enum WicHdrPixels {
     Rgba16(Vec<u16>),
     /// 32-bit float straight RGBA (scRGB / extended linear or HDR float source).
     RgbaF32(Vec<f32>),
+    /// 10-bit full range PQ in BT.2020, four values for each pixel. The codec converts to this,
+    /// whatever the file has.
+    Hdr10(Vec<u16>),
+}
+
+/// Red is in the lowest bits of `R10G10B10A2`.
+pub fn unpack_rgb10a2(pixel: u32) -> [u16; 4] {
+    let at = |shift: u32| ((pixel >> shift) & 0x3FF) as u16;
+    [at(0), at(10), at(20), (pixel >> 30) as u16]
+}
+
+/// The codecs for HEIF and AVIF report 8 bits, for programs that know nothing else, and hand out
+/// all of them only if asked for exactly this format. `None` if they cannot.
+#[cfg(windows)]
+fn copy_hdr10(
+    frame: &windows::Win32::Graphics::Imaging::IWICBitmapFrameDecode,
+    (width, height): (u32, u32),
+) -> Option<Vec<u16>> {
+    use windows::Win32::Graphics::Imaging::{
+        GUID_WICPixelFormat32bppR10G10B10A2HDR10, IWICBitmapSourceTransform,
+        WICBitmapTransformRotate0,
+    };
+    use windows::core::Interface;
+
+    let source: IWICBitmapSourceTransform = frame.cast().ok()?;
+    let (mut w, mut h) = (width, height);
+    let mut format = GUID_WICPixelFormat32bppR10G10B10A2HDR10;
+    // SAFETY: `source` belongs to the live `frame` on this thread, and both calls only write to
+    // these variables.
+    unsafe {
+        source.GetClosestSize(&mut w, &mut h).ok()?;
+        source.GetClosestPixelFormat(&mut format).ok()?;
+    }
+    if (w, h) != (width, height) || format != GUID_WICPixelFormat32bppR10G10B10A2HDR10 {
+        return None;
+    }
+    let stride = width.checked_mul(4)?;
+    let size = u32::try_from(u64::from(stride) * u64::from(height)).ok()?;
+    let mut raw = vec![0u8; size as usize];
+    // SAFETY: the codec has confirmed size and format. `raw` holds `stride * height` bytes, which
+    // is the whole picture at 4 bytes for each pixel.
+    unsafe {
+        source.CopyPixels(
+            std::ptr::null(),
+            width,
+            height,
+            &format,
+            WICBitmapTransformRotate0,
+            stride,
+            &mut raw,
+        )
+    }
+    .ok()?;
+    let pixels = raw.as_chunks::<4>().0.iter();
+    Some(
+        pixels
+            .flat_map(|&pixel| unpack_rgb10a2(u32::from_le_bytes(pixel)))
+            .collect(),
+    )
 }
 
 /// High-precision frame decoded from WIC without discarding bit depth.
@@ -510,6 +569,15 @@ pub fn decode_hdr_wic(path: &Path, max_pixels: u64) -> Result<WicHdrFrame, WicEr
         }
         let orientation = read_orientation(&frame, &decoder);
         let (icc_profile, _) = read_color_metadata(factory, &frame);
+        if let Some(pixels) = copy_hdr10(&frame, (width, height)) {
+            return Ok(WicHdrFrame {
+                width,
+                height,
+                pixels: WicHdrPixels::Hdr10(pixels),
+                orientation,
+                icc_profile,
+            });
+        }
         // SAFETY: `frame` is a valid initialized frame decode object.
         let fmt =
             unsafe { frame.GetPixelFormat() }.map_err(|e| map_wic_err("GetPixelFormat", e))?;
@@ -811,6 +879,12 @@ fn read_color_metadata(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ten_bits_of_each_color_are_unpacked_in_order() {
+        let pixel = 1 | 2 << 10 | 1023 << 20 | 3 << 30;
+        assert_eq!(unpack_rgb10a2(pixel), [1, 2, 1023, 3]);
+    }
 
     #[test]
     fn compute_scaled_size_preserves_aspect_and_bounds() {

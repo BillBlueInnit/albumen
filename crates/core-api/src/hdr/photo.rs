@@ -577,7 +577,24 @@ fn load_heif_or_avif(
     } else {
         (frame.width, frame.height)
     };
+    let to_linear = |words: Vec<u16>, bits, cicp| {
+        let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_be_bytes()).collect();
+        drop(words);
+        let size = (frame.width, frame.height);
+        self::png::decode_samples_to_linear_bt709(&bytes, size, 4, bits, cicp, cancelled)
+    };
     let mut linear = match frame.pixels {
+        WicHdrPixels::Hdr10(words) => {
+            let cicp = self::png::PngCicp {
+                primaries: self::color::Primaries::Bt2020,
+                transfer: self::png::PngTransfer::Pq,
+                full_range: true,
+            };
+            let Some(linear) = to_linear(words, 10, cicp) else {
+                return Ok(None);
+            };
+            linear
+        }
         WicHdrPixels::RgbaF32(_) => {
             // WIC `IWICFormatConverter` does not report whether float output is
             // scRGB (BT.709, 80 cd/m²), extended linear sRGB (203 cd/m²), or
@@ -586,7 +603,6 @@ fn load_heif_or_avif(
             return Ok(None);
         }
         WicHdrPixels::Rgba16(words) => {
-            let be_bytes: Vec<u8> = words.iter().flat_map(|w| w.to_be_bytes()).collect();
             let cicp = self::png::PngCicp {
                 primaries,
                 transfer,
@@ -596,17 +612,10 @@ fn load_heif_or_avif(
                     true
                 },
             };
-            let Some(lin) = self::png::decode_samples_to_linear_bt709(
-                &be_bytes,
-                (frame.width, frame.height),
-                4,
-                16,
-                cicp,
-                cancelled,
-            ) else {
+            let Some(linear) = to_linear(words, 16, cicp) else {
                 return Ok(None);
             };
-            lin
+            linear
         }
         WicHdrPixels::Rgba8(_) => return Ok(None),
     };
