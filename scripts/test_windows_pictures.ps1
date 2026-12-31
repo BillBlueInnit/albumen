@@ -103,7 +103,7 @@ try {
                 throw "Grid did not show vivid thumbnails for theme $theme"
             }
             Start-Sleep -Milliseconds 500
-            [void][AlbumenUiWin32]::ForceForeground($hwnd)
+            Set-WindowInFront $hwnd
             $ci = Get-WindowClientInfo $hwnd
             $layout = Get-GridLayout $ci.LogicalW $ci.LogicalH $true $ci.Scale
 
@@ -133,7 +133,7 @@ try {
             # 3. Full viewer (single click on first tile), then Escape back
             Invoke-ClientClick $ci $layout.Tile0X $layout.Tile0Y
             Start-Sleep -Milliseconds 1800
-            [void][AlbumenUiWin32]::ForceForeground($hwnd)
+            Set-WindowInFront $hwnd
             Save-WindowImage $hwnd (Join-Path $picDir "$theme-viewer.png")
             [void][AlbumenUiWin32]::SendKey(0x1B, $false)
             [void][AlbumenUiWin32]::SendKey(0x1B, $true)
@@ -165,7 +165,7 @@ try {
                 throw "Did not return to populated Timeline for sidebar close capture ($theme)"
             }
             Start-Sleep -Milliseconds 700
-            [void][AlbumenUiWin32]::ForceForeground($hwnd)
+            Set-WindowInFront $hwnd
             Start-Sleep -Milliseconds 150
             $ci = Get-WindowClientInfo $hwnd
             Save-SidebarCloseFrames -Handle $hwnd -ClientInfo $ci -Theme $theme -OutDir $picDir

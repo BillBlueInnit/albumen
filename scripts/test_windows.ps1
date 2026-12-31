@@ -366,7 +366,7 @@ $f.Show()
                         $layout = Get-GridLayout $ci.LogicalW $ci.LogicalH $true $ci.Scale
                         switch ($seq) {
                             'hover-then-space' {
-                                [void][AlbumenUiWin32]::ForceForeground($hwnd)
+                                Set-WindowInFront $hwnd
                                 Move-ClientPointer $ci $layout.Tile0X $layout.Tile0Y
                                 Start-Sleep -Milliseconds 80
                                 $base = Read-QuickSample $ci $layout
@@ -377,7 +377,7 @@ $f.Show()
                                 $closeMs = [Math]::Max($closeMs, (Wait-QuickLookClosed $hwnd $layout $base $failureDir $baselineShot $context))
                             }
                             'hold-space-then-move' {
-                                [void][AlbumenUiWin32]::ForceForeground($hwnd)
+                                Set-WindowInFront $hwnd
                                 # Sidebar Timeline row is inside navigation (Peek.held=true) with no photo target.
                                 Move-ClientPointer $ci 100.0 70.0
                                 Start-Sleep -Milliseconds 80
@@ -391,7 +391,7 @@ $f.Show()
                                 $closeMs = [Math]::Max($closeMs, (Wait-QuickLookClosed $hwnd $layout $base $failureDir $baselineShot $context))
                             }
                             'switch-photo-while-holding' {
-                                [void][AlbumenUiWin32]::ForceForeground($hwnd)
+                                Set-WindowInFront $hwnd
                                 Move-ClientPointer $ci $layout.Tile0X $layout.Tile0Y
                                 Start-Sleep -Milliseconds 80
                                 $base = Read-QuickSample $ci $layout
@@ -404,7 +404,7 @@ $f.Show()
                                 $closeMs = [Math]::Max($closeMs, (Wait-QuickLookClosed $hwnd $layout $base $failureDir $baselineShot $context))
                             }
                             'album-click-then-space' {
-                                [void][AlbumenUiWin32]::ForceForeground($hwnd)
+                                Set-WindowInFront $hwnd
                                 $albumY = if (($iter % 2) -eq 1) { $layout.FirstAlbumY } else { $layout.SecondAlbumY }
                                 Invoke-ClientClick $ci 100.0 $albumY
                                 # Hovering the sidebar row itself intentionally opens the album-contents
@@ -430,7 +430,7 @@ $f.Show()
                                 }
                             }
                             'scroll-then-space-no-move' {
-                                [void][AlbumenUiWin32]::ForceForeground($hwnd)
+                                Set-WindowInFront $hwnd
                                 Move-ClientPointer $ci $layout.Tile1X ($layout.Tile0Y + 20.0)
                                 Start-Sleep -Milliseconds 60
                                 for ($w = 0; $w -lt 3; $w++) { [void][AlbumenUiWin32]::SendMouse(0x0800, -120); Start-Sleep -Milliseconds 40 }
@@ -452,9 +452,9 @@ $f.Show()
                             'switch-window-back-space' {
                                 Move-ClientPointer $ci $layout.Tile0X $layout.Tile0Y
                                 Start-Sleep -Milliseconds 60
-                                [void][AlbumenUiWin32]::ForceForeground($otherHwnd)
+                                Set-WindowInFront $otherHwnd
                                 Start-Sleep -Milliseconds 180
-                                [void][AlbumenUiWin32]::ForceForeground($hwnd)
+                                Set-WindowInFront $hwnd
                                 Start-Sleep -Milliseconds 200
                                 $ci = Get-WindowClientInfo $hwnd
                                 $base = Read-QuickSample $ci $layout

@@ -374,6 +374,16 @@ function Test-PhotoSampleClosed {
     return Test-ColorClose $Sample.Center $Base.Center 24.0
 }
 
+# Windows can refuse to change the window in front, and then the keys belong to another one.
+function Set-WindowInFront {
+    param([IntPtr] $Handle)
+    for ($try = 0; $try -lt 25; $try++) {
+        if ([AlbumenUiWin32]::ForceForeground($Handle)) { return }
+        Start-Sleep -Milliseconds 100
+    }
+    throw "The window did not come to the front: $([AlbumenUiWin32]::InputState($Handle))"
+}
+
 function Move-ClientPointer {
     param($ClientInfo, [double] $LogicalX, [double] $LogicalY)
     $p = ConvertTo-ScreenPoint $ClientInfo $LogicalX $LogicalY
@@ -463,11 +473,11 @@ function Start-IsolatedAppInstance {
     [System.IO.File]::WriteAllText((Join-Path $dataDir 'config.toml'), $config, [System.Text.UTF8Encoding]::new($false))
     $p = Start-Process -FilePath $runExe -WorkingDirectory $runDir -ArgumentList (@('--theme', $Theme) + $ExtraArgs) -PassThru
     $handle = Wait-AppWindow -Process $p
-    [void][AlbumenUiWin32]::ForceForeground($handle)
+    Set-WindowInFront $handle
     $ci = Get-WindowClientInfo $handle
     [void][AlbumenUiWin32]::MoveWindow($handle, 40, 40, $ci.PixelW, $ci.PixelH, $true)
     Start-Sleep -Milliseconds 150
-    [void][AlbumenUiWin32]::ForceForeground($handle)
+    Set-WindowInFront $handle
     return [pscustomobject]@{ Process = $p; Handle = $handle; RunDir = $runDir }
 }
 
