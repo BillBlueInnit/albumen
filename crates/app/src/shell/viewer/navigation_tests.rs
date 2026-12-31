@@ -322,7 +322,7 @@ fn a_fling_goes_as_far_and_as_fast_on_every_screen() {
             state.set_fling(40.);
             state.set_fling_count(state.get_fling_count() + 1);
             advance(0);
-            let mut after = |ms: u64| {
+            let after = |ms: u64| {
                 (0..ms / step).for_each(|_| advance(step));
                 state.get_strip_place()
             };
