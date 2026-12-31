@@ -304,6 +304,18 @@ function Test-AlbumenSpaceQuickLook {
                 $switchMs = 0
                 $closeMs = 0
 
+                # What each album looks like at rest. Space follows right after the click, while the
+                # page is still changing, so a sample from that moment shows neither page.
+                $albumBase = @{}
+                if ($seq -eq 'album-click-then-space') {
+                    foreach ($albumY in $layout.FirstAlbumY, $layout.SecondAlbumY) {
+                        Invoke-ClientClick $ci 100.0 $albumY
+                        Move-ClientPointer $ci $layout.Tile0X $layout.Tile0Y
+                        Start-Sleep -Milliseconds 1500
+                        $albumBase[$albumY] = Read-QuickSample $ci $layout
+                    }
+                }
+
                 if ($seq -eq 'switch-window-back-space') {
                     # A separate WinForms window (not Albumen: single-instance pipe is per user).
                     $formScript = @'
@@ -380,7 +392,7 @@ $f.Show()
                                 # Hovering the sidebar row itself intentionally opens the album-contents
                                 # panel, so place the pointer on a photo of the opened album before Space.
                                 Move-ClientPointer $ci $layout.Tile0X $layout.Tile0Y
-                                $base = Read-QuickSample $ci $layout
+                                $base = $albumBase[$albumY]
                                 if (-not [AlbumenUiWin32]::SendKey(0x20, $false)) { throw 'SendInput Space down failed' }
                                 $spaceDown = $true
                                 $openMs = [Math]::Max($openMs, (Wait-QuickLookOpen $hwnd $layout $base $null $failureDir $baselineShot $context))
