@@ -265,7 +265,7 @@ export component PhotoViewer inherits FocusScope {
             { x: right-bar.x, y: right-bar.y, width: right-bar.width, height: right-bar.height, radius: right-bar.border-radius, opacity: root.controls-opacity },
             { x: 16px, y: (root.height - 44px) / 2, width: 44px, height: 44px, radius: 22px, opacity: root.has-others ? root.controls-opacity : 0 },
             { x: root.width - 60px - root.info-room, y: (root.height - 44px) / 2, width: 44px, height: 44px, radius: 22px, opacity: root.has-others ? root.controls-opacity : 0 },
-            { x: strip.x, y: strip.y, width: strip.width, height: strip.height, radius: Metrics.radius-overlay, opacity: root.has-strip ? root.controls-opacity : 0 },
+            { x: strip-place.x + strip.x, y: strip-place.y + strip.y, width: strip.width, height: strip.height, radius: Metrics.radius-overlay, opacity: root.has-strip ? root.controls-opacity : 0 },
             { x: root.width - (root.info-width + root.info-margin) * root.info-out, y: right-bar.y + right-bar.height + 8px, width: root.info-width,
                 height: max(0px, root.height - right-bar.y - right-bar.height - 8px - root.info-margin), radius: Metrics.radius-overlay, opacity: root.info-out > 0.001 ? 1 : 0 },
             { x: root.width - root.room-right, y: 0px, width: root.room-right, height: Metrics.toolbar-height, radius: 0px, opacity: root.buttons-opacity },
@@ -903,30 +903,40 @@ export component PhotoViewer inherits FocusScope {
             }
         }
 
-        strip := Filmstrip {
-            private property <length> room: parent.width - root.info-room;
-            // A pointer can enter while opacity is still fading out, before
-            // the underlying surface would receive the move.
-            changed mouse-x => { if self.has-hover { root.pointed(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); } }
-            changed mouse-y => { if self.has-hover { root.pointed(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); } }
+        // It fades as a whole, in a texture of one size. That has room for the shadow all around, so
+        // the edge of the window does not cut into it while the strip rises, and the strip can give
+        // way to the panel in it. One without any color would be left out by the compiler.
+        strip-place := Rectangle {
+            private property <length> room: root.width - root.info-room;
             visible: root.has-strip && self.opacity > 0.01;
-            enabled: ViewerState.open;
             opacity: root.controls-opacity;
-            width: min(self.room - 24px, 1040px);
+            width: min(root.width - 24px, 1040px) + 48px;
+            height: strip.height + 48px;
             x: (self.room - self.width) / 2;
-            y: parent.height - self.height - 12px + (1 - root.controls) * Motion.rise;
-            items: ViewerState.strip;
-            size-step: ViewerState.strip-size;
-            current: ViewerState.strip-place;
-            first: ViewerState.strip-first;
-            last: ViewerState.strip-last;
-            glides: ViewerState.strip-glides;
-            grabbed => { root.wake(); root.hurry = 0; root.arrow = 0; ViewerState.reset-gestures(); }
-            pulled(at) => { root.wake(); ViewerState.skim-to(at); }
-            chosen(at) => { root.wake(); ViewerState.open-from-strip(at); }
-            scroll(dx, dy, ctrl) => {
-                let by = ViewerState.scroll-photo(dx, dy, ctrl, 0px, 0px, true);
-                if by != 0 { root.navigate(by); }
+            y: root.height - self.height + 12px + (1 - root.controls) * Motion.rise;
+            Rectangle { background: Theme.glass.transparentize(1); }
+            strip := Filmstrip {
+                // A pointer can enter while opacity is still fading out, before
+                // the underlying surface would receive the move.
+                changed mouse-x => { if self.has-hover { root.pointed(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); } }
+                changed mouse-y => { if self.has-hover { root.pointed(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); } }
+                enabled: ViewerState.open;
+                width: min(strip-place.room - 24px, 1040px);
+                x: (parent.width - self.width) / 2;
+                y: 24px;
+                items: ViewerState.strip;
+                size-step: ViewerState.strip-size;
+                current: ViewerState.strip-place;
+                first: ViewerState.strip-first;
+                last: ViewerState.strip-last;
+                glides: ViewerState.strip-glides;
+                grabbed => { root.wake(); root.hurry = 0; root.arrow = 0; ViewerState.reset-gestures(); }
+                pulled(at) => { root.wake(); ViewerState.skim-to(at); }
+                chosen(at) => { root.wake(); ViewerState.open-from-strip(at); }
+                scroll(dx, dy, ctrl) => {
+                    let by = ViewerState.scroll-photo(dx, dy, ctrl, 0px, 0px, true);
+                    if by != 0 { root.navigate(by); }
+                }
             }
         }
         bottom-hover := TouchArea {

@@ -259,6 +259,11 @@ nothing that grows, shrinks or slides has any of the three around it:
   shadows of panels are stretched pictures (`SoftShadow`), both in
   [`surface.slint`](../crates/app/ui/widgets/surface.slint).
 - The content next to the sidebar is cut off by a plain rectangle, and groups fade part by part.
+- A photo with round corners that has to grow keeps the texture of its final size, and only what is
+  drawn is scaled: the panel of Quick Look and the pictures around the middle of the strip.
+- What fades as a group can lie partly outside the window, which cuts the texture off. If it moves
+  across that edge, the element that fades has room for everything in it (`strip-place` in
+  [`viewer.slint`](../crates/app/ui/viewer/viewer.slint)).
 - A panel that gets wider is a plain rectangle with a clip that has no round corners, and what is
   in it glides instead of fading. In the information panel, this took a frame from 40 to 60 ms down
   to 16 to 20 ms with a graphics card that is emulated.
