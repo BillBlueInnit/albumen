@@ -50,7 +50,7 @@ export component AlbumPeek inherits Rectangle {
         panel-w: root.target-w;
         panel-h: root.target-h;
         expand => { Peek.expand(0px, 0px, 0px, 0px); }
-        Rectangle { background: Theme.surface; }
+        Rectangle { background: Theme.surface; border-radius: Metrics.radius-overlay; }
         title := Text {
             x: 16px * look.drawn;
             height: 48px * look.drawn;

@@ -19,12 +19,15 @@ export component PeekPanel inherits Rectangle {
     in property <length> source-h;
     in property <length> panel-w;
     in property <length> panel-h;
+    // A photo fills the panel whatever shape that has on the way to the one of another photo.
+    in property <bool> holds-photo;
+    in property <string> label;
     out property <float> opened: root.open ? 1 : 0;
     animate opened { duration: root.open ? Motion.look : Motion.look-away; easing: Motion.effects-curve; }
     callback expand();
     // For what is on the panel. Its `parent` is all of this, which is as large as the window.
-    out property <length> content-w: root.shown-w * root.drawn;
-    out property <length> content-h: root.shown-h * root.drawn;
+    out property <length> content-w: (root.scales ? root.panel-w : root.shown-w) * root.drawn;
+    out property <length> content-h: (root.scales ? root.panel-h : root.shown-h) * root.drawn;
 
     private property <bool> spatial: !Metrics.reduced-motion && root.source-w > 0px && root.source-h > 0px;
     private property <float> morph: root.spatial ? root.opened : 1;
@@ -47,6 +50,11 @@ export component PeekPanel inherits Rectangle {
     private property <length> shown-w: root.panel-w;
     private property <length> shown-h: root.panel-h;
     animate shown-w, shown-h { duration: root.stays ? Motion.look : 0ms; easing: Motion.effects-curve; }
+    private property <bool> settled: root.shown-w == root.panel-w && root.shown-h == root.panel-h;
+    // Until then a photo is enlarged as a whole, with the texture that it has in the end.
+    private property <bool> scales: root.holds-photo && !Metrics.software;
+    private property <float> filled: !root.scales ? 1
+        : max(root.shown-w / max(1px, root.panel-w), root.shown-h / max(1px, root.panel-h));
 
     // Read while closed. An animated property that was never read would start at its target.
     visible: root.open || root.opened > 0.005;
@@ -63,23 +71,49 @@ export component PeekPanel inherits Rectangle {
         scroll-event(event) => { EventResult.accept }
     }
     panel := Rectangle {
-        width: root.content-w * root.cut-w;
-        height: root.content-h * root.cut-h;
+        width: root.shown-w * root.drawn * root.cut-w;
+        height: root.shown-h * root.drawn * root.cut-h;
         x: (root.width - self.width) / 2 + (root.source-x + root.source-w / 2 - root.width / 2) * (1 - root.morph);
         y: (root.height - self.height) / 2 + (root.source-y + root.source-h / 2 - root.height / 2) * (1 - root.morph);
         transform-scale: Metrics.software ? 1 : root.grown;
         opacity: root.spatial ? 1 : root.opened;
         SoftShadow { wide: true; strength: clamp(root.morph, 0, 1); }
         // The edge that moves is a plain rectangle, which costs nothing. The round corners keep
-        // their size and with it their texture.
+        // their size and with it their texture. What is laid out anew on the way has none.
         Rectangle {
             clip: true;
             Rectangle {
                 width: root.content-w;
                 height: root.content-h;
-                border-radius: Metrics.radius-overlay;
+                transform-scale: root.filled;
+                border-radius: root.scales || root.settled ? Metrics.radius-overlay : 0px;
                 clip: true;
                 @children
+            }
+            // It would hide most of the photo while that is still as small as its tile. A very
+            // wide panorama has no room for it at all. What fades has room for the shadow, so the
+            // edge that moves does not cut into the texture.
+            if root.label != "" : Rectangle {
+                opacity: root.panel-h < 64px ? 0 : clamp(root.opened * 2 - 1, 0, 1);
+                visible: self.opacity > 0.01;
+                x: (parent.width - root.shown-w * root.drawn) / 2 + 8px - 20px;
+                y: (parent.height - root.shown-h * root.drawn) / 2 + 8px - 20px;
+                width: label.width + 40px;
+                height: label.height + 40px;
+                label := Glass {
+                    interactive: false;
+                    x: 20px;
+                    y: 20px;
+                    width: min(max(24px, root.shown-w * root.drawn - 16px), title.preferred-width + 24px);
+                    height: 32px;
+                    title := GlassText {
+                        x: 12px;
+                        width: max(0px, parent.width - 24px);
+                        height: parent.height;
+                        font-weight: 600;
+                        text: root.label;
+                    }
+                }
             }
         }
     }
@@ -112,6 +146,8 @@ export component QuickView inherits Rectangle {
         source-h: ViewerState.source-h;
         panel-w: root.target-w;
         panel-h: root.target-h;
+        holds-photo: true;
+        label: ViewerState.filename;
         expand => { root.expand(); }
         Rectangle {
             x: 0px;
@@ -126,24 +162,6 @@ export component QuickView inherits Rectangle {
                 width: parent.width;
                 height: parent.height;
                 image-fit: cover;
-            }
-            // It would hide most of the photo while that is still as small as its tile. A very
-            // wide panorama has no room for it at all.
-            Glass {
-                interactive: false;
-                opacity: root.target-h < 64px ? 0 : clamp(look.opened * 2 - 1, 0, 1);
-                visible: self.opacity > 0.01;
-                x: 8px;
-                y: 8px;
-                width: min(max(24px, parent.width - 16px), title.preferred-width + 24px);
-                height: 32px;
-                title := GlassText {
-                    x: 12px;
-                    width: max(0px, parent.width - 24px);
-                    height: parent.height;
-                    font-weight: 600;
-                    text: ViewerState.filename;
-                }
             }
             if ViewerState.failed || ViewerState.status != "" : Glass {
                 interactive: false;
