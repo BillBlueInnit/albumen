@@ -11,7 +11,10 @@ use crate::{
 };
 
 /// Far above real photos. `libheif` needs the whole file in memory.
-const MAX_FILE_BYTES: u64 = 512 * 1024 * 1024;
+#[cfg(target_pointer_width = "32")]
+const MAX_FILE_BYTES: u64 = 128 * 1024 * 1024;
+#[cfg(not(target_pointer_width = "32"))]
+const MAX_FILE_BYTES: u64 = 256 * 1024 * 1024;
 
 /// Linux backend for HEIF and AVIF. Reports `CodecMissing` without `libheif`.
 #[derive(Debug, Default, Clone, Copy)]
@@ -95,10 +98,22 @@ fn read_file(req: &DecodeRequest) -> Result<Vec<u8>, DecodeError> {
             "HEIF file is too large to load",
         ));
     }
-    let mut data = Vec::with_capacity(size as usize);
-    file.take(MAX_FILE_BYTES)
+    let cap = usize::try_from(size).map_err(|_| {
+        DecodeError::new(
+            DecodeErrorKind::PixelLimitExceeded,
+            "HEIF file is too large to load",
+        )
+    })?;
+    let mut data = Vec::with_capacity(cap);
+    file.take(MAX_FILE_BYTES.saturating_add(1))
         .read_to_end(&mut data)
         .map_err(DecodeError::io)?;
+    if data.len() as u64 > MAX_FILE_BYTES {
+        return Err(DecodeError::new(
+            DecodeErrorKind::PixelLimitExceeded,
+            "HEIF file is too large to load",
+        ));
+    }
     Ok(data)
 }
 

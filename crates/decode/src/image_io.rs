@@ -9,7 +9,10 @@ use albumen_platform_mac::image::{self, ImageError};
 use crate::{DecodeError, DecodeRequest, DecodedImage, Decoder, open_req_reader};
 
 /// Far above real photos. The whole file is read into memory.
-const MAX_FILE_BYTES: u64 = 512 * 1024 * 1024;
+#[cfg(target_pointer_width = "32")]
+const MAX_FILE_BYTES: u64 = 128 * 1024 * 1024;
+#[cfg(not(target_pointer_width = "32"))]
+const MAX_FILE_BYTES: u64 = 256 * 1024 * 1024;
 
 /// macOS backend for HEIF and AVIF. The system turns the picture and converts its colors.
 #[derive(Debug, Default, Clone, Copy)]
@@ -26,11 +29,30 @@ impl Decoder for ImageIoDecoder {
         let image = match &req.bytes {
             Some(bytes) => decode(bytes),
             None => {
-                let mut data = Vec::new();
-                open_req_reader(req)?
-                    .take(MAX_FILE_BYTES)
+                let file = open_req_reader(req)?;
+                let size = file.metadata().map_err(DecodeError::io)?.len();
+                if size > MAX_FILE_BYTES {
+                    return Err(DecodeError::new(
+                        DecodeErrorKind::PixelLimitExceeded,
+                        "HEIF file is too large to load",
+                    ));
+                }
+                let cap = usize::try_from(size).map_err(|_| {
+                    DecodeError::new(
+                        DecodeErrorKind::PixelLimitExceeded,
+                        "HEIF file is too large to load",
+                    )
+                })?;
+                let mut data = Vec::with_capacity(cap);
+                file.take(MAX_FILE_BYTES.saturating_add(1))
                     .read_to_end(&mut data)
                     .map_err(DecodeError::io)?;
+                if data.len() as u64 > MAX_FILE_BYTES {
+                    return Err(DecodeError::new(
+                        DecodeErrorKind::PixelLimitExceeded,
+                        "HEIF file is too large to load",
+                    ));
+                }
                 decode(&data)
             }
         }
