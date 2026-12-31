@@ -17,16 +17,16 @@ Use a disposable portable directory with a `data/config.toml` that lists test fo
 | 编号 | 反馈 | 状态 |
 | --- | --- | --- |
 | 1 | Windows 上侧栏展开收起时出现黑块 | 已改，待 Windows 真机确认。动画时整个内容区和每张照片每一帧都新建离屏纹理，现在不再新建（`widgets/surface.slint`） |
-| 2 | 关闭窗口后，有时进程还留在后台 | 已修。扫描途中关闭会死锁（`scheduler.rs`）。只读和联网的任务不再等，3 秒后强制结束并写日志（`closing.rs`）。用户要求的收藏、回收等一定先写完。Windows 待 CI 确认 |
+| 2 | 关闭窗口后，有时进程还留在后台 | 已修。扫描途中关闭会死锁（`scheduler.rs`）。只读和联网的任务不再等，3 秒后强制结束并写日志（`closing.rs`）。用户要求的收藏、回收等一定先写完。在 GitHub 的 Windows x64、x86 和 ARM 机器上各开关 20 次，其中一半在扫描途中，每次都在 5 秒内退出 |
 | 3 | 速览做完整：先按住空格再移到照片上也要显示，按住时可以换看别的照片，按住时点左键直接展开成看图 | 完成，回车同样展开，方向键换照片，查重页也能用（`peek.slint`、`shell/peek.rs`） |
 | 4 | 设置里的速览示例，松开空格并移走鼠标后，再按空格不应该再弹出 | 完成 |
-| 5 | Windows 上按空格有时有反应，有时没有 | 已改，待 Windows 真机确认。查到三个原因：点开相册后悬停状态没更新；改名等弹窗关闭后，程序仍以为有人在打字；持有焦点的按钮消失后（例如“取消选择”），所有按键都没人收到。现在按下空格时当场判断，不靠记录（`app-window.slint` 的 `find-keyboard`、`look`） |
+| 5 | Windows 上按空格有时有反应，有时没有 | 已改，待 Windows 真机确认。CI 在 Windows 上用真实的按键和鼠标反复试，并核对屏幕像素（`test_windows.ps1`）。ARM 机器的屏幕太小，那里没有试。查到三个原因：点开相册后悬停状态没更新；改名等弹窗关闭后，程序仍以为有人在打字；持有焦点的按钮消失后（例如“取消选择”），所有按键都没人收到。现在按下空格时当场判断，不靠记录（`app-window.slint` 的 `find-keyboard`、`look`） |
 | 6 | 检查所有不合理的设计和动画，写出修改意见给项目负责人 | 完成，见下 |
 | 7 | 动画不够流畅，性能不够高，内存占用过高 | 完成，合并后的数字见下 |
 | 8 | 看图时用左右方向键翻页，底部照片条的动画效果不好 | 完成。原来第一帧就跳过一半，停住 80 毫秒再爬完。现在白框固定在正中，照片连续滑过（`filmstrip.slint`） |
 | 9 | 设置里的照片条预览，动画和行为要和看图时的一致 | 完成，测试逐帧比对两处 |
 | 10 | 还有很多动画需要调整 | 完成一轮，见下 |
-| 11 | 做 HDR 显示，按各平台的规范 | 进行中。Windows 用 Advanced Color（scRGB 浮点交换链），macOS 用 EDR，Linux 用 Wayland 的色彩管理协议。不支持的系统和屏幕照旧显示 SDR |
+| 11 | 做 HDR 显示，按各平台的规范 | 代码完成，**没有人在真实的 HDR 屏幕上看过**。Windows 用 Advanced Color（scRGB 浮点交换链），macOS 用 EDR，Linux 用 Wayland 的色彩管理协议。不支持的系统和屏幕照旧显示 SDR。Windows 还不能读取 HEIC 里的增益图。设置里可以关掉 |
 
 #### 性能，beta.3 → beta.4
 
@@ -39,6 +39,17 @@ Use a disposable portable directory with a `data/config.toml` that lists test fo
 | 开关侧栏 12 次用的 CPU 时间 | 1.74 → 1.49 秒 | 38.2 → 23.6 秒 |
 | 来回滚动用的 CPU 时间 | 0.73 → 0.84 秒 | 35.9 → 23.0 秒 |
 | 每帧的离屏图层 | 0 | 3 → 2 |
+
+打开照片（`fast_open_image`，发布构建，短边 1440 像素，文件已在系统缓存里，中位数）。翻走后，没人等的解码在 1 毫秒内停下。
+
+| 照片 | 时间 | 内存峰值 |
+| --- | --- | --- |
+| 1200 万像素 JPEG | 210 → 39 毫秒 | 25 → 18 MiB |
+| 4800 万像素 JPEG | 115 → 135 毫秒 | 34 → 18 MiB |
+| 4K PNG | 130 → 113 毫秒 | 98 → 13 MiB |
+| WebP（无损） | 219 → 180 毫秒 | 84 → 84 MiB |
+
+4800 万像素的 JPEG 慢了 20 毫秒，因为不再把整个文件读进内存。
 
 #### 设计和动画检查
 
@@ -119,7 +130,7 @@ Use a disposable portable directory with a `data/config.toml` that lists test fo
 
 | 未完成或未验证 | 现状 | 下一步 |
 | --- | --- | --- |
-| HDR 显示 | PQ、HLG 照片能解码并正确转成 SDR。查看器是 8 位，HDR 屏上仍输出 SDR。增益图只识别，不重建高光。 | 试验把照片放在透明窗口下方的原生表面（Wayland `wl_subsurface`、macOS `CAMetalLayer`）。离屏合成 Slint 的方案会丢失输入法和无障碍，已放弃。 |
+| HDR 显示 | 从 beta.4 起，照片停稳后由系统在窗口上方叠加带高光的版本。没有在真实的 HDR 屏幕上验证。速览、缩略图和播放中的视频仍是 SDR，Windows 不能读取 HEIC 里的增益图。 | 在 Windows、macOS 和支持 `color-management-v1` 的 Wayland 桌面上，用真实的 HDR 屏幕对照参考画面检查亮度、换屏和切换系统开关。 |
 | 触控板真机 | Windows 按触控板的接触报告区分滚轮，Wayland 由合成器标明来源并支持捏合和惯性，见[说明](NATIVE-UI.md#触控板和滚轮怎样区分)。逻辑和协议有自动测试，手感只能在真机上确认。没有精密触控板驱动的旧笔记本仍按步长判断。 | 在 Windows 和 niri 上各试一遍：横滑、捏合、上下滑、外接鼠标滚轮。 |
 | Windows、macOS 真机 | 新界面只在 Linux 上用模拟外观看过。Windows 的测试和打包由 CI 运行。 | 按[发布检查](RELEASE.md)在真机走一遍：高 DPI、触控板、焦点、两种渲染器。 |
 | macOS CI | GitHub 常分不到 Mac，beta.3 的提交还没有跑过。 | 有结果后查看 `debug-macos-pictures`。 |
