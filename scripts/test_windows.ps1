@@ -356,6 +356,8 @@ $f.Show()
                         if ($otherHwnd -eq [IntPtr]::Zero) { Start-Sleep -Milliseconds 100 }
                     }
                     if ($otherHwnd -eq [IntPtr]::Zero) { throw 'Focus target window did not appear within 15s' }
+                    # It takes the keyboard by itself once more when it has started.
+                    Start-Sleep -Milliseconds 2000
                 }
 
                 for ($iter = 1; $iter -le 10; $iter++) {
@@ -456,6 +458,8 @@ $f.Show()
                                 Start-Sleep -Milliseconds 180
                                 Set-WindowInFront $hwnd
                                 Start-Sleep -Milliseconds 200
+                                $front = [AlbumenUiWin32]::GetForegroundWindow()
+                                if ($front -ne $hwnd) { Set-WindowInFront $hwnd }
                                 $ci = Get-WindowClientInfo $hwnd
                                 $base = Read-QuickSample $ci $layout
                                 if (-not [AlbumenUiWin32]::SendKey(0x20, $false)) { throw 'SendInput Space down failed' }

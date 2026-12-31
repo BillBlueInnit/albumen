@@ -87,7 +87,7 @@ function Save-SidebarFrames {
             $last = @($edges)[$i]
             $frames[$i].Bitmap.Save((Join-Path $OutDir ('sidebar-{0}-{1:D2}.png' -f $Name, $i)), [System.Drawing.Imaging.ImageFormat]::Png)
         }
-        if ($moving -lt 4) { Write-Output "::warning::Only $moving positions of the sidebar were seen ($Name)" }
+        if ($moving -lt 3) { throw "The sidebar jumped to its place without moving ($Name)" }
     } finally {
         foreach ($frame in $frames) { $frame.Graphics.Dispose(); $frame.Bitmap.Dispose() }
     }

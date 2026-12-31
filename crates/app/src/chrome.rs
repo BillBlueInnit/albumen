@@ -322,12 +322,14 @@ impl AppChrome {
             });
         });
         let animations = Rc::clone(&self.animations);
-        // The toolkit answers to the same message, and has the last word if this comes first.
-        chrome.set_on_focus(move || {
-            if animations.get() == AnimationSetting::On {
-                let _ = slint::invoke_from_event_loop(|| keep_animations(AnimationSetting::On));
-            }
-        });
+        // The toolkit answers to the same message, and has the last word if this comes first. A
+        // window that has just been shown has the keyboard before anybody could ask for it.
+        let keep = move || {
+            let setting = animations.get();
+            let _ = slint::invoke_from_event_loop(move || keep_animations(setting));
+        };
+        keep();
+        chrome.set_on_focus(keep);
         *self.live_chrome.borrow_mut() = Some(chrome);
         status
     }
