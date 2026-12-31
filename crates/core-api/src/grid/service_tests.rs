@@ -73,6 +73,22 @@ fn folders(roots: &[&Path], auto_scan: AutoScanSetting) -> LibraryFolders {
     }
 }
 
+/// Keep the configured path (possibly through a symlink) as test input.
+/// Compare library output with the resolved directory. On Windows the
+/// scanner also removes the verbatim prefix added by canonicalize.
+fn expected_root(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        albumen_scan::VolumeTracker::resolve_root(path)
+            .unwrap()
+            .root_path
+    }
+    #[cfg(not(windows))]
+    {
+        path.canonicalize().unwrap()
+    }
+}
+
 fn config(paths: &EnginePaths, roots: &[&Path]) -> LibraryConfig {
     LibraryConfig {
         paths: paths.clone(),
@@ -428,7 +444,7 @@ fn folders_can_be_added_and_removed_while_the_library_is_open() {
     assert!(
         handle
             .local_path(0)
-            .is_some_and(|path| path.starts_with(&b))
+            .is_some_and(|path| path.starts_with(expected_root(&b)))
     );
     handle.shutdown();
 }
@@ -518,6 +534,8 @@ fn collections_share_one_timeline() {
 
     let albums = handle.albums();
     assert_eq!(albums.len(), 2);
+    let photos = expected_root(&photos);
+    let trip = photos.join("旅行/第一天");
     let direct = albums.iter().find(|a| a.path == photos).unwrap();
     let nested = albums.iter().find(|a| a.path == trip).unwrap();
     assert_eq!(direct.count, 1);
@@ -575,6 +593,7 @@ fn a_live_photo_is_one_photo_with_a_moving_part() {
     let (mut handle, events) = CoreHandle::start_library(config(&paths, &[&photos]));
     wait_for_scan(&mut handle, &events);
 
+    let resolved = expected_root(&photos);
     let mut shown = handle.query_items(0, usize::MAX);
     shown.sort_by(|a, b| a.filename.cmp(&b.filename));
     let kinds: Vec<_> = shown
@@ -592,14 +611,14 @@ fn a_live_photo_is_one_photo_with_a_moving_part() {
     );
     assert_eq!(
         handle.live_clip(shown[0].id),
-        Some((photos.join("IMG_1.MOV"), None))
+        Some((resolved.join("IMG_1.MOV"), None))
     );
     assert_eq!(handle.live_clip(shown[1].id), None);
     let len = live_movie().len() as u64;
     assert_eq!(
         handle.live_clip(shown[2].id),
         Some((
-            photos.join("motion.jpg"),
+            resolved.join("motion.jpg"),
             Some(model::ByteRange {
                 offset: movie_at,
                 len
@@ -610,7 +629,7 @@ fn a_live_photo_is_one_photo_with_a_moving_part() {
     // Whoever deletes the photo deletes its movie. Here that happens elsewhere.
     let movies =
         crate::dedupe::DedupeService::live_movies(&paths.index_db_path(), &[shown[0].id]).unwrap();
-    assert_eq!(movies[&shown[0].id].path, photos.join("IMG_1.MOV"));
+    assert_eq!(movies[&shown[0].id].path, resolved.join("IMG_1.MOV"));
     fs::remove_file(photos.join("IMG_1.JPG")).unwrap();
     handle.send(CoreCommand::Rescan(ScanScope {
         full: true,
@@ -670,7 +689,7 @@ fn empty_scope_without_consent_never_scans_or_retires_existing_volumes() {
     assert_eq!(volumes.len(), 1);
     assert_eq!(
         PathBuf::from(&volumes[0].mount_point),
-        photos,
+        expected_root(&photos),
         "empty unconsented scope must not retire existing volume"
     );
     let stored = reader.get_item_by_id(item.id).unwrap().unwrap();
