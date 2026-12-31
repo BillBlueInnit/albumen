@@ -90,7 +90,8 @@ fn light(hwnd: HWND) -> Option<Light> {
             )
         })
     })??;
-    let white = sdr_white(monitor).unwrap_or(200.);
+    // A guessed white can make the overlay flash brighter than the SDR photo below it.
+    let white = sdr_white(monitor)?;
     (peak.is_finite() && peak > 0.).then_some(Light { white, peak })
 }
 
@@ -275,12 +276,25 @@ impl Surface {
     ) -> windows::core::Result<()> {
         self.scaled = None;
         self.photo = None;
+        // The display may have changed while the photo was being decoded.
+        let light = light(self.hwnd)
+            .filter(|light| light.peak > light.white)
+            .ok_or_else(windows::core::Error::empty)?;
+        self.upload(width, height, pixels, light.white)
+    }
+
+    fn upload(
+        &mut self,
+        width: u32,
+        height: u32,
+        pixels: &[u16],
+        white: f32,
+    ) -> windows::core::Result<()> {
         let fits = (1..=MAX_SIDE).contains(&width) && (1..=MAX_SIDE).contains(&height);
         // Check both sides before multiplying, including on 32-bit Windows.
         if !fits || pixels.len() != width as usize * height as usize * 4 {
             return Err(windows::core::Error::empty());
         }
-        let white = light(self.hwnd).map_or(SCRGB_WHITE, |light| light.white);
         let table = times(white / SCRGB_WHITE);
         let mut scaled: Vec<u16> = pixels
             .iter()
@@ -584,10 +598,23 @@ mod tests {
         }
         .expect("window");
         let mut surface = Surface::on(hwnd.0 as isize, D3D_DRIVER_TYPE_WARP).expect("surface");
-        assert!(surface.set_photo(u32::MAX, u32::MAX, &[]).is_err());
+        assert!(
+            surface
+                .upload(u32::MAX, u32::MAX, &[], SCRGB_WHITE)
+                .is_err()
+        );
         // Four times as bright as the interface.
         let pixel = [4., 2., 1., 1.].map(f32_to_half);
-        surface.set_photo(8, 6, &pixel.repeat(48)).expect("photo");
+        let pixels = pixel.repeat(48);
+        let white = if let Some(light) = light(hwnd).filter(|light| light.peak > light.white) {
+            surface.set_photo(8, 6, &pixels).expect("photo");
+            light.white / SCRGB_WHITE
+        } else {
+            // Exercise the full brightness conversion on SDR-only CI with a known white.
+            assert!(surface.set_photo(8, 6, &pixels).is_err());
+            surface.upload(8, 6, &pixels, 200.).expect("photo");
+            200. / SCRGB_WHITE
+        };
         let view = View {
             photo: [0., 0., 64., 48.],
             cutouts: vec![([8., 8., 16., 16.], 2., 1.), ([40., 8., 16., 16.], 2., 0.5)],
@@ -631,7 +658,6 @@ mod tests {
             rows
         };
         let at = |x: usize, y: usize| [0, 1, 2, 3].map(|i| half_to_f32(rows[y][x * 4 + i]));
-        let white = light(hwnd).map_or(1., |light| light.white / SCRGB_WHITE);
         let near = |a: [f32; 4], b: [f32; 4]| {
             let off = (0..4).map(|i| (a[i] - b[i]).abs()).fold(0., f32::max);
             assert!(off < 0.03 * white, "{a:?} is not {b:?}");
