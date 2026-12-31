@@ -1007,3 +1007,103 @@ fn the_strip_glides_with_the_arrow_keys_in_the_viewer_and_in_the_settings() {
     frames(&window, 20);
     assert_eq!(glides("settings"), in_viewer);
 }
+
+/// The bright version of a photo lies above the window, so it may only be there while nothing
+/// else is, and has to leave room for the controls.
+#[test]
+fn the_light_of_a_photo_waits_for_it_and_makes_way() {
+    use slint::Model;
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    platform::set_platform(Box::new(TestPlatform(window.clone()))).expect("software backend");
+    let ui = AppWindow::new().unwrap();
+    chrome::apply_desktop_style(&ui, UiLocale::En);
+    ui.global::<Metrics>().set_reduced_motion(false);
+    ui.show().unwrap();
+    window.set_size(LogicalSize::new(1000., 700.));
+    let state = ui.global::<ViewerState>();
+    let told: Rc<RefCell<Option<crate::PhotoLight>>> = Rc::default();
+    let seen = told.clone();
+    state.on_place_light(move |light| {
+        seen.replace(Some(light));
+    });
+    let strength = || told.borrow().as_ref().map_or(0., |light| light.strength);
+    let picture = slint::SharedPixelBuffer::<Rgb8Pixel>::new(100, 70);
+    state.set_image(slint::Image::from_rgb8(picture));
+    state.set_has_image(true);
+    state.set_image_w(1000.);
+    state.set_image_h(700.);
+    state.set_source_w(120.);
+    state.set_source_h(120.);
+    state.set_has_next(true);
+    frames(&window, 2);
+    state.set_open(true);
+    state.set_has_light(true);
+    frames(&window, 6);
+    assert_eq!(strength(), 0., "the photo is still on its way");
+    frames(&window, 40);
+    let half = strength();
+    assert!(half > 0. && half < 1., "it comes up slowly: {half}");
+    frames(&window, 60);
+    assert_eq!(strength(), 1.);
+    let holes = |light: &crate::PhotoLight| -> Vec<_> {
+        let holes = light.holes.iter();
+        holes.filter(|h| h.opacity > 0. && h.width > 0.).collect()
+    };
+    // The bars leave by themselves after a second, and the light takes their place.
+    let light = told.borrow().clone().expect("light");
+    assert_eq!((light.x, light.y), (0., 0.));
+    assert_eq!((light.width, light.height), (1000., 700.));
+    assert!(holes(&light).is_empty(), "{:?}", holes(&light));
+    for x in [500., 540., 580.] {
+        window.dispatch_event(WindowEvent::PointerMoved {
+            position: LogicalPosition::new(x, 350.),
+        });
+        frames(&window, 20);
+    }
+    let light = told.borrow().clone().expect("light");
+    assert_eq!(light.strength, 1.);
+    let there = holes(&light);
+    let covers = |x: f32, y: f32| {
+        let is_in = |h: &crate::PhotoHole| {
+            (h.x..h.x + h.width).contains(&x) && (h.y..h.y + h.height).contains(&y)
+        };
+        there.iter().any(is_in)
+    };
+    assert!(
+        covers(20., 28.) && covers(980., 28.),
+        "both bars: {there:?}"
+    );
+    assert!(covers(962., 350.), "the button for the next photo");
+    assert!(!covers(38., 350.), "there is no photo before this one");
+    assert!(!covers(500., 350.));
+
+    // Whatever else happens, it is gone within a frame, and comes back afterwards.
+    let is_gone = |why: &str| {
+        frames(&window, 1);
+        assert_eq!(strength(), 0., "{why}");
+    };
+    let comes_back = |why: &str| {
+        frames(&window, 90);
+        assert_eq!(strength(), 1., "{why}");
+    };
+    ui.global::<Library>().set_dialog(LibraryDialog::Recycle);
+    is_gone("below a dialog");
+    ui.global::<Library>().set_dialog(LibraryDialog::None);
+    comes_back("the dialog has closed");
+    state.set_page_moves(true);
+    state.set_page(state.get_page() + 1.);
+    is_gone("while the photo moves");
+    comes_back("the photo has arrived");
+    state.set_status("Loading…".into());
+    is_gone("below a message");
+    state.set_status(Default::default());
+    comes_back("the message has gone");
+    ui.set_status_text("Saved".into());
+    frames(&window, 20);
+    let light = told.borrow().clone().expect("light");
+    assert_eq!(light.strength, 1.);
+    let toast = holes(&light).into_iter().any(|h| h.y > 600. && h.x < 500.);
+    assert!(toast, "a message below leaves a hole: {:?}", holes(&light));
+    state.set_open(false);
+    is_gone("the viewer closes");
+}

@@ -23,7 +23,7 @@ import { DedupeState, DedupeView, DedupeMode, DedupeMemberItem, DedupeGroupItem 
 import { MetaState, MetadataEditor, InfoLine, Plot, MetadataFilterMode, MetadataSectionItem, MetadataFieldItem } from "viewer/metadata-editor.slint";
 import { EditState, EditTool } from "viewer/edit-state.slint";
 import { PhotoEditor } from "viewer/photo-editor.slint";
-import { ViewerState } from "viewer/viewer-state.slint";
+import { ViewerState, PhotoLight, PhotoHole } from "viewer/viewer-state.slint";
 import { PhotoViewer } from "viewer/viewer.slint";
 import { QuickView } from "viewer/quick-view.slint";
 import { Periods, PeriodLevel, PeriodCard, PeriodHeading, PeriodOverview } from "pages/periods.slint";
@@ -37,7 +37,7 @@ export {
     Theme, Metrics, Pointer, Peek, PeekKind, AlbumLook, LookPicture, ViewerBackground, DesktopStyle, Library, LibraryDialog, AppView, CardItem, NavItem, FolderPicker, FolderRow, GridState,
     TileData, HeaderData, MediaBadgeKind, SearchState, SettingsState, RootItem, StorageState, StoragePhase, BatchInfoState, BatchInfoPhase, DedupeState, DedupeMode,
     DedupeMemberItem, DedupeGroupItem, MetaState, InfoLine, Plot, MetadataFilterMode, MetadataSectionItem, MetadataFieldItem,
-    Periods, PeriodLevel, PeriodCard, PeriodHeading, EditState, EditTool, ViewerState, StripItem, CloudState, HydrationOverlayPhase, TimeShiftState, TimeShiftDiffItem, DiagnosticsState,
+    Periods, PeriodLevel, PeriodCard, PeriodHeading, EditState, EditTool, ViewerState, PhotoLight, PhotoHole, StripItem, CloudState, HydrationOverlayPhase, TimeShiftState, TimeShiftDiffItem, DiagnosticsState,
 }
 
 export component AppWindow inherits Window {
@@ -660,6 +660,8 @@ export component AppWindow inherits Window {
         drop-shadow-blur: 16px;
         drop-shadow-offset-y: 4px;
         drop-shadow-color: Theme.shadow;
+        private property <PhotoHole> place: { x: self.x, y: self.y, width: self.width, height: self.height, radius: self.border-radius, opacity: self.shown > 0.01 ? self.shown : 0 };
+        changed place => { ViewerState.toast-hole = self.place; }
         message := Label {
             x: 18px;
             width: parent.width - 36px;
@@ -671,11 +673,13 @@ export component AppWindow inherits Window {
         }
     }
 
+    private property <string> tip-text: Tip.text;
+    changed tip-text => { if self.tip-text == "" { ViewerState.tip-hole.opacity = 0; } }
     // The label of an icon button the pointer rests on.
     if Tip.text != "" : Rectangle {
         private property <float> shown: 0;
         animate shown { duration: Motion.effects-fast; easing: Motion.effects-curve; }
-        init => { if self.shown == 0 { self.shown = 1; } }
+        init => { ViewerState.tip-hole = self.place; if self.shown == 0 { self.shown = 1; } }
         opacity: self.shown;
         width: tip.preferred-width + 18px + (Tip.keys == "" ? 0px : keys.preferred-width + 10px);
         height: 30px;
@@ -688,6 +692,8 @@ export component AppWindow inherits Window {
         drop-shadow-blur: 8px;
         drop-shadow-offset-y: 2px;
         drop-shadow-color: Theme.shadow;
+        private property <PhotoHole> place: { x: self.x, y: self.y, width: self.width, height: self.height, radius: self.border-radius, opacity: self.shown };
+        changed place => { ViewerState.tip-hole = self.place; }
         tip := Label { x: 9px; text: Tip.text; font-size: Metrics.font-size-caption; color: Theme.tooltip-text; }
         keys := Caption { x: parent.width - self.width - 9px; text: Tip.keys; }
     }

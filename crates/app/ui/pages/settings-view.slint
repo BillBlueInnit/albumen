@@ -58,6 +58,8 @@ export global SettingsState {
     callback set-filmstrip(int);
     callback set-quick-look(int);
     callback set-language(int);
+    in property <bool> hdr-photos: true;
+    callback toggle-hdr();
     callback toggle-high-contrast();
     callback remove-folder(int);
     callback enable-integration();
@@ -494,6 +496,19 @@ export component SettingsView inherits Flickable {
                 window-height: root.window-height;
                 page-top: root.absolute-position.y;
                 page-bottom: root.absolute-position.y + root.height;
+            }
+            Row {
+                icon: "contrast";
+                title: @tr("HDR photos");
+                description: @tr("Shows their highlights brighter than the rest, if the screen has HDR turned on.");
+                Trailing {
+                    Switch {
+                        name: @tr("HDR photos");
+                        checked: SettingsState.hdr-photos;
+                        is-enabled: !SettingsState.read-only;
+                        clicked => { SettingsState.toggle-hdr(); }
+                    }
+                }
             }
             Row {
                 icon: "general";

@@ -116,6 +116,9 @@ pub struct AppSettings {
     pub filmstrip: FilmstripSetting,
     #[serde(default)]
     pub quick_look: QuickLookSetting,
+    /// HDR photos may be brighter than the interface on a screen that can do it.
+    #[serde(default = "default_true")]
+    pub hdr_photos: bool,
     #[serde(default)]
     pub update_channel: UpdateChannel,
     #[serde(default)]
@@ -146,6 +149,7 @@ impl Default for AppSettings {
             animations: AnimationSetting::default(),
             filmstrip: FilmstripSetting::default(),
             quick_look: QuickLookSetting::default(),
+            hdr_photos: true,
             update_channel: UpdateChannel::Stable,
             locale: None,
             library_roots: Vec::new(),

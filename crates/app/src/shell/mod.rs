@@ -17,6 +17,7 @@ pub(crate) mod editor;
 mod folders;
 mod hydration;
 mod library;
+mod light;
 mod metadata;
 mod peek;
 mod periods;
@@ -138,6 +139,7 @@ pub(crate) struct AppShell {
     sample: sample::Sample,
     look: album_look::Look,
     peek: peek::Peek,
+    light: light::Light,
     viewer_clear_timer: Timer,
     viewer_reduce_timer: Timer,
     screen: window::Screen,
@@ -225,6 +227,7 @@ impl AppShell {
             sample: sample::Sample::default(),
             look: album_look::Look::default(),
             peek: peek::Peek::default(),
+            light: light::Light::default(),
             viewer_clear_timer: Timer::default(),
             viewer_reduce_timer: Timer::default(),
             screen: window::Screen::default(),
@@ -299,6 +302,7 @@ impl AppShell {
         let shell = ACTIVE_SHELL.take()?;
         // It uses the connection of the window, which is still open.
         shell.touchpad.stop();
+        shell.light.stop();
         shell.swipe_timer.stop();
         shell.viewer_clear_timer.stop();
         shell.viewer_reduce_timer.stop();
@@ -402,6 +406,7 @@ fn start_task<T: Send + 'static>(
 
 fn wire(ui: &AppWindow) {
     window::wire(ui);
+    light::wire(ui);
     timeline::wire(ui);
     browse::wire(ui);
     folders::wire(ui);

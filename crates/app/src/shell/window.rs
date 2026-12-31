@@ -24,6 +24,7 @@ impl AppShell {
     pub(crate) fn screen_changed(&self) {
         self.screen.center.set(None);
         self.check_screen();
+        self.light_again();
     }
 
     /// Decodes for the colors of another screen if the window was moved there. Windows tells when

@@ -1,6 +1,6 @@
 //! macOS desktop services behind safe APIs (ADR 0022, ADR 0025).
 //!
-//! `image`, `trash`, `dialog`, `window`, `playback`, `process` and `open_files` call the system's Objective-C and C
+//! `hdr`, `image`, `trash`, `dialog`, `window`, `playback`, `process` and `open_files` call the system's Objective-C and C
 //! interfaces and may contain `unsafe`. Every other module forbids it.
 //! On other targets this crate is empty.
 #![deny(unsafe_op_in_unsafe_fn)]
@@ -8,6 +8,7 @@
 
 pub mod dialog;
 pub mod finder;
+pub mod hdr;
 pub mod image;
 pub mod mounts;
 pub mod open_files;

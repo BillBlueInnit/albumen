@@ -290,6 +290,9 @@ msgstr "绿色"
 msgid "Grey"
 msgstr "中性灰"
 
+msgid "HDR photos"
+msgstr "HDR 照片"
+
 msgid "Height in pixels"
 msgstr "高度（像素）"
 
@@ -715,6 +718,9 @@ msgstr "展开相册"
 
 msgid "Show in Folder"
 msgstr "在文件夹中显示"
+
+msgid "Shows their highlights brighter than the rest, if the screen has HDR turned on."
+msgstr "在打开了 HDR 的屏幕上，高光比界面更亮。"
 
 msgid "Similar Photos"
 msgstr "相似照片"

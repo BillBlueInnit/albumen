@@ -10,6 +10,7 @@
 pub mod activate;
 pub mod clock;
 pub mod desktop;
+pub mod hdr;
 pub mod heif;
 pub mod ipc;
 pub mod memory;

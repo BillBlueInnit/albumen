@@ -499,7 +499,7 @@ impl ViewerController {
     }
 
     /// The shorter side of a photo that fits the window is never longer than this.
-    fn screen_edge(&self) -> Option<u32> {
+    pub(crate) fn screen_edge(&self) -> Option<u32> {
         let edge = self
             .viewport
             .viewport_width

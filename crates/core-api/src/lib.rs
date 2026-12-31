@@ -27,6 +27,7 @@ mod disks;
 pub mod editor;
 pub mod engine;
 pub mod grid;
+pub mod hdr;
 pub mod ipc;
 pub mod live;
 pub mod metadata_api;

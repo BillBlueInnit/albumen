@@ -20,6 +20,8 @@ export global Motion {
     // are never seen through each other.
     out property <duration> effects-out: 60ms;
     out property <duration> handover: 30ms;
+    // The highlights of an HDR photo open up like an eye does.
+    out property <duration> glow: 500ms;
     // A quick look follows the key. It is there at once and leaves even faster.
     out property <duration> look: Metrics.reduced-motion ? 80ms : 150ms;
     out property <duration> look-away: Metrics.reduced-motion ? 80ms : 110ms;

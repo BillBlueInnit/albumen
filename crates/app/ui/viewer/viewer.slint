@@ -7,7 +7,7 @@ import { Glyph } from "../widgets/glyph.slint";
 import { IconButton, Button, ButtonKind, MenuPanel, MenuEntry, Pressable } from "../widgets/controls.slint";
 import { MetaState, MetadataEditor } from "metadata-editor.slint";
 import { Filmstrip } from "filmstrip.slint";
-import { ViewerState } from "viewer-state.slint";
+import { ViewerState, PhotoLight } from "viewer-state.slint";
 import { EditStage } from "edit-stage.slint";
 import { Glass, GlassText, CornerBar } from "glass.slint";
 
@@ -225,6 +225,39 @@ export component PhotoViewer inherits FocusScope {
     // come with the pictures of the screen, and the way back when the next photo takes over.
     private property <length> swipe: ViewerState.swipe;
     animate swipe { duration: ViewerState.swiping ? Motion.spatial-fast / 5 : Motion.spatial-fast; easing: Motion.effects-curve; }
+
+    // The light of an HDR photo comes up slowly once the photo has arrived, and is gone at once
+    // when anything else happens. Until then, and below the controls, the same photo is SDR.
+    private property <bool> has-menu;
+    private property <bool> settled: root.fit-x == ViewerState.image-x && root.fit-y == ViewerState.image-y
+        && root.fit-w == ViewerState.image-w && root.fit-h == ViewerState.image-h && !root.dragging;
+    private property <bool> glows: ViewerState.has-light && ViewerState.has-image && root.enabled && !root.lends-photo
+        && !ViewerState.is-video && ViewerState.status == "" && !root.has-menu
+        && root.morph >= 0.999 && root.shown >= 0.999 && root.alive == 0
+        && root.paged == ViewerState.page && root.swipe == 0px && (ViewerState.light-follows || root.settled);
+    private property <float> glow: root.glows ? 1 : 0;
+    animate glow { duration: root.glows ? Motion.glow : 0ms; easing: Motion.effects-curve; }
+    private property <PhotoLight> light: ViewerState.has-light ? {
+        strength: root.glow,
+        x: root.fit-x,
+        y: root.fit-y,
+        width: root.fit-w,
+        height: root.fit-h,
+        holes: [
+            { x: left-bar.x, y: left-bar.y, width: left-bar.width, height: left-bar.height, radius: left-bar.border-radius, opacity: root.controls-opacity },
+            { x: right-bar.x, y: right-bar.y, width: right-bar.width, height: right-bar.height, radius: right-bar.border-radius, opacity: root.controls-opacity },
+            { x: 16px, y: (root.height - 44px) / 2, width: 44px, height: 44px, radius: 22px, opacity: ViewerState.has-prev && !root.tiny ? root.controls-opacity : 0 },
+            { x: root.width - 60px - root.info-room, y: (root.height - 44px) / 2, width: 44px, height: 44px, radius: 22px, opacity: ViewerState.has-next && !root.tiny ? root.controls-opacity : 0 },
+            { x: strip.x, y: strip.y, width: strip.width, height: strip.height, radius: Metrics.radius-overlay, opacity: root.has-strip ? root.controls-opacity : 0 },
+            { x: root.width - (root.info-width + root.info-margin) * root.info-out, y: right-bar.y + right-bar.height + 8px, width: root.info-width,
+                height: max(0px, root.height - right-bar.y - right-bar.height - 8px - root.info-margin), radius: Metrics.radius-overlay, opacity: root.info-out > 0.001 ? 1 : 0 },
+            { x: root.width - root.room-right, y: 0px, width: root.room-right, height: Metrics.toolbar-height, radius: 0px, opacity: root.buttons-opacity },
+            ViewerState.tip-hole,
+            ViewerState.toast-hole,
+        ],
+    // Also read without a light. An animation that nobody has read before starts at its end.
+    } : { strength: root.glow };
+    changed light => { if ViewerState.has-light { ViewerState.place-light(self.light); } }
 
     // The controls leave after a moment without pointer movement.
     private property <bool> resting;
@@ -721,6 +754,8 @@ export component PhotoViewer inherits FocusScope {
                         label: @tr("Pair as Live Photo");
                         clicked => { candidate.show(); }
                     }
+                    private property <bool> has-menu: candidate.is-open;
+                    changed has-menu => { root.has-menu = self.has-menu; }
                     candidate := PopupWindow {
                         close-policy: PopupClosePolicy.close-on-click-outside;
                         x: parent.width - self.width;
@@ -757,6 +792,8 @@ export component PhotoViewer inherits FocusScope {
                         clicked => { halves.show(); }
                     }
                     // The two halves of a Live Photo.
+                    private property <bool> has-menu: halves.is-open;
+                    changed has-menu => { root.has-menu = self.has-menu; }
                     halves := PopupWindow {
                         close-policy: PopupClosePolicy.close-on-click-outside;
                         x: parent.width - self.width;

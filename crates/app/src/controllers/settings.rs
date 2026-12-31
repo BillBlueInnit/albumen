@@ -178,6 +178,10 @@ impl SettingsController {
         self.set_option(|settings| &mut settings.quick_look, value)
     }
 
+    pub(crate) fn set_hdr_photos(&mut self, value: bool) -> Result<(), SettingsError> {
+        self.set_option(|settings| &mut settings.hdr_photos, value)
+    }
+
     /// Without a language, the one of the system is used.
     pub(crate) fn set_language(&mut self, value: Option<String>) -> Result<(), SettingsError> {
         self.set_option(|settings| &mut settings.locale, value)

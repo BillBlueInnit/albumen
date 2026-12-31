@@ -2,12 +2,40 @@
 // Quick Look and the editor show the same photo.
 import { StripItem } from "filmstrip.slint";
 
+// A control above the photo, in the window.
+export struct PhotoHole {
+    x: length,
+    y: length,
+    width: length,
+    height: length,
+    radius: length,
+    opacity: float,
+}
+
+// Where the light of an HDR photo belongs, and how much of it there is.
+export struct PhotoLight {
+    strength: float,
+    x: length,
+    y: length,
+    width: length,
+    height: length,
+    holes: [PhotoHole],
+}
+
 export global ViewerState {
     in property <bool> open;
     in property <bool> quick;
     out property <bool> full-view: self.open && !self.quick;
     in property <bool> has-image;
     in property <image> image;
+    // The light of the open photo can be shown (`src/shell/light.rs`). It lies above everything
+    // in the window, so whatever covers the photo has to be told as a hole.
+    in property <bool> has-light;
+    // It keeps up with a photo that is moved. Otherwise it waits until the photo rests.
+    in property <bool> light-follows;
+    in-out property <PhotoHole> tip-hole;
+    in-out property <PhotoHole> toast-hole;
+    callback place-light(PhotoLight);
     in property <image> detail;
     in property <float> detail-x;
     in property <float> detail-y;

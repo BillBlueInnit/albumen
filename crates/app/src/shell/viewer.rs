@@ -538,6 +538,7 @@ impl AppShell {
         self.plays_when_shown.set(false);
         self.video.close(&ui);
         ui.global::<ViewerState>().set_quick(hint.quick);
+        self.put_out();
         stand_still(&ui);
         let size = ui.window().size().to_logical(ui.window().scale_factor());
         let (snapshot, ready) = {
@@ -623,6 +624,7 @@ impl AppShell {
         self.sync_viewer_item(ui);
         self.check_suggestion(ui, path);
         self.load_previews_around();
+        self.light_up(path);
         if is_video(path) {
             self.update_metadata(|m| m.clear_target(""));
         } else {
@@ -756,6 +758,7 @@ impl AppShell {
             return;
         }
         let leaving = Leaving::of(&ui);
+        self.put_out();
         let state = ui.global::<ViewerState>();
         state.set_animate_zoom(false);
         state.set_candidate(SharedString::default());
@@ -849,6 +852,7 @@ impl AppShell {
         let Some(ui) = self.ui.upgrade() else {
             return;
         };
+        self.put_out();
         // Go back to the tile of the photo that is shown now.
         let quick = ui.global::<ViewerState>().get_quick();
         let looked_at = self.peek.take_tile().filter(|_| quick);

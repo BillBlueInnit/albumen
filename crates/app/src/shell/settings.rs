@@ -247,6 +247,7 @@ impl AppShell {
         state.set_integration_enabled(settings.shell_integration_enabled);
         state.set_stale_exe_warning(stale_warning.into());
         state.set_check_on_startup(settings.check_updates_on_startup);
+        state.set_hdr_photos(settings.hdr_photos);
         state.set_update_channel(index_of(&CHANNELS, &settings.update_channel));
         state.set_update_checking(update.checking);
         state.set_update_available(update.confirm_visible);
@@ -547,6 +548,12 @@ pub(super) fn wire(ui: &AppWindow) {
     state.on_set_quick_look(|index| {
         with_settings(|s| {
             let _ = s.set_quick_look(option_at(&QUICK_LOOKS, index));
+        });
+    });
+    state.on_toggle_hdr(|| {
+        with_settings(|s| {
+            let next = !s.settings().hdr_photos;
+            let _ = s.set_hdr_photos(next);
         });
     });
     state.on_set_language(|index| {

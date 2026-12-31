@@ -15,6 +15,7 @@
 //!   (`ThreadPowerThrottling`) RAII guard with graceful Win10 fallback.
 //! * `clock` — the user's time zone.
 //! * `playback` — `IMFMediaEngine` playback into D3D11 textures.
+//! * `hdr`   — a scRGB swap chain above the window for photos with HDR.
 //!
 //! Planned modules (add as milestones need them):
 //! * `shell`  — `IShellItemImageFactory` thumbnails (cloud placeholders),
@@ -46,6 +47,8 @@ pub mod clock;
 pub mod crash;
 pub mod file_ops;
 pub mod fs;
+#[cfg(windows)]
+pub mod hdr;
 pub mod ipc;
 #[cfg(windows)]
 pub mod playback;
