@@ -1318,6 +1318,55 @@ mod tests {
     }
 
     #[test]
+    fn a_consumed_prefetch_cannot_be_adopted_after_cache_eviction() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let first = PathBuf::from("first.jpg");
+        let next = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/albumen-256.png");
+        let mut vc = ViewerController::new(None);
+        vc.begin_open_async(
+            first.clone(),
+            vec![first, next.clone()],
+            SourceRect::default(),
+            None,
+            800.,
+            600.,
+        );
+        let (send, results) = mpsc::channel();
+        let (resume, paused) = mpsc::channel::<()>();
+        let paused = Mutex::new(paused);
+        vc.attach_worker(Arc::new(move |result| {
+            let prefetch = result.kind == WorkerJobKind::Prefetch;
+            let _ = send.send(result);
+            if prefetch {
+                // The UI can consume the result before the worker returns from delivery.
+                let _ = paused.lock().unwrap().recv();
+            }
+        }));
+        vc.kick_neighbor_prefetch();
+        let result = results.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(result.kind, WorkerJobKind::Prefetch);
+        assert!(vc.apply_worker_result(result).is_none());
+        assert!(vc.frame_cache.contains_key(&next));
+
+        // The 256 px frame no longer fits the cache after the viewport shrinks.
+        vc.set_viewport_size(120., 100.);
+        let action = vc.navigate_async(1, None, Pace::Step);
+        drop(resume);
+        assert!(matches!(action, NavigateAction::Loading));
+        assert!(!vc.frame_cache.contains_key(&next));
+        assert_eq!(
+            vc.adopted, None,
+            "this prefetch has already delivered its only result"
+        );
+        let retry = results.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(retry.kind, WorkerJobKind::Active);
+        assert_eq!(retry.path, next);
+        assert!(vc.apply_worker_result(retry).unwrap().is_ok());
+    }
+
+    #[test]
     fn a_neighbour_that_is_already_being_decoded_is_shown_when_it_arrives() {
         let paths: Vec<PathBuf> = (0..5).map(|n| format!("/none/{n}.jpg").into()).collect();
         let mut vc = ViewerController::new(None);
