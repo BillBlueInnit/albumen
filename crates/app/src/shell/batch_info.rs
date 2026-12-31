@@ -41,7 +41,7 @@ impl AppShell {
         let Some(paths) = self.paths.clone().filter(|_| !ids.is_empty()) else {
             return;
         };
-        self.spawn_task(
+        self.look_up(
             "albumen-info-items",
             move || {
                 let items = info_items(&paths.index_db_path(), &ids).unwrap_or_default();

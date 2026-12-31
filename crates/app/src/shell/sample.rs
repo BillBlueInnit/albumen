@@ -45,7 +45,7 @@ impl AppShell {
         state.set_sample(picture(LANDSCAPE, SMALL.0, SMALL.1));
         state.set_has_sample(true);
         // Large enough for the whole window, which takes a moment.
-        self.spawn_task(
+        self.look_up(
             "albumen-sample",
             || paint(LANDSCAPE, LARGE.0, LARGE.1),
             |shell, pixels| {

@@ -23,7 +23,7 @@ impl AppShell {
         state.set_is_portable(paths.is_portable);
         state.set_place(shown(&paths.data_dir));
         state.set_unused_place(paths.unused_data.as_deref().map(shown).unwrap_or_default());
-        self.spawn_task(
+        self.look_up(
             "albumen-storage-info",
             move || {
                 let other = paths.other_mode();
@@ -197,7 +197,7 @@ impl AppShell {
     }
 
     fn open_project_page(&self) {
-        self.spawn_task(
+        self.look_up(
             "albumen-open-url",
             || open_url(REPOSITORY).is_ok(),
             |shell, opened| {

@@ -50,6 +50,7 @@ pub mod ipc;
 #[cfg(windows)]
 pub mod playback;
 pub mod power;
+pub mod process;
 pub mod shell_reg;
 pub mod shell_thumb;
 pub mod touchpad;

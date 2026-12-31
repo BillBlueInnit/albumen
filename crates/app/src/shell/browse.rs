@@ -32,7 +32,7 @@ const COVER_SIZE: f32 = 204.0;
 const MAX_HISTORY: usize = 50;
 /// How long after the last picture arrived, or another page was opened, memory is given
 /// back. Going back and forth within this time is as quick as ever.
-const REST_AFTER: Duration = Duration::from_secs(8);
+const REST_AFTER: Duration = Duration::from_secs(2);
 /// Folders in the row above the photos. No window is wide enough for more.
 const MAX_FOLDER_CHIPS: usize = 30;
 /// Subfolders in the navigation. The page of the folder offers all of them.
@@ -881,7 +881,7 @@ impl AppShell {
             grid.local_path(index)
         });
         if let Some(path) = path {
-            self.spawn_task(
+            self.look_up(
                 "albumen-show-in-folder",
                 move || show_in_folder(&path).is_ok(),
                 |shell, shown| {

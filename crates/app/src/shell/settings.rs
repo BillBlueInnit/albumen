@@ -454,7 +454,7 @@ impl AppShell {
                 .then(|| s.settings().update_channel);
         });
         if let Some(channel) = channel {
-            self.spawn_task(
+            self.look_up(
                 "albumen-update-check",
                 move || {
                     updater::check_for_update(albumen_core_api::VERSION, channel)
@@ -479,7 +479,7 @@ impl AppShell {
                 .map(|release| (release, s.paths().cache_dir.clone()));
         });
         if let Some((release, cache_dir)) = request {
-            self.spawn_task(
+            self.look_up(
                 "albumen-update-download",
                 move || stage_update(&release, &cache_dir, &exe),
                 |shell, result| {

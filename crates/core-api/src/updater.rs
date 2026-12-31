@@ -12,6 +12,7 @@ use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use semver::Version;
@@ -324,7 +325,7 @@ pub fn check_for_update(
     };
     validate_https_url(&url, ALLOWED_HTTPS_HOSTS)?;
 
-    let agent = build_agent()?;
+    let agent = build_agent(CHECK_TAKES)?;
     let headers = [
         ("Accept", "application/vnd.github+json"),
         ("X-GitHub-Api-Version", "2022-11-28"),
@@ -510,7 +511,7 @@ pub fn download_and_verify_update(
     let expected_sha = normalize_sha256_digest(&release.sha256)
         .ok_or_else(|| UpdaterError::MissingDigest(release.asset_name.clone()))?;
 
-    let agent = build_agent()?;
+    let agent = build_agent(DOWNLOAD_TAKES)?;
     let mut resp = get_allowlisted(&agent, &release.download_url, &[], MAX_REDIRECT_HOPS)?;
 
     let (tmp_path, mut tmp_file) = create_unique_temp_file(dest_zip, "zip-tmp")?;
@@ -655,6 +656,12 @@ pub fn stage_replace_exe(staged_exe: &Path, target_exe: &Path) -> Result<PathBuf
         return Err(UpdaterError::Io(err));
     }
 
+    // Between the two steps there is no program. Closing waits for both or prevents them.
+    let is_closing = CLOSING.lock().unwrap_or_else(PoisonError::into_inner);
+    if *is_closing {
+        let _ = fs::remove_file(&same_dir_staged);
+        return Err(UpdaterError::Io(io::ErrorKind::Interrupted.into()));
+    }
     let backup = choose_backup_path(target_exe)?;
     if let Err(err) = rename_with_retry(target_exe, &backup) {
         let _ = fs::remove_file(&same_dir_staged);
@@ -666,6 +673,15 @@ pub fn stage_replace_exe(staged_exe: &Path, target_exe: &Path) -> Result<PathBuf
         return Err(UpdaterError::Io(err));
     }
     Ok(backup)
+}
+
+/// Whether the app closes. Held while the program is replaced.
+static CLOSING: Mutex<bool> = Mutex::new(false);
+
+/// The app closes. Nobody waits for a check or a download, which can end at any time, but the
+/// program is never left half replaced.
+pub fn stop() {
+    *CLOSING.lock().unwrap_or_else(PoisonError::into_inner) = true;
 }
 
 fn choose_backup_path(target_exe: &Path) -> Result<PathBuf, UpdaterError> {
@@ -786,7 +802,13 @@ fn resolve_redirect_url(base: &str, location: &str) -> Result<String, UpdaterErr
     Ok(format!("{origin}{dir_part}{loc}"))
 }
 
-fn build_agent() -> Result<ureq::Agent, UpdaterError> {
+/// The longest time for the answer to a check, and for a download on a slow connection.
+const CHECK_TAKES: Duration = Duration::from_secs(30);
+const DOWNLOAD_TAKES: Duration = Duration::from_secs(20 * 60);
+/// A server that accepts a connection and then says nothing is given up after this.
+const ANSWER_TAKES: Duration = Duration::from_secs(20);
+
+fn build_agent(body_takes: Duration) -> Result<ureq::Agent, UpdaterError> {
     let tls = ureq::tls::TlsConfig::builder()
         .provider(ureq::tls::TlsProvider::NativeTls)
         .root_certs(ureq::tls::RootCerts::PlatformVerifier)
@@ -795,8 +817,10 @@ fn build_agent() -> Result<ureq::Agent, UpdaterError> {
         .https_only(true)
         .max_redirects(0)
         .max_redirects_will_error(false)
+        .timeout_resolve(Some(Duration::from_secs(10)))
         .timeout_connect(Some(Duration::from_secs(10)))
-        .timeout_recv_body(Some(Duration::from_secs(60)))
+        .timeout_recv_response(Some(ANSWER_TAKES))
+        .timeout_recv_body(Some(body_takes))
         .user_agent(format!("Albumen/{}", crate::VERSION))
         .tls_config(tls)
         .build();

@@ -17,6 +17,7 @@ pub mod mounts;
 pub mod playback;
 pub mod portal;
 pub mod power;
+pub mod process;
 pub mod touchpad;
 pub mod trash;
 pub mod watch;

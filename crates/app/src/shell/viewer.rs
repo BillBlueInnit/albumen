@@ -914,7 +914,7 @@ impl AppShell {
             .ok()
             .and_then(|viewer| viewer.current_path().map(Path::to_path_buf));
         if let Some(path) = path {
-            self.spawn_task(
+            self.look_up(
                 "albumen-open-elsewhere",
                 move || open_with_another_app(&path).is_ok(),
                 |shell, opened| {

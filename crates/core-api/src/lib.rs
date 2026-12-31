@@ -18,6 +18,7 @@ pub mod appearance;
 pub mod batch_info;
 pub mod batch_time;
 mod capture_time;
+pub mod closing;
 pub mod cloud;
 pub mod dedupe;
 pub mod diag_bundle;
