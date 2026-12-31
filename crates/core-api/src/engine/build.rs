@@ -18,13 +18,47 @@ use albumen_model::{FileId, FileStatus, ImageFormat, MediaKind};
 use crossbeam_channel::{Receiver, Sender};
 
 use super::index::IndexedRoot;
-use super::read::{FileJob, ReadContext};
+use super::read::{ReadContext, prepare_job};
 use super::{EngineError, HeadlessEngine, validate_rel_path};
 
 const PAGE: usize = 4096;
-const MEMORY_LIMIT: u64 = 256 * 1024 * 1024;
+const MB: u64 = 1024 * 1024;
+/// Large photos whose estimated peak exceeds this run exclusively on the
+/// coordinator thread so native codec buffers never multiply across workers.
+#[cfg(target_pointer_width = "32")]
+const SOLO_THRESHOLD: u64 = 128 * MB;
+#[cfg(not(target_pointer_width = "32"))]
+const SOLO_THRESHOLD: u64 = 400 * MB;
+#[cfg(not(target_pointer_width = "32"))]
+const MIN_MEMORY_LIMIT: u64 = 512 * MB;
+#[cfg(not(target_pointer_width = "32"))]
+const MAX_MEMORY_LIMIT: u64 = 1536 * MB; // 1.5 GiB
+#[cfg(not(target_pointer_width = "32"))]
+const PER_THREAD_BUDGET: u64 = 96 * MB;
 const COMMIT_ITEMS: usize = 256;
 const COMMIT_INTERVAL: Duration = Duration::from_millis(500);
+
+/// Concurrent memory budget for normal (non-solo) jobs.
+/// On 32-bit x86 (2–4 GiB user address space), keep a tight 128 MiB cap.
+/// On 64-bit, scale with worker threads (`threads * 96 MiB`), clamped to `[512 MiB, 1.5 GiB]`.
+const fn memory_limit(threads: usize) -> u64 {
+    #[cfg(target_pointer_width = "32")]
+    {
+        let _ = threads;
+        128 * MB
+    }
+    #[cfg(not(target_pointer_width = "32"))]
+    {
+        let scaled = (threads as u64).saturating_mul(PER_THREAD_BUDGET);
+        if scaled < MIN_MEMORY_LIMIT {
+            MIN_MEMORY_LIMIT
+        } else if scaled > MAX_MEMORY_LIMIT {
+            MAX_MEMORY_LIMIT
+        } else {
+            scaled
+        }
+    }
+}
 
 /// How much of the computer a scan may use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,6 +118,7 @@ impl HeadlessEngine {
             })?,
             cancel: CancelToken::standalone(),
             max_jobs: threads * 2,
+            memory_limit: memory_limit(threads),
             results_tx,
             results,
             jobs: 0,
@@ -143,9 +178,25 @@ fn thread_hook(pace: Pace) -> BackgroundThreadHook {
     })
 }
 
+fn can_admit(
+    jobs: usize,
+    max_jobs: usize,
+    used_memory: u128,
+    next_memory: u64,
+    limit: u64,
+) -> bool {
+    // Jobs above SOLO_THRESHOLD (or above the pool limit) must run strictly alone.
+    if next_memory > SOLO_THRESHOLD || next_memory > limit {
+        return jobs == 0;
+    }
+    jobs == 0
+        || (jobs < max_jobs
+            && used_memory.saturating_add(u128::from(next_memory)) <= u128::from(limit))
+}
+
 struct FileResult {
     id: FileId,
-    memory: u64,
+    memory: u128,
     contents: Option<Box<FileContents>>,
 }
 
@@ -178,10 +229,11 @@ struct Pipeline<'a> {
     scheduler: JobScheduler,
     cancel: CancelToken,
     max_jobs: usize,
+    memory_limit: u64,
     results_tx: Sender<FileResult>,
     results: Receiver<FileResult>,
     jobs: usize,
-    memory: u64,
+    memory: u128,
     unsaved: Vec<(FileId, Box<FileContents>)>,
     last_commit: Instant,
     counts: &'a mut BuildCounts,
@@ -219,36 +271,57 @@ impl Pipeline<'_> {
             self.counts.failed += 1;
             return Ok(());
         };
-        let job = FileJob {
-            path: root.path.join(rel_path),
-            key: PoisonKey::from_volume_and_path(
-                &root.volume_key,
-                &item.rel_path,
-                item.file_size,
-                item.mtime_ns,
-            ),
-            item,
+        let path = root.path.join(rel_path);
+        let key = PoisonKey::from_volume_and_path(
+            &root.volume_key,
+            &item.rel_path,
+            item.file_size,
+            item.mtime_ns,
+        );
+        let Some(job) = prepare_job(item, path, key) else {
+            self.counts.failed += 1;
+            return Ok(());
         };
-        let memory = job.memory();
-        while self.jobs > 0
-            && (self.jobs >= self.max_jobs || self.memory.saturating_add(memory) > MEMORY_LIMIT)
-        {
+        let memory = job.memory(self.context.max_pixels);
+        while !can_admit(
+            self.jobs,
+            self.max_jobs,
+            self.memory,
+            memory,
+            self.memory_limit,
+        ) {
             self.wait_for_one()?;
         }
+        if memory > SOLO_THRESHOLD || memory > self.memory_limit {
+            // Run solo large jobs on this coordinator thread (off the UI thread)
+            // so native codec caches and glibc arenas are not duplicated across N
+            // worker threads, then return freed pages before admitting the next file.
+            let id = job.item.id;
+            let context = self.context.clone();
+            let contents = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                context.read(job).map(Box::new)
+            }))
+            .ok()
+            .flatten();
+            crate::return_unused_memory();
+            self.record(id, contents)?;
+            return Ok(());
+        }
+        let memory_u128 = u128::from(memory);
         self.jobs += 1;
-        self.memory += memory;
+        self.memory += memory_u128;
         let reply = Reply {
             results: self.results_tx.clone(),
             result: Some(FileResult {
                 id: job.item.id,
-                memory,
+                memory: memory_u128,
                 contents: None,
             }),
         };
         let context = self.context.clone();
         self.scheduler
             .submit(JobLane::Background, self.cancel.clone(), move |_| {
-                let contents = context.read(&job);
+                let contents = context.read(job);
                 reply.send(contents);
             })?;
         Ok(())
@@ -261,13 +334,21 @@ impl Pipeline<'_> {
         };
         self.jobs -= 1;
         self.memory -= result.memory;
-        if let Some(contents) = result.contents {
+        self.record(result.id, result.contents)
+    }
+
+    fn record(
+        &mut self,
+        id: FileId,
+        contents: Option<Box<FileContents>>,
+    ) -> Result<(), EngineError> {
+        if let Some(contents) = contents {
             if contents.grid_thumb.is_some() {
                 self.counts.built += 1;
             } else {
                 self.counts.failed += 1;
             }
-            self.unsaved.push((result.id, contents));
+            self.unsaved.push((id, contents));
         } else {
             self.counts.failed += 1;
         }
@@ -300,6 +381,7 @@ impl Pipeline<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::AtomicUsize;
 
     #[test]
     fn a_panic_or_cancelled_job_still_reports_a_result() {
@@ -344,6 +426,96 @@ mod tests {
             .collect();
         ids.sort_unstable();
         assert_eq!(ids, [1, 2]);
+        scheduler.shutdown();
+    }
+
+    #[test]
+    fn budget_scales_with_threads_and_large_jobs_run_solo() {
+        #[cfg(target_pointer_width = "32")]
+        assert_eq!(memory_limit(19), 128 * MB);
+        #[cfg(not(target_pointer_width = "32"))]
+        {
+            assert_eq!(memory_limit(1), 512 * MB);
+            assert_eq!(memory_limit(4), 512 * MB);
+            assert_eq!(memory_limit(8), 768 * MB);
+            assert_eq!(memory_limit(19), 1536 * MB);
+        }
+
+        let limit = memory_limit(8);
+        assert!(can_admit(0, 8, 0, SOLO_THRESHOLD + 1, limit));
+        assert!(!can_admit(1, 8, 1, SOLO_THRESHOLD + 1, limit));
+        assert!(!can_admit(1, 8, u128::from(limit + 1), 1, limit));
+        assert!(!can_admit(1, 8, u128::from(limit), 1, limit));
+        assert!(can_admit(1, 8, u128::from(limit / 2), limit / 2, limit));
+        assert!(can_admit(0, 8, 0, u64::MAX, limit));
+        assert!(!can_admit(1, 8, u128::from(u64::MAX), 1, limit));
+
+        // Drive real JobScheduler with mixed normal + solo (> 400 MiB, incl. u64::MAX) jobs.
+        let scheduler = JobScheduler::new(SchedulerConfig {
+            foreground_threads: 1,
+            background_threads: 4,
+            on_background_thread_start: None,
+        })
+        .expect("scheduler");
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let active = std::sync::Arc::new(AtomicUsize::new(0));
+        let max_during_solo = std::sync::Arc::new(AtomicUsize::new(0));
+        let plan: [u64; 6] = [
+            limit / 2,
+            limit / 2,
+            SOLO_THRESHOLD + 1,
+            u64::MAX,
+            limit / 2,
+            limit / 2,
+        ];
+
+        let mut jobs = 0usize;
+        let mut used = 0u128;
+        let mut completed = 0usize;
+        for (idx, &mem) in plan.iter().enumerate() {
+            while !can_admit(jobs, 8, used, mem, limit) {
+                let res: FileResult = rx.recv_timeout(Duration::from_secs(5)).expect("drain");
+                jobs -= 1;
+                used -= res.memory;
+                completed += 1;
+            }
+            if jobs > 0 {
+                assert!(used + u128::from(mem) <= u128::from(limit));
+            }
+            jobs += 1;
+            used += u128::from(mem);
+            let reply = Reply {
+                results: tx.clone(),
+                result: Some(FileResult {
+                    id: FileId(idx as i64),
+                    memory: u128::from(mem),
+                    contents: None,
+                }),
+            };
+            let active = std::sync::Arc::clone(&active);
+            let max_over = std::sync::Arc::clone(&max_during_solo);
+            let solo = mem > SOLO_THRESHOLD || mem > limit;
+            scheduler
+                .submit(JobLane::Background, CancelToken::standalone(), move |_| {
+                    let now = active.fetch_add(1, Ordering::AcqRel) + 1;
+                    if solo {
+                        max_over.fetch_max(now, Ordering::AcqRel);
+                    }
+                    thread::sleep(Duration::from_millis(15));
+                    active.fetch_sub(1, Ordering::AcqRel);
+                    reply.send(None);
+                })
+                .expect("submit");
+        }
+        while jobs > 0 {
+            let res = rx.recv_timeout(Duration::from_secs(5)).expect("drain");
+            jobs -= 1;
+            used -= res.memory;
+            completed += 1;
+        }
+        assert_eq!(completed, plan.len());
+        assert_eq!(used, 0);
+        assert_eq!(max_during_solo.load(Ordering::Acquire), 1);
         scheduler.shutdown();
     }
 }
