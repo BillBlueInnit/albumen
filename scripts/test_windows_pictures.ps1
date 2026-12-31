@@ -46,31 +46,50 @@ function Wait-PreviewClosedPixels {
     return $false
 }
 
-function Save-SidebarCloseFrames {
-    param([IntPtr] $Handle, $ClientInfo, [string] $Theme, [string] $OutDir)
-    # Capture raw pixels in memory first so PNG encoding time never spaces the frames apart.
-    $bitmaps = @()
-    $graphics = @()
-    for ($i = 0; $i -lt 8; $i++) {
-        $b = New-Object System.Drawing.Bitmap($ClientInfo.PixelW, $ClientInfo.PixelH)
-        $g = [System.Drawing.Graphics]::FromImage($b)
-        $bitmaps += $b
-        $graphics += $g
+# The sidebar while it moves, where black blocks have been reported. Raw pixels are kept in memory
+# first, so writing the files never spaces the pictures apart.
+function Save-SidebarFrames {
+    param([IntPtr] $Handle, $ClientInfo, [string] $Name, [string] $OutDir)
+    $count = 24
+    $size = New-Object System.Drawing.Size($ClientInfo.PixelW, $ClientInfo.PixelH)
+    $frames = for ($i = 0; $i -lt $count; $i++) {
+        $bitmap = New-Object System.Drawing.Bitmap($ClientInfo.PixelW, $ClientInfo.PixelH, [System.Drawing.Imaging.PixelFormat]::Format24bppRgb)
+        [pscustomobject]@{ Bitmap = $bitmap; Graphics = [System.Drawing.Graphics]::FromImage($bitmap); At = 0.0 }
     }
     try {
-        $size = New-Object System.Drawing.Size($ClientInfo.PixelW, $ClientInfo.PixelH)
-        Invoke-ClientClick $ClientInfo 24.0 24.0
-        for ($i = 0; $i -lt 8; $i++) {
-            $graphics[$i].CopyFromScreen($ClientInfo.ScreenX, $ClientInfo.ScreenY, 0, 0, $size)
-            if ($i -lt 7) { Start-Sleep -Milliseconds 25 }
+        Move-ClientPointer $ClientInfo 24.0 24.0
+        Start-Sleep -Milliseconds 300
+        # The first picture takes longer than all others.
+        $frames[0].Graphics.CopyFromScreen($ClientInfo.ScreenX, $ClientInfo.ScreenY, 0, 0, $size)
+        $clock = [System.Diagnostics.Stopwatch]::StartNew()
+        [void][AlbumenUiWin32]::SendMouse(0x0002, 0)
+        [void][AlbumenUiWin32]::SendMouse(0x0004, 0)
+        foreach ($frame in $frames) {
+            $frame.At = $clock.Elapsed.TotalMilliseconds
+            $frame.Graphics.CopyFromScreen($ClientInfo.ScreenX, $ClientInfo.ScreenY, 0, 0, $size)
+            # Together they cover the whole movement on a fast and on a slow machine.
+            while ($clock.Elapsed.TotalMilliseconds -lt $frame.At + 16) { [System.Threading.Thread]::Sleep(1) }
         }
-        for ($i = 0; $i -lt 8; $i++) {
-            $path = Join-Path $OutDir ('sidebar-close-{0}-{1:D2}.png' -f $Theme, $i)
-            $bitmaps[$i].Save($path, [System.Drawing.Imaging.ImageFormat]::Png)
+        # The edge of the pane is where the background changes, below the last entry.
+        $edges = foreach ($frame in $frames) {
+            $y = [int](500 * $ClientInfo.Scale)
+            $first = $frame.Bitmap.GetPixel(4, $y)
+            $x = 4
+            while ($x -lt [int](260 * $ClientInfo.Scale) -and $frame.Bitmap.GetPixel($x, $y) -eq $first) { $x++ }
+            $x
         }
+        $moving = @($edges | Sort-Object -Unique).Count
+        $times = for ($i = 0; $i -lt $count; $i++) { '{0:N0}ms:{1}' -f $frames[$i].At, @($edges)[$i] }
+        Write-Host "Edge of the sidebar, ${Name}: $($times -join ' ')"
+        $last = -1
+        for ($i = 0; $i -lt $count; $i++) {
+            if (@($edges)[$i] -eq $last) { continue }
+            $last = @($edges)[$i]
+            $frames[$i].Bitmap.Save((Join-Path $OutDir ('sidebar-{0}-{1:D2}.png' -f $Name, $i)), [System.Drawing.Imaging.ImageFormat]::Png)
+        }
+        if ($moving -lt 4) { Write-Output "::warning::Only $moving positions of the sidebar were seen ($Name)" }
     } finally {
-        foreach ($g in $graphics) { $g.Dispose() }
-        foreach ($b in $bitmaps) { $b.Dispose() }
+        foreach ($frame in $frames) { $frame.Graphics.Dispose(); $frame.Bitmap.Dispose() }
     }
 }
 
@@ -158,7 +177,7 @@ try {
             Start-Sleep -Milliseconds 4000
             Save-WindowImage $hwnd (Join-Path $picDir "$theme-duplicates.png")
 
-            # Back to Timeline and ready for the 8-frame sidebar close animation
+            # Back to Timeline and ready for the sidebar animation
             Invoke-ClientClick $ci 100.0 70.0
             if (-not (Wait-AlbumenGridReady -Handle $hwnd -TimeoutSec 12.0)) {
                 Save-WindowImage $hwnd (Join-Path $picDir "$theme-return-grid-failed.png")
@@ -168,7 +187,9 @@ try {
             Set-WindowInFront $hwnd
             Start-Sleep -Milliseconds 150
             $ci = Get-WindowClientInfo $hwnd
-            Save-SidebarCloseFrames -Handle $hwnd -ClientInfo $ci -Theme $theme -OutDir $picDir
+            Save-SidebarFrames -Handle $hwnd -ClientInfo $ci -Name "$theme-close" -OutDir $picDir
+            Start-Sleep -Milliseconds 600
+            Save-SidebarFrames -Handle $hwnd -ClientInfo $ci -Name "$theme-open" -OutDir $picDir
         } catch {
             $tag = ('{0}-failure-{1}' -f $theme, ([DateTime]::UtcNow.ToString('HHmmss')))
             try { Save-WindowImage $hwnd (Join-Path $picDir "$tag.png") } catch { Write-Warning $_ }
