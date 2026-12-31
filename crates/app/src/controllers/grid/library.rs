@@ -120,7 +120,7 @@ impl GridController {
         if !hidden {
             let (visible, ahead) = (&self.visible_ids, &self.prefetch_ids);
             self.thumb_cache
-                .retain(|id| visible.contains(&id) || ahead.contains(&id));
+                .retain(|id, _| visible.contains(&id) || ahead.contains(&id));
             return;
         }
         self.is_resting = true;
@@ -309,7 +309,13 @@ impl GridController {
             .into_iter()
             .filter_map(|id| core.index_of(id))
             .collect();
-        self.thumb_cache.retain(|id| !change.changes_picture(id));
+        self.thumb_cache.retain(|id, picture| {
+            if change.changes_picture(id) {
+                // It stays until the new one arrives, like a picture of another size.
+                picture.target_px = 0;
+            }
+            change.has_picture(id)
+        });
 
         self.page_cache.clear();
         // Pictures that were missing before may exist now.

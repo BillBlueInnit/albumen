@@ -120,6 +120,14 @@ pub(super) fn default_threads() -> usize {
         .max(1)
 }
 
+/// Keeps the calling thread out of the way of everything else, where a thread can take that back.
+pub(crate) fn step_aside() -> Box<dyn std::any::Any> {
+    #[cfg(windows)]
+    return Box::new(albumen_platform_win::power::BackgroundThreadGuard::enter());
+    #[cfg(not(windows))]
+    Box::new(())
+}
+
 fn thread_hook(pace: Pace) -> BackgroundThreadHook {
     Box::new(move || {
         #[cfg(windows)]

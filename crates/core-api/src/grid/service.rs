@@ -5,6 +5,7 @@
 //! it the index is closed.
 #![forbid(unsafe_code)]
 
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -19,7 +20,8 @@ use albumen_scan::{
 
 use super::snapshot::reachable_volumes;
 use super::{CoreEvent, SharedState};
-use crate::engine::{BuildCounts, Pace, ScanScope};
+use crate::engine::tidy::LEAST_WASTE;
+use crate::engine::{BuildCounts, Pace, ScanScope, step_aside};
 use crate::settings::AutoScanSetting;
 use crate::{EngineConfig, EngineError, EnginePaths, HeadlessEngine};
 
@@ -32,6 +34,11 @@ const UPDATE_INTERVAL: Duration = Duration::from_millis(1500);
 const RETURN_CHECK: Duration = Duration::from_secs(3);
 /// A few new files are read quietly. For more, somebody is likely waiting.
 const QUIET_FILES: usize = 64;
+/// New thumbnails after which the packs are looked through for old ones.
+const TIDY_AFTER: usize = 1000;
+/// After an update, all thumbnails are made again. Every so many, about 130 MB, the packs that
+/// are not needed any more go away, so that a large library does not take up twice the space.
+const SWEEP_AFTER: usize = 4000;
 
 /// Where a library is stored and which folders it shows.
 #[derive(Debug, Clone)]
@@ -71,6 +78,9 @@ pub(super) struct Service {
     pub(super) requests: Sender<Request>,
     /// Folders that should be watched but are gone.
     pub(super) away: Arc<Mutex<HashSet<PathBuf>>>,
+    /// Thumbnails that were made since the packs were last looked through. More than any limit at
+    /// the start, as nobody counted the files that were deleted before.
+    pub(super) made_since_tidy: Cell<usize>,
 }
 
 /// Requests that arrived together and are answered by one scan.
@@ -353,6 +363,30 @@ impl Service {
         Ok(())
     }
 
+    /// Takes back the space of thumbnails that are not needed any more. Whether that succeeds
+    /// makes no difference to anybody, and the next time will do.
+    fn tidy(&self) -> Result<(), EngineError> {
+        let _guard = step_aside();
+        let engine = self.open_engine()?;
+        let mut moves = true;
+        while moves && !self.stopping() {
+            moves = engine.compact_packs(LEAST_WASTE, &self.shared.interrupt)?;
+            if moves {
+                let configured = self.configured(&engine)?;
+                let online = engine.read_index(|index| reachable_volumes(index, &configured))?;
+                self.publish(&engine, &online)?;
+            }
+            engine.remove_unused_packs()?;
+            if let Some(thumbs) = &self.shared.thumbs {
+                thumbs.packs.close_deleted();
+            }
+        }
+        if !self.stopping() {
+            self.made_since_tidy.set(0);
+        }
+        engine.shutdown()
+    }
+
     fn scan(&self, scope: &ScanScope, asked: bool) {
         if self.stopping() {
             return;
@@ -360,7 +394,12 @@ impl Service {
         self.emit(CoreEvent::ScanProgress { done: 0, total: 0 });
         match self.try_scan(scope, asked) {
             Ok(_) | Err(_) if self.stopping() => {}
-            Ok(incomplete) => self.emit(CoreEvent::ScanFinished { incomplete }),
+            Ok(incomplete) => {
+                self.emit(CoreEvent::ScanFinished { incomplete });
+                if self.made_since_tidy.get() >= TIDY_AFTER {
+                    let _ = self.tidy();
+                }
+            }
             Err(_) => self.emit(CoreEvent::LibraryFailed),
         }
     }
@@ -476,18 +515,25 @@ impl Service {
             Pace::Quiet
         };
         let mut next_update = Instant::now() + FIRST_UPDATE;
-        engine.build_pending(&roots, pace, stop, &mut |counts: &BuildCounts| {
+        let mut next_sweep = SWEEP_AFTER;
+        let counts = engine.build_pending(&roots, pace, stop, &mut |counts: &BuildCounts| {
             self.emit(CoreEvent::ScanProgress {
                 done: counts.done(),
                 total: counts.total,
             });
             let started = Instant::now();
             if !self.stopping() && started >= next_update && counts.done() < counts.total {
-                let _ = pair().and_then(|()| self.publish(&engine, &online));
+                let published = pair().and_then(|()| self.publish(&engine, &online));
+                if published.is_ok() && counts.built >= next_sweep {
+                    let _ = engine.remove_unused_packs();
+                    next_sweep = counts.built + SWEEP_AFTER;
+                }
                 // Stay well below the cost of the scan, however large the library is.
                 next_update = Instant::now() + UPDATE_INTERVAL.max(started.elapsed() * 8);
             }
         })?;
+        let made = self.made_since_tidy.get().saturating_add(counts.built);
+        self.made_since_tidy.set(made);
         if self.stopping() {
             return engine.shutdown().map(|()| incomplete);
         }

@@ -8,8 +8,8 @@ use std::sync::mpsc::Receiver;
 use albumen_core_api::appearance::ThemeMode;
 use albumen_core_api::settings::AutoScanSetting;
 use albumen_core_api::{
-    CoreEvent, CoreHandle, EnginePaths, LibraryConfig, LibraryFolders, STRIP_GENERATION,
-    SyntheticConfig, ThumbnailErrorKind,
+    CoreCommand, CoreEvent, CoreHandle, EnginePaths, LibraryConfig, LibraryFolders,
+    STRIP_GENERATION, ScanScope, SyntheticConfig, ThumbnailErrorKind,
 };
 use slint::Model;
 use slint::platform::Key;
@@ -376,6 +376,76 @@ fn a_click_or_enter_while_looking_opens_the_photo() {
         let tile = look.tile(2);
         assert!((state.get_source_x() + state.get_source_w() / 2. - tile.x).abs() < 1.);
     }
+    AppShell::close();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// After an update, all thumbnails are made again while somebody looks at them, and at times their
+/// packs are written again.
+#[test]
+fn a_tile_keeps_its_picture_until_there_is_a_new_one() {
+    let dir = std::env::temp_dir().join(format!("albumen-renew-{}", std::process::id()));
+    let photos = dir.join("photos");
+    std::fs::create_dir_all(&photos).expect("folder");
+    let picture = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/albumen-256.png");
+    for index in 0..5 {
+        std::fs::copy(picture, photos.join(format!("{index}.png"))).expect("photo");
+    }
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let (ui, grid) = setup(window.clone(), UiLocale::En);
+    let paths = EnginePaths::new(dir.join("data"), dir.join("cache"));
+    let (core, events) = CoreHandle::start_library(LibraryConfig {
+        paths: paths.clone(),
+        folders: LibraryFolders {
+            roots: vec![photos],
+            auto_scan: AutoScanSetting::Startup,
+            ..Default::default()
+        },
+    });
+    let _ = grid.borrow_mut().replace_library(core);
+    ui.global::<Library>().invoke_open_view(AppView::Timeline);
+    draw(&window);
+    let pictures = || {
+        let tiles = ui.global::<crate::GridState>().get_tiles();
+        tiles
+            .iter()
+            .filter(|tile| tile.valid && tile.has_image)
+            .count()
+    };
+    let index = std::cell::OnceCell::new();
+    let places = || -> Vec<(i64, i64)> {
+        let index =
+            index.get_or_init(|| rusqlite::Connection::open(paths.index_db_path()).unwrap());
+        let mut query = index
+            .prepare("SELECT grid_offset, grid_stale FROM files ORDER BY id;")
+            .unwrap();
+        let rows = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)));
+        rows.unwrap().map(Result::unwrap).collect()
+    };
+    pump(&events, || pictures() == 5);
+    let before = places();
+    index
+        .get()
+        .unwrap()
+        .execute_batch("UPDATE files SET grid_stale = 1;")
+        .unwrap();
+    grid.borrow()
+        .send(CoreCommand::Rescan(ScanScope::default()));
+    let mut renewed = 0;
+    while renewed < 5 {
+        let event = events.recv_timeout(Duration::from_secs(10)).expect("event");
+        renewed += usize::from(matches!(event, CoreEvent::ThumbnailReady(_)));
+        with_shell(|shell| shell.apply_core_events(vec![event]));
+        assert_eq!(pictures(), 5, "no tile is ever empty");
+    }
+    let after = places();
+    assert!(
+        before
+            .iter()
+            .zip(&after)
+            .all(|(old, new)| old.0 != new.0 && new.1 == 0)
+    );
+    drop(index);
     AppShell::close();
     let _ = std::fs::remove_dir_all(dir);
 }

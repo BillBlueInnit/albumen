@@ -33,14 +33,14 @@ pub use dedupe::{
     DhashCandidate, DuplicateGroup, DuplicateMember, find_exact_duplicates, list_dhash_candidates,
 };
 pub use index::{
-    FileContents, IndexDb, IndexOpenOutcome, IndexReader, IndexStats, ItemSearchMeta, PendingItem,
-    VideoContents, open_index_reader,
+    FileContents, IndexDb, IndexOpenOutcome, IndexReader, IndexStats, ItemSearchMeta, PackUse,
+    PendingItem, VideoContents, open_index_reader,
 };
 pub use library::{LibraryDb, probe_library_schema_version};
 pub use live::LiveClip;
 pub use schema::{INDEX_SCHEMA_VERSION, LIBRARY_SCHEMA_VERSION};
 pub use search::{SearchFilter, highest_rating, search_items};
-pub use writer::{DbWriteCmd, DbWriterHandle};
+pub use writer::{DbWriteCmd, DbWriterHandle, ThumbMove};
 
 /// Error returned by database operations (no `rusqlite` types leak publicly,
 /// and no raw user filesystem paths appear in `Display` output per ADR 0020).

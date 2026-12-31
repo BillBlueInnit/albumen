@@ -16,6 +16,7 @@ use crate::schema::{
     media_kind_from_i64, media_kind_to_i64, read_user_version, time_source_from_i64,
     time_source_to_i64, upgrade_index,
 };
+use crate::writer::ThumbMove;
 use crate::{DbError, map_sqlite};
 
 pub(crate) const ITEM_SELECT_COLS: &str = "
@@ -50,6 +51,16 @@ pub struct IndexStats {
     pub missing_count: u64,
     pub grid_thumb_count: u64,
     pub preview_thumb_count: u64,
+}
+
+/// What is in use of a pack file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PackUse {
+    pub id: PackId,
+    /// Bytes of all thumbnails that some file refers to.
+    pub bytes: u64,
+    /// Where the last of them ends.
+    pub end: u64,
 }
 
 /// Result of opening `cache/index.db`.
@@ -362,6 +373,16 @@ impl IndexDb {
         Ok(())
     }
 
+    /// Copies everything that was committed from the log to the database and syncs both. Returns
+    /// `false` if some of it has to stay in the log for a reader.
+    pub(crate) fn checkpoint(&self) -> Result<bool, DbError> {
+        let sql = "PRAGMA wal_checkpoint(PASSIVE);";
+        let row = |row: &Row<'_>| Ok((row.get(0)?, row.get(1)?, row.get(2)?));
+        let (busy, logged, copied): (i64, i64, i64) =
+            self.conn.query_row(sql, [], row).map_err(map_sqlite)?;
+        Ok(busy == 0 && logged == copied)
+    }
+
     pub(crate) fn begin_immediate(&mut self) -> Result<rusqlite::Transaction<'_>, DbError> {
         self.conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
@@ -558,6 +579,42 @@ impl IndexReader {
     /// Lists all tracked storage volumes.
     pub fn list_volumes(&self) -> Result<Vec<VolumeInfo>, DbError> {
         list_volumes_conn(&self.conn)
+    }
+
+    /// How much of each grid pack is in use.
+    pub fn grid_packs(&self) -> Result<Vec<PackUse>, DbError> {
+        // Files with the same content may share a thumbnail.
+        let sql = "SELECT grid_pack_id, SUM(grid_len + ?1), MAX(grid_offset + grid_len + ?1)
+             FROM (SELECT DISTINCT grid_pack_id, grid_offset, grid_len FROM files
+                   WHERE grid_pack_id IS NOT NULL)
+             GROUP BY grid_pack_id;";
+        let mut stmt = self.conn.prepare_cached(sql).map_err(map_sqlite)?;
+        let rows = stmt
+            .query_map([ThumbLocation::HEADER_LEN as i64], |row| {
+                Ok(PackUse {
+                    id: PackId(u32::try_from(row.get::<_, i64>(0)?).unwrap_or(u32::MAX)),
+                    bytes: u64::try_from(row.get::<_, i64>(1)?).unwrap_or(0),
+                    end: u64::try_from(row.get::<_, i64>(2)?).unwrap_or(0),
+                })
+            })
+            .map_err(map_sqlite)?;
+        rows.collect::<Result<_, _>>().map_err(map_sqlite)
+    }
+
+    /// The files whose grid thumbnail is in `pack`, in the order of the pack.
+    pub fn grid_thumbs_in(&self, pack: PackId) -> Result<Vec<(FileId, ThumbLocation)>, DbError> {
+        let sql = "SELECT grid_pack_id, grid_offset, grid_len, id FROM files
+             WHERE grid_pack_id = ?1 ORDER BY grid_offset, id;";
+        let mut stmt = self.conn.prepare_cached(sql).map_err(map_sqlite)?;
+        let rows = stmt
+            .query_map([i64::from(pack.0)], |row| {
+                let id = FileId(row.get(3)?);
+                Ok(read_thumb_loc(row, 0, 1, 2)?.map(|location| (id, location)))
+            })
+            .map_err(map_sqlite)?;
+        rows.filter_map(Result::transpose)
+            .collect::<Result<_, _>>()
+            .map_err(map_sqlite)
     }
 
     /// By which rules all folders of a volume were read, if they ever were.
@@ -957,6 +1014,53 @@ pub(crate) fn update_thumb_location_conn(
             i64::from(location.len),
             file_id.0,
         ],
+    )
+    .map_err(map_sqlite)?;
+    Ok(())
+}
+
+pub(crate) fn move_thumbs_conn(conn: &Connection, moves: &[ThumbMove]) -> Result<(), DbError> {
+    let mut stmt = conn
+        .prepare_cached(
+            "UPDATE files SET grid_pack_id = ?1, grid_offset = ?2, grid_len = ?3
+             WHERE id = ?4 AND grid_pack_id = ?5 AND grid_offset = ?6;",
+        )
+        .map_err(map_sqlite)?;
+    let offset = |place: &ThumbLocation| i64::try_from(place.offset).unwrap_or(i64::MAX);
+    for ThumbMove { id, from, to } in moves {
+        stmt.execute(params![
+            to.map(|to| i64::from(to.pack_id.0)),
+            to.as_ref().map(offset),
+            to.map(|to| i64::from(to.len)),
+            id.0,
+            i64::from(from.pack_id.0),
+            offset(from),
+        ])
+        .map_err(map_sqlite)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn forget_missing_thumbs_conn(conn: &Connection) -> Result<(), DbError> {
+    conn.execute(
+        "UPDATE files SET grid_pack_id = NULL, grid_offset = NULL, grid_len = NULL
+         WHERE status = ?1 AND grid_pack_id IS NOT NULL;",
+        [file_status_to_i64(FileStatus::Missing)],
+    )
+    .map_err(map_sqlite)?;
+    Ok(())
+}
+
+pub(crate) fn forget_thumbs_beyond_conn(
+    conn: &Connection,
+    pack: PackId,
+    size: u64,
+) -> Result<(), DbError> {
+    let size = i64::try_from(size).unwrap_or(i64::MAX);
+    conn.execute(
+        "UPDATE files SET grid_pack_id = NULL, grid_offset = NULL, grid_len = NULL
+         WHERE grid_pack_id = ?1 AND grid_offset + grid_len + ?2 > ?3;",
+        params![i64::from(pack.0), ThumbLocation::HEADER_LEN as i64, size],
     )
     .map_err(map_sqlite)?;
     Ok(())

@@ -6,7 +6,7 @@ use mozjpeg_rs::{Encoder, Preset, Subsampling};
 use crate::{ThumbError, checked_rgba_len};
 
 /// Default JPEG quality for grid thumbnails (~320 px).
-pub const GRID_JPEG_QUALITY: u8 = 82;
+pub const GRID_JPEG_QUALITY: u8 = 75;
 /// Default JPEG quality for preview thumbnails (~1600 px).
 pub const PREVIEW_JPEG_QUALITY: u8 = 85;
 

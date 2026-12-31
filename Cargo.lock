@@ -161,6 +161,7 @@ version = "0.0.1-beta.4"
 dependencies = [
  "albumen-core-api",
  "raw-window-handle",
+ "rusqlite",
  "slint",
  "slint-borderless",
  "slint-build",

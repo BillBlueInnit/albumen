@@ -2,7 +2,9 @@ use std::fs::File;
 use std::io::Write;
 
 use albumen_db::open_index_reader;
-use albumen_model::{DualTime, ImageFormat, MediaEntry, MediaKind, Orientation, TimeSource};
+use albumen_model::{
+    DualTime, ImageFormat, MediaEntry, MediaKind, Orientation, PackId, ThumbLocation, TimeSource,
+};
 use albumen_scan::VolumeTracker;
 use albumen_thumb::{crc32_ieee, encode_srgb_jpeg};
 use tempfile::TempDir;
@@ -384,4 +386,203 @@ fn mark_volume_offline_preserves_rows_and_cloud_flag() {
     let item = &reader.query_items_page(0, 10).unwrap()[0];
     assert_eq!(item.entry.status, FileStatus::Offline);
     assert!(item.entry.is_cloud_placeholder);
+}
+
+/// Photos of different sizes, so that no two thumbnails are alike.
+struct Packs {
+    tmp: TempDir,
+    engine: HeadlessEngine,
+}
+
+impl Packs {
+    fn with(photos: u32) -> Self {
+        let tmp = TempDir::new().unwrap();
+        fs::create_dir_all(tmp.path().join("photos")).unwrap();
+        for i in 0..photos {
+            let photo = make_jpeg(400 + i * 8, 400);
+            write_bytes(&tmp.path().join(format!("photos/{i}.jpg")), &photo);
+        }
+        let paths = EnginePaths::new(tmp.path().join("data"), tmp.path().join("cache"));
+        let engine = HeadlessEngine::open(EngineConfig::new(paths)).unwrap();
+        let packs = Self { tmp, engine };
+        assert_eq!(packs.scan().thumbs_built, photos as usize);
+        packs
+    }
+
+    fn scan(&self) -> ScanSummary {
+        let root = self.tmp.path().join("photos");
+        self.engine.scan_and_index(&root, true, true).unwrap()
+    }
+
+    fn delete(&self, i: u32) {
+        fs::remove_file(self.tmp.path().join(format!("photos/{i}.jpg"))).unwrap();
+    }
+
+    fn compact(&self) -> bool {
+        let never = AtomicBool::new(false);
+        self.engine.compact_packs(1, &never).unwrap()
+    }
+
+    /// The files that are in the library and their thumbnails.
+    fn thumbs(&self) -> Vec<(String, ThumbLocation, Vec<u8>)> {
+        let volume = self
+            .engine
+            .read_index(|index| index.list_volumes())
+            .unwrap()[0]
+            .id;
+        let items = self.engine.read_index(|index| {
+            let ids = index.pending_items(volume, None, 100)?;
+            assert!(ids.is_empty(), "all have one");
+            index.query_items_page(0, 100)
+        });
+        let mut items = items.unwrap();
+        items.retain(|item| item.entry.status == FileStatus::Online);
+        let items = items.into_iter().filter_map(|item| {
+            let bytes = self.engine.read_thumbnail(item.entry.id, ThumbTier::Grid);
+            Some((item.rel_path, item.grid_thumb?, bytes.unwrap()?))
+        });
+        let mut thumbs: Vec<_> = items.collect();
+        thumbs.sort_by(|a, b| a.0.cmp(&b.0));
+        thumbs
+    }
+
+    fn files(&self) -> Vec<(PackId, u64)> {
+        let dir = self.engine.config.paths.thumbs_dir();
+        albumen_thumb::list_packs(&dir, ThumbTier::Grid).unwrap()
+    }
+}
+
+#[test]
+fn space_of_deleted_photos_is_taken_back() {
+    let packs = Packs::with(9);
+    let before = packs.thumbs();
+    let [(first, size)] = packs.files()[..] else {
+        panic!("one pack");
+    };
+    // Two of nine are too few to copy the others.
+    packs.delete(0);
+    packs.delete(1);
+    packs.scan();
+    assert!(!packs.compact());
+    for i in 2..6 {
+        packs.delete(i);
+    }
+    packs.scan();
+    assert!(packs.compact());
+    // Until everybody knows about the new place, both are there.
+    assert_eq!(packs.files().len(), 2);
+    packs.engine.remove_unused_packs().unwrap();
+    let [(second, smaller)] = packs.files()[..] else {
+        panic!("one pack");
+    };
+    assert!(second > first, "a number is never used twice");
+    assert!(smaller * 2 < size, "{smaller} of {size}");
+
+    let after = packs.thumbs();
+    assert_eq!(after.len(), 3);
+    for ((name, place, picture), (old_name, old_place, old_picture)) in
+        after.iter().zip(&before[6..])
+    {
+        assert_eq!((name, picture), (old_name, old_picture));
+        assert_ne!(place, old_place);
+    }
+    assert!(!packs.compact(), "nothing more to do");
+    // The same places after a restart, and nothing is made again.
+    let paths = packs.engine.config.paths.clone();
+    let Packs { tmp, engine } = packs;
+    engine.shutdown().unwrap();
+    let engine = HeadlessEngine::open(EngineConfig::new(paths)).unwrap();
+    let packs = Packs { tmp, engine };
+    assert_eq!(packs.scan().thumbs_built, 0);
+    assert_eq!(packs.thumbs(), after);
+}
+
+#[test]
+fn stopping_a_compaction_loses_nothing() {
+    let packs = Packs::with(6);
+    for i in 0..4 {
+        packs.delete(i);
+    }
+    packs.scan();
+    let before = packs.thumbs();
+    let at_once = AtomicBool::new(true);
+    assert!(packs.engine.compact_packs(1, &at_once).unwrap());
+    packs.engine.remove_unused_packs().unwrap();
+    assert_eq!(packs.thumbs(), before);
+    assert!(packs.compact(), "it goes on later");
+    packs.engine.remove_unused_packs().unwrap();
+    let pictures = |thumbs: Vec<(String, ThumbLocation, Vec<u8>)>| -> Vec<_> {
+        thumbs
+            .into_iter()
+            .map(|(name, _, picture)| (name, picture))
+            .collect()
+    };
+    assert_eq!(pictures(packs.thumbs()), pictures(before));
+}
+
+#[test]
+fn files_that_share_a_thumbnail_still_share_it_afterwards() {
+    let packs = Packs::with(6);
+    let shared = packs.thumbs()[4].1;
+    let index = rusqlite::Connection::open(packs.engine.config.paths.index_db_path()).unwrap();
+    index
+        .execute(
+            "UPDATE files SET grid_offset = ?1, grid_len = ?2 WHERE rel_path = '5.jpg';",
+            [i64::try_from(shared.offset).unwrap(), i64::from(shared.len)],
+        )
+        .unwrap();
+    for i in 0..4 {
+        packs.delete(i);
+    }
+    packs.scan();
+    assert!(packs.compact());
+    packs.engine.remove_unused_packs().unwrap();
+    let after = packs.thumbs();
+    assert_eq!(after[0].1, after[1].1);
+    assert_ne!(after[0].1, shared);
+    let one = PACK_HEADER + shared.len as usize + ThumbLocation::HEADER_LEN;
+    assert_eq!(packs.files()[0].1, one as u64);
+}
+
+const PACK_HEADER: usize = albumen_thumb::PACK_HEADER_LEN;
+
+#[test]
+fn damaged_and_lost_thumbnails_are_made_again() {
+    let packs = Packs::with(5);
+    for i in 0..3 {
+        packs.delete(i);
+    }
+    packs.scan();
+    let good = packs.thumbs();
+    let [(pack, _)] = packs.files()[..] else {
+        panic!("one pack");
+    };
+    let path = |pack| {
+        let dir = packs.engine.config.paths.thumbs_dir();
+        dir.join(albumen_thumb::pack_filename(ThumbTier::Grid, pack))
+    };
+    // One damaged picture must not keep the whole pack alive.
+    let mut bytes = fs::read(path(pack)).unwrap();
+    let at = usize::try_from(good[0].1.offset).unwrap() + ThumbLocation::HEADER_LEN + 9;
+    bytes[at] ^= 0xFF;
+    write_bytes(&path(pack), &bytes);
+    assert!(packs.compact());
+    packs.engine.remove_unused_packs().unwrap();
+    assert_eq!(packs.scan().thumbs_built, 1);
+    let pictures = |thumbs: &[(String, ThumbLocation, Vec<u8>)]| -> Vec<Vec<u8>> {
+        thumbs
+            .iter()
+            .map(|(_, _, picture)| picture.clone())
+            .collect()
+    };
+    assert_eq!(pictures(&packs.thumbs()), pictures(&good));
+
+    // Somebody cut the file off, or a power cut did.
+    let [(pack, _)] = packs.files()[..] else {
+        panic!("one pack");
+    };
+    let file = File::options().write(true).open(path(pack)).unwrap();
+    file.set_len(PACK_HEADER as u64).unwrap();
+    assert!(!packs.compact());
+    assert_eq!(packs.scan().thumbs_built, 2);
 }

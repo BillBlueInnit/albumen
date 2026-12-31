@@ -252,6 +252,11 @@ pub struct ThumbLocation {
     pub len: u32,
 }
 
+impl ThumbLocation {
+    /// Bytes in the pack before the `len` bytes of the picture.
+    pub const HEADER_LEN: usize = 44;
+}
+
 /// EXIF Orientation value clamped to the valid TIFF range `1..=8`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Orientation(pub u8);

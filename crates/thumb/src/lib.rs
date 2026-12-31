@@ -37,7 +37,7 @@ pub use orient::{apply_orientation_rgba, apply_orientation_rgba_owned};
 pub use pack::{
     DEFAULT_MAX_PACK_BYTES, FRAME_HEADER_LEN, MAX_PACK_PAYLOAD_BYTES, PACK_HEADER_LEN, PACK_MAGIC,
     PACK_VERSION, PackReader, PackRecordIter, PackRecordMeta, PackWriter, crc32_ieee,
-    encode_frame_bytes, pack_filename, scan_pack_records,
+    encode_frame_bytes, list_packs, pack_filename, scan_pack_records,
 };
 pub use phash::{compute_dhash_rgba, compute_phash_rgba, hamming_distance};
 pub use resize::{cover_size, downscale_rgba};

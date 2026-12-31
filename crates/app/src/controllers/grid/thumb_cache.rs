@@ -59,10 +59,10 @@ impl<V> ByteLruCache<V> {
     }
 
     /// Drops the entries that `keep` rejects.
-    pub(crate) fn retain(&mut self, keep: impl Fn(FileId) -> bool) {
+    pub(crate) fn retain(&mut self, mut keep: impl FnMut(FileId, &mut V) -> bool) {
         let used_bytes = &mut self.used_bytes;
         self.entries.retain(|&id, entry| {
-            let kept = keep(id);
+            let kept = keep(id, &mut entry.value);
             if !kept {
                 *used_bytes = used_bytes.saturating_sub(entry.byte_size);
             }

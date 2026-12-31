@@ -1,15 +1,16 @@
 use std::thread::{self, JoinHandle};
 
-use albumen_model::{FileId, FileStatus, ItemRecord, ThumbLocation, ThumbTier, VolumeId};
+use albumen_model::{FileId, FileStatus, ItemRecord, PackId, ThumbLocation, ThumbTier, VolumeId};
 use crossbeam_channel::{Sender, bounded};
 use rusqlite::Connection;
 
 use crate::DbError;
 use crate::index::{
-    FileContents, IndexDb, mark_deleted_in_dir_conn, mark_poisoned_batch_conn, mark_poisoned_conn,
-    mark_subdir_deleted_conn, mark_volume_online_conn, retry_videos_conn, store_contents_conn,
-    update_item_status_conn, update_thumb_location_conn, upsert_dirs_conn, upsert_items_conn,
-    upsert_volume_conn,
+    FileContents, IndexDb, forget_missing_thumbs_conn, forget_thumbs_beyond_conn,
+    mark_deleted_in_dir_conn, mark_poisoned_batch_conn, mark_poisoned_conn,
+    mark_subdir_deleted_conn, mark_volume_online_conn, move_thumbs_conn, retry_videos_conn,
+    store_contents_conn, update_item_status_conn, update_thumb_location_conn, upsert_dirs_conn,
+    upsert_items_conn, upsert_volume_conn,
 };
 use crate::live::pair_live_photos;
 
@@ -60,6 +61,15 @@ pub enum DbWriteCmd {
         tier: ThumbTier,
         location: ThumbLocation,
     },
+    /// Points to copies of grid thumbnails.
+    MoveThumbs(Vec<ThumbMove>),
+    /// Files that are gone do not need their thumbnails.
+    ForgetMissingThumbs,
+    /// Of `pack`, only `size` bytes are on disk.
+    ForgetThumbsBeyond {
+        pack: PackId,
+        size: u64,
+    },
     UpdateItemStatus {
         file_id: FileId,
         status: FileStatus,
@@ -84,7 +94,19 @@ pub enum DbWriteCmd {
     Flush {
         reply: Sender<Result<(), DbError>>,
     },
+    /// Replies whether a power cut can no longer undo anything that was written before.
+    Checkpoint {
+        reply: Sender<Result<bool, DbError>>,
+    },
     Shutdown,
+}
+
+/// The new place of a grid thumbnail, or none if it was damaged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ThumbMove {
+    pub id: FileId,
+    pub from: ThumbLocation,
+    pub to: Option<ThumbLocation>,
 }
 
 /// Handle to the dedicated single SQLite writer thread (ADR 0012).
@@ -122,6 +144,14 @@ impl DbWriterHandle {
     pub fn flush(&self) -> Result<(), DbError> {
         let (reply_tx, reply_rx) = bounded(1);
         self.send(DbWriteCmd::Flush { reply: reply_tx })?;
+        reply_rx.recv().map_err(|_| DbError::WriterStopped)?
+    }
+
+    /// Waits until everything that was committed is safely on disk. Returns `false` if somebody
+    /// is still reading an older state.
+    pub fn checkpoint(&self) -> Result<bool, DbError> {
+        let (reply_tx, reply_rx) = bounded(1);
+        self.send(DbWriteCmd::Checkpoint { reply: reply_tx })?;
         reply_rx.recv().map_err(|_| DbError::WriterStopped)?
     }
 
@@ -204,6 +234,7 @@ fn apply_batch(
 ) -> Result<(), DbError> {
     let mut pending_flushes = Vec::new();
     let mut pending_vols = Vec::new();
+    let mut pending_checkpoints = Vec::new();
     let mut saw_shutdown = false;
 
     {
@@ -229,6 +260,7 @@ fn apply_batch(
                     pending_vols.push((reply.clone(), res));
                 }
                 DbWriteCmd::Flush { reply } => pending_flushes.push(reply.clone()),
+                DbWriteCmd::Checkpoint { reply } => pending_checkpoints.push(reply.clone()),
                 DbWriteCmd::Shutdown => saw_shutdown = true,
                 other => execute_non_reply_cmd(&tx, other)?,
             }
@@ -245,6 +277,9 @@ fn apply_batch(
     for reply in pending_flushes {
         let _ = reply.send(Ok(()));
     }
+    for reply in pending_checkpoints {
+        let _ = reply.send(db.checkpoint());
+    }
     Ok(())
 }
 
@@ -255,6 +290,9 @@ fn apply_single_isolated(db: &mut IndexDb, cmd: DbWriteCmd, draining_after_shutd
         }
         DbWriteCmd::Flush { reply } => {
             let _ = reply.send(Ok(()));
+        }
+        DbWriteCmd::Checkpoint { reply } => {
+            let _ = reply.send(db.checkpoint());
         }
         DbWriteCmd::UpsertVolume {
             volume_key,
@@ -345,6 +383,11 @@ fn execute_non_reply_cmd(conn: &Connection, cmd: &DbWriteCmd) -> Result<(), DbEr
             tier,
             location,
         } => update_thumb_location_conn(conn, *file_id, *tier, *location),
+        DbWriteCmd::MoveThumbs(moves) => move_thumbs_conn(conn, moves),
+        DbWriteCmd::ForgetMissingThumbs => forget_missing_thumbs_conn(conn),
+        DbWriteCmd::ForgetThumbsBeyond { pack, size } => {
+            forget_thumbs_beyond_conn(conn, *pack, *size)
+        }
         DbWriteCmd::UpdateItemStatus { file_id, status } => {
             update_item_status_conn(conn, *file_id, *status)
         }
@@ -366,7 +409,10 @@ fn execute_non_reply_cmd(conn: &Connection, cmd: &DbWriteCmd) -> Result<(), DbEr
             let _ = mark_poisoned_batch_conn(conn, entries)?;
             Ok(())
         }
-        DbWriteCmd::UpsertVolume { .. } | DbWriteCmd::Flush { .. } | DbWriteCmd::Shutdown => Ok(()),
+        DbWriteCmd::UpsertVolume { .. }
+        | DbWriteCmd::Flush { .. }
+        | DbWriteCmd::Checkpoint { .. }
+        | DbWriteCmd::Shutdown => Ok(()),
     }
 }
 
@@ -376,6 +422,9 @@ fn reply_error_to_cmd(cmd: DbWriteCmd, err: &DbError) {
             let _ = reply.send(Err(clone_error(err)));
         }
         DbWriteCmd::Flush { reply } => {
+            let _ = reply.send(Err(clone_error(err)));
+        }
+        DbWriteCmd::Checkpoint { reply } => {
             let _ = reply.send(Err(clone_error(err)));
         }
         _ => {}

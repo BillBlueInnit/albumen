@@ -23,8 +23,9 @@ use thiserror::Error;
 mod build;
 mod index;
 mod read;
+pub(crate) mod tidy;
 
-pub(crate) use build::{BuildCounts, Pace};
+pub(crate) use build::{BuildCounts, Pace, step_aside};
 pub use index::ScanScope;
 use read::ReadContext;
 
