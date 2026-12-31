@@ -100,6 +100,30 @@ public static class AlbumenUiWin32 {
         return all.ToString();
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    public struct GUITHREADINFO {
+        public int cbSize, flags;
+        public IntPtr hwndActive, hwndFocus, hwndCapture, hwndMenuOwner, hwndMoveSize, hwndCaret;
+        public RECT rcCaret;
+    }
+    [DllImport("user32.dll")] private static extern bool GetGUIThreadInfo(uint thread, ref GUITHREADINFO info);
+    [DllImport("user32.dll")] private static extern bool GetCursorPos(out POINT point);
+    [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);
+
+    // Who has the mouse and the keyboard, for a click that had no effect.
+    public static string InputState(IntPtr hWnd) {
+        uint pid;
+        uint thread = GetWindowThreadProcessId(hWnd, out pid);
+        var info = new GUITHREADINFO();
+        info.cbSize = Marshal.SizeOf(typeof(GUITHREADINFO));
+        GetGUIThreadInfo(thread, ref info);
+        POINT at;
+        GetCursorPos(out at);
+        return string.Format("window=0x{0:x} foreground=0x{1:x} active=0x{2:x} focus=0x{3:x} capture=0x{4:x} pointer={5},{6} left-button={7} space={8}",
+            hWnd.ToInt64(), GetForegroundWindow().ToInt64(), info.hwndActive.ToInt64(), info.hwndFocus.ToInt64(),
+            info.hwndCapture.ToInt64(), at.X, at.Y, GetAsyncKeyState(1) < 0, GetAsyncKeyState(0x20) < 0);
+    }
+
     public static bool SendMouse(uint flags, int data) {
         INPUT[] batch = new INPUT[1];
         batch[0].type = 0;

@@ -24,7 +24,11 @@ function Wait-PreviewOpenPixels {
     while ($sw.ElapsedMilliseconds -lt $TimeoutMs) {
         $ci = Get-WindowClientInfo $Handle
         $s = Read-QuickSample $ci $Layout
-        if (Test-PhotoSampleOpen $s $Base $null) { return $true }
+        # The numbers on these photos are white, so only what is around the look counts.
+        if ((Test-ScrimDimmed $Base.ScrimL $s.ScrimL) -and (Test-ScrimDimmed $Base.ScrimR $s.ScrimR)) {
+            Start-Sleep -Milliseconds 300
+            return $true
+        }
         Start-Sleep -Milliseconds 30
     }
     return $false

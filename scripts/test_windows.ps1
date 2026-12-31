@@ -314,6 +314,19 @@ function Test-AlbumenSpaceQuickLook {
                         Start-Sleep -Milliseconds 1500
                         $albumBase[$albumY] = Read-QuickSample $ci $layout
                     }
+                    # The clicks alone, to tell a lost click from a look that did not end.
+                    $lost = 0
+                    for ($click = 0; $click -lt 30; $click++) {
+                        $albumY = if (($click % 2) -eq 0) { $layout.FirstAlbumY } else { $layout.SecondAlbumY }
+                        Invoke-ClientClick $ci 100.0 $albumY
+                        Move-ClientPointer $ci $layout.Tile0X $layout.Tile0Y
+                        Start-Sleep -Milliseconds 700
+                        if (-not (Test-ColorClose (Read-QuickSample $ci $layout).Center $albumBase[$albumY].Center 24.0)) {
+                            $lost++
+                            Write-Host "Click $click had no effect: $([AlbumenUiWin32]::InputState($hwnd))"
+                        }
+                    }
+                    Write-Host "Clicks on albums without effect: $lost of 30"
                 }
 
                 if ($seq -eq 'switch-window-back-space') {
@@ -397,7 +410,19 @@ $f.Show()
                                 $spaceDown = $true
                                 $openMs = [Math]::Max($openMs, (Wait-QuickLookOpen $hwnd $layout $base $null $failureDir $baselineShot $context))
                                 [void][AlbumenUiWin32]::SendKey(0x20, $true); $spaceDown = $false
-                                $closeMs = [Math]::Max($closeMs, (Wait-QuickLookClosed $hwnd $layout $base $failureDir $baselineShot $context))
+                                try {
+                                    $closeMs = [Math]::Max($closeMs, (Wait-QuickLookClosed $hwnd $layout $base $failureDir $baselineShot $context))
+                                } catch {
+                                    Write-Host "After the look: $([AlbumenUiWin32]::InputState($hwnd))"
+                                    Move-ClientPointer $ci ($layout.Tile0X + 5.0) $layout.Tile0Y
+                                    Start-Sleep -Milliseconds 400
+                                    Save-WindowImage $hwnd (Join-Path $failureDir 'after-moving.png')
+                                    Invoke-ClientClick $ci 100.0 $albumY
+                                    Start-Sleep -Milliseconds 1000
+                                    $again = Test-ColorClose (Read-QuickSample $ci $layout).Center $base.Center 24.0
+                                    Write-Host "Another click opens the album: $again"
+                                    throw
+                                }
                             }
                             'scroll-then-space-no-move' {
                                 [void][AlbumenUiWin32]::ForceForeground($hwnd)
