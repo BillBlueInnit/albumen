@@ -11,7 +11,7 @@ use std::marker::PhantomData;
 use objc2::rc::Retained;
 use objc2::runtime::NSObjectProtocol;
 use objc2::{MainThreadMarker, sel};
-use objc2_app_kit::NSView;
+use objc2_app_kit::{NSApplication, NSView};
 use objc2_core_foundation::{CFData, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{
     CGBitmapInfo, CGColor, CGColorRenderingIntent, CGColorSpace, CGDataProvider, CGImage,
@@ -37,9 +37,22 @@ fn view_of(handle: RawWindowHandle) -> Option<Retained<NSView>> {
     let RawWindowHandle::AppKit(handle) = handle else {
         return None;
     };
-    MainThreadMarker::new()?;
-    // SAFETY: the handle of a live window points to its view, and this is the main thread.
-    unsafe { Retained::retain(handle.ns_view.as_ptr().cast()) }
+    // A raw handle can outlive the borrow that supplied it. Only compare its address.
+    // Take the strong reference from a live AppKit window, including embedded views.
+    let app = NSApplication::sharedApplication(MainThreadMarker::new()?);
+    for window in app.windows().iter() {
+        let Some(root) = window.contentView() else {
+            continue;
+        };
+        let mut views = vec![root];
+        while let Some(view) = views.pop() {
+            if Retained::as_ptr(&view).cast() == handle.ns_view.as_ptr().cast_const() {
+                return Some(view);
+            }
+            views.extend(view.subviews().iter());
+        }
+    }
+    None
 }
 
 /// Layers with ordinary contents can do this since macOS 14.
@@ -66,13 +79,12 @@ impl Surface {
     /// How many times brighter than the white of the interface the screen of this window gets.
     /// 1 without HDR, and on any other than the main thread.
     pub fn headroom(handle: RawWindowHandle) -> f32 {
-        let screen = view_of(handle).and_then(|view| view.window()?.screen());
+        let Some(screen) = view_of(handle).and_then(|view| view.window()?.screen()) else {
+            return 1.;
+        };
         // The value at this moment only rises once something bright is shown.
-        let headroom = screen.map_or(1., |screen| {
-            screen.maximumPotentialExtendedDynamicRangeColorComponentValue()
-        });
         if can_be_bright(&CALayer::new()) {
-            (headroom as f32).max(1.)
+            (screen.maximumPotentialExtendedDynamicRangeColorComponentValue() as f32).max(1.)
         } else {
             1.
         }
