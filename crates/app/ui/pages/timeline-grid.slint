@@ -573,8 +573,9 @@ export component TimelineGrid inherits FocusScope {
         private property <bool> pill-shown: GridState.is-scrubbing && GridState.scrub-date-label != "";
         private property <length> slide-x: Metrics.reduced-motion ? 0px : Metrics.spacing-sm;
 
-        visible: self.opacity > 0.01;
-        opacity: 0.0;
+        // Each part fades on its own. The pill as a whole would need a new texture for every date.
+        private property <float> there: 0.0;
+        visible: self.there > 0.01;
         x: max(
             Metrics.spacing-sm,
             root.right-edge - Metrics.scrollbar-hit-width - Metrics.spacing-sm - self.width
@@ -586,12 +587,16 @@ export component TimelineGrid inherits FocusScope {
         );
         width: scrub-pill-text.preferred-width + Metrics.spacing-lg * 2;
         height: scrub-pill-text.preferred-height + Metrics.spacing-sm * 2;
-        background: Theme.tooltip-background;
-        border-color: Theme.tooltip-border;
-        border-width: Metrics.border-hairline;
-        border-radius: Metrics.radius-overlay;
 
+        Rectangle {
+            opacity: parent.there;
+            background: Theme.tooltip-background;
+            border-color: Theme.tooltip-border;
+            border-width: Metrics.border-hairline;
+            border-radius: Metrics.radius-overlay;
+        }
         scrub-pill-text := Text {
+            opacity: parent.there;
             text: GridState.scrub-date-label != "" ? GridState.scrub-date-label : root.last-scrub-date-label;
             color: Theme.tooltip-text;
             font-family: Metrics.font-family;
@@ -603,13 +608,13 @@ export component TimelineGrid inherits FocusScope {
 
         states [
             shown when self.pill-shown : {
-                opacity: 1.0;
+                there: 1.0;
                 slide-x: 0px;
                 in {
-                    animate opacity, slide-x { duration: Motion.spatial-fast; easing: Motion.spatial-curve; }
+                    animate there, slide-x { duration: Motion.spatial-fast; easing: Motion.spatial-curve; }
                 }
                 out {
-                    animate opacity, slide-x { duration: Motion.spatial-fast; easing: Motion.spatial-curve; }
+                    animate there, slide-x { duration: Motion.spatial-fast; easing: Motion.spatial-curve; }
                 }
             }
         ]
