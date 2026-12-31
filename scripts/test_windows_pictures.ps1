@@ -1,0 +1,185 @@
+# Capture Windows interface screenshots from an isolated synthetic library, for CI review.
+param(
+    [Parameter(Mandatory)][string] $Executable,
+    [Parameter(Mandatory)][string] $PicturesDir
+)
+
+$ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'windows_ui_driver.ps1')
+[void][AlbumenUiWin32]::SetProcessDpiAwarenessContext([IntPtr] -4)
+Add-Type -AssemblyName System.Drawing
+
+$exe = (Resolve-Path -LiteralPath $Executable).Path
+$picDir = [System.IO.Path]::GetFullPath($PicturesDir)
+New-Item -ItemType Directory -Path $picDir -Force | Out-Null
+$swTotal = [System.Diagnostics.Stopwatch]::StartNew()
+$work = Join-Path ([System.IO.Path]::GetTempPath()) ('albumen-pictures-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $work -Force | Out-Null
+$oldLocalAppData = $env:LOCALAPPDATA
+$env:LOCALAPPDATA = Join-Path $work 'localappdata'
+
+function Wait-PreviewOpenPixels {
+    param($Handle, $Layout, $Base, [int] $TimeoutMs = 1500)
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    while ($sw.ElapsedMilliseconds -lt $TimeoutMs) {
+        $ci = Get-WindowClientInfo $Handle
+        $s = Read-QuickSample $ci $Layout
+        if (Test-PhotoSampleOpen $s $Base $null) { return $true }
+        Start-Sleep -Milliseconds 30
+    }
+    return $false
+}
+
+function Wait-PreviewClosedPixels {
+    param($Handle, $Layout, $Base, [int] $TimeoutMs = 2000)
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    while ($sw.ElapsedMilliseconds -lt $TimeoutMs) {
+        $ci = Get-WindowClientInfo $Handle
+        $s = Read-QuickSample $ci $Layout
+        if (Test-PhotoSampleClosed $s $Base) { return $true }
+        Start-Sleep -Milliseconds 30
+    }
+    return $false
+}
+
+function Save-SidebarCloseFrames {
+    param([IntPtr] $Handle, $ClientInfo, [string] $Theme, [string] $OutDir)
+    # Capture raw pixels in memory first so PNG encoding time never spaces the frames apart.
+    $bitmaps = @()
+    $graphics = @()
+    for ($i = 0; $i -lt 8; $i++) {
+        $b = New-Object System.Drawing.Bitmap($ClientInfo.PixelW, $ClientInfo.PixelH)
+        $g = [System.Drawing.Graphics]::FromImage($b)
+        $bitmaps += $b
+        $graphics += $g
+    }
+    try {
+        $size = New-Object System.Drawing.Size($ClientInfo.PixelW, $ClientInfo.PixelH)
+        Invoke-ClientClick $ClientInfo 24.0 24.0
+        for ($i = 0; $i -lt 8; $i++) {
+            $graphics[$i].CopyFromScreen($ClientInfo.ScreenX, $ClientInfo.ScreenY, 0, 0, $size)
+            if ($i -lt 7) { Start-Sleep -Milliseconds 25 }
+        }
+        for ($i = 0; $i -lt 8; $i++) {
+            $path = Join-Path $OutDir ('sidebar-close-{0}-{1:D2}.png' -f $Theme, $i)
+            $bitmaps[$i].Save($path, [System.Drawing.Imaging.ImageFormat]::Png)
+        }
+    } finally {
+        foreach ($g in $graphics) { $g.Dispose() }
+        foreach ($b in $bitmaps) { $b.Dispose() }
+    }
+}
+
+try {
+    $genDir = Join-Path $work 'gen'
+    & python (Join-Path $PSScriptRoot 'make_fixtures.py') --out $genDir --count 48
+    if ($LASTEXITCODE -ne 0) { throw "make_fixtures.py exited with $LASTEXITCODE" }
+
+    $photoRoot = Join-Path $work 'library-photos'
+    $dirA = Join-Path $photoRoot 'Alpha'
+    $dirB = Join-Path $photoRoot 'Beta'
+    $dirDup = Join-Path $photoRoot 'Gamma-copies'
+    New-Item -ItemType Directory -Path $dirA, $dirB, $dirDup -Force | Out-Null
+    for ($i = 1; $i -le 48; $i++) {
+        $src = Join-Path $genDir ('Albumen-{0:D2}.jpg' -f $i)
+        $dest = if ($i -le 24) { $dirA } else { $dirB }
+        Copy-Item -LiteralPath $src -Destination $dest
+    }
+    for ($i = 1; $i -le 8; $i++) {
+        $src = Join-Path $dirA ('Albumen-{0:D2}.jpg' -f $i)
+        Copy-Item -LiteralPath $src -Destination (Join-Path $dirDup ('exact-copy-{0:D2}.jpg' -f $i))
+    }
+
+    foreach ($theme in @('light', 'dark')) {
+        $inst = Start-IsolatedAppInstance -SourceExe $exe -ParentDir $work -PhotoRoot $photoRoot -Theme $theme
+        $hwnd = $inst.Handle
+        try {
+            if (-not (Wait-AlbumenGridReady -Handle $hwnd -TimeoutSec 25.0)) {
+                Save-WindowImage $hwnd (Join-Path $picDir "$theme-library-not-ready.png")
+                throw "Grid did not show vivid thumbnails for theme $theme"
+            }
+            Start-Sleep -Milliseconds 500
+            [void][AlbumenUiWin32]::ForceForeground($hwnd)
+            $ci = Get-WindowClientInfo $hwnd
+            $layout = Get-GridLayout $ci.LogicalW $ci.LogicalH $true $ci.Scale
+
+            # 1. Library grid
+            Save-WindowImage $hwnd (Join-Path $picDir "$theme-library.png")
+            $baseLibrary = Read-QuickSample $ci $layout
+
+            # 2. Quick Look held with real Space
+            Move-ClientPointer $ci $layout.Tile0X $layout.Tile0Y
+            Start-Sleep -Milliseconds 80
+            $basePeek = Read-QuickSample $ci $layout
+            [void][AlbumenUiWin32]::SendKey(0x20, $false)
+            try {
+                if (-not (Wait-PreviewOpenPixels $hwnd $layout $basePeek 1500)) {
+                    Save-WindowImage $hwnd (Join-Path $picDir "$theme-quick-view-failed.png")
+                    throw "Quick Look did not open within 1500ms for theme $theme"
+                }
+                Save-WindowImage $hwnd (Join-Path $picDir "$theme-quick-view.png")
+            } finally {
+                [void][AlbumenUiWin32]::SendKey(0x20, $true)
+            }
+            if (-not (Wait-PreviewClosedPixels $hwnd $layout $basePeek 2000)) {
+                Save-WindowImage $hwnd (Join-Path $picDir "$theme-quick-view-stuck.png")
+                throw "Quick Look did not close after Space release for theme $theme"
+            }
+
+            # 3. Full viewer (single click on first tile), then Escape back
+            Invoke-ClientClick $ci $layout.Tile0X $layout.Tile0Y
+            Start-Sleep -Milliseconds 1800
+            [void][AlbumenUiWin32]::ForceForeground($hwnd)
+            Save-WindowImage $hwnd (Join-Path $picDir "$theme-viewer.png")
+            [void][AlbumenUiWin32]::SendKey(0x1B, $false)
+            [void][AlbumenUiWin32]::SendKey(0x1B, $true)
+            if (-not (Wait-PreviewClosedPixels $hwnd $layout $baseLibrary 2000)) {
+                [void][AlbumenUiWin32]::SendKey(0x1B, $false)
+                [void][AlbumenUiWin32]::SendKey(0x1B, $true)
+                if (-not (Wait-PreviewClosedPixels $hwnd $layout $baseLibrary 2000)) {
+                    Save-WindowImage $hwnd (Join-Path $picDir "$theme-viewer-stuck.png")
+                    throw "Viewer did not close on Escape for theme $theme"
+                }
+            }
+
+            # 4. Settings (sidebar footer bottom entry)
+            $ci = Get-WindowClientInfo $hwnd
+            $layout = Get-GridLayout $ci.LogicalW $ci.LogicalH $true $ci.Scale
+            Invoke-ClientClick $ci 100.0 ($ci.LogicalH - 24.0)
+            Start-Sleep -Milliseconds 1000
+            Save-WindowImage $hwnd (Join-Path $picDir "$theme-settings.png")
+
+            # 5. Duplicates (auto exact scan on open)
+            Invoke-ClientClick $ci 100.0 ($ci.LogicalH - 63.0)
+            Start-Sleep -Milliseconds 4000
+            Save-WindowImage $hwnd (Join-Path $picDir "$theme-duplicates.png")
+
+            # Back to Timeline and ready for the 8-frame sidebar close animation
+            Invoke-ClientClick $ci 100.0 70.0
+            if (-not (Wait-AlbumenGridReady -Handle $hwnd -TimeoutSec 12.0)) {
+                Save-WindowImage $hwnd (Join-Path $picDir "$theme-return-grid-failed.png")
+                throw "Did not return to populated Timeline for sidebar close capture ($theme)"
+            }
+            Start-Sleep -Milliseconds 700
+            [void][AlbumenUiWin32]::ForceForeground($hwnd)
+            Start-Sleep -Milliseconds 150
+            $ci = Get-WindowClientInfo $hwnd
+            Save-SidebarCloseFrames -Handle $hwnd -ClientInfo $ci -Theme $theme -OutDir $picDir
+        } catch {
+            $tag = ('{0}-failure-{1}' -f $theme, ([DateTime]::UtcNow.ToString('HHmmss')))
+            try { Save-WindowImage $hwnd (Join-Path $picDir "$tag.png") } catch { Write-Warning $_ }
+            throw
+        } finally {
+            Close-IsolatedAppInstance $inst
+        }
+    }
+} finally {
+    $env:LOCALAPPDATA = $oldLocalAppData
+    try { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction Stop } catch { Write-Warning $_ }
+}
+
+$seconds = [int]$swTotal.Elapsed.TotalSeconds
+$line = "Windows interface picture capture completed in ${seconds}s ($($PicturesDir))"
+Write-Output $line
+if ($env:GITHUB_STEP_SUMMARY) { $line | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8 }
+if ($seconds -gt 180) { Write-Output "::warning::Windows picture capture exceeded 180s target (${seconds}s)" }

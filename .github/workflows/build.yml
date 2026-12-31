@@ -83,6 +83,23 @@ jobs:
           path: ${{ runner.temp }}/albumen-space-failures
           if-no-files-found: ignore
 
+      - name: Capture Windows interface pictures
+        if: matrix.platform.arch == 'x64'
+        shell: pwsh
+        run: ./scripts/test_windows_pictures.ps1 -Executable ./portable/albumen.exe -PicturesDir ./pictures
+
+      - name: Check interface pictures for large pure-black blocks
+        if: always() && matrix.platform.arch == 'x64'
+        run: python scripts/check_black.py pictures
+
+      - uses: actions/upload-artifact@v7
+        if: always() && matrix.platform.arch == 'x64'
+        with:
+          name: debug-windows-pictures
+          path: pictures/**
+          retention-days: 7
+          if-no-files-found: warn
+
       - name: Encode zoom frames
         if: always() && matrix.platform.arch == 'x64'
         run: python scripts/frames_png.py "${{ runner.temp }}/zoom"

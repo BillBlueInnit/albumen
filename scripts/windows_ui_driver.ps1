@@ -371,3 +371,78 @@ function Save-WindowImage {
         $bmp.Dispose()
     }
 }
+
+function Format-MeanRgb {
+    param($Mean)
+    return ('{0:N0},{1:N0},{2:N0}' -f $Mean[0], $Mean[1], $Mean[2])
+}
+
+function Start-IsolatedAppInstance {
+    param([string] $SourceExe, [string] $ParentDir, [string] $PhotoRoot, [string] $Theme = 'light', [string[]] $ExtraArgs = @())
+    $runDir = Join-Path $ParentDir ('portable-' + [guid]::NewGuid().ToString('N'))
+    $dataDir = Join-Path $runDir 'data'
+    New-Item -ItemType Directory -Path $dataDir -Force | Out-Null
+    $runExe = Join-Path $runDir 'albumen.exe'
+    Copy-Item -LiteralPath $SourceExe -Destination $runExe
+    [System.IO.File]::WriteAllText((Join-Path $runDir 'portable.txt'), 'portable', [System.Text.UTF8Encoding]::new($false))
+    $tomlRoot = $PhotoRoot.Replace('\', '\\').Replace('"', '\"')
+    $config = @(
+        'schema_version = 1'
+        'locale = "en"'
+        ('theme_mode = "' + $Theme + '"')
+        'animations = "on"'
+        'viewer_background = "dark"'
+        'library_roots = ["' + $tomlRoot + '"]'
+        'all_local_disks_authorized = false'
+        'auto_scan = "live"'
+        'check_updates_on_startup = false'
+    ) -join "`n"
+    [System.IO.File]::WriteAllText((Join-Path $dataDir 'config.toml'), $config, [System.Text.UTF8Encoding]::new($false))
+    $p = Start-Process -FilePath $runExe -WorkingDirectory $runDir -ArgumentList (@('--theme', $Theme) + $ExtraArgs) -PassThru
+    $deadline = [DateTime]::UtcNow.AddSeconds(15)
+    while ([DateTime]::UtcNow -lt $deadline) {
+        $p.Refresh()
+        if ($p.HasExited) { throw "Albumen exited early with $($p.ExitCode) during startup in $runDir" }
+        if ($p.MainWindowHandle -ne [IntPtr]::Zero) { break }
+        Start-Sleep -Milliseconds 50
+    }
+    if ($p.MainWindowHandle -eq [IntPtr]::Zero) { throw "Window did not appear within 15s in $runDir" }
+    [void][AlbumenUiWin32]::ForceForeground($p.MainWindowHandle)
+    $ci = Get-WindowClientInfo $p.MainWindowHandle
+    [void][AlbumenUiWin32]::MoveWindow($p.MainWindowHandle, 40, 40, $ci.PixelW, $ci.PixelH, $true)
+    Start-Sleep -Milliseconds 150
+    [void][AlbumenUiWin32]::ForceForeground($p.MainWindowHandle)
+    return [pscustomobject]@{ Process = $p; Handle = $p.MainWindowHandle; RunDir = $runDir }
+}
+
+function Close-IsolatedAppInstance {
+    param($Instance)
+    if ($null -eq $Instance) { return }
+    $p = $Instance.Process
+    try {
+        [void][AlbumenUiWin32]::SendKey(0x20, $true)
+        $p.Refresh()
+        if (-not $p.HasExited) {
+            [void][AlbumenUiWin32]::PostMessage($Instance.Handle, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
+            if (-not $p.WaitForExit(5000)) {
+                & taskkill.exe /PID $p.Id /T /F 2>$null | Out-Null
+                [void]$p.WaitForExit(5000)
+            }
+        }
+    } catch { Write-Warning $_ }
+    finally { $p.Dispose() }
+}
+
+function Wait-AlbumenGridReady {
+    param($Handle, [double] $TimeoutSec = 25.0)
+    $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSec)
+    while ([DateTime]::UtcNow -lt $deadline) {
+        $ci = Get-WindowClientInfo $Handle
+        $layout = Get-GridLayout $ci.LogicalW $ci.LogicalH $true $ci.Scale
+        $t0 = Read-PatchMean $ci $layout.Tile0X $layout.Tile0Y 21
+        $t1 = Read-PatchMean $ci $layout.Tile1X $layout.Tile0Y 21
+        if ((Get-ColorSpread $t0) -gt 60.0 -and (Get-ColorSpread $t1) -gt 60.0) { return $true }
+        Start-Sleep -Milliseconds 200
+    }
+    return $false
+}
