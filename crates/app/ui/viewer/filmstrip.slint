@@ -286,14 +286,17 @@ export component Filmstrip inherits TouchArea {
             animate lit { duration: Motion.effects-fast; easing: Motion.effects-curve; }
             private property <float> there: item.has-image ? 1 : 0;
             animate there { duration: Motion.effects-fast; easing: Motion.effects-curve; }
-            // The brightness goes with the place and not with the time, like the size.
+            // The brightness goes with the place and not with the time, like the size. Most pictures
+            // are not in the middle, and nothing that they are painted with may depend on the place.
+            // Otherwise all of them would be painted again for each frame.
+            private property <float> dimmed: self.there * (0.65 + 0.35 * self.lit);
             private property <float> bright: self.there * (0.65 + 0.35 * max(self.lit, self.near));
             // Most have the size that they keep. Those around the middle grow and shrink, and come
             // from the largest size, so the one that is open is sharp.
             private property <bool> grows: self.near > 0 && !Metrics.software;
             StripPicture {
                 shown: !parent.grows;
-                bright: parent.bright;
+                bright: Metrics.software ? parent.bright : parent.dimmed;
                 picture: item.image;
                 side: Metrics.software ? parent.size : root.others;
                 size: self.side;
