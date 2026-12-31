@@ -2,16 +2,15 @@
 //! thumbnails because it can decode at a fraction of the size.
 
 use std::cell::Cell;
-use std::io::{BufReader, Cursor, Read, Seek};
+use std::io::Seek;
 use std::sync::Mutex;
 
 use albumen_model::{DecodeErrorKind, ImageFormat, Orientation};
-use zune_jpeg::zune_core::bytestream::{ZByteReaderTrait, ZCursor};
 use zune_jpeg::zune_core::colorspace::ColorSpace;
 use zune_jpeg::zune_core::options::DecoderOptions;
 use zune_jpeg::{JpegDecoder as ZuneJpegDecoder, JpegScale, ScanlineReadStatus, ScanlineStatus};
 
-use crate::cancel::CancelReader;
+use crate::cancel::{Source, source, source_of_bytes, source_of_file};
 use crate::resize::{
     downscale_packed_into, expand_gray_to_rgba_in_place, expand_rgb_to_rgba_in_place,
     expand_row_8bit,
@@ -52,12 +51,8 @@ impl Decoder for JpegDecoder {
         {
             return Ok(image);
         }
-        if let Some(bytes) = req.bytes.as_deref() {
-            decode_stream(ZCursor::new(bytes), req.max_pixels)
-        } else {
-            let file = open_req_reader(req)?;
-            decode_stream(BufReader::new(file), req.max_pixels)
-        }
+        let hit = Cell::new(false);
+        decode_stream(source(req, &|| false, &hit)?, req.max_pixels)
     }
 }
 
@@ -128,28 +123,15 @@ impl JpegDecoder {
             return Ok(ScaledDecode::NeedsFull);
         }
         let hit = Cell::new(false);
-        if let Some(bytes) = req.bytes.as_deref() {
-            decode_scaled_into(
-                CancelReader::new(Cursor::new(bytes), cancelled, &hit),
-                edge,
-                req.max_pixels,
-                target_size,
-                cancelled,
-                &hit,
-                sink,
-            )
-        } else {
-            let file = open_req_reader(req)?;
-            decode_scaled_into(
-                BufReader::with_capacity(64 * 1024, CancelReader::new(file, cancelled, &hit)),
-                edge,
-                req.max_pixels,
-                target_size,
-                cancelled,
-                &hit,
-                sink,
-            )
-        }
+        decode_scaled_into(
+            source(req, cancelled, &hit)?,
+            edge,
+            req.max_pixels,
+            target_size,
+            cancelled,
+            &hit,
+            sink,
+        )
     }
 
     /// Streams a full-size JPEG decode via `zune-jpeg` with cooperative
@@ -186,26 +168,14 @@ impl JpegDecoder {
             return Ok(None);
         }
         let hit = Cell::new(false);
-        let decoded = if let Some(bytes) = req.bytes.as_deref() {
-            decode_buffer_cancellable(
-                CancelReader::new(Cursor::new(bytes), cancelled, &hit),
-                req.max_pixels,
-                0,
-                Vec::new(),
-                cancelled,
-                &hit,
-            )?
-        } else {
-            let file = open_req_reader(req)?;
-            decode_buffer_cancellable(
-                BufReader::with_capacity(64 * 1024, CancelReader::new(file, cancelled, &hit)),
-                req.max_pixels,
-                0,
-                Vec::new(),
-                cancelled,
-                &hit,
-            )?
-        };
+        let decoded = decode_buffer_cancellable(
+            source(req, cancelled, &hit)?,
+            req.max_pixels,
+            0,
+            Vec::new(),
+            cancelled,
+            &hit,
+        )?;
         let Some(decoded) = decoded else {
             return Ok(None);
         };
@@ -263,29 +233,18 @@ impl JpegDecoder {
         cancelled: &dyn Fn() -> bool,
     ) -> Result<ScaledDecode<DecodedImage>, DecodeError> {
         let hit = Cell::new(false);
-        if let Some(bytes) = req.bytes.as_deref() {
-            decode_scaled(
-                CancelReader::new(Cursor::new(bytes), cancelled, &hit),
-                edge,
-                req.max_pixels,
-                cancelled,
-                &hit,
-            )
-        } else {
-            let file = open_req_reader(req)?;
-            decode_scaled(
-                BufReader::with_capacity(64 * 1024, CancelReader::new(file, cancelled, &hit)),
-                edge,
-                req.max_pixels,
-                cancelled,
-                &hit,
-            )
-        }
+        decode_scaled(
+            source(req, cancelled, &hit)?,
+            edge,
+            req.max_pixels,
+            cancelled,
+            &hit,
+        )
     }
 }
 
-struct PreparedScaled<R> {
-    decoder: jpeg_decoder::Decoder<R>,
+struct PreparedScaled<'a> {
+    decoder: jpeg_decoder::Decoder<Source<'a>>,
     source_size: (u32, u32),
     pixel_format: jpeg_decoder::PixelFormat,
     width: u32,
@@ -293,13 +252,13 @@ struct PreparedScaled<R> {
     pixels: Vec<u8>,
 }
 
-fn prepare_scaled<R: Read>(
-    reader: R,
+fn prepare_scaled<'a>(
+    reader: Source<'a>,
     edge: u32,
     max_pixels: u64,
     cancelled: &dyn Fn() -> bool,
     hit: &Cell<bool>,
-) -> Result<ScaledDecode<PreparedScaled<R>>, DecodeError> {
+) -> Result<ScaledDecode<PreparedScaled<'a>>, DecodeError> {
     let mut decoder = jpeg_decoder::Decoder::new(reader);
     let read_res = decoder.read_info();
     if hit.get() || cancelled() {
@@ -352,8 +311,8 @@ fn prepare_scaled<R: Read>(
 
 /// Decodes at the smallest of 1/8, 1/4 or 1/2 size whose shorter side is still at least
 /// `edge` pixels long, expanding RGB24/L8 to RGBA8 in-place.
-fn decode_scaled<R: Read>(
-    reader: R,
+fn decode_scaled(
+    reader: Source<'_>,
     edge: u32,
     max_pixels: u64,
     cancelled: &dyn Fn() -> bool,
@@ -391,8 +350,8 @@ fn decode_scaled<R: Read>(
     }))
 }
 
-fn decode_scaled_into<R: Read>(
-    reader: R,
+fn decode_scaled_into(
+    reader: Source<'_>,
     edge: u32,
     max_pixels: u64,
     target_size: &mut dyn FnMut(u32, u32) -> (u32, u32),
@@ -495,7 +454,9 @@ impl JpegSource {
             return Err(corrupt("expected a local JPEG"));
         }
         let file = open_req_reader(req)?;
-        let mut decoder = ZuneJpegDecoder::new_with_options(BufReader::new(&file), options());
+        let hit = Cell::new(false);
+        let reader = source_of_file(&file, &|| false, &hit);
+        let mut decoder = ZuneJpegDecoder::new_with_options(reader, options());
         decoder.decode_headers().map_err(corrupt)?;
         let info = decoder
             .info()
@@ -554,8 +515,7 @@ impl JpegSource {
             .map_err(|_| corrupt("JPEG reader unavailable"))?;
         file.rewind().map_err(DecodeError::io)?;
         let hit = Cell::new(false);
-        let reader =
-            BufReader::with_capacity(64 * 1024, CancelReader::new(&*file, cancelled, &hit));
+        let reader = source_of_file(&file, cancelled, &hit);
         let mut decoder = ZuneJpegDecoder::new_with_options(reader, options());
         let mut lines = decoder.scanline_output();
         let stride = width as usize * 4;
@@ -618,10 +578,7 @@ impl JpegSource {
     }
 }
 
-fn decode_stream<R: ZByteReaderTrait>(
-    reader: R,
-    max_pixels: u64,
-) -> Result<DecodedImage, DecodeError> {
+fn decode_stream(reader: Source<'_>, max_pixels: u64) -> Result<DecodedImage, DecodeError> {
     decode_buffer(reader, max_pixels, 0, Vec::new())
 }
 
@@ -634,12 +591,18 @@ impl JpegDecoder {
         edge: u32,
         scratch: Vec<u8>,
     ) -> Result<DecodedImage, DecodeError> {
-        decode_buffer(ZCursor::new(bytes), max_pixels, edge, scratch)
+        let hit = Cell::new(false);
+        decode_buffer(
+            source_of_bytes(bytes, &|| false, &hit),
+            max_pixels,
+            edge,
+            scratch,
+        )
     }
 }
 
-fn decode_buffer<R: ZByteReaderTrait>(
-    reader: R,
+fn decode_buffer(
+    reader: Source<'_>,
     max_pixels: u64,
     edge: u32,
     scratch: Vec<u8>,
@@ -649,8 +612,8 @@ fn decode_buffer<R: ZByteReaderTrait>(
         .ok_or_else(|| corrupt("JPEG decode unexpectedly cancelled"))
 }
 
-fn decode_buffer_cancellable<R: ZByteReaderTrait>(
-    reader: R,
+fn decode_buffer_cancellable(
+    reader: Source<'_>,
     max_pixels: u64,
     edge: u32,
     mut scratch: Vec<u8>,

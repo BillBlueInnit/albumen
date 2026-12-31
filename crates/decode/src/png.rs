@@ -1,9 +1,8 @@
 //! Pure-Rust PNG decoder backed by `png` (ADR 0008).
 
 use std::cell::Cell;
-use std::io::{BufRead, BufReader, Cursor, Seek};
 
-use crate::cancel::CancelReader;
+use crate::cancel::{Source, source};
 use crate::hdr::{HdrEncoding, SourceSamples};
 use crate::resize::{
     AreaDownscaler, cover_size, downscale_packed_into, expand_row_8bit, expand_row_16bit_be,
@@ -13,8 +12,7 @@ use png::{BitDepth, ColorType, Decoder as RawPngDecoder, Limits, Transformations
 
 use crate::{
     DecodeError, DecodeRequest, DecodedImage, DecodedMeta, Decoder, FnSink, MAX_ICC_BYTES,
-    PixelSink, cap_icc_slice, check_pixel_limit, derive_color_hint, open_req_reader,
-    parse_exif_orientation,
+    PixelSink, cap_icc_slice, check_pixel_limit, derive_color_hint, parse_exif_orientation,
 };
 
 const INITIAL_HEADER_LIMIT_BYTES: usize = 64 * 1024 * 1024;
@@ -68,12 +66,8 @@ impl PngDecoder {
     /// Preserve 16-bit PNG samples and cICP until a presentation path is chosen.
     pub fn decode_samples(&self, req: &DecodeRequest) -> Result<SourceSamples, DecodeError> {
         req.check_guards()?;
-        if let Some(bytes) = req.bytes.as_deref() {
-            decode_stream(Cursor::new(bytes), req.max_pixels)
-        } else {
-            let file = open_req_reader(req)?;
-            decode_stream(BufReader::new(file), req.max_pixels)
-        }
+        let hit = Cell::new(false);
+        decode_stream(source(req, &|| false, &hit)?, req.max_pixels)
     }
 
     /// Streams non-interlaced 8-bit/16-bit SDR PNG rows directly into a
@@ -112,26 +106,14 @@ impl PngDecoder {
             return Ok(None);
         }
         let hit = Cell::new(false);
-        if let Some(bytes) = req.bytes.as_deref() {
-            decode_stream_into(
-                CancelReader::new(Cursor::new(bytes), cancelled, &hit),
-                req.max_pixels,
-                target_size,
-                cancelled,
-                &hit,
-                sink,
-            )
-        } else {
-            let file = open_req_reader(req)?;
-            decode_stream_into(
-                BufReader::with_capacity(64 * 1024, CancelReader::new(file, cancelled, &hit)),
-                req.max_pixels,
-                target_size,
-                cancelled,
-                &hit,
-                sink,
-            )
-        }
+        decode_stream_into(
+            source(req, cancelled, &hit)?,
+            req.max_pixels,
+            target_size,
+            cancelled,
+            &hit,
+            sink,
+        )
     }
 }
 
@@ -146,10 +128,10 @@ struct PngMetaHeader {
     interlaced: bool,
 }
 
-fn open_png_reader<R: BufRead + Seek>(
-    reader: R,
+fn open_png_reader<'a>(
+    reader: Source<'a>,
     max_pixels: u64,
-) -> Result<(png::Reader<R>, PngMetaHeader), DecodeError> {
+) -> Result<(png::Reader<Source<'a>>, PngMetaHeader), DecodeError> {
     let mut decoder = RawPngDecoder::new_with_limits(
         reader,
         Limits {
@@ -224,10 +206,7 @@ fn open_png_reader<R: BufRead + Seek>(
     Ok((png_reader, meta))
 }
 
-fn decode_stream<R: BufRead + Seek>(
-    reader: R,
-    max_pixels: u64,
-) -> Result<SourceSamples, DecodeError> {
+fn decode_stream(reader: Source<'_>, max_pixels: u64) -> Result<SourceSamples, DecodeError> {
     let (mut png_reader, meta) = open_png_reader(reader, max_pixels)?;
     let buf_size = png_reader
         .output_buffer_size()
@@ -271,8 +250,8 @@ fn clamp_target((src_w, src_h): (u32, u32), (dst_w, dst_h): (u32, u32)) -> (u32,
     (dst_w.clamp(1, src_w), dst_h.clamp(1, src_h))
 }
 
-fn decode_stream_into<R: BufRead + Seek>(
-    reader: R,
+fn decode_stream_into(
+    reader: Source<'_>,
     max_pixels: u64,
     target_size: &mut dyn FnMut(u32, u32) -> (u32, u32),
     cancelled: &dyn Fn() -> bool,

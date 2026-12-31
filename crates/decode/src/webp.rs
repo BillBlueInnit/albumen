@@ -1,18 +1,17 @@
 //! Pure-Rust WebP decoder backed by `image-webp` (ADR 0008).
 
 use std::cell::Cell;
-use std::io::{BufRead, BufReader, Cursor, Seek};
 
 use albumen_model::{DecodeErrorKind, ImageFormat, Orientation};
 use image_webp::WebPDecoder as RawWebpDecoder;
 
-use crate::cancel::CancelReader;
+use crate::cancel::{Source, source};
 use crate::resize::{
     cover_size, downscale_packed_into, expand_rgb_to_rgba_in_place, expand_row_8bit,
 };
 use crate::{
     DecodeError, DecodeRequest, DecodedImage, DecodedMeta, Decoder, FnSink, PixelSink,
-    cap_icc_profile, check_pixel_limit, derive_color_hint, open_req_reader, parse_exif_orientation,
+    cap_icc_profile, check_pixel_limit, derive_color_hint, parse_exif_orientation,
     validate_rgba_len,
 };
 
@@ -31,20 +30,7 @@ impl Decoder for WebpDecoder {
         req.check_guards()?;
         let hit = Cell::new(false);
         let edge = req.short_edge;
-        let out = if let Some(bytes) = req.bytes.as_deref() {
-            decode_stream_owned(
-                CancelReader::new(Cursor::new(bytes), &|| false, &hit),
-                req.max_pixels,
-                edge,
-            )?
-        } else {
-            let file = open_req_reader(req)?;
-            decode_stream_owned(
-                BufReader::with_capacity(64 * 1024, CancelReader::new(file, &|| false, &hit)),
-                req.max_pixels,
-                edge,
-            )?
-        };
+        let out = decode_stream_owned(source(req, &|| false, &hit)?, req.max_pixels, edge)?;
         Ok(out)
     }
 
@@ -102,26 +88,14 @@ impl WebpDecoder {
             return Ok(None);
         }
         let hit = Cell::new(false);
-        if let Some(bytes) = req.bytes.as_deref() {
-            decode_stream_into(
-                CancelReader::new(Cursor::new(bytes), cancelled, &hit),
-                req.max_pixels,
-                target_size,
-                cancelled,
-                &hit,
-                sink,
-            )
-        } else {
-            let file = open_req_reader(req)?;
-            decode_stream_into(
-                BufReader::with_capacity(64 * 1024, CancelReader::new(file, cancelled, &hit)),
-                req.max_pixels,
-                target_size,
-                cancelled,
-                &hit,
-                sink,
-            )
-        }
+        decode_stream_into(
+            source(req, cancelled, &hit)?,
+            req.max_pixels,
+            target_size,
+            cancelled,
+            &hit,
+            sink,
+        )
     }
 }
 
@@ -135,8 +109,8 @@ struct WebpRaw {
     buf: Vec<u8>,
 }
 
-fn decode_raw<R: BufRead + Seek>(
-    reader: R,
+fn decode_raw(
+    reader: Source<'_>,
     max_pixels: u64,
     cancelled: &dyn Fn() -> bool,
     hit: &Cell<bool>,
@@ -202,8 +176,8 @@ fn decode_raw<R: BufRead + Seek>(
     }))
 }
 
-fn decode_stream_owned<R: BufRead + Seek>(
-    reader: R,
+fn decode_stream_owned(
+    reader: Source<'_>,
     max_pixels: u64,
     edge: Option<u32>,
 ) -> Result<DecodedImage, DecodeError> {
@@ -249,8 +223,8 @@ fn decode_stream_owned<R: BufRead + Seek>(
     })
 }
 
-fn decode_stream_into<R: BufRead + Seek>(
-    reader: R,
+fn decode_stream_into(
+    reader: Source<'_>,
     max_pixels: u64,
     target_size: &mut dyn FnMut(u32, u32) -> (u32, u32),
     cancelled: &dyn Fn() -> bool,

@@ -1,17 +1,16 @@
 //! Pure-Rust GIF decoder (frame 0 composited to RGBA) backed by `gif` (ADR 0008).
 
 use std::cell::Cell;
-use std::io::{BufReader, Cursor, Read};
 use std::num::NonZeroU64;
 
 use albumen_model::{DecodeErrorKind, ImageFormat, Orientation};
 use gif::{ColorOutput, DecodeOptions, MemoryLimit};
 
-use crate::cancel::CancelReader;
+use crate::cancel::{Source, source};
 use crate::resize::{AreaDownscaler, cover_size};
 use crate::{
     DecodeError, DecodeRequest, DecodedImage, DecodedMeta, Decoder, FnSink, PixelSink,
-    cap_icc_slice, check_pixel_limit, derive_color_hint, open_req_reader,
+    cap_icc_slice, check_pixel_limit, derive_color_hint,
 };
 
 const GIF_MEMORY_HEADROOM_BYTES: u64 = 1024 * 1024;
@@ -79,31 +78,19 @@ impl GifDecoder {
             return Ok(None);
         }
         let hit = Cell::new(false);
-        if let Some(bytes) = req.bytes.as_deref() {
-            decode_stream_into(
-                CancelReader::new(Cursor::new(bytes), cancelled, &hit),
-                req.max_pixels,
-                target_size,
-                cancelled,
-                &hit,
-                sink,
-            )
-        } else {
-            let file = open_req_reader(req)?;
-            decode_stream_into(
-                BufReader::with_capacity(64 * 1024, CancelReader::new(file, cancelled, &hit)),
-                req.max_pixels,
-                target_size,
-                cancelled,
-                &hit,
-                sink,
-            )
-        }
+        decode_stream_into(
+            source(req, cancelled, &hit)?,
+            req.max_pixels,
+            target_size,
+            cancelled,
+            &hit,
+            sink,
+        )
     }
 }
 
-fn decode_stream_into<R: Read>(
-    reader: R,
+fn decode_stream_into(
+    reader: Source<'_>,
     max_pixels: u64,
     target_size: &mut dyn FnMut(u32, u32) -> (u32, u32),
     cancelled: &dyn Fn() -> bool,
