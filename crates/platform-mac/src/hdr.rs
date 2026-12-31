@@ -69,7 +69,6 @@ pub struct Surface {
     /// Fills the window and has the mask.
     window: Retained<CALayer>,
     photo: Retained<CALayer>,
-    is_shown: bool,
     _main_thread: PhantomData<*mut ()>,
 }
 
@@ -109,7 +108,6 @@ impl Surface {
             view,
             window,
             photo,
-            is_shown: false,
             _main_thread: PhantomData,
         })
     }
@@ -155,14 +153,22 @@ impl Surface {
         let Some(image) = image else {
             return false;
         };
+        CATransaction::begin();
+        CATransaction::setDisableActions(true);
         // SAFETY: images are what a layer expects here, and it keeps its own reference.
         unsafe { self.photo.setContents(Some(image.as_ref())) };
+        CATransaction::commit();
         true
     }
 
     /// Shows the photo in its place. Everything beside it lets the window through.
     pub fn draw(&mut self, view: &View) {
+        CATransaction::begin();
+        // Every step comes from the app. The system would add its own movement in between.
+        CATransaction::setDisableActions(true);
         let Some(parent) = self.view.layer() else {
+            self.window.removeFromSuperlayer();
+            CATransaction::commit();
             return;
         };
         let scale = self.view.window().map_or(1., |w| w.backingScaleFactor());
@@ -175,9 +181,6 @@ impl Surface {
             let y = if from_top { y } else { height - y - h };
             CGRect::new(CGPoint::new(x, y), CGSize::new(w, h))
         };
-        CATransaction::begin();
-        // Every step comes from the app. The system would add its own movement in between.
-        CATransaction::setDisableActions(true);
         self.window.setFrame(bounds);
         self.window.setOpacity(view.strength.clamp(0., 1.));
         self.photo.setFrame(place(view.photo));
@@ -219,9 +222,14 @@ impl Surface {
         mask.addSublayer(&around);
         // SAFETY: the mask is new, so it is part of no other tree.
         unsafe { self.window.setMask(Some(&mask)) };
-        if !self.is_shown {
+        // AppKit may have replaced the view's backing layer since the previous draw.
+        if self
+            .window
+            .superlayer()
+            .is_none_or(|old| !std::ptr::eq(&*old, &*parent))
+        {
+            self.window.removeFromSuperlayer();
             parent.addSublayer(&self.window);
-            self.is_shown = true;
         }
         CATransaction::commit();
     }
@@ -234,13 +242,12 @@ impl Surface {
         // SAFETY: a layer without contents shows nothing.
         unsafe { self.photo.setContents(None) };
         CATransaction::commit();
-        self.is_shown = false;
     }
 }
 
 impl Drop for Surface {
     fn drop(&mut self) {
-        self.window.removeFromSuperlayer();
+        self.hide();
     }
 }
 
