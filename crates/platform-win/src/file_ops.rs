@@ -119,19 +119,44 @@ pub fn move_file_new_atomic(target: &Path, staged: &Path) -> Result<(), FileOpEr
     win::move_new_atomic(target, staged, false)
 }
 
+/// Returns `true` when directory attributes indicate a name-surrogate link
+/// (symlink or junction) or a reparse point whose tag could not be inspected.
+/// Cloud Files reparse points (`0x9000_xxxx`, e.g. OneDrive) return `false`.
+#[cfg(any(windows, test))]
+fn is_disallowed_reparse_dir(attributes: u32, reparse_tag: Option<u32>) -> bool {
+    if (attributes & crate::fs::FILE_ATTRIBUTE_REPARSE_POINT) == 0 {
+        return false;
+    }
+    match reparse_tag {
+        Some(tag) => crate::fs::is_symlink_or_junction(attributes, tag),
+        None => true,
+    }
+}
+
 /// Move an existing ordinary directory to a new sibling. No replacement,
 /// no copy fallback, and no junctions or volume roots.
 #[cfg(windows)]
 pub fn rename_directory_new(old: &Path, new: &Path) -> Result<(), FileOpError> {
     use std::os::windows::fs::MetadataExt;
-    let meta = std::fs::symlink_metadata(old)?;
+    let extended_old = crate::fs::to_extended_length_path(old);
+    let meta = std::fs::symlink_metadata(&extended_old)?;
+    let attrs = meta.file_attributes();
     if !old.is_absolute()
         || old.parent() != new.parent()
         || old.file_name().is_none()
         || new.file_name().is_none()
         || !meta.is_dir()
-        || meta.file_attributes() & 0x0400 != 0
     {
+        return Err(FileOpError::InvalidPath {
+            reason: "expected ordinary sibling directories",
+        });
+    }
+    let reparse_tag = if (attrs & crate::fs::FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+        win::inspect_reparse_tag_for_path(old)
+    } else {
+        None
+    };
+    if is_disallowed_reparse_dir(attrs, reparse_tag) {
         return Err(FileOpError::InvalidPath {
             reason: "expected ordinary sibling directories",
         });
@@ -823,6 +848,21 @@ mod win {
         let mut norm = normalize_shell_parsing_wide(&raw)?;
         norm.push(0);
         Ok(norm)
+    }
+
+    pub(super) fn inspect_reparse_tag_for_path(path: &Path) -> Option<u32> {
+        let mut wide_z = path_to_extended_wide_z(path).ok()?;
+        // Remove trailing backslash(es) so `FindFirstFileW` matches the directory entry itself.
+        let mut end = wide_z.len().saturating_sub(1);
+        while end > 0 && wide_z[end - 1] == u16::from(b'\\') {
+            end -= 1;
+        }
+        if end == 0 {
+            return None;
+        }
+        wide_z.truncate(end);
+        wide_z.push(0);
+        inspect_reparse_tag_no_open(&wide_z)
     }
 
     fn inspect_reparse_tag_no_open(wide_z: &[u16]) -> Option<u32> {
