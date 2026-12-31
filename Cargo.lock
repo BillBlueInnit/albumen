@@ -186,6 +186,7 @@ dependencies = [
  "crossbeam-channel",
  "png",
  "raw-window-handle",
+ "rusqlite",
  "semver",
  "serde",
  "serde_json",
@@ -340,6 +341,7 @@ dependencies = [
  "albumen-model",
  "moxcms 0.9.3",
  "mozjpeg-rs",
+ "png",
  "tempfile",
  "thiserror 2.0.24",
 ]

@@ -12,8 +12,9 @@ use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, Row, params}
 use crate::library::sidecar_path;
 use crate::schema::{
     INDEX_SCHEMA_VERSION, apply_common_pragmas, file_status_from_i64, file_status_to_i64,
-    image_format_from_i64, image_format_to_i64, init_index, media_kind_from_i64, media_kind_to_i64,
-    read_user_version, time_source_from_i64, time_source_to_i64,
+    image_format_from_i64, image_format_to_i64, init_index, is_usable_index, mark_stale_thumbnails,
+    media_kind_from_i64, media_kind_to_i64, read_user_version, time_source_from_i64,
+    time_source_to_i64, upgrade_index,
 };
 use crate::{DbError, map_sqlite};
 
@@ -122,7 +123,12 @@ impl IndexDb {
         let version = read_user_version(&conn)?;
         if version == 0 {
             init_index(&mut conn)?;
-        } else if version != INDEX_SCHEMA_VERSION {
+        } else if is_usable_index(version) {
+            if version != INDEX_SCHEMA_VERSION {
+                upgrade_index(&mut conn)?;
+            }
+            mark_stale_thumbnails(&mut conn, ThumbTier::RECIPE)?;
+        } else {
             drop(conn);
             remove_db_files(db_path)?;
             let mut recreated = Connection::open_with_flags(
@@ -924,7 +930,8 @@ pub(crate) fn update_thumb_location_conn(
 ) -> Result<(), DbError> {
     let sql = match tier {
         ThumbTier::Grid => {
-            "UPDATE files SET grid_pack_id = ?1, grid_offset = ?2, grid_len = ?3 WHERE id = ?4;"
+            "UPDATE files SET grid_pack_id = ?1, grid_offset = ?2, grid_len = ?3, grid_stale = 0
+             WHERE id = ?4;"
         }
         ThumbTier::Preview => {
             "UPDATE files SET prev_pack_id = ?1, prev_offset = ?2, prev_len = ?3 WHERE id = ?4;"
@@ -1075,7 +1082,7 @@ fn pending_items_conn(
             "SELECT id, rel_path, file_size, mtime_ns, media_kind, format, content_hash
              FROM files
              WHERE volume_id = ?1
-               AND grid_pack_id IS NULL
+               AND (grid_pack_id IS NULL OR grid_stale = 1)
                AND is_cloud_placeholder = 0
                AND status = 0
                AND video_codec IS NULL
@@ -1118,7 +1125,8 @@ pub(crate) fn retry_videos_conn(conn: &Connection) -> Result<(), DbError> {
 fn pending_count_conn(conn: &Connection, volume_id: VolumeId) -> Result<usize, DbError> {
     let count: i64 = conn
         .query_row(
-            "SELECT COUNT(*) FROM files WHERE volume_id = ?1 AND grid_pack_id IS NULL
+            "SELECT COUNT(*) FROM files WHERE volume_id = ?1
+               AND (grid_pack_id IS NULL OR grid_stale = 1)
                AND is_cloud_placeholder = 0 AND status = 0 AND video_codec IS NULL;",
             [volume_id.0],
             |row| row.get(0),
@@ -1171,7 +1179,7 @@ pub(crate) fn store_contents_conn(
                  tz_offset_min = CASE WHEN ?6 IS NULL THEN tz_offset_min ELSE ?8 END,
                  time_source = COALESCE(?9, time_source),
                  dhash = ?10,
-                 grid_pack_id = ?11, grid_offset = ?12, grid_len = ?13,
+                 grid_pack_id = ?11, grid_offset = ?12, grid_len = ?13, grid_stale = 0,
                  camera_make = ?14, camera_model = ?15, lens_model = ?16,
                  keywords = ?17, title = ?18, description = ?19, rating = ?20,
                  duration_ms = ?21, video_codec = ?22, video_created_ms = ?23,
@@ -1464,7 +1472,7 @@ fn is_corruption_error(err: &rusqlite::Error) -> bool {
         .is_some_and(|e| matches!(e.code, ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase))
 }
 
-/// Checks whether an existing `index.db` is healthy and matches `INDEX_SCHEMA_VERSION`.
+/// Checks whether an existing `index.db` is healthy and has a version that can be used.
 /// Returns `Ok(false)` only for corruption or schema mismatch; returns `Err` for
 /// lock contention (`SQLITE_BUSY`/`SQLITE_LOCKED`), permission, or transient open errors
 /// so callers never delete a healthy database under contention.
@@ -1488,7 +1496,7 @@ pub(crate) fn index_is_healthy(db_path: &Path) -> Result<bool, DbError> {
     }
 
     let version = read_user_version(&conn)?;
-    if version != INDEX_SCHEMA_VERSION {
+    if !is_usable_index(version) {
         return Ok(false);
     }
 

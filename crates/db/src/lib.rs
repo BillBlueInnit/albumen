@@ -434,6 +434,108 @@ mod tests {
         );
     }
 
+    /// Turns an index into one that 0.0.1-beta.4 has left behind.
+    fn like_version_7(db_path: &std::path::Path) {
+        let conn = rusqlite::Connection::open(db_path).unwrap();
+        conn.execute_batch(
+            "DROP INDEX idx_files_no_grid;
+             ALTER TABLE files DROP COLUMN grid_stale;
+             DROP TABLE thumb_recipe;
+             CREATE INDEX idx_files_missing_grid ON files(volume_id, id)
+                 WHERE grid_pack_id IS NULL AND is_cloud_placeholder = 0;
+             PRAGMA user_version = 7;",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn an_update_keeps_the_library_and_makes_old_thumbnails_again() {
+        let tmp = TempDir::new().unwrap();
+        let db_path = tmp.path().join("cache/index.db");
+        let mut db = IndexDb::open(&db_path).unwrap().db;
+        let vol = db.upsert_volume("v", "D:\\", None, 1, true).unwrap();
+        let old = ThumbLocation {
+            pack_id: PackId(1),
+            offset: 16,
+            len: 500,
+        };
+        let mut photo = sample_item(vol, "hdr.png", 3000, 1);
+        photo.grid_thumb = Some(old);
+        let mut film = sample_item(vol, "film.mp4", 2000, 2);
+        film.entry.kind = MediaKind::Video;
+        film.grid_thumb = Some(old);
+        let new = sample_item(vol, "new.jpg", 1000, 3);
+        let ids = db.upsert_items(&[photo, film, new]).unwrap();
+        assert_eq!(db.open_reader().unwrap().pending_count(vol).unwrap(), 1);
+        drop(db);
+        like_version_7(&db_path);
+
+        let outcome = IndexDb::open(&db_path).unwrap();
+        assert!(!outcome.was_rebuilt, "the timeline must not become empty");
+        let mut db = outcome.db;
+        let shown = db.get_item_by_id(ids[0]).unwrap().unwrap();
+        assert_eq!(shown.grid_thumb, Some(old), "shown until there is another");
+        let reader = db.open_reader().unwrap();
+        let pending = || -> Vec<_> {
+            let items = reader.pending_items(vol, None, 10).unwrap();
+            assert_eq!(items.len(), reader.pending_count(vol).unwrap());
+            items.iter().map(|item| item.id).collect()
+        };
+        let mut found = pending();
+        found.sort_unstable();
+        // The system makes the pictures of videos.
+        assert_eq!(found, [ids[0], ids[2]]);
+
+        // A rescan does not forget about it, and the new thumbnail settles it.
+        let mut seen = sample_item(vol, "hdr.png", 3000, 1);
+        seen.entry.content_hash = None;
+        db.upsert_items(&[seen]).unwrap();
+        assert!(pending().contains(&ids[0]));
+        let renewed = ThumbLocation {
+            pack_id: PackId(2),
+            ..old
+        };
+        db.update_thumb_location(ids[0], ThumbTier::Grid, renewed)
+            .unwrap();
+        assert_eq!(pending(), [ids[2]]);
+        drop((reader, db));
+
+        // It happens once for each recipe.
+        let db = IndexDb::open(&db_path).unwrap().db;
+        assert_eq!(db.open_reader().unwrap().pending_count(vol).unwrap(), 1);
+        drop(db);
+        let mut conn = rusqlite::Connection::open(&db_path).unwrap();
+        crate::schema::mark_stale_thumbnails(&mut conn, ThumbTier::RECIPE + 1).unwrap();
+        let stale: i64 = conn
+            .query_row("SELECT SUM(grid_stale) FROM files;", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(stale, 1);
+    }
+
+    /// Asked at every scan, also in a library that has nothing new.
+    #[test]
+    fn looking_for_thumbnails_to_make_reads_no_other_rows() {
+        let tmp = TempDir::new().unwrap();
+        let db_path = tmp.path().join("cache/index.db");
+        drop(IndexDb::open(&db_path).unwrap());
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        let plan = |sql: &str| -> String {
+            let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+            let rows = stmt.query_map([], |row| row.get::<_, String>(3)).unwrap();
+            rows.map(Result::unwrap).collect::<Vec<_>>().join("; ")
+        };
+        let wanted = "volume_id = 1 AND (grid_pack_id IS NULL OR grid_stale = 1)
+            AND is_cloud_placeholder = 0 AND status = 0 AND video_codec IS NULL";
+        let count = plan(&format!("SELECT COUNT(*) FROM files WHERE {wanted}"));
+        assert!(count.contains("idx_files_no_grid"), "{count}");
+        let page = plan(&format!(
+            "SELECT id FROM files WHERE {wanted} AND (mtime_ns, id) < (9, 9)
+             ORDER BY mtime_ns DESC, id DESC LIMIT 5"
+        ));
+        assert!(page.contains("idx_files_no_grid"), "{page}");
+        assert!(!page.contains("TEMP B-TREE"), "{page}");
+    }
+
     #[test]
     fn deleting_a_folder_keeps_its_siblings() {
         let tmp = TempDir::new().unwrap();

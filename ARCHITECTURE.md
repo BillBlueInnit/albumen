@@ -162,6 +162,7 @@ On Linux, `data/` is `~/.local/share/albumen` and `cache/` is `~/.cache/albumen`
 
 ### Why Two Databases + Pack Files?
 - **`library.db` vs `index.db` (ADR 0010, ADR 0018):** If `index.db` or `thumbs/*.pack` gets corrupted, Albumen drops and rebuilds them automatically. `library.db` links favorites and overrides to photos via **`ContentHash` (BLAKE3)** plus last-known `(volume_id, rel_path)` so moving or renaming folders preserves favorites. If an older Albumen binary sees a newer `PRAGMA user_version` on `library.db`, it refuses to mutate it instead of corrupting user data.
+- **Thumbnails and updates.** `ThumbTier::RECIPE` counts the ways in which thumbnails were made. If an update changes how photos look, `index.db` marks the thumbnails of all photos as stale. They stay visible, and the next scan makes them again in the background. An index of version 7 is upgraded in place.
 - **Pack files vs 100k loose files vs SQLite BLOBs (ADR 0010):** 100,000 loose files thrash NTFS metadata and Windows Defender real-time scanning; storing 3 GB of BLOBs inside SQLite bloats page caches and makes `VACUUM` painful. Append-only 256 MB pack files with `(pack_id, offset, len)` in `index.db` give positioned reads via `seek_read` on Windows and `read_at` on Unix.
 
 ---

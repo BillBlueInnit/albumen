@@ -148,6 +148,47 @@ fn end_to_end_restart_pruning_permanent_failure_and_deleted_subdir() {
     engine.shutdown().unwrap();
 }
 
+/// Photos and their thumbnails have to look alike after an update as well.
+#[test]
+fn a_new_way_to_make_thumbnails_replaces_the_old_ones() {
+    let tmp = TempDir::new().unwrap();
+    let photos = tmp.path().join("photos");
+    fs::create_dir_all(&photos).unwrap();
+    write_bytes(&photos.join("a.jpg"), &make_jpeg(32, 24));
+    write_bytes(&photos.join("b.jpg"), &make_jpeg(48, 32));
+    let paths = EnginePaths::new(tmp.path().join("data"), tmp.path().join("cache"));
+    let thumbnails = || -> Vec<_> {
+        let reader = open_index_reader(&paths.index_db_path()).unwrap();
+        let items = reader.query_items_page(0, 10).unwrap().into_iter();
+        items.map(|item| item.grid_thumb.unwrap()).collect()
+    };
+    let scan = || {
+        let engine = HeadlessEngine::open(EngineConfig::new(paths.clone())).unwrap();
+        let summary = engine.scan_and_index(&photos, false, true).unwrap();
+        for location in thumbnails() {
+            assert!(engine.grid_reader.read(location).is_ok());
+        }
+        engine.shutdown().unwrap();
+        summary.thumbs_built
+    };
+    assert_eq!(scan(), 2);
+    let before = thumbnails();
+    assert_eq!(scan(), 0, "nothing has changed");
+
+    let index = rusqlite::Connection::open(paths.index_db_path()).unwrap();
+    index
+        .execute_batch("UPDATE thumb_recipe SET version = 0;")
+        .unwrap();
+    drop(index);
+    let engine = HeadlessEngine::open(EngineConfig::new(paths.clone())).unwrap();
+    assert!(!engine.stats().unwrap().index_was_rebuilt);
+    engine.shutdown().unwrap();
+    assert_eq!(thumbnails(), before, "the old ones are shown meanwhile");
+    assert_eq!(scan(), 2, "although no file has changed");
+    assert!(thumbnails().iter().all(|new| !before.contains(new)));
+    assert_eq!(scan(), 0);
+}
+
 #[test]
 fn poison_journal_v2_survives_index_db_rebuild() {
     let tmp = TempDir::new().unwrap();

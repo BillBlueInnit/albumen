@@ -1,5 +1,5 @@
-use albumen_model::{FileStatus, ImageFormat, MediaKind, TimeSource};
-use rusqlite::{Connection, TransactionBehavior};
+use albumen_model::{FileStatus, ImageFormat, MediaKind, ThumbTier, TimeSource};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 
 use crate::{DbError, map_sqlite};
 
@@ -16,8 +16,9 @@ pub(crate) const LIBRARY_V2_DDL:&str="
 /// Version 4 has no word index any more. Older indexes also sorted photos by file time
 /// and never recorded their size in pixels, so they are rebuilt. Version 5 has larger
 /// thumbnails. Version 7 knows Live Photos, which takes another look at every file. There
-/// were development builds with a different version 6.
-pub const INDEX_SCHEMA_VERSION: u32 = 7;
+/// were development builds with a different version 6. Version 8 knows which thumbnails are out
+/// of date, and is made from version 7 without reading any file again.
+pub const INDEX_SCHEMA_VERSION: u32 = 8;
 
 pub(crate) const LIBRARY_V1_DDL: &str = r#"
 CREATE TABLE IF NOT EXISTS roots (
@@ -98,6 +99,8 @@ CREATE TABLE IF NOT EXISTS files (
     grid_pack_id INTEGER,
     grid_offset INTEGER,
     grid_len INTEGER,
+    -- The thumbnail was made in an older way. It is shown until there is a new one.
+    grid_stale INTEGER NOT NULL DEFAULT 0,
     prev_pack_id INTEGER,
     prev_offset INTEGER,
     prev_len INTEGER,
@@ -126,14 +129,29 @@ CREATE TABLE IF NOT EXISTS files (
 CREATE INDEX IF NOT EXISTS idx_files_timeline ON files(utc_sort_ms DESC, id DESC);
 CREATE INDEX IF NOT EXISTS idx_files_dir ON files(volume_id, dir_path);
 CREATE INDEX IF NOT EXISTS idx_files_hash ON files(content_hash) WHERE content_hash IS NOT NULL;
-CREATE INDEX IF NOT EXISTS idx_files_missing_grid ON files(volume_id, id)
-    WHERE grid_pack_id IS NULL AND is_cloud_placeholder = 0;
+CREATE INDEX IF NOT EXISTS idx_files_no_grid ON files(volume_id, mtime_ns DESC, id DESC)
+    WHERE (grid_pack_id IS NULL OR grid_stale = 1) AND is_cloud_placeholder = 0;
 CREATE INDEX IF NOT EXISTS idx_files_status ON files(volume_id, status) WHERE status != 0;
 CREATE INDEX IF NOT EXISTS idx_files_size_hash ON files(file_size, content_hash)
     WHERE content_hash IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_files_dhash ON files(dhash) WHERE dhash IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_files_rating ON files(rating) WHERE rating IS NOT NULL;
+
+-- One row: `ThumbTier::RECIPE` of the thumbnails that are not stale.
+CREATE TABLE IF NOT EXISTS thumb_recipe (version INTEGER NOT NULL);
 "#;
+
+/// Whether an index of this version can be used, perhaps after [`upgrade_index`].
+pub(crate) const fn is_usable_index(version: u32) -> bool {
+    matches!(version, 7 | INDEX_SCHEMA_VERSION)
+}
+
+/// From version 7. Everything else in it is the same, and reading a large library again would take
+/// minutes in which the timeline is empty.
+const INDEX_V8_UPGRADE: &str = "
+    ALTER TABLE files ADD COLUMN grid_stale INTEGER NOT NULL DEFAULT 0;
+    DROP INDEX IF EXISTS idx_files_missing_grid;
+";
 
 pub(crate) fn apply_common_pragmas(conn: &Connection) -> Result<(), DbError> {
     conn.execute_batch(
@@ -156,7 +174,55 @@ pub(crate) fn init_index(conn: &mut Connection) -> Result<(), DbError> {
         .transaction_with_behavior(TransactionBehavior::Exclusive)
         .map_err(map_sqlite)?;
     tx.execute_batch(INDEX_DDL).map_err(map_sqlite)?;
+    tx.execute(
+        "INSERT INTO thumb_recipe(version) VALUES (?1);",
+        [ThumbTier::RECIPE],
+    )
+    .map_err(map_sqlite)?;
     tx.pragma_update(None, "user_version", INDEX_SCHEMA_VERSION)
+        .map_err(map_sqlite)?;
+    tx.commit().map_err(map_sqlite)
+}
+
+pub(crate) fn upgrade_index(conn: &mut Connection) -> Result<(), DbError> {
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Exclusive)
+        .map_err(map_sqlite)?;
+    // Another process may have been faster.
+    if read_user_version(&tx)? == 7 {
+        tx.execute_batch(INDEX_V8_UPGRADE).map_err(map_sqlite)?;
+        tx.execute_batch(INDEX_DDL).map_err(map_sqlite)?;
+        tx.pragma_update(None, "user_version", INDEX_SCHEMA_VERSION)
+            .map_err(map_sqlite)?;
+    }
+    tx.commit().map_err(map_sqlite)
+}
+
+/// Marks the thumbnails that were made in another way than today. The next scan makes them again.
+/// Those of videos come from the system and stay.
+pub(crate) fn mark_stale_thumbnails(conn: &mut Connection, recipe: u32) -> Result<(), DbError> {
+    let made_with = |conn: &Connection| {
+        conn.query_row("SELECT version FROM thumb_recipe;", [], |row| {
+            row.get::<_, u32>(0)
+        })
+        .optional()
+        .map_err(map_sqlite)
+    };
+    if made_with(conn)? == Some(recipe) {
+        return Ok(());
+    }
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(map_sqlite)?;
+    tx.execute(
+        "UPDATE files SET grid_stale = 1
+         WHERE grid_pack_id IS NOT NULL AND grid_stale = 0 AND media_kind <> ?1;",
+        [media_kind_to_i64(MediaKind::Video)],
+    )
+    .map_err(map_sqlite)?;
+    tx.execute("DELETE FROM thumb_recipe;", [])
+        .map_err(map_sqlite)?;
+    tx.execute("INSERT INTO thumb_recipe(version) VALUES (?1);", [recipe])
         .map_err(map_sqlite)?;
     tx.commit().map_err(map_sqlite)
 }
