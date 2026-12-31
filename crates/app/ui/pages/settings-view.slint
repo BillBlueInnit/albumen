@@ -161,7 +161,7 @@ component SkippedFolders inherits VerticalLayout {
     animate shown { duration: Motion.spatial; easing: Motion.effects-curve; }
     private property <bool> usable: root.is-open && !SettingsState.read-only;
     head := Pressable {
-        name: @tr("Skipped folders");
+        name: @tr("Excluded folders");
         accessible-description: SettingsState.skipped;
         accessible-expandable: true;
         accessible-expanded: root.is-open;
@@ -196,10 +196,10 @@ component SkippedFolders inherits VerticalLayout {
             if SettingsState.has-documents : Row {
                 inset: true;
                 title: @tr("Documents");
-                description: @tr("Other apps often keep pictures here");
+                description: @tr("Pictures that other apps store here aren’t scanned");
                 Trailing {
                     Switch {
-                        name: @tr("Skip {}", @tr("Documents"));
+                        name: @tr("Exclude {}", @tr("Documents"));
                         is-enabled: root.usable;
                         checked: SettingsState.skip-documents;
                         clicked => { SettingsState.toggle-skip-documents(); }
@@ -208,11 +208,11 @@ component SkippedFolders inherits VerticalLayout {
             }
             Row {
                 inset: true;
-                title: @tr("Folders of chat apps");
-                description: @tr("Mostly pictures that were saved automatically");
+                title: @tr("Chat apps");
+                description: @tr("Pictures saved automatically from chats aren’t scanned");
                 Trailing {
                     Switch {
-                        name: @tr("Skip {}", @tr("Folders of chat apps"));
+                        name: @tr("Exclude {}", @tr("Chat apps"));
                         is-enabled: root.usable;
                         checked: SettingsState.skip-app-folders;
                         clicked => { SettingsState.toggle-skip-app-folders(); }
@@ -222,10 +222,10 @@ component SkippedFolders inherits VerticalLayout {
             Row {
                 inset: true;
                 title: @tr("Hidden folders");
-                description: @tr("And folders with a .nomedia file");
+                description: @tr("Includes folders that contain a .nomedia file");
                 Trailing {
                     Switch {
-                        name: @tr("Skip {}", @tr("Hidden folders"));
+                        name: @tr("Exclude {}", @tr("Hidden folders"));
                         is-enabled: root.usable;
                         checked: SettingsState.skip-hidden;
                         clicked => { SettingsState.toggle-skip-hidden(); }
@@ -241,14 +241,14 @@ component SkippedFolders inherits VerticalLayout {
                         icon: "close";
                         icon-size: 13px;
                         is-enabled: root.usable;
-                        label: @tr("Do not skip {}", folder.name);
+                        label: @tr("Stop excluding {}", folder.name);
                         clicked => { SettingsState.include-folder(index); }
                     }
                 }
             }
             Row {
                 inset: true;
-                title: @tr("Skip another folder");
+                title: @tr("Exclude another folder");
                 Trailing {
                     Button {
                         label: @tr("Choose Folder");
@@ -484,7 +484,7 @@ export component SettingsView inherits Flickable {
                 first: SettingsState.roots.length == 0;
                 icon: "add-folder";
                 title: SettingsState.roots.length == 0 ? @tr("All local drives") : @tr("Add more photos");
-                description: SettingsState.roots.length == 0 ? @tr("Add folders to restrict indexing to those locations.") : @tr("Photos stay where they are. Nothing is copied or moved.");
+                description: SettingsState.roots.length == 0 ? @tr("Add a folder to show only photos from the folders you choose") : @tr("Photos stay where they are. Nothing is copied or moved.");
                 Trailing {
                     Button {
                         label: @tr("Add Folder");

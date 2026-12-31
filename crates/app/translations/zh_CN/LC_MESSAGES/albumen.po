@@ -17,11 +17,11 @@ msgstr "实况照片会保留原件，另存的是静态照片。"
 msgid "About"
 msgstr "关于"
 
+msgid "Add a folder to show only photos from the folders you choose"
+msgstr "添加文件夹后，图库仅显示所选文件夹中的照片"
+
 msgid "Add Folder"
 msgstr "添加文件夹"
-
-msgid "Add folders to restrict indexing to those locations."
-msgstr "添加文件夹后，将只扫描指定的文件夹。"
 
 msgid "Add Keywords"
 msgstr "添加关键词"
@@ -38,11 +38,11 @@ msgstr "相册名称"
 msgid "Albumen"
 msgstr "Albumen"
 
+msgid "Albumen finds your photos and videos and shows them in your library. The originals stay where they are and are never changed or uploaded."
+msgstr "Albumen 会查找照片和视频，并将它们显示在图库中。原始文件保留在原位置，不会被修改或上传。"
+
 msgid "Albumen is offered in “Open with”."
 msgstr "「打开方式」中已有 Albumen。"
-
-msgid "Albumen will scan local drives for photos and videos and build an index. Your files won’t be moved, changed, or uploaded. You can adjust the scan scope in Settings at any time."
-msgstr "Albumen 将扫描本地磁盘中的照片和视频，并建立索引。原始文件不会被移动、修改或上传。你可以随时在设置中调整扫描范围。"
 
 msgid "Albumen {} is available"
 msgstr "Albumen {} 可以更新"
@@ -73,9 +73,6 @@ msgstr "全部本地磁盘"
 
 msgid "Always"
 msgstr "始终"
-
-msgid "And folders with a .nomedia file"
-msgstr "也包括带有 .nomedia 文件的文件夹"
 
 msgid "Animations"
 msgstr "动画"
@@ -128,6 +125,9 @@ msgstr "取消"
 msgid "Capture time"
 msgstr "拍摄时间"
 
+msgid "Chat apps"
+msgstr "聊天软件"
+
 msgid "Check at startup"
 msgstr "启动时检查"
 
@@ -139,6 +139,9 @@ msgstr "立即检查"
 
 msgid "Choose Folder"
 msgstr "选择文件夹"
+
+msgid "Choose Folders Instead"
+msgstr "改为选择文件夹"
 
 msgid "Clear"
 msgstr "清除"
@@ -203,9 +206,6 @@ msgstr "放弃更改"
 msgid "Discard your changes?"
 msgstr "放弃更改？"
 
-msgid "Do not skip {}"
-msgstr "不再跳过「{}」"
-
 msgid "Documents"
 msgstr "文档"
 
@@ -248,6 +248,15 @@ msgstr "编辑照片"
 msgid "Exact Duplicates"
 msgstr "完全相同"
 
+msgid "Exclude another folder"
+msgstr "排除其他文件夹"
+
+msgid "Exclude {}"
+msgstr "排除“{}”"
+
+msgid "Excluded folders"
+msgstr "排除的文件夹"
+
 msgid "Export Diagnostic Zip"
 msgstr "导出诊断压缩包"
 
@@ -277,9 +286,6 @@ msgstr "保存前请先修正无效字段"
 
 msgid "Folder"
 msgstr "文件夹"
-
-msgid "Folders of chat apps"
-msgstr "聊天软件的文件夹"
 
 msgid "Follow System"
 msgstr "跟随系统"
@@ -315,7 +321,7 @@ msgid "Hidden"
 msgstr "隐藏"
 
 msgid "Hidden folders"
-msgstr "隐藏的文件夹"
+msgstr "隐藏文件夹"
 
 msgid "Hide albums"
 msgstr "收起相册"
@@ -334,6 +340,9 @@ msgstr "包含最新崩溃转储文件"
 
 msgid "Include offline drives"
 msgstr "包含离线设备"
+
+msgid "Includes folders that contain a .nomedia file"
+msgstr "包括含有 .nomedia 文件的文件夹"
 
 msgid "Increase similarity threshold"
 msgstr "提高相似度阈值"
@@ -419,9 +428,6 @@ msgstr "已修改"
 msgid "Months"
 msgstr "月"
 
-msgid "Mostly pictures that were saved automatically"
-msgstr "大多是自动存下的图片"
-
 msgid "Move"
 msgstr "移动"
 
@@ -494,9 +500,6 @@ msgstr "每组始终保留一张，其余移至回收站，随时可以恢复。
 msgid "One copy of each photo stays, with its albums and favorites. You can get the others back from the recycle bin."
 msgstr "每组保留一张，所在相册和收藏不受影响。其余的可以从回收站恢复。"
 
-msgid "Only scan certain folders"
-msgstr "只扫描指定的文件夹"
-
 msgid "Only the direction of the photo is changed in its file. Its quality and information stay as they are."
 msgstr "只会修改文件里的方向标记，画质和照片信息都不变。"
 
@@ -527,9 +530,6 @@ msgstr "打开 {}"
 msgid "Opens photos in Albumen when you double-click them."
 msgstr "双击照片时用 Albumen 打开。"
 
-msgid "Other apps often keep pictures here"
-msgstr "其他软件常把图片存在这里"
-
 msgid "Pair as Live Photo"
 msgstr "配对为实况照片"
 
@@ -559,6 +559,12 @@ msgstr "附近的照片"
 
 msgid "Photos stay where they are. Nothing is copied or moved."
 msgstr "照片留在原处，不会复制或移动。"
+
+msgid "Pictures saved automatically from chats aren’t scanned"
+msgstr "不扫描聊天中自动保存的图片"
+
+msgid "Pictures that other apps store here aren’t scanned"
+msgstr "不扫描其他应用存储在此处的图片"
 
 msgid "pixels"
 msgstr "像素"
@@ -755,15 +761,6 @@ msgstr "相似照片"
 msgid "Size in this window"
 msgstr "在窗口中的大小"
 
-msgid "Skip another folder"
-msgstr "跳过其他文件夹"
-
-msgid "Skip {}"
-msgstr "跳过「{}」"
-
-msgid "Skipped folders"
-msgstr "跳过的文件夹"
-
 msgid "Small"
 msgstr "小"
 
@@ -785,6 +782,9 @@ msgstr "开始扫描"
 msgid "Stop"
 msgstr "停止"
 
+msgid "Stop excluding {}"
+msgstr "不再排除“{}”"
+
 msgid "Stop Live Photo"
 msgstr "停止播放实况照片"
 
@@ -794,17 +794,17 @@ msgstr "校正角度"
 msgid "Switch to portable mode?"
 msgstr "切换到便携模式？"
 
-msgid "System folders and Documents are skipped."
-msgstr "会跳过系统文件夹和“文档”。"
+msgid "System folders and chat app folders aren’t included. You can change this in Settings at any time."
+msgstr "不包括系统文件夹和聊天软件的文件夹。你可以随时在设置中更改。"
 
-msgid "System folders and folders of chat apps are skipped."
-msgstr "会跳过系统文件夹和聊天软件的文件夹。"
+msgid "System folders and Documents aren’t included. You can change this in Settings at any time."
+msgstr "不包括系统文件夹和“文档”。你可以随时在设置中更改。"
 
-msgid "System folders are skipped."
-msgstr "会跳过系统文件夹。"
+msgid "System folders aren’t included. You can change this in Settings at any time."
+msgstr "不包括系统文件夹。你可以随时在设置中更改。"
 
-msgid "System folders, Documents and folders of chat apps are skipped."
-msgstr "会跳过系统文件夹、“文档”和聊天软件的文件夹。"
+msgid "System folders, Documents, and chat app folders aren’t included. You can change this in Settings at any time."
+msgstr "不包括系统文件夹、“文档”和聊天软件的文件夹。你可以随时在设置中更改。"
 
 msgid "System Integration"
 msgstr "系统集成"

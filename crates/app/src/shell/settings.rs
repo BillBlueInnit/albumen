@@ -36,7 +36,7 @@ fn skipped_summary(settings: &AppSettings, has_documents: bool, locale: UiLocale
             "文档",
         ),
         (settings.skip_app_folders, "chat apps", "聊天软件"),
-        (settings.skip_hidden, "hidden folders", "隐藏的文件夹"),
+        (settings.skip_hidden, "hidden folders", "隐藏文件夹"),
     ];
     let kinds = kinds.into_iter().filter(|(is_skipped, ..)| *is_skipped);
     let mut parts: Vec<String> = kinds
@@ -51,14 +51,12 @@ fn skipped_summary(settings: &AppSettings, has_documents: bool, locale: UiLocale
         parts.extend(folders.iter().map(|folder| folder_name(folder)));
     } else {
         parts.push(match locale {
-            UiLocale::ZhCn => format!("另外 {} 个文件夹", folders.len()),
-            UiLocale::En => format!("{} more folders", folders.len()),
+            UiLocale::ZhCn => format!("{} 个其他文件夹", folders.len()),
+            UiLocale::En => format!("{} other folders", folders.len()),
         });
     }
     if parts.is_empty() {
-        return locale
-            .pick("Nothing is skipped", "没有跳过任何文件夹")
-            .into();
+        return locale.pick("None", "无").into();
     }
     parts.join(locale.pick(", ", "、"))
 }
@@ -476,17 +474,17 @@ impl AppShell {
             Some(Excluded::PartOf(outer)) => {
                 let outer = folder_name(&outer);
                 self.set_status(match locale {
-                    UiLocale::ZhCn => format!("这个文件夹已经随「{outer}」一起跳过"),
-                    UiLocale::En => format!("This folder is already skipped with “{outer}”"),
+                    UiLocale::ZhCn => format!("“{outer}”已被排除，其中的文件夹也不会扫描"),
+                    UiLocale::En => {
+                        format!("“{outer}” is already excluded, including all folders in it")
+                    }
                 });
             }
             Some(Excluded::IsAdded) => self.set_status(locale.pick(
-                "You added this folder to the library. To leave it out, remove it from the list above.",
-                "这个文件夹是你添加到图库的。不想要它，直接在上面移除就行。",
+                "This folder is in your library. Remove it from the library instead.",
+                "此文件夹已添加到图库。若要排除，请将它从图库中移除。",
             )),
-            None => {
-                self.set_status(locale.pick("Could not save the folder.", "无法保存这个文件夹。"))
-            }
+            None => self.set_status(locale.pick("Couldn’t save your changes", "无法保存更改")),
         }
     }
 
@@ -749,7 +747,7 @@ mod tests {
             skipped_summary(settings, documents, locale)
         };
         let (zh, en) = (UiLocale::ZhCn, UiLocale::En);
-        assert_eq!(summary(&settings, true, zh), "文档、聊天软件、隐藏的文件夹");
+        assert_eq!(summary(&settings, true, zh), "文档、聊天软件、隐藏文件夹");
         assert_eq!(
             summary(&settings, true, en),
             "Documents, chat apps, hidden folders"
@@ -757,18 +755,15 @@ mod tests {
         assert_eq!(summary(&settings, false, en), "Chat apps, hidden folders");
         settings.skip_app_folders = false;
         settings.excluded_folders = vec!["/data/Scans".into(), "/data/scratch".into()];
-        assert_eq!(
-            summary(&settings, false, zh),
-            "隐藏的文件夹、Scans、scratch"
-        );
+        assert_eq!(summary(&settings, false, zh), "隐藏文件夹、Scans、scratch");
         settings.excluded_folders.push("/data/Old".into());
         assert_eq!(
             summary(&settings, false, en),
-            "Hidden folders, 3 more folders"
+            "Hidden folders, 3 other folders"
         );
         settings.excluded_folders.clear();
         settings.skip_hidden = false;
-        assert_eq!(summary(&settings, false, zh), "没有跳过任何文件夹");
+        assert_eq!(summary(&settings, false, zh), "无");
         settings.excluded_folders.push("/data/scratch".into());
         assert_eq!(
             summary(&settings, false, en),

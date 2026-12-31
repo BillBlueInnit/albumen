@@ -678,7 +678,7 @@ fn skipped_places(window: &MinimalSoftwareWindow, ui: &AppWindow) {
     };
     let folders = [folder("Scans"), folder("Wallpapers")];
     settings.set_has_documents(true);
-    settings.set_skipped("文档、聊天软件、隐藏的文件夹、Scans、Wallpapers".into());
+    settings.set_skipped("文档、聊天软件、隐藏文件夹、Scans、Wallpapers".into());
     settings.set_excluded(slint::ModelRc::new(slint::VecModel::from_iter(folders)));
     // One row says it all, and below it the others are where they were.
     render(window, "settings-skipped-closed");

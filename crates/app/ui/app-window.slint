@@ -558,7 +558,7 @@ export component AppWindow inherits Window {
 
     if Library.setup-open : Dialog {
         title: @tr("Scan local drives?");
-        message: @tr("Albumen will scan local drives for photos and videos and build an index. Your files won’t be moved, changed, or uploaded. You can adjust the scan scope in Settings at any time.");
+        message: @tr("Albumen finds your photos and videos and shows them in your library. The originals stay where they are and are never changed or uploaded.");
         card-width: 488px;
         confirm: @tr("Start scan");
         cancel: @tr("Cancel");
@@ -571,17 +571,17 @@ export component AppWindow inherits Window {
         }
         Paragraph {
             private property <bool> documents: SettingsState.has-documents && SettingsState.skip-documents;
-            text: self.documents && SettingsState.skip-app-folders ? @tr("System folders, Documents and folders of chat apps are skipped.")
-                : self.documents ? @tr("System folders and Documents are skipped.")
-                : SettingsState.skip-app-folders ? @tr("System folders and folders of chat apps are skipped.")
-                : @tr("System folders are skipped.");
+            text: self.documents && SettingsState.skip-app-folders ? @tr("System folders, Documents, and chat app folders aren’t included. You can change this in Settings at any time.")
+                : self.documents ? @tr("System folders and Documents aren’t included. You can change this in Settings at any time.")
+                : SettingsState.skip-app-folders ? @tr("System folders and chat app folders aren’t included. You can change this in Settings at any time.")
+                : @tr("System folders aren’t included. You can change this in Settings at any time.");
         }
         if !Library.expanding-scope : HorizontalLayout {
             alignment: start;
             Button {
                 kind: ButtonKind.subtle;
                 icon: "add-folder";
-                label: @tr("Only scan certain folders");
+                label: @tr("Choose Folders Instead");
                 clicked => { Library.finish-setup(false); Library.add-folder(); }
             }
         }

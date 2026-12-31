@@ -17,11 +17,11 @@ msgstr "A Live Photo keeps its original. The copy is a still photo."
 msgid "About"
 msgstr "About"
 
+msgid "Add a folder to show only photos from the folders you choose"
+msgstr "Add a folder to show only photos from the folders you choose"
+
 msgid "Add Folder"
 msgstr "Add Folder"
-
-msgid "Add folders to restrict indexing to those locations."
-msgstr "Add folders to restrict indexing to those locations."
 
 msgid "Add Keywords"
 msgstr "Add Keywords"
@@ -38,11 +38,11 @@ msgstr "Album name"
 msgid "Albumen"
 msgstr "Albumen"
 
+msgid "Albumen finds your photos and videos and shows them in your library. The originals stay where they are and are never changed or uploaded."
+msgstr "Albumen finds your photos and videos and shows them in your library. The originals stay where they are and are never changed or uploaded."
+
 msgid "Albumen is offered in “Open with”."
 msgstr "Albumen is offered in “Open with”."
-
-msgid "Albumen will scan local drives for photos and videos and build an index. Your files won’t be moved, changed, or uploaded. You can adjust the scan scope in Settings at any time."
-msgstr "Albumen will scan local drives for photos and videos and build an index. Your files won’t be moved, changed, or uploaded. You can adjust the scan scope in Settings at any time."
 
 msgid "Albumen {} is available"
 msgstr "Albumen {} is available"
@@ -73,9 +73,6 @@ msgstr "All local drives"
 
 msgid "Always"
 msgstr "Always"
-
-msgid "And folders with a .nomedia file"
-msgstr "And folders with a .nomedia file"
 
 msgid "Animations"
 msgstr "Animations"
@@ -128,6 +125,9 @@ msgstr "Cancel"
 msgid "Capture time"
 msgstr "Capture time"
 
+msgid "Chat apps"
+msgstr "Chat apps"
+
 msgid "Check at startup"
 msgstr "Check at startup"
 
@@ -139,6 +139,9 @@ msgstr "Check Now"
 
 msgid "Choose Folder"
 msgstr "Choose Folder"
+
+msgid "Choose Folders Instead"
+msgstr "Choose Folders Instead"
 
 msgid "Clear"
 msgstr "Clear"
@@ -203,9 +206,6 @@ msgstr "Discard"
 msgid "Discard your changes?"
 msgstr "Discard your changes?"
 
-msgid "Do not skip {}"
-msgstr "Do not skip {}"
-
 msgid "Documents"
 msgstr "Documents"
 
@@ -248,6 +248,15 @@ msgstr "Edit photo"
 msgid "Exact Duplicates"
 msgstr "Exact Duplicates"
 
+msgid "Exclude another folder"
+msgstr "Exclude another folder"
+
+msgid "Exclude {}"
+msgstr "Exclude {}"
+
+msgid "Excluded folders"
+msgstr "Excluded folders"
+
 msgid "Export Diagnostic Zip"
 msgstr "Export Diagnostic Zip"
 
@@ -277,9 +286,6 @@ msgstr "Fix invalid fields before saving"
 
 msgid "Folder"
 msgstr "Folder"
-
-msgid "Folders of chat apps"
-msgstr "Folders of chat apps"
 
 msgid "Follow System"
 msgstr "Follow System"
@@ -334,6 +340,9 @@ msgstr "Include latest crash minidump"
 
 msgid "Include offline drives"
 msgstr "Include offline drives"
+
+msgid "Includes folders that contain a .nomedia file"
+msgstr "Includes folders that contain a .nomedia file"
 
 msgid "Increase similarity threshold"
 msgstr "Increase similarity threshold"
@@ -419,9 +428,6 @@ msgstr "Modified"
 msgid "Months"
 msgstr "Months"
 
-msgid "Mostly pictures that were saved automatically"
-msgstr "Mostly pictures that were saved automatically"
-
 msgid "Move"
 msgstr "Move"
 
@@ -494,9 +500,6 @@ msgstr "One copy always stays. The others go to the recycle bin, where you can g
 msgid "One copy of each photo stays, with its albums and favorites. You can get the others back from the recycle bin."
 msgstr "One copy of each photo stays, with its albums and favorites. You can get the others back from the recycle bin."
 
-msgid "Only scan certain folders"
-msgstr "Only scan certain folders"
-
 msgid "Only the direction of the photo is changed in its file. Its quality and information stay as they are."
 msgstr "Only the direction of the photo is changed in its file. Its quality and information stay as they are."
 
@@ -527,9 +530,6 @@ msgstr "Open {}"
 msgid "Opens photos in Albumen when you double-click them."
 msgstr "Opens photos in Albumen when you double-click them."
 
-msgid "Other apps often keep pictures here"
-msgstr "Other apps often keep pictures here"
-
 msgid "Pair as Live Photo"
 msgstr "Pair as Live Photo"
 
@@ -559,6 +559,12 @@ msgstr "Photos nearby"
 
 msgid "Photos stay where they are. Nothing is copied or moved."
 msgstr "Photos stay where they are. Nothing is copied or moved."
+
+msgid "Pictures saved automatically from chats aren’t scanned"
+msgstr "Pictures saved automatically from chats aren’t scanned"
+
+msgid "Pictures that other apps store here aren’t scanned"
+msgstr "Pictures that other apps store here aren’t scanned"
 
 msgid "pixels"
 msgstr "pixels"
@@ -755,15 +761,6 @@ msgstr "Similar Photos"
 msgid "Size in this window"
 msgstr "Size in this window"
 
-msgid "Skip another folder"
-msgstr "Skip another folder"
-
-msgid "Skip {}"
-msgstr "Skip {}"
-
-msgid "Skipped folders"
-msgstr "Skipped folders"
-
 msgid "Small"
 msgstr "Small"
 
@@ -785,6 +782,9 @@ msgstr "Start scan"
 msgid "Stop"
 msgstr "Stop"
 
+msgid "Stop excluding {}"
+msgstr "Stop excluding {}"
+
 msgid "Stop Live Photo"
 msgstr "Stop Live Photo"
 
@@ -794,17 +794,17 @@ msgstr "Straighten"
 msgid "Switch to portable mode?"
 msgstr "Switch to portable mode?"
 
-msgid "System folders and Documents are skipped."
-msgstr "System folders and Documents are skipped."
+msgid "System folders and chat app folders aren’t included. You can change this in Settings at any time."
+msgstr "System folders and chat app folders aren’t included. You can change this in Settings at any time."
 
-msgid "System folders and folders of chat apps are skipped."
-msgstr "System folders and folders of chat apps are skipped."
+msgid "System folders and Documents aren’t included. You can change this in Settings at any time."
+msgstr "System folders and Documents aren’t included. You can change this in Settings at any time."
 
-msgid "System folders are skipped."
-msgstr "System folders are skipped."
+msgid "System folders aren’t included. You can change this in Settings at any time."
+msgstr "System folders aren’t included. You can change this in Settings at any time."
 
-msgid "System folders, Documents and folders of chat apps are skipped."
-msgstr "System folders, Documents and folders of chat apps are skipped."
+msgid "System folders, Documents, and chat app folders aren’t included. You can change this in Settings at any time."
+msgstr "System folders, Documents, and chat app folders aren’t included. You can change this in Settings at any time."
 
 msgid "System Integration"
 msgstr "System Integration"
