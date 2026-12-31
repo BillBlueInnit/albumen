@@ -25,8 +25,9 @@ const PORTION_BYTES: usize = 1536 * 1024;
 /// About a frame at 240 Hz.
 const PORTION_LASTS: Duration = Duration::from_millis(4);
 /// Drawing waits for the screen, and nothing is handed over meanwhile. So a screen with fewer
-/// frames gets up to this many portions for each of them. It is filled as quickly, and the
-/// share of the time that this takes stays the same.
+/// frames gets up to this many portions for each of them, and the share of the time that this
+/// takes stays the same. The last tile of a full window comes about 20 ms later than without
+/// portions, or 90 ms with four times the pixels and without a graphics card.
 const MOST_PORTIONS: f32 = 8.;
 /// Several frames at once are missed by then, which has to be found and fixed.
 const NOTICEABLE: Duration = Duration::from_millis(100);
