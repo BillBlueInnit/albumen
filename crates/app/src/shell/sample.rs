@@ -2,13 +2,13 @@
 //! a quick look. They are not photos of the user.
 #![forbid(unsafe_code)]
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 
 use slint::{ComponentHandle, Image, ModelRc, SharedString, VecModel};
 
 use super::scenery::{SCENERIES, paint, picture};
 use super::viewer::{clear_image, push_source_rect, set_preview};
-use super::{AppShell, count_i32, with_shell};
+use super::{AppShell, count_i32};
 use crate::controllers::viewer::SourceRect;
 use crate::{AppWindow, SettingsState, StripItem, ViewerState};
 
@@ -22,14 +22,6 @@ const LARGE: (u32, u32) = (1620, 1080);
 #[derive(Default)]
 pub(super) struct Sample {
     large: RefCell<Option<Image>>,
-    /// Where the quick look has to go back to.
-    tile: Cell<Option<SourceRect>>,
-}
-
-impl Sample {
-    pub(super) fn take_tile(&self) -> Option<SourceRect> {
-        self.tile.take()
-    }
 }
 
 impl AppShell {
@@ -79,13 +71,16 @@ impl AppShell {
     }
 
     /// The same quick look as in the library. It grows out of `tile`.
-    fn look_at_sample(&self, tile: SourceRect) {
+    pub(super) fn look_at_sample(&self, tile: SourceRect) -> bool {
+        let Some(ui) = self.ui.upgrade() else {
+            return false;
+        };
+        let small = ui.global::<SettingsState>().get_sample();
+        if ui.global::<ViewerState>().get_open() || small.size().width == 0 {
+            return false;
+        }
         self.with_ui(|shell, ui| {
             let state = ui.global::<ViewerState>();
-            let small = ui.global::<SettingsState>().get_sample();
-            if state.get_open() || small.size().width == 0 {
-                return;
-            }
             shell.viewer_clear_timer.stop();
             shell.video.close(ui);
             shell.leave_folder();
@@ -103,23 +98,9 @@ impl AppShell {
             state.set_position(SharedString::default());
             state.set_in_library(false);
             state.set_status(SharedString::default());
-            shell.sample.tile.set(Some(tile));
             state.set_open(true);
             shell.sync_client_areas(ui);
         });
+        true
     }
-}
-
-pub(super) fn wire(ui: &AppWindow) {
-    let state = ui.global::<SettingsState>();
-    state.on_look_at_sample(|x, y, width, height| {
-        let tile = SourceRect {
-            x,
-            y,
-            width,
-            height,
-        };
-        with_shell(|shell| shell.look_at_sample(tile));
-    });
-    state.on_end_look(|| with_shell(AppShell::end_quick_view));
 }

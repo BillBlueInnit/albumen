@@ -26,6 +26,16 @@ impl AppShell {
         self.update(&self.dedupe, change, Self::sync_dedupe);
     }
 
+    /// The picture on its card.
+    pub(super) fn duplicate_picture(&self, id: FileId) -> Option<Image> {
+        let rows = self.dedupe_rows.try_borrow().ok()?;
+        rows.0.iter().find_map(|(ids, members)| {
+            let at = ids.iter().position(|known| *known == id)?;
+            let member = members.row_data(at)?;
+            member.has_thumb.then_some(member.thumb)
+        })
+    }
+
     pub(super) fn dedupe_done(&self, outcome: DedupeWorkerOutcome) {
         let (preview, recycled) = {
             let Ok(mut dedupe) = self.dedupe.try_borrow_mut() else {

@@ -1,5 +1,6 @@
 // The controls every page is built from. Shapes and colors follow the desktop through
 // `Theme` and `Metrics`, so no page draws a button of its own.
+import { Peek } from "../peek.slint";
 import { Motion, Entrance } from "../motion.slint";
 import { Theme, Metrics, FocusRing, DesktopStyle } from "../theme.slint";
 import { Glyph } from "glyph.slint";
@@ -501,6 +502,7 @@ export component TextField inherits Rectangle {
         accessible-role: text-input;
         accessible-label: root.name != "" ? root.name : root.placeholder;
         accessible-read-only: root.read-only;
+        changed has-focus => { Peek.fields = max(0, Peek.fields + (self.has-focus && !root.read-only ? 1 : -1)); }
         edited => { root.edited(self.text); }
         accepted => { root.accepted(self.text); }
     }

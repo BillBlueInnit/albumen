@@ -40,7 +40,7 @@ const SETTLE_AFTER: Duration = Duration::from_millis(120);
 /// How long a photo has to be shown as a whole before the pixels for a closer look go.
 const REDUCE_AFTER: Duration = Duration::from_secs(4);
 /// Photos before and after the open one that the arrow keys can reach.
-const VIEWER_REACH: usize = 2_000;
+pub(super) const VIEWER_REACH: usize = 2_000;
 
 /// Callback for the decode worker, which starts before the shell exists.
 pub(crate) fn decode_done() -> WorkerDoneCallback {
@@ -224,7 +224,7 @@ impl AppShell {
     }
 
     /// Where tile `index` currently is on screen, in window coordinates.
-    fn tile_rect(&self, ui: &AppWindow, index: usize) -> Option<SourceRect> {
+    pub(super) fn tile_rect(&self, ui: &AppWindow, index: usize) -> Option<SourceRect> {
         let (x, y, width, height) = self.grid.try_borrow().ok()?.item_screen_rect(index)?;
         Some(SourceRect {
             x: x + ui.get_sidebar_width(),
@@ -234,14 +234,91 @@ impl AppShell {
         })
     }
 
-    pub(super) fn quick_view(&self, index: usize) {
-        if self.viewer.borrow().is_open() {
-            return;
+    /// Whether the quick look shows a file that can be opened, and not only its picture.
+    pub(super) fn can_expand(&self) -> bool {
+        self.viewer.borrow().is_open() && !self.is_viewing()
+    }
+
+    /// Whether the full viewer is open, which a quick look must not replace.
+    fn is_viewing(&self) -> bool {
+        let is_quick = |ui: AppWindow| ui.global::<ViewerState>().get_quick();
+        self.viewer.borrow().is_open() && !self.ui.upgrade().is_some_and(is_quick)
+    }
+
+    /// Returns whether there is something to see.
+    pub(super) fn quick_view(&self, index: usize) -> bool {
+        if self.is_viewing() {
+            return false;
         }
         if let Ok(mut grid) = self.grid.try_borrow_mut() {
             grid.on_scroll_by(0.);
         }
         self.open_tile(index, true);
+        self.ui
+            .upgrade()
+            .is_some_and(|ui| ui.global::<ViewerState>().get_open())
+    }
+
+    pub(super) fn look_at_duplicate(&self, group: i32, member: i32, tile: SourceRect) -> bool {
+        let id = usize::try_from(member).ok().and_then(|member| {
+            self.dedupe
+                .try_borrow()
+                .ok()?
+                .members(group)
+                .get(member)
+                .copied()
+        });
+        let found = id.and_then(|id| {
+            let grid = self.grid.try_borrow().ok()?;
+            let item = grid.library_item(id)?;
+            let size = (item.width > 0 && item.height > 0).then_some((item.width, item.height));
+            Some((id, grid.local_path_of(id)?, size, grid.cached_thumbnail(id)))
+        });
+        let Some((id, path, size, preview)) = found.filter(|_| !self.is_viewing()) else {
+            return false;
+        };
+        let hint = OpenHint {
+            quick: true,
+            around: vec![(id, path.clone())],
+            tile,
+            size,
+            preview: preview.or_else(|| self.duplicate_picture(id)),
+        };
+        self.open_with_hint(path, hint);
+        true
+    }
+
+    /// Goes from a quick look to the full viewer. What is shown stays and grows from where it
+    /// is. The others to go through come from the grid around `index`, or from the group of
+    /// the duplicate.
+    pub(super) fn expand_quick_view(&self, others: Vec<(FileId, PathBuf)>, from: SourceRect) {
+        let Some(ui) = self.ui.upgrade() else {
+            return;
+        };
+        let state = ui.global::<ViewerState>();
+        let (snapshot, path) = {
+            let Ok(mut viewer) = self.viewer.try_borrow_mut() else {
+                return;
+            };
+            let Some(path) = viewer.current_path().map(Path::to_path_buf) else {
+                return;
+            };
+            viewer.surround(others.iter().map(|(_, path)| path.clone()).collect(), from);
+            (ViewerSnapshot::new(&viewer), path)
+        };
+        self.viewer_items
+            .replace(others.into_iter().map(|(id, path)| (path, id)).collect());
+        self.strip.start_over();
+        state.set_animate_zoom(false);
+        state.set_quick(false);
+        snapshot.push(&ui);
+        self.sync_client_areas(&ui);
+        self.settle_on(&ui, &path);
+        if let Some(bytes) = state.get_info_open().then(|| state.get_image().to_rgba8()) {
+            let plot = bytes.and_then(|bytes| histogram(bytes.as_bytes()));
+            ui.global::<crate::MetaState>()
+                .set_plot(super::editor::plot(plot.as_ref()));
+        }
     }
 
     /// Space was let go. Anything else that is open stays.
@@ -283,21 +360,27 @@ impl AppShell {
             preview,
         };
         drop(grid);
+        let unavailable = self.locale.get().pick(
+            "This item is unavailable locally.",
+            "该项目当前无法在本地打开。",
+        );
         if indexed {
             if let Some(path) = path {
-                self.open_with_hint(path, hint);
-            } else {
-                self.set_status(self.locale.get().pick(
-                    "This item is unavailable locally.",
-                    "该项目当前无法在本地打开。",
-                ));
+                return self.open_with_hint(path, hint);
             }
-            return;
+            // A quick look still shows the picture that is known of it.
+            if !quick || hint.preview.is_none() {
+                return self.set_status(unavailable);
+            }
         }
         self.viewer_clear_timer.stop();
         self.video.close(&ui);
         self.leave_folder();
         self.viewer_items.borrow_mut().clear();
+        // There is no file. The one that a quick look has shown before must not stand in for it.
+        if let Ok(mut viewer) = self.viewer.try_borrow_mut() {
+            viewer.close(Some(rect));
+        }
         ui.global::<ViewerState>().set_is_live(false);
         push_source_rect(&ui, rect);
         clear_image(&ui);
@@ -306,15 +389,12 @@ impl AppShell {
         state.set_filename(filename.into());
         state.set_position(SharedString::default());
         state.set_in_library(false);
-        state.set_status(
-            self.locale
-                .get()
-                .pick(
-                    "Synthetic preview item (no file on disk)",
-                    "合成预览项目（无本地文件）",
-                )
-                .into(),
+        set_preview(&ui, hint.preview.filter(|_| indexed));
+        let synthetic = self.locale.get().pick(
+            "Synthetic preview item (no file on disk)",
+            "合成预览项目（无本地文件）",
         );
+        state.set_status(if indexed { unavailable } else { synthetic }.into());
         state.set_open(true);
         self.sync_client_areas(&ui);
         self.update_metadata(|m| m.clear_target(""));
@@ -450,10 +530,7 @@ impl AppShell {
             }
             return;
         }
-        self.check_suggestion(ui, path);
-        self.load_previews_around();
         if is_video(path) {
-            self.update_metadata(|m| m.clear_target(""));
             let movie = Movie {
                 path: path.to_path_buf(),
                 part: None,
@@ -461,6 +538,18 @@ impl AppShell {
             self.video.open(ui, movie);
         } else {
             self.video.close(ui);
+        }
+        self.settle_on(ui, path);
+    }
+
+    /// Everything around the open item. What plays goes on.
+    fn settle_on(&self, ui: &AppWindow, path: &Path) {
+        self.sync_viewer_item(ui);
+        self.check_suggestion(ui, path);
+        self.load_previews_around();
+        if is_video(path) {
+            self.update_metadata(|m| m.clear_target(""));
+        } else {
             self.request_metadata(path);
             self.look_for_clip(path);
         }
@@ -708,8 +797,10 @@ impl AppShell {
         };
         // Go back to the tile of the photo that is shown now.
         let quick = ui.global::<ViewerState>().get_quick();
-        let sample = self.sample.take_tile();
-        let tile = self.viewer_item().filter(|_| !quick).and_then(|item| {
+        let looked_at = self.peek.take_tile().filter(|_| quick);
+        // The pages without a grid have no tile to go back to.
+        let in_grid = !quick && ui.global::<crate::Library>().get_shows_grid();
+        let tile = self.viewer_item().filter(|_| in_grid).and_then(|item| {
             let mut grid = self.grid.try_borrow_mut().ok()?;
             let index = grid.index_of(item)?;
             grid.ensure_item_visible(index);
@@ -726,7 +817,7 @@ impl AppShell {
             let Ok(mut viewer) = self.viewer.try_borrow_mut() else {
                 return;
             };
-            viewer.close(tile.or(sample))
+            viewer.close(tile.or(looked_at))
         };
         push_source_rect(&ui, target);
         if !quick && ui.window().is_fullscreen() {

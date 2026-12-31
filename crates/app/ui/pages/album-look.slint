@@ -1,11 +1,12 @@
-// A look into an album for as long as Space is held. It has the shape and the motion of a quick
-// look at a photo (`viewer/quick-view.slint`), with small pictures inside.
+// A look into an album for as long as Space is held. It is a quick look with small pictures
+// inside, and a click opens the album.
 import { Motion } from "../motion.slint";
-import { Pointer } from "../pointer.slint";
+import { Peek } from "../peek.slint";
 import { Theme, Metrics } from "../theme.slint";
 import { Glyph } from "../widgets/glyph.slint";
+import { RoundCorners } from "../widgets/surface.slint";
 import { ViewerState } from "../viewer/viewer-state.slint";
-import { Glass, GlassText } from "../viewer/glass.slint";
+import { PeekPanel } from "../viewer/quick-view.slint";
 
 export struct LookPicture {
     has-image: bool,
@@ -26,41 +27,9 @@ export global AlbumLook {
     in property <length> source-y;
     in property <length> source-w;
     in property <length> source-h;
-
-    // The album that is pointed at answers to a new number here.
-    in-out property <int> asked;
-    callback look(bool /* in the navigation */, int, length, length, length, length);
-    callback end();
 }
 
-// Fills whatever stands for an album. The place of the pointer decides, because a page can
-// scroll below a pointer that rests.
-export component LookTarget inherits Rectangle {
-    in property <bool> hovered;
-    in property <bool> in-navigation;
-    in property <int> index;
-    private property <int> number: root.index * 2 + (root.in-navigation ? 1 : 0);
-    changed hovered => {
-        if root.hovered { Pointer.album = root.number; }
-        else if Pointer.album == root.number { Pointer.album = -1; }
-    }
-    private property <int> asked: AlbumLook.asked;
-    changed asked => {
-        let x = Pointer.x - root.absolute-position.x;
-        let y = Pointer.y - root.absolute-position.y;
-        if root.visible && x >= 0 && y >= 0 && x < root.width && y < root.height { root.look(); }
-    }
-    public function look() {
-        AlbumLook.look(root.in-navigation, root.index, root.absolute-position.x, root.absolute-position.y, root.width, root.height);
-    }
-}
-
-export component AlbumPeek inherits FocusScope {
-    private property <bool> open: AlbumLook.open;
-    private property <bool> spatial: !Metrics.reduced-motion && AlbumLook.source-w > 0px;
-    private property <float> opened: root.open ? 1 : 0;
-    animate opened { duration: root.open ? Motion.look : Motion.look-away; easing: Motion.effects-curve; }
-    private property <float> morph: root.spatial ? root.opened : 1;
+export component AlbumPeek inherits Rectangle {
     private property <int> columns: max(1, AlbumLook.columns);
     private property <int> rows: max(1, ceil(AlbumLook.pictures.length / root.columns));
     private property <length> gap: Metrics.grid-gap;
@@ -69,77 +38,49 @@ export component AlbumPeek inherits FocusScope {
     private property <length> target-w: max(240px, root.columns * (root.cell + root.gap) + root.gap);
     private property <length> target-h: 48px + root.rows * (root.cell + root.gap);
 
-    // Read while closed, so that the animation has a start.
-    visible: root.open || root.opened > 0.005;
     accessible-role: region;
     accessible-label: AlbumLook.title + ", " + AlbumLook.count;
-    changed open => { if self.open { self.focus(); } }
-    changed has-focus => { if !self.has-focus && root.open { AlbumLook.end(); } }
-    key-pressed(event) => {
-        if event.text == Key.Escape { AlbumLook.end(); }
-        EventResult.accept
-    }
-    key-released(event) => {
-        if event.text == Key.Space { AlbumLook.end(); }
-        EventResult.accept
-    }
 
-    Rectangle {
-        background: Theme.scrim;
-        opacity: root.opened;
-        TouchArea {
-            enabled: root.open;
-            clicked => { AlbumLook.end(); }
-            scroll-event(event) => { EventResult.accept }
+    PeekPanel {
+        open: AlbumLook.open;
+        source-x: AlbumLook.source-x;
+        source-y: AlbumLook.source-y;
+        source-w: AlbumLook.source-w;
+        source-h: AlbumLook.source-h;
+        panel-w: root.target-w;
+        panel-h: root.target-h;
+        expand => { Peek.expand(0px, 0px, 0px, 0px); }
+        Rectangle { background: Theme.surface; }
+        title := Text {
+            x: 16px;
+            height: 48px;
+            y: 0px;
+            width: min(self.preferred-width, max(0px, parent.width - 32px - count.preferred-width - 10px));
+            text: AlbumLook.title;
+            color: Theme.text-primary;
+            font-family: Metrics.font-family;
+            font-size: 16px;
+            font-weight: 600;
+            vertical-alignment: center;
+            overflow: elide;
         }
-    }
-    panel := Rectangle {
-        x: AlbumLook.source-x + ((root.width - root.target-w) / 2 - AlbumLook.source-x) * root.morph;
-        y: AlbumLook.source-y + ((root.height - root.target-h) / 2 - AlbumLook.source-y) * root.morph;
-        width: max(1px, AlbumLook.source-w + (root.target-w - AlbumLook.source-w) * root.morph);
-        height: max(1px, AlbumLook.source-h + (root.target-h - AlbumLook.source-h) * root.morph);
-        opacity: clamp(root.opened * 3, 0, 1);
-        border-radius: Metrics.radius-overlay;
-        background: Theme.surface;
-        drop-shadow-blur: 28px;
-        drop-shadow-offset-y: 8px;
-        drop-shadow-color: Theme.shadow.with-alpha(0.5 * clamp(root.morph, 0, 1));
-        Rectangle {
-            border-radius: parent.border-radius;
-            clip: true;
-            opacity: clamp(root.opened * 2 - 1, 0, 1);
-            TouchArea { enabled: root.open; scroll-event(event) => { EventResult.accept } }
-            // Laid out for the open panel, which only uncovers it.
-            title := Text {
-                x: 16px;
-                height: 48px;
-                y: 0px;
-                width: min(self.preferred-width, max(0px, parent.width - 32px - count.preferred-width - 10px));
-                text: AlbumLook.title;
-                color: Theme.text-primary;
-                font-family: Metrics.font-family;
-                font-size: 16px;
-                font-weight: 600;
-                vertical-alignment: center;
-                overflow: elide;
-            }
-            count := Text {
-                x: title.x + title.width + 10px;
-                y: 0px;
-                height: 48px;
-                text: AlbumLook.count;
-                color: Theme.text-secondary;
-                font-family: Metrics.font-family;
-                font-size: Metrics.font-size-caption;
-                vertical-alignment: center;
-            }
-            for picture[index] in AlbumLook.pictures : Rectangle {
-                private property <bool> stands-for-more: AlbumLook.more != "" && index == AlbumLook.pictures.length - 1;
-                x: root.gap + mod(index, root.columns) * (root.cell + root.gap);
-                y: 48px + floor(index / root.columns) * (root.cell + root.gap);
-                width: root.cell;
-                height: root.cell;
-                border-radius: Metrics.radius-tile;
+        count := Text {
+            x: title.x + title.width + 10px;
+            y: 0px;
+            height: 48px;
+            text: AlbumLook.count;
+            color: Theme.text-secondary;
+            font-family: Metrics.font-family;
+            font-size: Metrics.font-size-caption;
+            vertical-alignment: center;
+        }
+        for picture[index] in AlbumLook.pictures : Rectangle {
+            private property <bool> stands-for-more: AlbumLook.more != "" && index == AlbumLook.pictures.length - 1;
+            x: root.gap + mod(index, root.columns) * (root.cell + root.gap);
+            y: 48px + floor(index / root.columns) * (root.cell + root.gap);
+            width: root.cell;
+            height: root.cell;
+            Rectangle {
                 clip: true;
                 background: Theme.placeholder;
                 Image {
@@ -150,24 +91,23 @@ export component AlbumPeek inherits FocusScope {
                     opacity: picture.has-image ? 1 : 0;
                     animate opacity { duration: Motion.effects-fast; easing: Motion.effects-curve; }
                 }
-                if picture.is-video && !self.stands-for-more : Glyph {
-                    x: parent.width - self.width - 8px;
-                    y: 8px;
-                    width: 14px;
-                    height: 14px;
-                    name: "play";
-                    ink: Theme.badge-foreground;
-                }
-                if self.stands-for-more : Rectangle {
-                    background: Theme.scrim;
-                    Text {
-                        text: AlbumLook.more;
-                        color: Theme.badge-foreground;
-                        font-family: Metrics.font-family;
-                        font-size: 18px;
-                        font-weight: 600;
-                    }
-                }
+                if parent.stands-for-more : Rectangle { background: Theme.scrim; }
+            }
+            RoundCorners { ground: Theme.surface; }
+            if picture.is-video && !self.stands-for-more : Glyph {
+                x: parent.width - self.width - 8px;
+                y: 8px;
+                width: 14px;
+                height: 14px;
+                name: "play";
+                ink: Theme.badge-foreground;
+            }
+            if self.stands-for-more : Text {
+                text: AlbumLook.more;
+                color: Theme.badge-foreground;
+                font-family: Metrics.font-family;
+                font-size: 18px;
+                font-weight: 600;
             }
         }
     }

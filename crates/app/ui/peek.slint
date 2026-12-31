@@ -1,0 +1,59 @@
+// Looking at something for as long as Space is held: a photo, an album, a duplicate or the
+// picture in the settings. `AppWindow` hears the key and the pointer before anything else, and
+// `src/shell/peek.rs` decides what is shown. What the pointer is at follows from its place alone.
+// Neither the focus nor what was hovered before has a say, because both change without a
+// movement when something opens, closes or scrolls.
+import { Pointer } from "pointer.slint";
+
+export enum PeekKind { card, navigation, sample, duplicate }
+
+export global Peek {
+    // Space is down, and whatever the pointer comes to is shown.
+    in-out property <bool> held;
+    // The pointer was used last, and not the keys that move the focus.
+    in-out property <bool> by-pointer;
+    // Text fields that have the keyboard. Space belongs to them.
+    in-out property <int> fields;
+    in-out property <bool> on-sample;
+
+    callback begin();
+    // A photo of the grid, or -1 for the one that the keyboard is at.
+    callback photo(int);
+    // Anything else, with its place in the window.
+    callback target(PeekKind, int /* group */, int, length, length, length, length);
+    // The arrow keys go on from the photo that is shown.
+    callback step(int, int);
+    // Opens what is shown. It grows out of this place in the window.
+    callback expand(length, length, length, length);
+    // Space was let go, or belongs to somebody else now.
+    callback end();
+    // The photo at a place in the grid, or -1.
+    callback photo-at(length, length) -> int;
+}
+
+// Fills what can be looked at.
+export component PeekTarget inherits Rectangle {
+    in property <PeekKind> kind;
+    in property <int> group;
+    in property <int> index;
+    // What scrolls can lie below a bar. Only what is between these can be pointed at.
+    in property <length> above: 0px;
+    in property <length> below: 1000000px;
+    public pure function is-below-pointer() -> bool {
+        Pointer.inside && Pointer.x >= root.absolute-position.x && Pointer.x < root.absolute-position.x + root.width
+            && Pointer.y >= max(root.above, root.absolute-position.y)
+            && Pointer.y < min(root.below, root.absolute-position.y + root.height)
+    }
+    // Without Space, nothing here follows the pointer.
+    private property <bool> pointed: Peek.held && Peek.by-pointer && root.visible && root.is-below-pointer();
+    changed pointed => { if self.pointed { root.show(); } }
+    function show() {
+        Peek.target(root.kind, root.group, root.index, root.absolute-position.x, root.absolute-position.y, root.width, root.height);
+    }
+    // For the keyboard, when what stands for this has the focus.
+    public function look() {
+        Peek.by-pointer = false;
+        Peek.begin();
+        root.show();
+    }
+}

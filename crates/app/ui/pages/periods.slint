@@ -4,6 +4,7 @@ import { Motion, Entrance } from "../motion.slint";
 import { Theme, Metrics, FocusRing } from "../theme.slint";
 import { Glyph } from "../widgets/glyph.slint";
 import { Label } from "../widgets/controls.slint";
+import { SoftShadow } from "../widgets/surface.slint";
 
 export enum PeriodLevel { years, months, all }
 
@@ -66,13 +67,13 @@ component PeriodTile inherits FocusScope {
         EventResult.accept
     }
 
+    SoftShadow {
+        strength: touch.has-hover ? 1 : 0;
+        animate strength { duration: Motion.effects; easing: Motion.effects-curve; }
+    }
     Rectangle {
         border-radius: Metrics.radius-overlay;
         background: Theme.high-contrast ? Theme.canvas : Theme.placeholder;
-        drop-shadow-blur: touch.has-hover ? 14px : 0px;
-        drop-shadow-offset-y: touch.has-hover ? 5px : 0px;
-        drop-shadow-color: touch.has-hover ? Theme.shadow : transparent;
-        animate drop-shadow-blur, drop-shadow-offset-y { duration: Motion.effects; easing: Motion.effects-curve; }
         Rectangle {
             border-radius: parent.border-radius;
             clip: true;

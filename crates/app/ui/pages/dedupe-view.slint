@@ -2,6 +2,7 @@
 // One copy of every group is always kept.
 import { ListView } from "std-widgets.slint";
 import { Motion } from "../motion.slint";
+import { PeekKind, PeekTarget } from "../peek.slint";
 import { Theme, Metrics, FocusRing } from "../theme.slint";
 import { Glyph } from "../widgets/glyph.slint";
 import {
@@ -58,6 +59,9 @@ export global DedupeState {
 
 component Member inherits Rectangle {
     in property <DedupeMemberItem> item;
+    in property <int> group;
+    in property <int> index;
+    in property <length> page-top;
     callback preview();
     callback keep();
     callback toggle();
@@ -116,8 +120,18 @@ component Member inherits Rectangle {
             accessible-label: @tr("Open {}", item.file-name);
             accessible-action-default => { root.preview(); }
             key-pressed(event) => {
-                if event.text == Key.Return || event.text == Key.Space { root.preview(); return EventResult.accept; }
+                if event.text == Key.Return { root.preview(); return EventResult.accept; }
+                if event.text == Key.Space {
+                    if !event.repeat { target.look(); }
+                    return EventResult.accept;
+                }
                 EventResult.reject
+            }
+            target := PeekTarget {
+                kind: PeekKind.duplicate;
+                group: root.group;
+                index: root.index;
+                above: root.page-top;
             }
             TouchArea { clicked => { root.preview(); } }
             if scope.has-focus : FocusRing { ring-radius: Metrics.radius-control + 2px; }
@@ -262,6 +276,9 @@ export component DedupeView inherits FocusScope {
                                 x: m * 192px;
                                 y: 0px;
                                 item: member;
+                                group: g;
+                                index: m;
+                                page-top: list.absolute-position.y;
                                 preview => { DedupeState.preview(g, m); }
                                 keep => { DedupeState.keep(g, m); }
                                 toggle => { DedupeState.toggle-recycle(g, m); }

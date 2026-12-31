@@ -1,11 +1,11 @@
 // What the library shows and what can be done with it. Rust owns the state
 // (`src/shell/library.rs`, `src/shell/browse.rs`), the pages only present it.
 import { Motion } from "../motion.slint";
-import { Pointer } from "../pointer.slint";
-import { AlbumLook, LookTarget } from "album-look.slint";
+import { Peek, PeekKind, PeekTarget } from "../peek.slint";
 import { Theme, Metrics, FocusRing } from "../theme.slint";
 import { Glyph } from "../widgets/glyph.slint";
 import { Label, Caption, Badge, EmptyState } from "../widgets/controls.slint";
+import { SoftShadow } from "../widgets/surface.slint";
 
 export enum AppView { timeline, favorites, albums, folders, duplicates, search, settings }
 
@@ -100,8 +100,9 @@ export global Library {
 
 export component CollectionCard inherits FocusScope {
     in property <CardItem> item;
-    // Its place among the cards, if one can look into it.
+    // Its place among the cards, if one can look into it, and where the page begins.
     in property <int> index: -1;
+    in property <length> page-top;
     callback clicked();
     private property <bool> hovered: touch.has-hover;
     accessible-role: button;
@@ -109,8 +110,6 @@ export component CollectionCard inherits FocusScope {
     accessible-action-default => { root.clicked(); }
     key-pressed(event) => {
         if event.text == Key.Space && root.index >= 0 {
-            // What is pointed at comes first. `shell` in the window takes care of that.
-            if Pointer.album >= 0 { return EventResult.reject; }
             if !event.repeat { target.look(); }
             return EventResult.accept;
         }
@@ -122,6 +121,12 @@ export component CollectionCard inherits FocusScope {
     }
     changed has-focus => { if self.has-focus { self.ensure-visible(ScrollBehavior.instant); } }
 
+    SoftShadow {
+        y: 0px;
+        height: parent.width;
+        strength: root.hovered ? 1 : 0;
+        animate strength { duration: Motion.effects; easing: Motion.effects-curve; }
+    }
     Rectangle {
         y: 0px;
         width: parent.width;
@@ -130,10 +135,6 @@ export component CollectionCard inherits FocusScope {
         background: Theme.high-contrast ? Theme.canvas : Theme.placeholder;
         border-width: Theme.high-contrast ? 1px : 0px;
         border-color: Theme.subtle-border;
-        drop-shadow-blur: root.hovered ? 14px : 0px;
-        drop-shadow-offset-y: root.hovered ? 5px : 0px;
-        drop-shadow-color: root.hovered ? Theme.shadow : transparent;
-        animate drop-shadow-blur, drop-shadow-offset-y { duration: Motion.effects; easing: Motion.effects-curve; }
         Rectangle {
             border-radius: parent.border-radius;
             clip: true;
@@ -168,24 +169,15 @@ export component CollectionCard inherits FocusScope {
         width: parent.width;
         text: item.count;
     }
-    target := LookTarget {
-        x: 0px;
+    target := PeekTarget {
         y: 0px;
-        width: parent.width;
         height: parent.width;
         visible: root.index >= 0;
+        kind: PeekKind.card;
         index: root.index;
-        hovered: touch.has-hover && root.index >= 0;
+        above: root.page-top;
     }
-    touch := TouchArea {
-        clicked => { root.focus(); root.clicked(); }
-        pointer-event(event) => {
-            if event.kind == PointerEventKind.move {
-                Pointer.x = self.absolute-position.x + self.mouse-x;
-                Pointer.y = self.absolute-position.y + self.mouse-y;
-            }
-        }
-    }
+    touch := TouchArea { clicked => { root.focus(); root.clicked(); } }
 }
 
 // Albums or folders as a grid of covers.
@@ -221,6 +213,7 @@ export component CollectionOverview inherits Rectangle {
             height: root.card-width + 50px;
             item: item;
             index: index;
+            page-top: root.absolute-position.y;
             clicked => { Library.open-card(index); }
         }
     }

@@ -11,6 +11,7 @@ import { Library, LibraryDialog, AppView, CardItem, NavItem, CollectionOverview 
 import { FolderStrip, FolderPicker, FolderRow } from "pages/folder-picker.slint";
 import { AlbumLook, AlbumPeek, LookPicture } from "pages/album-look.slint";
 import { Pointer } from "pointer.slint";
+import { Peek, PeekKind } from "peek.slint";
 import { TitleBar, WindowButtons } from "frame/title-bar.slint";
 import { Pane } from "frame/pane.slint";
 import { Header } from "frame/header.slint";
@@ -33,7 +34,7 @@ import {
 } from "frame/dialogs.slint";
 
 export {
-    Theme, Metrics, Pointer, AlbumLook, LookPicture, ViewerBackground, DesktopStyle, Library, LibraryDialog, AppView, CardItem, NavItem, FolderPicker, FolderRow, GridState,
+    Theme, Metrics, Pointer, Peek, PeekKind, AlbumLook, LookPicture, ViewerBackground, DesktopStyle, Library, LibraryDialog, AppView, CardItem, NavItem, FolderPicker, FolderRow, GridState,
     TileData, HeaderData, MediaBadgeKind, SearchState, SettingsState, RootItem, StorageState, StoragePhase, BatchInfoState, BatchInfoPhase, DedupeState, DedupeMode,
     DedupeMemberItem, DedupeGroupItem, MetaState, InfoLine, Plot, MetadataFilterMode, MetadataSectionItem, MetadataFieldItem,
     Periods, PeriodLevel, PeriodCard, PeriodHeading, EditState, EditTool, ViewerState, StripItem, CloudState, HydrationOverlayPhase, TimeShiftState, TimeShiftDiffItem, DiagnosticsState,
@@ -119,7 +120,7 @@ export component AppWindow inherits Window {
     private property <bool> covered: root.asking || ViewerState.open || AlbumLook.open;
     changed covered => { if !self.covered { root.focus-page(); } }
     // A dialog above the viewer gives the keyboard back to the viewer.
-    changed asking => { if !self.asking { root.focus-page(); } }
+    changed asking => { if self.asking { Peek.end(); } else { root.focus-page(); } }
     private property <AppView> view: Library.view;
     changed view => { root.focus-page(); }
 
@@ -129,8 +130,6 @@ export component AppWindow inherits Window {
         if root.covered {
             if EditState.open && !root.asking { editor.focus(); }
             else if ViewerState.full-view && !root.asking { viewer.focus-info(); }
-            else if ViewerState.open && !root.asking { quick.focus(); }
-            else if AlbumLook.open && !root.asking { album-peek.focus(); }
             return;
         }
         if Library.view == AppView.search { if root.wide-search { search-field.focus(); } else { search-bar.focus-field(); } }
@@ -138,18 +137,125 @@ export component AppWindow inherits Window {
         else { page.focus(); }
     }
 
+    // Looking at things while Space is held, see `peek.slint`. This part of it stands above all
+    // others, so it hears the key whatever has the keyboard, and the pointer whatever is below it.
+    private property <bool> peeks: Peek.held;
+    changed peeks => { if self.peeks { holder.focus(); } else { root.focus-page(); } }
+    // Space started a look and is still down. Its repeats belong to nobody else, even after the
+    // look has ended.
+    private property <bool> space-taken;
+    // Where the pointer was when a key was pressed. A mouse that is only touched has not moved.
+    private property <length> key-x;
+    private property <length> key-y;
+    private property <bool> rests: true;
+    function pointer-moved() {
+        Pointer.x = watch.mouse-x;
+        Pointer.y = watch.mouse-y;
+        Pointer.inside = watch.has-hover;
+        if (root.rests || !Peek.by-pointer) && watch.has-hover
+            && (abs(watch.mouse-x - root.key-x) > 6px || abs(watch.mouse-y - root.key-y) > 6px) {
+            root.rests = false;
+            Peek.by-pointer = true;
+        }
+        if Peek.held && Peek.by-pointer {
+            let photo = root.photo-below();
+            if photo >= 0 { Peek.photo(photo); }
+        }
+    }
+    // Whether the pointer is above the photos or what else is on the page, or above the navigation.
+    pure function on-page() -> bool {
+        watch.has-hover && watch.mouse-y >= root.content-top && watch.mouse-x >= pane.x + pane.width
+            && watch.mouse-x < info-sheet.x && !root.floating
+    }
+    pure function on-navigation() -> bool {
+        watch.has-hover && watch.mouse-y >= Metrics.toolbar-height && watch.mouse-x < pane.width
+    }
+    function photo-below() -> int {
+        if !Library.shows-grid || !root.on-page() { return -1; }
+        Peek.photo-at(watch.mouse-x - root.sidebar-width, watch.mouse-y - root.content-top)
+    }
+    // Whether Space is for looking now, and starts to look if so.
+    function look() -> bool {
+        if root.covered { return false; }
+        if !Peek.by-pointer {
+            // The arrow keys were used last. Cards and other pages do this by themselves.
+            if !Library.shows-grid || !grid.has-focus || GridState.item-count == 0 { return false; }
+            Peek.begin();
+            Peek.photo(-1);
+            return true;
+        }
+        let photo = root.photo-below();
+        if Peek.fields > 0 && !grid.has-focus && !page.has-focus {
+            // Someone is typing. In the search, the results below the field can still be looked
+            // at, but only by going there first.
+            if Library.view != AppView.search || root.info-open || root.rests || photo < 0 { return false; }
+        }
+        let has-something = Library.shows-grid || Library.view == AppView.albums || Library.view == AppView.folders
+            || Library.view == AppView.duplicates || Peek.on-sample;
+        if !(root.on-page() && has-something) && !root.on-navigation() { return false; }
+        Peek.begin();
+        if photo >= 0 { Peek.photo(photo); }
+        return true;
+    }
+    function while-looking(key: string) {
+        if key == Key.Escape { Peek.end(); }
+        else if key == Key.Return { quick-look.expand(); }
+        else if key == Key.LeftArrow { Peek.step(-1, 0); }
+        else if key == Key.RightArrow { Peek.step(1, 0); }
+        else if key == Key.UpArrow { Peek.step(0, -1); }
+        else if key == Key.DownArrow { Peek.step(0, 1); }
+    }
+
+    FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        capture-key-pressed(event) => {
+            if event.text == Key.Space {
+                if event.repeat || Peek.held { return root.space-taken || Peek.held ? EventResult.accept : EventResult.reject; }
+                root.space-taken = !event.modifiers.control && !event.modifiers.shift && !event.modifiers.alt
+                    && !event.modifiers.meta && root.look();
+                return root.space-taken ? EventResult.accept : EventResult.reject;
+            }
+            root.key-x = watch.mouse-x;
+            root.key-y = watch.mouse-y;
+            root.rests = true;
+            // Going through photos in the viewer says nothing about the grid below it.
+            if (Peek.held || !root.covered)
+                && (event.text == Key.LeftArrow || event.text == Key.RightArrow || event.text == Key.UpArrow || event.text == Key.DownArrow
+                || event.text == Key.Tab || event.text == Key.Backtab || event.text == Key.PageUp || event.text == Key.PageDown
+                || event.text == Key.Home || event.text == Key.End) {
+                Peek.by-pointer = false;
+            }
+            if Peek.held {
+                root.while-looking(event.text);
+                return EventResult.accept;
+            }
+            EventResult.reject
+        }
+        capture-key-released(event) => {
+            if event.text != Key.Space { return EventResult.reject; }
+            let taken = root.space-taken || Peek.held;
+            root.space-taken = false;
+            if Peek.held { Peek.end(); }
+            taken ? EventResult.accept : EventResult.reject
+        }
+    watch := TouchArea {
+        changed mouse-x => { root.pointer-moved(); }
+        changed mouse-y => { root.pointer-moved(); }
+        changed has-hover => { Pointer.inside = self.has-hover; }
+
+    // Has the keyboard during a look. Another window can take it, and then nobody tells that
+    // Space was let go.
+    holder := FocusScope {
+        width: 0px;
+        height: 0px;
+        focus-on-tab-navigation: false;
+        changed has-focus => { if !self.has-focus && Peek.held { Peek.end(); } }
+    }
     shell := FocusScope {
         visible: !viewer.covers-library;
         enabled: !root.covered;
-        key-released(event) => {
-            if event.text == Key.Space { AlbumLook.end(); }
-            EventResult.reject
-        }
         key-pressed(event) => {
-            if event.text == Key.Space && Pointer.album >= 0 {
-                if !event.repeat { AlbumLook.asked += 1; }
-                return EventResult.accept;
-            }
             if event.text == Key.Escape {
                 if root.floating { root.pane-open = false; menu-btn.focus(); }
                 else if root.info-open { root.toggle-info(); }
@@ -244,103 +350,108 @@ export component AppWindow inherits Window {
             background: Theme.canvas;
             border-top-left-radius: root.sidebar-width > 0px ? Metrics.radius-overlay : 0px;
             border-top-right-radius: root.info-open && root.info-docked ? Metrics.radius-overlay : 0px;
-            border-width: 0px;
-            clip: true;
 
-            Header {
-                y: 0px;
-                height: root.header-height;
-                info-open: root.info-open;
-                interactive: !root.covered && !root.floating;
-                room-below: sheet.height;
-                toggle-info => { root.toggle-info(); }
-            }
+            // Cut off by a plain rectangle. With round corners, all of it would be drawn into a
+            // texture first, and into a new one for every frame in which the pane moves. Nothing
+            // is painted in the corners anyway.
+            Rectangle {
+                clip: true;
 
-            body := FocusScope {
-                enabled: !root.floating;
-                x: 0px;
-                y: root.header-height;
-                width: root.content-width;
-                height: parent.height - self.y;
-                private property <bool> searching: Library.view == AppView.search;
-                // The navigation already shows the first level when it is open.
-                private property <bool> in-pane: !Library.is-open && root.roomy && root.pane-open && pane.folders-unfolded;
-                private property <bool> strip: Library.view == AppView.folders && Library.shows-grid && Library.cards.length > 0 && !self.in-pane;
-                out property <length> grid-y: self.searching ? search-bar.needed-height : self.strip ? 48px : 0px;
-
-                search-bar := SearchBar {
-                    visible: body.searching;
+                Header {
                     y: 0px;
-                    height: self.needed-height;
-                    external-field: root.wide-search;
+                    height: root.header-height;
+                    info-open: root.info-open;
+                    interactive: !root.covered && !root.floating;
+                    room-below: sheet.height;
+                    toggle-info => { root.toggle-info(); }
                 }
-                if body.strip : FolderStrip { y: 0px; available-height: body.height; }
 
-                Page {
-                    active: Library.shows-grid;
-                    enabled: Library.shows-grid && !root.covered;
-                    grid := TimelineGrid {
+                body := FocusScope {
+                    enabled: !root.floating;
+                    x: 0px;
+                    y: root.header-height;
+                    width: root.content-width;
+                    height: parent.height - self.y;
+                    private property <bool> searching: Library.view == AppView.search;
+                    // The navigation already shows the first level when it is open.
+                    private property <bool> in-pane: !Library.is-open && root.roomy && root.pane-open && pane.folders-unfolded;
+                    private property <bool> strip: Library.view == AppView.folders && Library.shows-grid && Library.cards.length > 0 && !self.in-pane;
+                    out property <length> grid-y: self.searching ? search-bar.needed-height : self.strip ? 48px : 0px;
+
+                    search-bar := SearchBar {
+                        visible: body.searching;
+                        y: 0px;
+                        height: self.needed-height;
+                        external-field: root.wide-search;
+                    }
+                    if body.strip : FolderStrip { y: 0px; available-height: body.height; }
+
+                    Page {
+                        active: Library.shows-grid;
                         enabled: Library.shows-grid && !root.covered;
+                        grid := TimelineGrid {
+                            enabled: Library.shows-grid && !root.covered;
+                            y: body.grid-y;
+                            height: max(0px, parent.height - body.grid-y);
+                            right-edge: sheet.width;
+                            menu-requested(x, y) => { photo-menu.place-x = x; photo-menu.place-y = y; menu.show(); }
+                        }
+                    }
+                    if Library.shows-grid && GridState.item-count == 0 && !body.searching : EmptyState {
                         y: body.grid-y;
-                        height: max(0px, parent.height - body.grid-y);
-                        right-edge: sheet.width;
-                        menu-requested(x, y) => { photo-menu.place-x = x; photo-menu.place-y = y; menu.show(); }
+                        height: parent.height - self.y;
+                        icon: Library.view == AppView.favorites ? "heart" : Library.view == AppView.albums ? "albums"
+                            : Library.has-folders ? "timeline" : "search";
+                        busy: Library.scan-active && Library.view == AppView.timeline;
+                        ratio: Library.scan-ratio;
+                        title: Library.view == AppView.favorites ? @tr("No favorites yet")
+                            : Library.view == AppView.albums ? @tr("This album is empty")
+                            : Library.view == AppView.folders ? @tr("No photos in this folder")
+                            : Library.scan-active ? Library.scan-status
+                            : Library.has-folders ? @tr("No photos or videos were found in these folders.")
+                            : @tr("Index photos");
+                        message: Library.view == AppView.favorites ? @tr("Select photos and press the heart to find them here.")
+                            : Library.view == AppView.albums ? @tr("Albums show photos and videos directly inside each folder.")
+                            : Library.view != AppView.timeline || Library.scan-active ? ""
+                            : Library.has-folders ? "" : @tr("Find photos and videos on your drives and browse them together in Albumen.");
+                        private property <bool> can-add: Library.view == AppView.timeline && Library.can-add-folder && !Library.scan-active;
+                        action: self.can-add ? @tr("Start indexing") : "";
+                        action-icon: "search";
+                        clicked => { Library.index-photos(); }
                     }
-                }
-                if Library.shows-grid && GridState.item-count == 0 && !body.searching : EmptyState {
-                    y: body.grid-y;
-                    height: parent.height - self.y;
-                    icon: Library.view == AppView.favorites ? "heart" : Library.view == AppView.albums ? "albums"
-                        : Library.has-folders ? "timeline" : "search";
-                    busy: Library.scan-active && Library.view == AppView.timeline;
-                    ratio: Library.scan-ratio;
-                    title: Library.view == AppView.favorites ? @tr("No favorites yet")
-                        : Library.view == AppView.albums ? @tr("This album is empty")
-                        : Library.view == AppView.folders ? @tr("No photos in this folder")
-                        : Library.scan-active ? Library.scan-status
-                        : Library.has-folders ? @tr("No photos or videos were found in these folders.")
-                        : @tr("Index photos");
-                    message: Library.view == AppView.favorites ? @tr("Select photos and press the heart to find them here.")
-                        : Library.view == AppView.albums ? @tr("Albums show photos and videos directly inside each folder.")
-                        : Library.view != AppView.timeline || Library.scan-active ? ""
-                        : Library.has-folders ? "" : @tr("Find photos and videos on your drives and browse them together in Albumen.");
-                    private property <bool> can-add: Library.view == AppView.timeline && Library.can-add-folder && !Library.scan-active;
-                    action: self.can-add ? @tr("Start indexing") : "";
-                    action-icon: "search";
-                    clicked => { Library.index-photos(); }
-                }
-                if body.searching && GridState.item-count == 0 : SearchHint {
-                    y: body.grid-y;
-                    height: parent.height - self.y;
-                }
+                    if body.searching && GridState.item-count == 0 : SearchHint {
+                        y: body.grid-y;
+                        height: parent.height - self.y;
+                    }
 
-                page := Page {
-                    active: !Library.shows-grid;
-                    enabled: !Library.shows-grid && !root.covered;
-                    if Library.view == AppView.timeline && Periods.level == PeriodLevel.years : PeriodOverview {
-                        large: true;
-                        interactive: page.enabled;
+                    page := Page {
+                        active: !Library.shows-grid;
+                        enabled: !Library.shows-grid && !root.covered;
+                        if Library.view == AppView.timeline && Periods.level == PeriodLevel.years : PeriodOverview {
+                            large: true;
+                            interactive: page.enabled;
+                        }
+                        if Library.view == AppView.timeline && Periods.level == PeriodLevel.months : PeriodOverview {
+                            interactive: page.enabled;
+                        }
+                        if Library.view == AppView.albums : CollectionOverview {
+                            empty-icon: "albums";
+                            empty-title: @tr("No albums yet");
+                            empty-message: @tr("Albums show photos and videos directly inside each folder.");
+                            empty-action: Library.can-add-folder && !Library.scan-active ? @tr("Start indexing") : "";
+                            empty-action-icon: "search";
+                            empty-clicked => { Library.index-photos(); }
+                        }
+                        if Library.view == AppView.duplicates : DedupeView {}
+                        if Library.view == AppView.settings : SettingsView { x: 0px; width: sheet.width; window-width: root.width; window-height: root.height; }
                     }
-                    if Library.view == AppView.timeline && Periods.level == PeriodLevel.months : PeriodOverview {
-                        interactive: page.enabled;
-                    }
-                    if Library.view == AppView.albums : CollectionOverview {
-                        empty-icon: "albums";
-                        empty-title: @tr("No albums yet");
-                        empty-message: @tr("Albums show photos and videos directly inside each folder.");
-                        empty-action: Library.can-add-folder && !Library.scan-active ? @tr("Start indexing") : "";
-                        empty-action-icon: "search";
-                        empty-clicked => { Library.index-photos(); }
-                    }
-                    if Library.view == AppView.duplicates : DedupeView {}
-                    if Library.view == AppView.settings : SettingsView { x: 0px; width: sheet.width; window-width: root.width; window-height: root.height; }
                 }
             }
         }
 
         // Information about the selected photos: a column of its own from top to bottom, or
         // above the photos if the window is too narrow for both.
-        Rectangle {
+        info-sheet := Rectangle {
             private property <float> out: root.info-open ? 1 : 0;
             animate out { duration: Motion.spatial; easing: Motion.effects-curve; }
             private property <float> grown: MetaState.expanded ? 1 : 0;
@@ -382,6 +493,9 @@ export component AppWindow inherits Window {
         }
     }
 
+    // Below the full viewer, which takes over from them without a gap.
+    AlbumPeek {}
+    quick-look := QuickView {}
     viewer := PhotoViewer {
         enabled: ViewerState.full-view && !root.asking && !EditState.open;
         lends-photo: editor.present;
@@ -391,8 +505,6 @@ export component AppWindow inherits Window {
         // Rust takes this back before the library can be seen again.
         changed covers-library => { if self.covers-library { Theme.above-photo = true; } }
     }
-    album-peek := AlbumPeek { enabled: AlbumLook.open && !root.asking; }
-    quick := QuickView { enabled: ViewerState.open && ViewerState.quick && !root.asking; }
     editor := PhotoEditor { enabled: EditState.open && !root.asking; }
     if Metrics.windows-chrome && !ViewerState.fullscreen : WindowButtons {
         x: parent.width - self.width;
@@ -536,5 +648,7 @@ export component AppWindow inherits Window {
         drop-shadow-color: Theme.shadow;
         tip := Label { x: 9px; text: Tip.text; font-size: Metrics.font-size-caption; color: Theme.tooltip-text; }
         keys := Caption { x: parent.width - self.width - 9px; text: Tip.keys; }
+    }
+    }
     }
 }

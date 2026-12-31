@@ -545,6 +545,9 @@ msgstr "播放控件"
 msgid "Playback position"
 msgstr "播放进度"
 
+msgid "Point at a photo and hold Space to see it large. Move on for others, click to open it."
+msgstr "指针放在照片上，按住空格放大看。移到别的照片会跟着换，点一下就打开"
+
 msgid "Populated"
 msgstr "已有值"
 
@@ -712,9 +715,6 @@ msgstr "展开相册"
 
 msgid "Show in Folder"
 msgstr "在文件夹中显示"
-
-msgid "Shows a photo of the library for as long as you point at it and hold Space"
-msgstr "在图库里把指针停在照片上，按住空格显示，松开收起"
 
 msgid "Similar Photos"
 msgstr "相似照片"

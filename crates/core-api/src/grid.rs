@@ -733,6 +733,13 @@ impl CoreHandle {
         library.snapshot.local_path(library.row(index)?)
     }
 
+    /// Where a photo of the library is, whether it is part of what is shown or not. `None`
+    /// unless it can be opened here.
+    pub fn local_path_of(&self, id: model::FileId) -> Option<std::path::PathBuf> {
+        let library = self.snapshot()?;
+        library.local_path(library.row_of(id)? as usize)
+    }
+
     /// An item of the library, whether it is part of what is shown or not.
     pub fn item(&self, id: model::FileId) -> Option<TimelineItem> {
         let library = self.snapshot()?;

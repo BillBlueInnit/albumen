@@ -83,6 +83,9 @@ export global Theme {
     out property <color> subtle-border: high-contrast ? hc-button-text : dark ? #ffffff17 : #00000014;
     out property <color> shadow: high-contrast ? transparent : dark ? #00000080 : #00000038;
 
+    // How dark a painted shadow is.
+    out property <float> shadow-strength: high-contrast ? 0 : dark ? 0.5 : 0.22;
+
     out property <color> brand: accent;
     out property <color> brand-ink: text-on-accent;
     out property <color> nav-active: high-contrast ? hc-highlight-text : text-primary;
@@ -165,6 +168,9 @@ export global Theme {
         : dark ? accent-text-dark : accent-text-light;
     out property <color> selection: high-contrast ? hc-highlight.with-alpha(0.35)
         : accent-color.with-alpha(0.12);
+    // The same on the canvas, without anything shining through.
+    out property <color> selection-ground: high-contrast ? hc-highlight.mix(canvas, 0.35)
+        : accent-color.mix(canvas, 0.12);
     out property <color> selection-border: high-contrast ? hc-highlight
         : accent-color;
     out property <color> focus-outer: high-contrast ? hc-window-text
@@ -311,6 +317,10 @@ export global Metrics {
     in-out property <length> scrollbar-hit-width: 16px;
     in-out property <length> scrollbar-thumb-min-height: 32px;
     in-out property <length> scrollbar-edge-inset: 2px;
+
+    // Drawn without a graphics card. That renderer cannot scale what is drawn, and draws round
+    // clips and shadows without textures.
+    in-out property <bool> software: false;
 
     // Set from the desktop's accessibility settings. `Motion` turns it into durations.
     in-out property <bool> reduced-motion: false;

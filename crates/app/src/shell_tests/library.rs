@@ -6,10 +6,13 @@ use std::sync::atomic::AtomicU64;
 use std::sync::mpsc::Receiver;
 
 use albumen_core_api::appearance::ThemeMode;
+use albumen_core_api::settings::AutoScanSetting;
 use albumen_core_api::{
-    CoreEvent, CoreHandle, STRIP_GENERATION, SyntheticConfig, ThumbnailErrorKind,
+    CoreEvent, CoreHandle, EnginePaths, LibraryConfig, LibraryFolders, STRIP_GENERATION,
+    SyntheticConfig, ThumbnailErrorKind,
 };
 use slint::Model;
+use slint::platform::Key;
 
 use super::*;
 use crate::ViewerState;
@@ -27,7 +30,7 @@ fn library(item_count: usize) -> (CoreHandle, Receiver<CoreEvent>) {
 }
 
 /// Starts the shell with a library that is still empty.
-fn start() -> (AppWindow, Rc<std::cell::RefCell<GridController>>) {
+fn start() -> (AppWindow, Rc<RefCell<GridController>>) {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     setup(window, UiLocale::En)
 }
@@ -35,7 +38,7 @@ fn start() -> (AppWindow, Rc<std::cell::RefCell<GridController>>) {
 pub(crate) fn setup(
     window: Rc<MinimalSoftwareWindow>,
     locale: UiLocale,
-) -> (AppWindow, Rc<std::cell::RefCell<GridController>>) {
+) -> (AppWindow, Rc<RefCell<GridController>>) {
     setup_with_settings(window, locale, None)
 }
 
@@ -43,19 +46,22 @@ fn setup_with_settings(
     window: Rc<MinimalSoftwareWindow>,
     locale: UiLocale,
     settings: Option<crate::controllers::settings::SettingsController>,
-) -> (AppWindow, Rc<std::cell::RefCell<GridController>>) {
+) -> (AppWindow, Rc<RefCell<GridController>>) {
     platform::set_platform(Box::new(TestPlatform(window.clone()))).expect("software backend");
     let ui = AppWindow::new().expect("window");
     window.set_size(LogicalSize::new(1160., 760.));
     let generation = Arc::new(AtomicU64::new(0));
     let grid = GridController::new(&ui, library(0).0, locale, generation.clone());
     let animations = albumen_core_api::settings::AnimationSetting::Reduced;
+    let mut viewer = ViewerController::new(None);
+    // Without an event loop, no decoded photo arrives.
+    viewer.attach_worker(Arc::new(|_| {}));
     AppShell::install(
         &ui,
         ShellInit {
             grid: grid.clone(),
             bridge: EventBridge::new(generation),
-            viewer: ViewerController::new(None),
+            viewer,
             settings,
             chrome: AppChrome::attach(&ui, ThemeMode::Dark, animations, None, false, None, |_| {}),
             paths: None,
@@ -109,155 +115,364 @@ fn single_click_opens_and_modifier_starts_multi_selection() {
     AppShell::close();
 }
 
-#[test]
-fn space_shows_the_hovered_tile_while_it_is_held() {
-    use slint::platform::Key;
-    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-    let (ui, grid) = setup(window.clone(), UiLocale::En);
-    window.dispatch_event(WindowEvent::WindowActiveChanged(true));
-    let (core, _events) = library(24);
-    let _ = grid.borrow_mut().replace_library(core);
-    with_shell(|shell| shell.apply_core_events(vec![CoreEvent::LibraryChanged]));
-    ui.global::<Library>().invoke_open_view(AppView::Timeline);
-    render(&window, "before-quick-view");
-    grid.borrow_mut().on_tile_clicked(0, true, false);
-    let (x, y, w, h) = grid.borrow().item_screen_rect(2).unwrap();
-    let position = LogicalPosition::new(
-        x + ui.get_sidebar_width() + w / 2.,
-        y + ui.get_content_top() + h / 2.,
-    );
-    window.dispatch_event(WindowEvent::PointerMoved { position });
-    advance(20);
-    let state = ui.global::<ViewerState>();
-    let hold = || {
-        window.dispatch_event(WindowEvent::KeyPressed {
-            text: Key::Space.into(),
-        });
-        platform::update_timers_and_animations();
-    };
-    let let_go = || {
-        window.dispatch_event(WindowEvent::KeyReleased {
-            text: Key::Space.into(),
-        });
-        platform::update_timers_and_animations();
-    };
-    let leave = || {
-        window.dispatch_event(WindowEvent::WindowActiveChanged(false));
-        advance(20);
+/// Holds and lets go of Space, moves the pointer and tells what is shown.
+struct Looking {
+    window: Rc<MinimalSoftwareWindow>,
+    ui: AppWindow,
+    grid: Rc<RefCell<GridController>>,
+}
+
+impl Looking {
+    fn new(photos: usize) -> Self {
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        let (ui, grid) = setup(window.clone(), UiLocale::En);
+        // High enough for every photo that the tests go to.
+        window.set_size(LogicalSize::new(1160., 1900.));
         window.dispatch_event(WindowEvent::WindowActiveChanged(true));
-        let_go();
+        let (core, _events) = library(photos);
+        let _ = grid.borrow_mut().replace_library(core);
+        with_shell(|shell| shell.apply_core_events(vec![CoreEvent::LibraryChanged]));
+        ui.global::<Library>().invoke_open_view(AppView::Timeline);
+        render(&window, "before-quick-view");
+        Self { window, ui, grid }
+    }
+
+    fn event(&self, event: WindowEvent) {
+        self.window.dispatch_event(event);
+        platform::update_timers_and_animations();
+    }
+
+    fn hold(&self) {
+        self.event(WindowEvent::KeyPressed {
+            text: Key::Space.into(),
+        });
+    }
+
+    fn repeat(&self) {
+        self.event(WindowEvent::KeyPressRepeated {
+            text: Key::Space.into(),
+        });
+    }
+
+    fn let_go(&self) {
+        self.event(WindowEvent::KeyReleased {
+            text: Key::Space.into(),
+        });
+    }
+
+    /// The middle of a tile, in the window.
+    fn tile(&self, index: usize) -> LogicalPosition {
+        let (x, y, w, h) = self.grid.borrow().item_screen_rect(index).unwrap();
+        LogicalPosition::new(
+            x + self.ui.get_sidebar_width() + w / 2.,
+            y + self.ui.get_content_top() + h / 2.,
+        )
+    }
+
+    fn point(&self, position: LogicalPosition) {
+        self.event(WindowEvent::PointerMoved { position });
+        advance(20);
+    }
+
+    /// The photo in the quick look.
+    fn shown(&self) -> Option<String> {
+        let state = self.ui.global::<ViewerState>();
+        (state.get_open() && state.get_quick()).then(|| state.get_filename().into())
+    }
+
+    fn name(&self, index: usize) -> Option<String> {
+        self.grid.borrow().item_filename(index)
+    }
+
+    fn below(&self, pointer: LogicalPosition) -> Option<usize> {
+        let y = pointer.y - self.ui.get_content_top();
+        let x = pointer.x - self.ui.get_sidebar_width();
+        self.grid.borrow().item_at(x.into(), y.into())
+    }
+}
+
+#[test]
+fn space_shows_the_photo_below_the_pointer_while_it_is_held() {
+    let look = Looking::new(24);
+    let state = look.ui.global::<ViewerState>();
+    look.grid.borrow_mut().on_tile_clicked(0, true, false);
+    let position = look.tile(2);
+    look.point(position);
+    let leave = || {
+        look.event(WindowEvent::WindowActiveChanged(false));
+        advance(20);
+        assert_eq!(look.shown(), None);
+        look.event(WindowEvent::WindowActiveChanged(true));
+        look.let_go();
     };
     let escape = || {
-        press(&window, Key::Escape);
-        // Space is still down and repeats, which does not bring it back.
-        window.dispatch_event(WindowEvent::KeyPressRepeated {
-            text: Key::Space.into(),
-        });
-        advance(20);
-        assert!(!state.get_open());
-        let_go();
+        press(&look.window, Key::Escape);
+        // Space is still down and repeats, which does not bring it back. Nor does the pointer.
+        look.repeat();
+        look.point(look.tile(5));
+        advance(200);
+        assert_eq!(look.shown(), None);
+        look.let_go();
+        look.point(position);
     };
+    let let_go = || look.let_go();
     let ways: [(&str, &dyn Fn()); 3] = [("release", &let_go), ("focus", &leave), ("esc", &escape)];
     for (way, end) in ways {
-        hold();
-        advance(100);
-        assert!(state.get_open() && state.get_quick(), "{way}");
-        assert_eq!(
-            state.get_filename(),
-            grid.borrow().item_filename(2).unwrap().as_str()
-        );
-        window.dispatch_event(WindowEvent::KeyPressRepeated {
-            text: Key::Space.into(),
-        });
+        look.hold();
+        assert_eq!(look.shown(), look.name(2), "{way}: at once");
+        look.repeat();
         advance(1_000);
-        assert!(state.get_open(), "{way}: it stays while Space is held");
+        assert_eq!(look.shown(), look.name(2), "{way}: it stays while held");
         end();
         advance(500);
         assert!(!state.get_open(), "{way}");
-        assert_eq!(grid.borrow().only_selected(), Some(0));
-        assert_eq!(grid.borrow().item_screen_rect(2), Some((x, y, w, h)));
-        window.dispatch_event(WindowEvent::PointerMoved { position });
-        advance(20);
+        assert_eq!(look.grid.borrow().only_selected(), Some(0));
+        assert_eq!(look.tile(2), position);
+        // Again without a movement of the pointer. The preview had covered the tile.
+        look.hold();
+        assert_eq!(look.shown(), look.name(2), "{way}: a second time");
+        look.let_go();
+        assert_eq!(look.shown(), None);
     }
-    // Let go at once, before the preview could take the keyboard.
-    window.dispatch_event(WindowEvent::KeyPressed {
-        text: Key::Space.into(),
-    });
-    window.dispatch_event(WindowEvent::KeyReleased {
-        text: Key::Space.into(),
-    });
-    advance(500);
-    assert!(!state.get_open(), "a short press leaves nothing behind");
     // The photos scroll below a pointer that rests, and Space shows what is there now.
-    let below = |pointer: LogicalPosition| {
-        let grid = grid.borrow();
-        let y = pointer.y - ui.get_content_top();
-        grid.item_at((pointer.x - ui.get_sidebar_width()).into(), y.into())
-    };
-    assert_eq!(below(position), Some(2));
-    let before = grid.borrow().scrolled_to();
-    grid.borrow_mut().on_scroll_by(400.);
+    look.grid.borrow_mut().on_scroll_by(400.);
     advance(500);
-    let now = below(position).expect("another photo");
+    let now = look.below(position).expect("another photo");
     assert_ne!(now, 2);
-    hold();
-    advance(100);
-    let name = grid.borrow().item_filename(now).unwrap();
-    assert_eq!(state.get_filename(), name.as_str());
-    let_go();
-    advance(500);
-    grid.borrow_mut().on_scroll_by(before - 400.);
+    look.hold();
+    assert_eq!(look.shown(), look.name(now));
+    look.let_go();
+    look.grid.borrow_mut().on_scroll_by(-400.);
     advance(500);
     // The arrow keys go on from the photo that was used last, and Space shows that one. The
-    // pointer still rests on another. Nothing is selected by it.
-    press(&window, Key::RightArrow);
-    let at = grid.borrow().focused_index();
+    // pointer still rests on another, and a mouse that is only touched does not count.
+    press(&look.window, Key::RightArrow);
+    let at = look.grid.borrow().focused_index();
     assert_ne!(at, 2);
-    hold();
+    look.point(LogicalPosition::new(position.x + 3., position.y));
+    look.hold();
+    assert_eq!(look.shown(), look.name(at));
+    look.let_go();
+    look.point(LogicalPosition::new(position.x + 12., position.y));
+    look.hold();
+    assert_eq!(look.shown(), look.name(2), "the pointer moved last");
+    look.let_go();
+    assert_eq!(look.grid.borrow().only_selected(), Some(0));
+    AppShell::close();
+}
+
+#[test]
+fn a_held_space_follows_the_pointer_and_the_arrow_keys() {
+    let look = Looking::new(24);
+    // Next to the photos there is nothing to see, until the pointer comes to one.
+    let beside = LogicalPosition::new(look.tile(0).x, look.ui.get_content_top() + 8.);
+    look.point(beside);
+    look.hold();
+    advance(300);
+    assert_eq!(look.shown(), None);
+    look.repeat();
+    look.point(look.tile(3));
+    assert_eq!(look.shown(), look.name(3));
+    // Others follow once the pointer stays on them, and what it only crosses is left out.
+    look.point(look.tile(4));
+    look.point(look.tile(5));
+    assert_eq!(look.shown(), look.name(3));
+    advance(60);
+    assert_eq!(look.shown(), look.name(5));
+    // Back before anything has changed.
+    look.point(look.tile(6));
+    look.point(look.tile(5));
     advance(100);
-    let name = grid.borrow().item_filename(at).unwrap();
-    assert_eq!(state.get_filename(), name.as_str());
-    let_go();
+    assert_eq!(look.shown(), look.name(5));
+    // The gap between two photos changes nothing.
+    look.point(beside);
+    advance(100);
+    assert_eq!(look.shown(), look.name(5));
+    press(&look.window, Key::RightArrow);
+    assert_eq!(look.shown(), look.name(6));
+    press(&look.window, Key::LeftArrow);
+    press(&look.window, Key::LeftArrow);
+    assert_eq!(look.shown(), look.name(4));
+    // These photos have no file, so there is nothing that a click could open.
+    let place = look.tile(5);
+    super::click(&look.window, place.x, place.y);
+    assert_eq!(look.shown(), look.name(4));
+    look.let_go();
+    assert_eq!(look.shown(), None);
+    look.point(look.tile(8));
     advance(500);
-    assert!(!state.get_open());
-    assert_eq!(grid.borrow().only_selected(), Some(0));
-    let nudged = LogicalPosition::new(position.x + 3., position.y);
-    window.dispatch_event(WindowEvent::PointerMoved { position: nudged });
-    hold();
+    assert_eq!(look.shown(), None, "nothing comes after letting go");
+    assert_eq!(look.grid.borrow().selected_count(), 0);
+    AppShell::close();
+}
+
+#[test]
+fn a_click_or_enter_while_looking_opens_the_photo() {
+    let dir = std::env::temp_dir().join(format!("albumen-look-{}", std::process::id()));
+    let photos = dir.join("photos");
+    std::fs::create_dir_all(&photos).expect("folder");
+    let photos = photos.canonicalize().expect("a real folder");
+    let picture = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/albumen-256.png");
+    for index in 0..5 {
+        std::fs::copy(picture, photos.join(format!("{index}.png"))).expect("photo");
+    }
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let (ui, grid) = setup(window.clone(), UiLocale::En);
+    window.dispatch_event(WindowEvent::WindowActiveChanged(true));
+    let (core, events) = CoreHandle::start_library(LibraryConfig {
+        paths: EnginePaths::new(dir.join("data"), dir.join("cache")),
+        folders: LibraryFolders {
+            roots: vec![photos],
+            auto_scan: AutoScanSetting::Startup,
+            ..Default::default()
+        },
+    });
+    let _ = grid.borrow_mut().replace_library(core);
+    ui.global::<Library>().invoke_open_view(AppView::Timeline);
+    pump(&events, || grid.borrow().item_count() == 5);
+    render(&window, "folder");
+    let look = Looking { window, ui, grid };
+    let state = look.ui.global::<ViewerState>();
+    for enter in [false, true] {
+        look.point(look.tile(1));
+        look.hold();
+        assert_eq!(look.shown(), look.name(1));
+        let from = look.tile(1);
+        if enter {
+            press(&look.window, Key::Return);
+        } else {
+            let button = PointerEventButton::Left;
+            look.event(WindowEvent::PointerPressed {
+                position: from,
+                button,
+            });
+            // Space may be let go before the button is.
+            look.let_go();
+            look.event(WindowEvent::PointerReleased {
+                position: from,
+                button,
+            });
+        }
+        assert!(state.get_open() && !state.get_quick(), "enter: {enter}");
+        assert_eq!(Some(state.get_filename().to_string()), look.name(1));
+        assert_eq!(state.get_position(), "2 / 5");
+        assert!(state.get_has_prev() && state.get_has_next());
+        assert!(
+            state.get_source_w() > 200.,
+            "it grows out of the quick look, not of {}",
+            state.get_source_w()
+        );
+        // The key still repeats, and letting it go must not play, stop or close anything.
+        look.repeat();
+        look.let_go();
+        advance(1_000);
+        assert!(state.get_open() && !state.get_quick());
+        press(&look.window, Key::RightArrow);
+        assert_eq!(state.get_position(), "3 / 5");
+        press(&look.window, Key::Escape);
+        advance(1_000);
+        assert!(!state.get_open());
+        // It went back to the tile of the photo that was shown last.
+        let tile = look.tile(2);
+        assert!((state.get_source_x() + state.get_source_w() / 2. - tile.x).abs() < 1.);
+    }
+    AppShell::close();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn typing_keeps_space_until_the_pointer_goes_to_a_result() {
+    let look = Looking::new(24);
+    look.point(look.tile(2));
+    look.ui.global::<Library>().set_view(AppView::Search);
+    advance(50);
+    for text in ["a", " ", "b"] {
+        press(&look.window, text);
+    }
+    let search = look.ui.global::<SearchState>();
+    assert_eq!(search.get_query(), "a b");
+    assert_eq!(look.shown(), None);
+    look.point(look.tile(3));
+    look.hold();
     advance(100);
-    let name = grid.borrow().item_filename(2).unwrap();
+    assert_eq!(look.shown(), look.name(3));
+    look.let_go();
+    advance(100);
+    assert_eq!(search.get_query(), "a b");
+    press(&look.window, "c");
     assert_eq!(
-        state.get_filename(),
-        name.as_str(),
-        "the pointer moved last"
+        search.get_query(),
+        "a bc",
+        "the field has the keyboard again"
     );
-    let_go();
-    advance(500);
+    AppShell::close();
+}
+
+#[test]
+fn a_look_ends_when_a_dialog_opens() {
+    let look = Looking::new(24);
+    look.point(look.tile(2));
+    look.hold();
+    assert!(look.shown().is_some());
+    look.ui
+        .global::<Library>()
+        .set_dialog(LibraryDialog::Recycle);
+    advance(100);
+    assert_eq!(look.shown(), None);
+    look.let_go();
+    look.ui.global::<Library>().set_dialog(LibraryDialog::None);
+    advance(300);
+    assert_eq!(look.shown(), None);
     AppShell::close();
 }
 
 #[test]
 fn the_settings_have_pictures_to_try_without_any_photo() {
-    let (ui, _) = start();
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let (ui, grid) = setup(window.clone(), UiLocale::En);
+    window.set_size(LogicalSize::new(1400., 1400.));
+    window.dispatch_event(WindowEvent::WindowActiveChanged(true));
     let state = ui.global::<crate::SettingsState>();
     assert!(!state.get_has_sample());
     ui.global::<Library>().invoke_open_view(AppView::Settings);
     let strip = state.get_strip();
     assert!(state.get_has_sample() && strip.row_count() > 30);
     assert!(strip.iter().all(|item| item.valid && item.has_image));
-    state.invoke_look_at_sample(300., 200., 128., 128.);
-    let viewer = ui.global::<ViewerState>();
-    assert!(viewer.get_open() && viewer.get_quick());
-    assert!(viewer.get_has_preview() || viewer.get_has_image());
-    state.invoke_end_look();
+    render(&window, "settings-sample");
+    // Find the picture by going over the page.
+    let look = Looking { window, ui, grid };
+    let peek = look.ui.global::<crate::Peek>();
+    let places = (300..1300)
+        .step_by(12)
+        .flat_map(|y| (260..1390).step_by(40).map(move |x| (x as f32, y as f32)));
+    let mut places = places.map(|(x, y)| LogicalPosition::new(x, y));
+    let on_picture = places.find(|&place| {
+        look.event(WindowEvent::PointerMoved { position: place });
+        peek.get_on_sample()
+    });
+    let on_picture = on_picture.expect("the picture to try");
+    let viewer = look.ui.global::<ViewerState>();
+    for _ in 0..2 {
+        look.hold();
+        assert!(viewer.get_open() && viewer.get_quick());
+        assert!(viewer.get_has_preview() || viewer.get_has_image());
+        // There is no file that a click could open.
+        super::click(&look.window, on_picture.x, on_picture.y);
+        assert!(viewer.get_open() && viewer.get_quick());
+        look.let_go();
+        assert!(!viewer.get_open());
+        assert!((viewer.get_source_x()..).contains(&on_picture.x.min(viewer.get_source_x())));
+    }
+    // Once the pointer has left it, Space shows nothing, however soon.
+    look.event(WindowEvent::PointerMoved {
+        position: LogicalPosition::new(on_picture.x, on_picture.y - 260.),
+    });
+    look.hold();
+    advance(100);
     assert!(!viewer.get_open());
-    assert_eq!(
-        viewer.get_source_x(),
-        300.,
-        "it goes back to where it came from"
-    );
-    ui.global::<Library>().invoke_go_back();
-    assert!(!state.get_has_sample(), "nothing is kept");
+    look.let_go();
+    look.ui.global::<Library>().invoke_go_back();
+    assert!(!look.ui.global::<crate::SettingsState>().get_has_sample());
     AppShell::close();
 }
 
@@ -265,49 +480,61 @@ fn the_settings_have_pictures_to_try_without_any_photo() {
 #[test]
 fn space_looks_into_the_album_below_the_pointer() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-    let (ui, _) = setup(window.clone(), UiLocale::En);
+    let (ui, grid) = setup(window.clone(), UiLocale::En);
     window.set_size(LogicalSize::new(1200., 800.));
     window.dispatch_event(WindowEvent::WindowActiveChanged(true));
-    let library = ui.global::<Library>();
-    library.invoke_open_view(AppView::Albums);
+    let pages = ui.global::<Library>();
+    pages.invoke_open_view(AppView::Albums);
     let card = |name: &str| crate::CardItem {
         label: name.into(),
         ..Default::default()
     };
     let cards = ["One", "Two", "Three"].map(card);
-    library.set_cards(slint::ModelRc::new(slint::VecModel::from(cards.to_vec())));
+    pages.set_cards(slint::ModelRc::new(slint::VecModel::from(cards.to_vec())));
     advance(500);
     super::draw(&window);
     let looks = Rc::new(RefCell::new(Vec::new()));
     let seen = looks.clone();
-    let look = ui.global::<crate::AlbumLook>();
-    look.on_look(move |navigation, index, x, y, w, h| {
-        seen.borrow_mut().push((navigation, index, x, y, w, h));
+    let peek = ui.global::<crate::Peek>();
+    peek.on_target(move |kind, _, index, x, y, w, h| {
+        seen.borrow_mut().push((kind, index, x, y, w, h));
     });
-    let space = |down: bool| {
-        let text = slint::platform::Key::Space.into();
-        window.dispatch_event(if down {
-            WindowEvent::KeyPressed { text }
-        } else {
-            WindowEvent::KeyReleased { text }
-        });
-        advance(20);
+    let look = Looking {
+        window,
+        ui: ui.clone_strong(),
+        grid,
     };
     let position = LogicalPosition::new(560., 200.);
-    window.dispatch_event(WindowEvent::PointerMoved { position });
+    look.point(position);
+    look.hold();
     advance(20);
-    space(true);
-    space(false);
-    let (navigation, index, x, y, w, h) = looks.borrow_mut().pop().expect("a look");
-    assert!(!navigation && index == 1, "{index}");
+    let (kind, index, x, y, w, h) = looks.borrow_mut().pop().expect("a look");
+    assert!(kind == crate::PeekKind::Card && index == 1, "{index}");
     assert!((x..x + w).contains(&position.x) && (y..y + h).contains(&position.y));
-    // Off the albums, there is nothing to look into.
-    let position = LogicalPosition::new(600., 700.);
-    window.dispatch_event(WindowEvent::PointerMoved { position });
+    // On to the next one, with Space still down.
+    look.point(LogicalPosition::new(x + w + 60., position.y));
     advance(20);
-    space(true);
-    space(false);
+    assert_eq!(looks.borrow_mut().pop().expect("the next").1, 2);
+    look.let_go();
+    // Off the albums, there is nothing to look into. The card that was left does not count.
+    look.point(LogicalPosition::new(600., 700.));
+    look.hold();
+    advance(20);
     assert!(looks.borrow().is_empty());
+    look.let_go();
+    // An album was opened by a click, and its card is gone while the pointer was on it. What is
+    // below the pointer now is a photo.
+    look.point(position);
+    let (core, _events) = library(24);
+    let _ = look.grid.borrow_mut().replace_library(core);
+    with_shell(|shell| shell.apply_core_events(vec![CoreEvent::LibraryChanged]));
+    ui.global::<Library>().invoke_open_view(AppView::Timeline);
+    render(&look.window, "album-opened");
+    look.point(look.tile(1));
+    look.hold();
+    advance(50);
+    assert_eq!(look.shown(), look.name(1));
+    look.let_go();
     AppShell::close();
 }
 

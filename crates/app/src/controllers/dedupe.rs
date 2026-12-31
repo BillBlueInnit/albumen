@@ -686,6 +686,12 @@ impl DedupeController {
         self.selected_file_ids.clear();
     }
 
+    /// The photos of a group, in the order in which they are shown.
+    pub(crate) fn members(&self, group: i32) -> Vec<FileId> {
+        let group = usize::try_from(group).ok().and_then(|g| self.groups.get(g));
+        group.map_or_else(Vec::new, |g| g.members.iter().map(|m| m.file_id).collect())
+    }
+
     pub(crate) fn request_preview(&mut self, group_idx: i32, member_idx: i32) {
         if group_idx < 0 || member_idx < 0 {
             return;

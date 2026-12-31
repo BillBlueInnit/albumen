@@ -18,6 +18,7 @@ mod folders;
 mod hydration;
 mod library;
 mod metadata;
+mod peek;
 mod periods;
 mod sample;
 mod scenery;
@@ -134,6 +135,7 @@ pub(crate) struct AppShell {
     strip: strip::Strip,
     sample: sample::Sample,
     look: album_look::Look,
+    peek: peek::Peek,
     viewer_clear_timer: Timer,
     viewer_nav_timer: Timer,
     viewer_reduce_timer: Timer,
@@ -221,6 +223,7 @@ impl AppShell {
             strip: strip::Strip::default(),
             sample: sample::Sample::default(),
             look: album_look::Look::default(),
+            peek: peek::Peek::default(),
             viewer_clear_timer: Timer::default(),
             viewer_nav_timer: Timer::default(),
             viewer_reduce_timer: Timer::default(),
@@ -243,6 +246,8 @@ impl AppShell {
         })));
         with_shell(|shell| {
             shell.set_software_rendering(renderer == "software");
+            slint::ComponentHandle::global::<crate::Metrics>(ui)
+                .set_software(renderer == "software");
             shell.sync_all(ui);
         });
         wire(ui);
@@ -344,6 +349,7 @@ impl AppShell {
         shell.viewer_reduce_timer.stop();
         shell.monitor_timer.stop();
         shell.skim.stop();
+        shell.peek.stop();
         shell.browse.stop();
         shell.dedupe.borrow_mut().shutdown();
         shell.search.borrow_mut().shutdown();
@@ -412,8 +418,7 @@ fn wire(ui: &AppWindow) {
     browse::wire(ui);
     folders::wire(ui);
     periods::wire(ui);
-    sample::wire(ui);
-    album_look::wire(ui);
+    peek::wire(ui);
     settings::wire(ui);
     storage::wire(ui);
     batch_info::wire(ui);

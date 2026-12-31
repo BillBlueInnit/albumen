@@ -545,6 +545,9 @@ msgstr "Playback controls"
 msgid "Playback position"
 msgstr "Playback position"
 
+msgid "Point at a photo and hold Space to see it large. Move on for others, click to open it."
+msgstr "Point at a photo and hold Space to see it large. Move on for others, click to open it."
+
 msgid "Populated"
 msgstr "Populated"
 
@@ -712,9 +715,6 @@ msgstr "Show albums"
 
 msgid "Show in Folder"
 msgstr "Show in Folder"
-
-msgid "Shows a photo of the library for as long as you point at it and hold Space"
-msgstr "Shows a photo of the library for as long as you point at it and hold Space"
 
 msgid "Similar Photos"
 msgstr "Similar Photos"

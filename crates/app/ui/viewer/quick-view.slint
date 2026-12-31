@@ -1,23 +1,70 @@
-// A look at the photo under the pointer, for as long as Space is held. It grows out of its tile
-// and goes back there, and the grid stays as it was. The full viewer owns decoding and playback.
+// A look at the photo that the pointer is at, for as long as Space is held. It grows out of its tile
+// and goes back there, and the grid stays as it was. A click goes on to the full viewer, which
+// owns decoding and playback. `peek.slint` says when it is there.
 import { Motion } from "../motion.slint";
-import { Pointer } from "../pointer.slint";
+import { Peek } from "../peek.slint";
 import { Theme, Metrics } from "../theme.slint";
+import { SoftShadow } from "../widgets/surface.slint";
 import { ViewerState } from "viewer-state.slint";
 import { Glass, GlassText } from "glass.slint";
 
-export component QuickView inherits FocusScope {
-    private property <bool> open: ViewerState.open && ViewerState.quick;
-    // `opened` moves the photo between its tile (0) and the middle of the window (1), `shade`
-    // fades what is around it. A new target takes over from wherever they are.
-    private property <bool> spatial: !Metrics.reduced-motion && ViewerState.source-w > 0px && ViewerState.source-h > 0px;
-    private property <float> opened: root.open ? 1 : 0;
+// What fades and grows above the library while Space is held. The size of the panel is the one
+// that it has in the end, and only its drawing is scaled on the way. So nothing is laid out,
+// decoded, blurred or allocated anew for a frame.
+export component PeekPanel inherits Rectangle {
+    in property <bool> open;
+    in property <length> source-x;
+    in property <length> source-y;
+    in property <length> source-w;
+    in property <length> source-h;
+    in property <length> panel-w;
+    in property <length> panel-h;
+    out property <float> opened: root.open ? 1 : 0;
     animate opened { duration: root.open ? Motion.look : Motion.look-away; easing: Motion.effects-curve; }
-    private property <float> shade: root.open ? 1 : 0;
-    animate shade { duration: root.open ? Motion.look : Motion.look-away; easing: Motion.effects-curve; }
-    private property <bool> pointed: around.has-hover || on-photo.has-hover;
-    changed pointed => { ViewerState.quick-pointed = self.pointed; }
+    callback expand();
+
+    private property <bool> spatial: !Metrics.reduced-motion && root.source-w > 0px && root.source-h > 0px;
     private property <float> morph: root.spatial ? root.opened : 1;
+    // It covers the tile at first and stays centered on it.
+    private property <float> smallest: max(root.source-w / max(1px, root.panel-w), root.source-h / max(1px, root.panel-h));
+    private property <float> grown: root.smallest + (1 - root.smallest) * root.morph;
+    // Another photo can have another shape. The panel follows once it is there.
+    private property <bool> stays: root.opened >= 1;
+    private property <length> shown-w: root.panel-w;
+    private property <length> shown-h: root.panel-h;
+    animate shown-w, shown-h { duration: root.stays ? Motion.look : 0ms; easing: Motion.effects-curve; }
+
+    // Read while closed. An animated property that was never read would start at its target.
+    visible: root.open || root.opened > 0.005;
+
+    Rectangle { background: Theme.scrim; opacity: root.opened; }
+    TouchArea {
+        // A press belongs to this until the button is up. Slint hands it to what lies below if the
+        // answer to it ends the look.
+        enabled: root.open || self.pressed;
+        // The press and not the click, because Space may be let go in between.
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left { root.expand(); }
+        }
+        scroll-event(event) => { EventResult.accept }
+    }
+    panel := Rectangle {
+        width: root.shown-w * (Metrics.software ? root.grown : 1);
+        height: root.shown-h * (Metrics.software ? root.grown : 1);
+        x: (root.width - self.width) / 2 + (root.source-x + root.source-w / 2 - root.width / 2) * (1 - root.morph);
+        y: (root.height - self.height) / 2 + (root.source-y + root.source-h / 2 - root.height / 2) * (1 - root.morph);
+        transform-scale: Metrics.software ? 1 : root.grown;
+        opacity: root.spatial ? 1 : root.opened;
+        SoftShadow { wide: true; strength: clamp(root.morph, 0, 1); }
+        Rectangle {
+            border-radius: Metrics.radius-overlay;
+            clip: true;
+            @children
+        }
+    }
+}
+
+export component QuickView inherits Rectangle {
     private property <image> photo: ViewerState.has-image ? ViewerState.image : ViewerState.preview;
     private property <float> ratio: root.photo.width > 0 && root.photo.height > 0
         ? root.photo.width / max(1, root.photo.height) : 1.5;
@@ -28,99 +75,55 @@ export component QuickView inherits FocusScope {
     private property <float> playing: ViewerState.live-playing && ViewerState.has-live-frame ? 1 : 0;
     animate playing { duration: Motion.effects-fast; easing: Motion.effects-curve; }
 
-    // Both are read while closed. An animated property that was never read would start at its
-    // target.
-    visible: root.open || root.opened > 0.005 || root.shade > 0.01;
+    // Opens the photo in the full viewer, from where it is now.
+    public function expand() {
+        Peek.expand((root.width - root.target-w) / 2, (root.height - root.target-h) / 2, root.target-w, root.target-h);
+    }
+
     accessible-role: region;
     accessible-label: @tr("Quick Look") + " — " + ViewerState.filename;
-    changed open => { if self.open { self.focus(); } }
-    // Another window can take the keyboard, and then nobody tells that Space was let go.
-    changed has-focus => { if !self.has-focus && root.open { ViewerState.close(); } }
-    key-pressed(event) => {
-        if event.text == Key.Escape { ViewerState.close(); }
-        EventResult.accept
-    }
-    key-released(event) => {
-        if event.text == Key.Space { ViewerState.close(); }
-        EventResult.accept
-    }
 
-    Rectangle {
-        background: Theme.scrim;
-        opacity: root.shade;
-        around := TouchArea {
-            enabled: root.enabled;
-            clicked => { ViewerState.close(); }
-            pointer-event(event) => {
-                if event.kind == PointerEventKind.move {
-                    Pointer.x = self.absolute-position.x + self.mouse-x;
-                    Pointer.y = self.absolute-position.y + self.mouse-y;
-                }
-            }
-            scroll-event(event) => { EventResult.accept }
+    PeekPanel {
+        open: ViewerState.open && ViewerState.quick;
+        source-x: ViewerState.source-x;
+        source-y: ViewerState.source-y;
+        source-w: ViewerState.source-w;
+        source-h: ViewerState.source-h;
+        panel-w: root.target-w;
+        panel-h: root.target-h;
+        expand => { root.expand(); }
+        Rectangle { background: Theme.placeholder; }
+        Image { source: root.photo; width: parent.width; height: parent.height; image-fit: cover; }
+        if ViewerState.has-live-frame : Image {
+            opacity: root.playing;
+            source: ViewerState.live-frame;
+            width: parent.width;
+            height: parent.height;
+            image-fit: cover;
         }
-    }
-
-    // Cover crops the photo to the square tile at the start and is exact at the end.
-    Rectangle {
-        x: ViewerState.source-x + ((root.width - root.target-w) / 2 - ViewerState.source-x) * root.morph;
-        y: ViewerState.source-y + ((root.height - root.target-h) / 2 - ViewerState.source-y) * root.morph;
-        width: max(1px, ViewerState.source-w + (root.target-w - ViewerState.source-w) * root.morph);
-        height: max(1px, ViewerState.source-h + (root.target-h - ViewerState.source-h) * root.morph);
-        opacity: root.spatial ? 1 : root.shade;
-        border-radius: max(0px, Metrics.radius-tile + (Metrics.radius-overlay - Metrics.radius-tile) * root.morph);
-        background: Theme.placeholder;
-        drop-shadow-blur: 28px;
-        drop-shadow-offset-y: 8px;
-        drop-shadow-color: Theme.shadow.with-alpha(0.5 * clamp(root.morph, 0, 1));
-        Rectangle {
-            border-radius: parent.border-radius;
-            clip: true;
-            Image { source: root.photo; width: parent.width; height: parent.height; image-fit: cover; }
-            if ViewerState.has-live-frame : Image {
-                opacity: root.playing;
-                source: ViewerState.live-frame;
-                width: parent.width;
+        Glass {
+            interactive: false;
+            x: 8px;
+            y: 8px;
+            width: min(max(24px, parent.width - 16px), title.preferred-width + 24px);
+            height: 32px;
+            title := GlassText {
+                x: 12px;
+                width: max(0px, parent.width - 24px);
                 height: parent.height;
-                image-fit: cover;
+                font-weight: 600;
+                text: ViewerState.filename;
             }
-            on-photo := TouchArea {
-                enabled: root.enabled;
-                scroll-event(event) => { EventResult.accept }
-                pointer-event(event) => {
-                    if event.kind == PointerEventKind.move {
-                        Pointer.x = self.absolute-position.x + self.mouse-x;
-                        Pointer.y = self.absolute-position.y + self.mouse-y;
-                    }
-                }
-            }
-            Glass {
-                interactive: root.enabled;
-                x: 8px;
-                y: 8px;
-                width: min(max(24px, parent.width - 16px), title.preferred-width + 24px);
-                height: 32px;
-                visible: self.opacity > 0.01;
-                opacity: clamp(root.shade * 3 - 2, 0, 1);
-                title := GlassText {
-                    x: 12px;
-                    width: max(0px, parent.width - 24px);
-                    height: parent.height;
-                    font-weight: 600;
-                    text: ViewerState.filename;
-                }
-            }
-            if ViewerState.failed || ViewerState.status != "" : Glass {
-                interactive: root.enabled;
-                width: min(problem.preferred-width + 32px, parent.width - 16px);
-                opacity: root.shade;
-                problem := GlassText {
-                    x: 16px;
-                    width: max(0px, parent.width - 32px);
-                    height: parent.height;
-                    horizontal-alignment: center;
-                    text: ViewerState.is-video && ViewerState.failed ? @tr("Unable to play this video.") : ViewerState.status;
-                }
+        }
+        if ViewerState.failed || ViewerState.status != "" : Glass {
+            interactive: false;
+            width: min(problem.preferred-width + 32px, parent.width - 16px);
+            problem := GlassText {
+                x: 16px;
+                width: max(0px, parent.width - 32px);
+                height: parent.height;
+                horizontal-alignment: center;
+                text: ViewerState.is-video && ViewerState.failed ? @tr("Unable to play this video.") : ViewerState.status;
             }
         }
     }

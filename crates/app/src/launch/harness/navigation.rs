@@ -91,8 +91,9 @@ pub(super) fn exercise(ui: &AppWindow, grid: Grid, out: PathBuf, passed: Rc<Cell
             }
             4 if ready => {
                 // A real cursor move can interleave with the synthetic hover.
-                // Drive the key only once the expected tile has the pointer.
-                if ui.global::<crate::GridState>().get_hovered_index() != 0 {
+                // Drive the key only once the pointer is where it should be.
+                let pointer = ui.global::<crate::Pointer>();
+                if (pointer.get_x(), pointer.get_y()) != (position.x, position.y) {
                     ui.window()
                         .dispatch_event(WindowEvent::PointerMoved { position });
                     return;
@@ -101,8 +102,7 @@ pub(super) fn exercise(ui: &AppWindow, grid: Grid, out: PathBuf, passed: Rc<Cell
                     text: Key::Space.into(),
                 });
                 eprintln!(
-                    "albumen: hover={}, quick={}, open={}",
-                    ui.global::<crate::GridState>().get_hovered_index(),
+                    "albumen: quick={}, open={}",
                     viewer.get_quick(),
                     viewer.get_open()
                 );

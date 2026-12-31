@@ -656,6 +656,21 @@ impl ViewerController {
         None
     }
 
+    /// The open photo stays as it is, with others to go on to around it.
+    pub(crate) fn surround(&mut self, siblings: Vec<PathBuf>, source_rect: SourceRect) {
+        self.source_rect = source_rect;
+        let place = siblings
+            .iter()
+            .position(|path| Some(path.as_path()) == self.current_path());
+        if let Some(index) = place {
+            self.current_index = index;
+            self.siblings = siblings;
+        }
+        if self.current_image().is_some() {
+            self.kick_neighbor_prefetch();
+        }
+    }
+
     /// Reloads the active photo in place after lossless rotation without clearing
     /// the displayed image, resetting `source_rect`, or discarding pan/zoom (`arch H-07`).
     pub(crate) fn reload_current_image_preserving_view(&mut self) -> bool {

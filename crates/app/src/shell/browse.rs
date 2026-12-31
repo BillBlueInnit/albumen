@@ -217,6 +217,24 @@ impl AppShell {
         self.show_place();
     }
 
+    /// Opens what a look into it has shown.
+    pub(super) fn open_looked_into(&self, in_navigation: bool, index: i32) {
+        if in_navigation {
+            self.open_nav_album(index);
+        } else {
+            self.open_card(index);
+        }
+    }
+
+    fn open_nav_album(&self, index: i32) {
+        let album = usize::try_from(index)
+            .ok()
+            .and_then(|index| Some(self.browse.albums.borrow().get(index)?.id));
+        if let Some(album) = album {
+            self.open_album(album);
+        }
+    }
+
     fn open_card(&self, index: i32) {
         let target = usize::try_from(index).ok().and_then(|index| {
             let targets = self.browse.targets.borrow();
@@ -948,14 +966,7 @@ pub(super) fn wire(ui: &AppWindow) {
     with_shell(|shell| library.set_cards(ModelRc::from(shell.browse.cards.clone())));
     library.on_open_view(|view| with_shell(|shell| shell.open_view(view)));
     library.on_open_album(|index| {
-        with_shell(|shell| {
-            let album = usize::try_from(index)
-                .ok()
-                .and_then(|index| Some(shell.browse.albums.borrow().get(index)?.id));
-            if let Some(album) = album {
-                shell.open_album(album);
-            }
-        });
+        with_shell(|shell| shell.open_nav_album(index));
     });
     library.on_open_folder(|index| {
         with_shell(|shell| {

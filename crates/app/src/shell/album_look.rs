@@ -11,7 +11,7 @@ use slint::{ComponentHandle, Image, Model, ModelRc, SharedString, Timer, TimerMo
 
 use super::{AppShell, count_i32, with_shell};
 use crate::controllers::viewer::SourceRect;
-use crate::{AlbumLook, AppWindow, LookPicture};
+use crate::{AlbumLook, LookPicture};
 
 /// More would be too small to recognize.
 const MOST: usize = 24;
@@ -40,19 +40,20 @@ const fn columns(pictures: usize) -> usize {
 }
 
 impl AppShell {
-    fn look_into(&self, in_navigation: bool, index: i32, from: SourceRect) {
+    /// Returns whether there is something to see.
+    pub(super) fn look_into(&self, in_navigation: bool, index: i32, from: SourceRect) -> bool {
         let Ok(index) = usize::try_from(index) else {
-            return;
+            return false;
         };
         let Some((title, collection)) = self.album_to_look_into(in_navigation, index) else {
-            return;
+            return false;
         };
         let Ok(grid) = self.grid.try_borrow() else {
-            return;
+            return false;
         };
         let (items, total) = grid.peek(collection, MOST);
         if items.is_empty() {
-            return;
+            return false;
         }
         self.with_ui(|shell, ui| {
             let look = &shell.look;
@@ -92,6 +93,7 @@ impl AppShell {
             state.set_source_h(from.height);
             state.set_open(true);
         });
+        true
     }
 
     pub(super) fn end_look_into(&self) {
@@ -118,18 +120,4 @@ impl AppShell {
             self.look.pictures.set_row_data(at, picture);
         }
     }
-}
-
-pub(super) fn wire(ui: &AppWindow) {
-    let state = ui.global::<AlbumLook>();
-    state.on_look(|in_navigation, index, x, y, width, height| {
-        let from = SourceRect {
-            x,
-            y,
-            width,
-            height,
-        };
-        with_shell(|shell| shell.look_into(in_navigation, index, from));
-    });
-    state.on_end(|| with_shell(AppShell::end_look_into));
 }
