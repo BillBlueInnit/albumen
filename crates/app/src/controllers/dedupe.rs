@@ -356,14 +356,8 @@ fn build_similar_group_states(
                 })
                 .collect();
             let count = members.len();
-            let title = match locale {
-                UiLocale::ZhCn => format!("相似组 #{}", gi + 1),
-                UiLocale::En => format!("Similar Group #{}", gi + 1),
-            };
-            let summary = match locale {
-                UiLocale::ZhCn => format!("{count} 张照片"),
-                UiLocale::En => format!("{count} photos"),
-            };
+            let title = group_title(locale, DedupeTabMode::Similar, gi);
+            let summary = group_summary(locale, DedupeTabMode::Similar, count, 0);
             GroupState {
                 title,
                 summary,
@@ -504,7 +498,15 @@ impl std::fmt::Debug for DedupeController {
 
 impl DedupeController {
     pub(crate) fn set_locale(&mut self, locale: UiLocale) {
+        if self.locale == locale {
+            return;
+        }
         self.locale = locale;
+        for (gi, group) in self.groups.iter_mut().enumerate() {
+            group.title = group_title(locale, self.mode, gi);
+            group.summary =
+                group_summary(locale, self.mode, group.members.len(), group.base_file_size);
+        }
     }
 
     pub(crate) fn new(locale: UiLocale, index_db_path: Option<PathBuf>) -> Self {
@@ -997,31 +999,39 @@ fn build_exact_group_state(gi: usize, view: DuplicateGroupView, locale: UiLocale
         })
         .collect();
     let count = members.len();
-    let title = match locale {
-        UiLocale::ZhCn => format!("重复组 #{}", gi + 1),
-        UiLocale::En => format!("Duplicate Group #{}", gi + 1),
-    };
-    let summary = match locale {
-        UiLocale::ZhCn => {
-            format!(
-                "{} 个副本 · 单文件 {}",
-                format_count_number(count as u64),
-                format_bytes_si(view.file_size)
-            )
-        }
-        UiLocale::En => {
-            format!(
-                "{} copies · {} each",
-                format_count_number(count as u64),
-                format_bytes_si(view.file_size)
-            )
-        }
-    };
+    let title = group_title(locale, DedupeTabMode::Exact, gi);
+    let summary = group_summary(locale, DedupeTabMode::Exact, count, view.file_size);
     GroupState {
         title,
         summary,
         base_file_size: view.file_size,
         members,
+    }
+}
+
+fn group_title(locale: UiLocale, mode: DedupeTabMode, gi: usize) -> String {
+    match (locale, mode) {
+        (UiLocale::ZhCn, DedupeTabMode::Exact) => format!("重复组 #{}", gi + 1),
+        (UiLocale::En, DedupeTabMode::Exact) => format!("Duplicate Group #{}", gi + 1),
+        (UiLocale::ZhCn, DedupeTabMode::Similar) => format!("相似组 #{}", gi + 1),
+        (UiLocale::En, DedupeTabMode::Similar) => format!("Similar Group #{}", gi + 1),
+    }
+}
+
+fn group_summary(locale: UiLocale, mode: DedupeTabMode, count: usize, file_size: u64) -> String {
+    match (locale, mode) {
+        (UiLocale::ZhCn, DedupeTabMode::Exact) => format!(
+            "{} 个副本 · 单文件 {}",
+            format_count_number(count as u64),
+            format_bytes_si(file_size)
+        ),
+        (UiLocale::En, DedupeTabMode::Exact) => format!(
+            "{} copies · {} each",
+            format_count_number(count as u64),
+            format_bytes_si(file_size)
+        ),
+        (UiLocale::ZhCn, DedupeTabMode::Similar) => format!("{count} 张照片"),
+        (UiLocale::En, DedupeTabMode::Similar) => format!("{count} photos"),
     }
 }
 
@@ -1101,6 +1111,102 @@ const fn offline_blocked_msg(locale: UiLocale) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn locale_test_view() -> albumen_core_api::dedupe::DuplicateGroupView {
+        use albumen_core_api::dedupe::DuplicateMemberView;
+        use albumen_core_api::model::{ContentHash, VolumeId};
+        let member = |id: i64, name: &str, keep: bool| DuplicateMemberView {
+            file_id: FileId(id),
+            volume_id: VolumeId(1),
+            file_name: name.to_owned(),
+            folder_label: "album".to_owned(),
+            rel_path: format!("album/{name}"),
+            file_size: 2_000_000,
+            width: Some(4000),
+            height: Some(3000),
+            status: FileStatus::Online,
+            is_online: true,
+            is_cloud_placeholder: false,
+            has_exif_time: true,
+            has_copy_suffix: !keep,
+            suggested_keep: keep,
+            can_recycle: !keep,
+        };
+        albumen_core_api::dedupe::DuplicateGroupView {
+            content_hash: ContentHash([7; 32]),
+            file_size: 2_000_000,
+            reclaimable_bytes: 2_000_000,
+            recommended_keep_file_id: Some(FileId(101)),
+            members: vec![
+                member(101, "keep.jpg", true),
+                member(102, "copy.jpg", false),
+            ],
+        }
+    }
+
+    #[test]
+    fn locale_switch_rewrites_exact_groups_without_rescan_or_losing_selection() {
+        let mut ctrl = DedupeController::new(UiLocale::En, None);
+        ctrl.apply_worker_outcome(DedupeWorkerOutcome::ExactScanned {
+            generation: 0,
+            result: Ok(vec![locale_test_view()]),
+        });
+        ctrl.toggle_recycle_clicked(0, 1);
+        let selected = ctrl.selected_file_ids.clone();
+        let generation = ctrl.generation;
+        assert_eq!(
+            ctrl.build_ui_snapshot().groups[0].summary,
+            "2 copies · 2.0 MB each"
+        );
+
+        ctrl.set_locale(UiLocale::ZhCn);
+
+        assert_eq!(ctrl.groups[0].title, "重复组 #1");
+        let snap = ctrl.build_ui_snapshot();
+        assert_eq!(snap.groups[0].summary, "2 个副本 · 单文件 2.0 MB");
+        assert!(
+            snap.confirm_target_label.contains("个文件"),
+            "{}",
+            snap.confirm_target_label
+        );
+        assert_eq!(snap.selected_recycle_count, 1);
+        assert!(snap.groups[0].members[1].is_selected);
+        assert_eq!(ctrl.selected_file_ids, selected);
+        assert!(!ctrl.scanning);
+        assert_eq!(ctrl.generation, generation);
+        assert!(ctrl.worker.is_none());
+
+        ctrl.set_locale(UiLocale::En);
+        assert_eq!(
+            ctrl.build_ui_snapshot().groups[0].summary,
+            "2 copies · 2.0 MB each"
+        );
+        assert_eq!(ctrl.selected_file_ids, selected);
+    }
+
+    #[test]
+    fn locale_switch_rewrites_similar_group_labels() {
+        let mut ctrl = DedupeController::new(UiLocale::En, None);
+        ctrl.mode = DedupeTabMode::Similar;
+        let mut members = sample_group().members;
+        members.truncate(2);
+        members[1].distance = 4;
+        ctrl.groups.push(GroupState {
+            title: "Similar Group #1".to_owned(),
+            summary: "2 photos".to_owned(),
+            base_file_size: 0,
+            members,
+        });
+
+        ctrl.set_locale(UiLocale::ZhCn);
+        assert_eq!(ctrl.groups[0].title, "相似组 #1");
+        assert_eq!(ctrl.groups[0].summary, "2 张照片");
+        assert!(ctrl.groups[0].members[0].is_kept && !ctrl.groups[0].members[1].is_kept);
+
+        ctrl.set_locale(UiLocale::En);
+        assert_eq!(ctrl.groups[0].title, "Similar Group #1");
+        assert_eq!(ctrl.groups[0].summary, "2 photos");
+    }
 
     fn sample_group() -> GroupState {
         GroupState {

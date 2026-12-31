@@ -84,23 +84,32 @@ impl AppShell {
 
         // Pictures for a sharper screen are larger.
         let limit = (MAX_PICTURES / ui.window().scale_factor().max(1.0).powi(2)) as usize;
+        let previous_rows = self.dedupe_rows.borrow();
         let mut rows = Rows::default();
         let mut wanted = Vec::new();
-        let groups: Vec<DedupeGroupItem> = snap
-            .groups
-            .into_iter()
-            .map(|group| {
-                let ids: Vec<FileId> = group.members.iter().map(|m| m.file_id).collect();
-                if wanted.len() < limit {
-                    wanted.extend_from_slice(&ids);
-                }
-                let (item, members) = self.group_item(group);
-                rows.0.push((ids, members));
-                item
-            })
-            .collect();
+        let mut groups = Vec::with_capacity(snap.groups.len());
+        for (index, group) in snap.groups.into_iter().enumerate() {
+            let ids: Vec<FileId> = group.members.iter().map(|m| m.file_id).collect();
+            if wanted.len() < limit {
+                wanted.extend_from_slice(&ids);
+            }
+            let reuse = previous_rows
+                .0
+                .get(index)
+                .filter(|(old_ids, _)| old_ids == &ids)
+                .map(|(_, model)| Rc::clone(model));
+            let (item, members) = self.group_item(group, reuse);
+            rows.0.push((ids, members));
+            groups.push(item);
+        }
+        drop(previous_rows);
         self.dedupe_rows.replace(rows);
-        state.set_groups(ModelRc::new(VecModel::from(groups)));
+        let current = state.get_groups();
+        if let Some(model) = current.as_any().downcast_ref::<VecModel<DedupeGroupItem>>() {
+            update_model_rows(model, groups);
+        } else {
+            state.set_groups(ModelRc::new(VecModel::from(groups)));
+        }
         self.load_covers(wanted);
     }
 
@@ -118,6 +127,7 @@ impl AppShell {
     fn group_item(
         &self,
         group: DedupeGroupDto,
+        reuse: Option<Rc<VecModel<DedupeMemberItem>>>,
     ) -> (DedupeGroupItem, Rc<VecModel<DedupeMemberItem>>) {
         let title = group
             .members
@@ -130,8 +140,18 @@ impl AppShell {
             (UiLocale::ZhCn, size) => format!("{} · 可释放 {size}", group.summary),
             (UiLocale::En, size) => format!("{} · {size} can be freed", group.summary),
         };
-        let members = group.members.into_iter().map(|m| self.member_item(m));
-        let members = Rc::new(VecModel::from(members.collect::<Vec<_>>()));
+        let member_rows: Vec<DedupeMemberItem> = group
+            .members
+            .into_iter()
+            .map(|m| self.member_item(m))
+            .collect();
+        let members = match reuse {
+            Some(existing) => {
+                update_model_rows(&existing, member_rows);
+                existing
+            }
+            None => Rc::new(VecModel::from(member_rows)),
+        };
         let item = DedupeGroupItem {
             title: title.into(),
             summary: summary.into(),
@@ -183,6 +203,19 @@ impl AppShell {
     }
 }
 
+fn update_model_rows<T: Clone + PartialEq + 'static>(model: &VecModel<T>, rows: Vec<T>) {
+    while model.row_count() > rows.len() {
+        model.remove(model.row_count() - 1);
+    }
+    for (index, row) in rows.into_iter().enumerate() {
+        if index == model.row_count() {
+            model.push(row);
+        } else if model.row_data(index).as_ref() != Some(&row) {
+            model.set_row_data(index, row);
+        }
+    }
+}
+
 fn with_dedupe(change: impl FnOnce(&mut DedupeController)) {
     with_shell(|shell| shell.update_dedupe(change));
 }
@@ -206,4 +239,116 @@ pub(super) fn wire(ui: &AppWindow) {
     state.on_clear_selection(|| with_dedupe(DedupeController::clear_selection));
     state.on_recycle_selected(|| with_dedupe(DedupeController::request_recycle_selected));
     state.on_preview(|g, m| with_dedupe(|d| d.request_preview(g, m)));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use albumen_core_api::dedupe::{DuplicateGroupView, DuplicateMemberView};
+    use albumen_core_api::model::{ContentHash, FileStatus, VolumeId};
+    use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+
+    fn exact_view() -> DuplicateGroupView {
+        let member = |id: i64, name: &str, keep: bool| DuplicateMemberView {
+            file_id: FileId(id),
+            volume_id: VolumeId(1),
+            file_name: name.to_owned(),
+            folder_label: "album".to_owned(),
+            rel_path: format!("album/{name}"),
+            file_size: 2_000_000,
+            width: Some(4000),
+            height: Some(3000),
+            status: FileStatus::Online,
+            is_online: true,
+            is_cloud_placeholder: false,
+            has_exif_time: true,
+            has_copy_suffix: !keep,
+            suggested_keep: keep,
+            can_recycle: !keep,
+        };
+        DuplicateGroupView {
+            content_hash: ContentHash([9; 32]),
+            file_size: 2_000_000,
+            reclaimable_bytes: 2_000_000,
+            recommended_keep_file_id: Some(FileId(201)),
+            members: vec![
+                member(201, "original.jpg", true),
+                member(202, "duplicate.jpg", false),
+            ],
+        }
+    }
+
+    #[test]
+    fn language_change_rewrites_listed_groups_in_place_and_keeps_selection() {
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        let (ui, _grid) = crate::shell_tests::library::setup(window, UiLocale::En);
+
+        with_shell(|s| {
+            s.update_dedupe(|d| {
+                d.apply_worker_outcome(DedupeWorkerOutcome::ExactScanned {
+                    generation: 0,
+                    result: Ok(vec![exact_view()]),
+                });
+            });
+        });
+        let state = ui.global::<DedupeState>();
+        state.invoke_toggle_recycle(0, 1);
+        assert_eq!(state.get_selected_count(), 1);
+
+        let outer = state.get_groups();
+        let outer_ptr = outer
+            .as_any()
+            .downcast_ref::<VecModel<DedupeGroupItem>>()
+            .expect("VecModel groups") as *const VecModel<DedupeGroupItem>
+            as usize;
+        let mut inner_ptr = 0usize;
+        with_shell(|s| {
+            inner_ptr = Rc::as_ptr(&s.dedupe_rows.borrow().0[0].1) as usize;
+        });
+        let initial = outer.row_data(0).expect("group row");
+        assert!(initial.summary.contains("copies"), "{}", initial.summary);
+
+        with_shell(|s| s.change_language(UiLocale::ZhCn));
+
+        let after = state.get_groups();
+        let after_ptr = after
+            .as_any()
+            .downcast_ref::<VecModel<DedupeGroupItem>>()
+            .expect("VecModel groups after locale change")
+            as *const VecModel<DedupeGroupItem> as usize;
+        assert_eq!(
+            after_ptr, outer_ptr,
+            "outer model replaced; ListView scroll position would reset"
+        );
+        let row = after.row_data(0).expect("group row after locale change");
+        assert!(row.summary.contains("个副本"), "{}", row.summary);
+        assert!(row.summary.contains("可释放"), "{}", row.summary);
+        assert!(
+            state.get_summary().contains("组"),
+            "{}",
+            state.get_summary()
+        );
+        assert!(
+            state.get_confirm_detail().contains("个文件"),
+            "{}",
+            state.get_confirm_detail()
+        );
+        assert_eq!(state.get_selected_count(), 1);
+        assert!(row.members.row_data(1).expect("member row").is_selected);
+        assert!(!state.get_scanning());
+
+        let mut after_inner_ptr = 0usize;
+        with_shell(|s| {
+            after_inner_ptr = Rc::as_ptr(&s.dedupe_rows.borrow().0[0].1) as usize;
+        });
+        assert_eq!(after_inner_ptr, inner_ptr, "member model replaced");
+
+        with_shell(|s| s.change_language(UiLocale::En));
+        let back = state.get_groups().row_data(0).expect("row back in en");
+        assert!(back.summary.contains("copies"), "{}", back.summary);
+        assert_eq!(state.get_selected_count(), 1);
+
+        ui.hide().expect("hide test window");
+        AppShell::close();
+    }
 }
