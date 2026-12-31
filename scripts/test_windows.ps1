@@ -5,6 +5,8 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'windows_ui_driver.ps1')
+[void][AlbumenUiWin32]::SetProcessDpiAwarenessContext([IntPtr] -4)
 $exe = (Resolve-Path -LiteralPath $Executable).Path
 
 function Invoke-AlbumenCheck {
@@ -181,6 +183,354 @@ try {
 } finally {
     Remove-Item -LiteralPath $scanPhotos -Recurse -Force -ErrorAction SilentlyContinue
 }
+
+function Format-MeanRgb {
+    param($Mean)
+    return ('{0:N0},{1:N0},{2:N0}' -f $Mean[0], $Mean[1], $Mean[2])
+}
+
+function Start-IsolatedAppInstance {
+    param([string] $SourceExe, [string] $ParentDir, [string] $PhotoRoot, [string] $Theme = 'light')
+    $runDir = Join-Path $ParentDir ('portable-' + [guid]::NewGuid().ToString('N'))
+    $dataDir = Join-Path $runDir 'data'
+    New-Item -ItemType Directory -Path $dataDir -Force | Out-Null
+    $runExe = Join-Path $runDir 'albumen.exe'
+    Copy-Item -LiteralPath $SourceExe -Destination $runExe
+    [System.IO.File]::WriteAllText((Join-Path $runDir 'portable.txt'), 'portable', [System.Text.UTF8Encoding]::new($false))
+    $tomlRoot = $PhotoRoot.Replace('\', '\\').Replace('"', '\"')
+    $config = @(
+        'schema_version = 1'
+        'locale = "en"'
+        ('theme_mode = "' + $Theme + '"')
+        'animations = "on"'
+        'viewer_background = "dark"'
+        'library_roots = ["' + $tomlRoot + '"]'
+        'all_local_disks_authorized = false'
+        'auto_scan = "live"'
+        'check_updates_on_startup = false'
+    ) -join "`n"
+    [System.IO.File]::WriteAllText((Join-Path $dataDir 'config.toml'), $config, [System.Text.UTF8Encoding]::new($false))
+    $p = Start-Process -FilePath $runExe -WorkingDirectory $runDir -ArgumentList @('--theme', $Theme) -PassThru
+    $deadline = [DateTime]::UtcNow.AddSeconds(15)
+    while ([DateTime]::UtcNow -lt $deadline) {
+        $p.Refresh()
+        if ($p.HasExited) { throw "Albumen exited early with $($p.ExitCode) during startup in $runDir" }
+        if ($p.MainWindowHandle -ne [IntPtr]::Zero) { break }
+        Start-Sleep -Milliseconds 50
+    }
+    if ($p.MainWindowHandle -eq [IntPtr]::Zero) { throw "Window did not appear within 15s in $runDir" }
+    [void][AlbumenUiWin32]::ForceForeground($p.MainWindowHandle)
+    $ci = Get-WindowClientInfo $p.MainWindowHandle
+    [void][AlbumenUiWin32]::MoveWindow($p.MainWindowHandle, 40, 40, $ci.PixelW, $ci.PixelH, $true)
+    Start-Sleep -Milliseconds 150
+    [void][AlbumenUiWin32]::ForceForeground($p.MainWindowHandle)
+    return [pscustomobject]@{ Process = $p; Handle = $p.MainWindowHandle; RunDir = $runDir }
+}
+
+function Close-IsolatedAppInstance {
+    param($Instance)
+    if ($null -eq $Instance) { return }
+    $p = $Instance.Process
+    try {
+        [void][AlbumenUiWin32]::SendKey(0x20, $true)
+        $p.Refresh()
+        if (-not $p.HasExited) {
+            [void][AlbumenUiWin32]::PostMessage($Instance.Handle, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
+            if (-not $p.WaitForExit(5000)) {
+                & taskkill.exe /PID $p.Id /T /F 2>$null | Out-Null
+                [void]$p.WaitForExit(5000)
+            }
+        }
+    } catch { Write-Warning $_ }
+    finally { $p.Dispose() }
+}
+
+function Wait-AlbumenGridReady {
+    param($Handle, [double] $TimeoutSec = 25.0)
+    $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSec)
+    while ([DateTime]::UtcNow -lt $deadline) {
+        $ci = Get-WindowClientInfo $Handle
+        $layout = Get-GridLayout $ci.LogicalW $ci.LogicalH $true $ci.Scale
+        $t0 = Read-PatchMean $ci $layout.Tile0X $layout.Tile0Y 21
+        $t1 = Read-PatchMean $ci $layout.Tile1X $layout.Tile0Y 21
+        if ((Get-ColorSpread $t0) -gt 60.0 -and (Get-ColorSpread $t1) -gt 60.0) { return $true }
+        Start-Sleep -Milliseconds 200
+    }
+    return $false
+}
+
+function Wait-QuickLookOpen {
+    param($Handle, $Layout, $BaseSample, $ExpectedColor, [string]$FailureDir, [string]$BaselineShot, [string]$Context, [int]$TimeoutMs = 1000)
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    $last = $null
+    while ($sw.ElapsedMilliseconds -lt $TimeoutMs) {
+        $ci = Get-WindowClientInfo $Handle
+        $last = Read-QuickSample $ci $Layout
+        if (Test-PhotoSampleOpen $last $BaseSample $ExpectedColor) {
+            return [int]$sw.ElapsedMilliseconds
+        }
+        Start-Sleep -Milliseconds 25
+    }
+    New-Item -ItemType Directory -Path $FailureDir -Force | Out-Null
+    $shot = Join-Path $FailureDir ($Context + '-open-failed.png')
+    Save-WindowImage $Handle $shot
+    Copy-Item -LiteralPath $BaselineShot -Destination (Join-Path $FailureDir ($Context + '-baseline.png')) -Force
+    $msg = "K5 $Context failed OPEN within ${TimeoutMs}ms. " +
+        "center=$(Format-MeanRgb $last.Center) baseCenter=$(Format-MeanRgb $BaseSample.Center) " +
+        "scrimL=$(Format-MeanRgb $last.ScrimL) (base $(Format-MeanRgb $BaseSample.ScrimL)) " +
+        "scrimR=$(Format-MeanRgb $last.ScrimR) (base $(Format-MeanRgb $BaseSample.ScrimR)). Screenshot: $shot"
+    throw $msg
+}
+
+function Wait-QuickLookClosed {
+    param($Handle, $Layout, $BaseSample, [string]$FailureDir, [string]$BaselineShot, [string]$Context, [int]$TimeoutMs = 1000)
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    $last = $null
+    while ($sw.ElapsedMilliseconds -lt $TimeoutMs) {
+        $ci = Get-WindowClientInfo $Handle
+        $last = Read-QuickSample $ci $Layout
+        if (Test-PhotoSampleClosed $last $BaseSample) {
+            return [int]$sw.ElapsedMilliseconds
+        }
+        Start-Sleep -Milliseconds 25
+    }
+    New-Item -ItemType Directory -Path $FailureDir -Force | Out-Null
+    $shot = Join-Path $FailureDir ($Context + '-close-failed.png')
+    Save-WindowImage $Handle $shot
+    Copy-Item -LiteralPath $BaselineShot -Destination (Join-Path $FailureDir ($Context + '-baseline.png')) -Force
+    $msg = "K5 $Context failed CLOSE/RESTORE within ${TimeoutMs}ms. " +
+        "center=$(Format-MeanRgb $last.Center) baseCenter=$(Format-MeanRgb $BaseSample.Center) " +
+        "scrimL=$(Format-MeanRgb $last.ScrimL) (base $(Format-MeanRgb $BaseSample.ScrimL)) " +
+        "scrimR=$(Format-MeanRgb $last.ScrimR) (base $(Format-MeanRgb $BaseSample.ScrimR)). Screenshot: $shot"
+    throw $msg
+}
+
+function Test-AlbumenSpaceQuickLook {
+    param([string] $SourceExe)
+    Add-Type -AssemblyName System.Drawing
+
+    $tempBase = [System.IO.Path]::GetTempPath()
+    $failureDir = if ($env:RUNNER_TEMP) { Join-Path $env:RUNNER_TEMP 'albumen-space-failures' } else { Join-Path $tempBase 'albumen-space-failures' }
+    $work = Join-Path $tempBase ('albumen-space-work-' + [guid]::NewGuid().ToString('N'))
+    $photosRoot = Join-Path $work 'photos'
+    New-Item -ItemType Directory -Path $photosRoot -Force | Out-Null
+
+    $palette = New-Object 'double[,]' 48, 3
+    $baseUtc = [DateTime]::UtcNow.AddMinutes(-10)
+    $bmp = New-Object System.Drawing.Bitmap(960, 640)
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    try {
+        for ($i = 0; $i -lt 48; $i++) {
+            $c = Get-VividColor $i
+            $palette[$i, 0] = $c[0]; $palette[$i, 1] = $c[1]; $palette[$i, 2] = $c[2]
+            $sub = Join-Path $photosRoot ('album-' + ($i % 4))
+            New-Item -ItemType Directory -Path $sub -Force | Out-Null
+            $path = Join-Path $sub ('photo-{0:D3}.jpg' -f $i)
+            $g.Clear([System.Drawing.Color]::FromArgb($c[0], $c[1], $c[2]))
+            $bmp.Save($path, [System.Drawing.Imaging.ImageFormat]::Jpeg)
+            $stamp = $baseUtc.AddSeconds(-$i)
+            $item = Get-Item -LiteralPath $path
+            $item.LastWriteTimeUtc = $stamp
+            $item.CreationTimeUtc = $stamp
+        }
+    } finally {
+        $g.Dispose()
+        $bmp.Dispose()
+    }
+
+    $oldLocalAppData = $env:LOCALAPPDATA
+    $env:LOCALAPPDATA = Join-Path $work 'localappdata'
+    $sequences = @(
+        'hover-then-space',
+        'hold-space-then-move',
+        'switch-photo-while-holding',
+        'album-click-then-space',
+        'scroll-then-space-no-move',
+        'switch-window-back-space'
+    )
+    $allLatencies = @{}
+    try {
+        foreach ($seq in $sequences) {
+            $seqDir = Join-Path $work $seq
+            New-Item -ItemType Directory -Path $seqDir -Force | Out-Null
+            $inst = Start-IsolatedAppInstance -SourceExe $SourceExe -ParentDir $seqDir -PhotoRoot $photosRoot -Theme 'light'
+            $otherProc = $null
+            $otherHwnd = [IntPtr]::Zero
+            try {
+                $hwnd = $inst.Handle
+                $fgOk = $false
+                for ($try = 0; $try -lt 20 -and -not $fgOk; $try++) {
+                    $fgOk = [AlbumenUiWin32]::ForceForeground($hwnd)
+                    if (-not $fgOk) { Start-Sleep -Milliseconds 100 }
+                }
+                if (-not $fgOk) { throw "Could not bring Albumen to foreground for $seq" }
+                if (-not (Wait-AlbumenGridReady -Handle $hwnd -TimeoutSec 25.0)) {
+                    $shot = Join-Path $failureDir ('grid-not-ready-' + $seq + '.png')
+                    Save-WindowImage $hwnd $shot
+                    throw "Grid thumbnails did not become vivid for $seq; screenshot: $shot"
+                }
+                Start-Sleep -Milliseconds 300
+                $ci = Get-WindowClientInfo $hwnd
+                $layout = Get-GridLayout $ci.LogicalW $ci.LogicalH $true $ci.Scale
+                $baselineShot = Join-Path $seqDir 'baseline.png'
+                Save-WindowImage $hwnd $baselineShot
+
+                $expected0 = [double[]]@($palette[0, 0], $palette[0, 1], $palette[0, 2])
+                $expected1 = [double[]]@($palette[1, 0], $palette[1, 1], $palette[1, 2])
+                $openMs = 0
+                $switchMs = 0
+                $closeMs = 0
+
+                if ($seq -eq 'switch-window-back-space') {
+                    # A separate WinForms window (not Albumen: single-instance pipe is per user).
+                    $formScript = @'
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+$f = New-Object System.Windows.Forms.Form
+$f.Text = 'AlbumenFocusTarget'
+$f.Width = 520
+$f.Height = 420
+$f.StartPosition = 'Manual'
+$f.Location = New-Object System.Drawing.Point(1350, 650)
+$f.Show()
+[System.Windows.Forms.Application]::Run($f)
+'@
+                    $encodedForm = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($formScript))
+                    $otherProc = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile', '-STA', '-WindowStyle', 'Hidden', '-EncodedCommand', $encodedForm) -PassThru
+                    $otherDeadline = [DateTime]::UtcNow.AddSeconds(15)
+                    while ([DateTime]::UtcNow -lt $otherDeadline -and $otherHwnd -eq [IntPtr]::Zero) {
+                        $otherHwnd = [AlbumenUiWin32]::VisibleWindowForPid([uint32]$otherProc.Id)
+                        if ($otherHwnd -eq [IntPtr]::Zero) { Start-Sleep -Milliseconds 100 }
+                    }
+                    if ($otherHwnd -eq [IntPtr]::Zero) { throw 'Focus target window did not appear within 15s' }
+                }
+
+                for ($iter = 1; $iter -le 10; $iter++) {
+                    $context = ('{0} iteration {1}/10' -f $seq, $iter)
+                    $spaceDown = $false
+                    try {
+                        $ci = Get-WindowClientInfo $hwnd
+                        $layout = Get-GridLayout $ci.LogicalW $ci.LogicalH $true $ci.Scale
+                        switch ($seq) {
+                            'hover-then-space' {
+                                [void][AlbumenUiWin32]::ForceForeground($hwnd)
+                                Move-ClientPointer $ci $layout.Tile0X $layout.Tile0Y
+                                Start-Sleep -Milliseconds 80
+                                $base = Read-QuickSample $ci $layout
+                                if (-not [AlbumenUiWin32]::SendKey(0x20, $false)) { throw 'SendInput Space down failed' }
+                                $spaceDown = $true
+                                $openMs = [Math]::Max($openMs, (Wait-QuickLookOpen $hwnd $layout $base $expected0 $failureDir $baselineShot $context))
+                                [void][AlbumenUiWin32]::SendKey(0x20, $true); $spaceDown = $false
+                                $closeMs = [Math]::Max($closeMs, (Wait-QuickLookClosed $hwnd $layout $base $failureDir $baselineShot $context))
+                            }
+                            'hold-space-then-move' {
+                                [void][AlbumenUiWin32]::ForceForeground($hwnd)
+                                # Sidebar Timeline row is inside navigation (Peek.held=true) with no photo target.
+                                Move-ClientPointer $ci 100.0 70.0
+                                Start-Sleep -Milliseconds 80
+                                $base = Read-QuickSample $ci $layout
+                                if (-not [AlbumenUiWin32]::SendKey(0x20, $false)) { throw 'SendInput Space down failed' }
+                                $spaceDown = $true
+                                Start-Sleep -Milliseconds 80
+                                Move-ClientPointer $ci $layout.Tile0X $layout.Tile0Y
+                                $openMs = [Math]::Max($openMs, (Wait-QuickLookOpen $hwnd $layout $base $expected0 $failureDir $baselineShot $context))
+                                [void][AlbumenUiWin32]::SendKey(0x20, $true); $spaceDown = $false
+                                $closeMs = [Math]::Max($closeMs, (Wait-QuickLookClosed $hwnd $layout $base $failureDir $baselineShot $context))
+                            }
+                            'switch-photo-while-holding' {
+                                [void][AlbumenUiWin32]::ForceForeground($hwnd)
+                                Move-ClientPointer $ci $layout.Tile0X $layout.Tile0Y
+                                Start-Sleep -Milliseconds 80
+                                $base = Read-QuickSample $ci $layout
+                                if (-not [AlbumenUiWin32]::SendKey(0x20, $false)) { throw 'SendInput Space down failed' }
+                                $spaceDown = $true
+                                $openMs = [Math]::Max($openMs, (Wait-QuickLookOpen $hwnd $layout $base $expected0 $failureDir $baselineShot $context))
+                                Move-ClientPointer $ci $layout.Tile1X $layout.Tile0Y
+                                $switchMs = [Math]::Max($switchMs, (Wait-QuickLookOpen $hwnd $layout $base $expected1 $failureDir $baselineShot $context))
+                                [void][AlbumenUiWin32]::SendKey(0x20, $true); $spaceDown = $false
+                                $closeMs = [Math]::Max($closeMs, (Wait-QuickLookClosed $hwnd $layout $base $failureDir $baselineShot $context))
+                            }
+                            'album-click-then-space' {
+                                [void][AlbumenUiWin32]::ForceForeground($hwnd)
+                                $albumY = if (($iter % 2) -eq 1) { $layout.FirstAlbumY } else { $layout.SecondAlbumY }
+                                Invoke-ClientClick $ci 100.0 $albumY
+                                # Hovering the sidebar row itself intentionally opens the album-contents
+                                # panel, so place the pointer on a photo of the opened album before Space.
+                                Move-ClientPointer $ci $layout.Tile0X $layout.Tile0Y
+                                $base = Read-QuickSample $ci $layout
+                                if (-not [AlbumenUiWin32]::SendKey(0x20, $false)) { throw 'SendInput Space down failed' }
+                                $spaceDown = $true
+                                $openMs = [Math]::Max($openMs, (Wait-QuickLookOpen $hwnd $layout $base $null $failureDir $baselineShot $context))
+                                [void][AlbumenUiWin32]::SendKey(0x20, $true); $spaceDown = $false
+                                $closeMs = [Math]::Max($closeMs, (Wait-QuickLookClosed $hwnd $layout $base $failureDir $baselineShot $context))
+                            }
+                            'scroll-then-space-no-move' {
+                                [void][AlbumenUiWin32]::ForceForeground($hwnd)
+                                Move-ClientPointer $ci $layout.Tile1X ($layout.Tile0Y + 20.0)
+                                Start-Sleep -Milliseconds 60
+                                for ($w = 0; $w -lt 3; $w++) { [void][AlbumenUiWin32]::SendMouse(0x0800, -120); Start-Sleep -Milliseconds 40 }
+                                Start-Sleep -Milliseconds 700
+                                for ($adjust = 0; $adjust -lt 5; $adjust++) {
+                                    $under = Read-PatchMean $ci $layout.Tile1X ($layout.Tile0Y + 20.0) 25
+                                    if ((Get-ColorSpread $under) -gt 60.0) { break }
+                                    [void][AlbumenUiWin32]::SendMouse(0x0800, -120)
+                                    Start-Sleep -Milliseconds 450
+                                }
+                                # No pointer movement from here until Space is released.
+                                $base = Read-QuickSample $ci $layout
+                                if (-not [AlbumenUiWin32]::SendKey(0x20, $false)) { throw 'SendInput Space down failed' }
+                                $spaceDown = $true
+                                $openMs = [Math]::Max($openMs, (Wait-QuickLookOpen $hwnd $layout $base $null $failureDir $baselineShot $context))
+                                [void][AlbumenUiWin32]::SendKey(0x20, $true); $spaceDown = $false
+                                $closeMs = [Math]::Max($closeMs, (Wait-QuickLookClosed $hwnd $layout $base $failureDir $baselineShot $context))
+                            }
+                            'switch-window-back-space' {
+                                Move-ClientPointer $ci $layout.Tile0X $layout.Tile0Y
+                                Start-Sleep -Milliseconds 60
+                                [void][AlbumenUiWin32]::ForceForeground($otherHwnd)
+                                Start-Sleep -Milliseconds 180
+                                [void][AlbumenUiWin32]::ForceForeground($hwnd)
+                                Start-Sleep -Milliseconds 200
+                                $ci = Get-WindowClientInfo $hwnd
+                                $base = Read-QuickSample $ci $layout
+                                if (-not [AlbumenUiWin32]::SendKey(0x20, $false)) { throw 'SendInput Space down failed' }
+                                $spaceDown = $true
+                                $openMs = [Math]::Max($openMs, (Wait-QuickLookOpen $hwnd $layout $base $expected0 $failureDir $baselineShot $context))
+                                [void][AlbumenUiWin32]::SendKey(0x20, $true); $spaceDown = $false
+                                $closeMs = [Math]::Max($closeMs, (Wait-QuickLookClosed $hwnd $layout $base $failureDir $baselineShot $context))
+                            }
+                        }
+                    } finally {
+                        if ($spaceDown) { [void][AlbumenUiWin32]::SendKey(0x20, $true) }
+                    }
+                }
+
+                $line = "K5 $seq 10/10 pixel-verified: max open=${openMs}ms, max switch=${switchMs}ms, max close=${closeMs}ms"
+                Write-Output $line
+                if ($env:GITHUB_STEP_SUMMARY) { $line | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8 }
+                $allLatencies[$seq] = $line
+            } catch {
+                $failShot = Join-Path $failureDir ($seq + '-iteration-aborted-state.png')
+                try { Save-WindowImage $hwnd $failShot } catch { Write-Warning $_ }
+                throw
+            } finally {
+                if ($otherProc) {
+                    try {
+                        [void][AlbumenUiWin32]::PostMessage($otherHwnd, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
+                        if (-not $otherProc.WaitForExit(3000)) { Stop-Process -Id $otherProc.Id -Force -ErrorAction SilentlyContinue }
+                    } catch { Write-Warning $_ }
+                    $otherProc.Dispose()
+                }
+                Close-IsolatedAppInstance $inst
+            }
+        }
+    } finally {
+        $env:LOCALAPPDATA = $oldLocalAppData
+        try { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction Stop } catch { Write-Warning $_ }
+    }
+}
+
+Test-AlbumenSpaceQuickLook -SourceExe $exe
 
 if ($Benchmark) {
     $report = Invoke-AlbumenCheck -Options '--bench-grid' -ExpectedOutput 'bench-grid: .*avg_fps='

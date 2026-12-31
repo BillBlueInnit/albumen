@@ -75,6 +75,14 @@ jobs:
           Expand-Archive -Path out/*.zip -DestinationPath portable
           ./scripts/test_windows.ps1 -Executable ./portable/albumen.exe -Benchmark:$${{ inputs.all }}
 
+      - name: Save Quick Look space-test failure screenshots
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: debug-windows-peek-failures-${{ matrix.platform.arch }}
+          path: ${{ runner.temp }}/albumen-space-failures
+          if-no-files-found: ignore
+
       - name: Encode zoom frames
         if: always() && matrix.platform.arch == 'x64'
         run: python scripts/frames_png.py "${{ runner.temp }}/zoom"
