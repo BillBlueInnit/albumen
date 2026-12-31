@@ -110,7 +110,7 @@ impl HeadlessEngine {
         let mut pipeline = Pipeline {
             engine: self,
             writer: self.writer()?,
-            context: self.read_context(),
+            context: self.read_context()?,
             scheduler: JobScheduler::new(SchedulerConfig {
                 foreground_threads: 1,
                 background_threads: threads,
@@ -367,11 +367,14 @@ impl Pipeline<'_> {
                 .lock()
                 .map_err(|_| EngineError::LockPoisoned)?
                 .sync_data()?;
+            let mut saved = Vec::with_capacity(self.unsaved.len());
             for (id, contents) in self.unsaved.drain(..) {
+                saved.push(contents.content_hash);
                 self.writer
                     .send(DbWriteCmd::StoreContents { id, contents })?;
             }
             self.writer.flush()?;
+            self.context.known.forget(&saved);
         }
         (self.on_progress)(self.counts);
         Ok(())

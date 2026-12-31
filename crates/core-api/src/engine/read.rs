@@ -1,13 +1,16 @@
 //! Reads one file: hash, metadata and thumbnail from a single pass over the disk.
 #![forbid(unsafe_code)]
 
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 
-use albumen_db::{FileContents, ItemSearchMeta, PendingItem, VideoContents};
+use albumen_db::{
+    FileContents, IndexReader, ItemSearchMeta, KnownPicture, PendingItem, VideoContents,
+};
 use albumen_decode::{
     DecodeRequest, DecoderRegistry, ImageHeader, PngDecoder, WebpDecoder, probe_image_header,
 };
@@ -17,7 +20,9 @@ use albumen_model::{
     ColorSpaceHint, ContentHash, DecodeErrorKind, FileStatus, ImageFormat, MediaKind, Orientation,
     ThumbLocation, ThumbTier,
 };
-use albumen_scan::{compute_content_hash, hash_bytes, open_local, read_local_file};
+use albumen_scan::{
+    FULL_HASH_THRESHOLD, compute_content_hash, hash_bytes, open_local, read_local_file,
+};
 use albumen_thumb::{
     BuiltThumbnail, PackWriter, ThumbError, build_thumbnail_from_decoded,
     build_thumbnail_from_rgba, decode_and_build_thumbnail, encode_frame_bytes,
@@ -28,20 +33,13 @@ use crate::metadata_api::{probe_is_cloud_placeholder, search_metadata};
 
 const MB: u64 = 1024 * 1024;
 
-/// Larger files are decoded straight from disk (streaming) and go without
-/// embedded metadata read into RAM.
-///
-/// Why 32 MiB (16 MiB on 32-bit targets):
-/// - Normal 12–48 MP JPEGs, HEICs, AVIFs, WebPs and Android Motion Photos fit
-///   under 32 MiB, preserving single-pass hashing + EXIF/XMP/Live clip reads.
-/// - Huge uncompressed/16-bit/interlaced PNGs (40–333 MiB) exceed this cap and
-///   stream from disk instead of wasting 40–186 MiB of heap per file (H21.1).
-/// - On 32-bit x86 (2–4 GiB user address space), 16 MiB matches
-///   `albumen_scan::FULL_HASH_THRESHOLD` so full-file RAM copies stay bounded.
+/// Larger files are decoded from disk and go without embedded metadata, so they lose the time at
+/// which they were taken. Cameras write JPEGs of 60 MB and more. What a file takes up here is part
+/// of the estimate, so a low limit is not needed to save memory.
 #[cfg(target_pointer_width = "32")]
-const MAX_IN_MEMORY: u64 = 16 * MB;
+const MAX_IN_MEMORY: u64 = 64 * MB;
 #[cfg(not(target_pointer_width = "32"))]
-const MAX_IN_MEMORY: u64 = 32 * MB;
+const MAX_IN_MEMORY: u64 = 256 * MB;
 
 /// Process-lifetime bitmask of formats whose decoder returned `CodecMissing`.
 /// Kept separate for `Heif` and `Avif` because codecs are packaged independently.
@@ -77,7 +75,6 @@ impl MissingCodecs {
         }
     }
 
-    #[cfg(test)]
     pub(super) fn clear(&self) {
         self.0.store(0, Ordering::Release);
     }
@@ -87,9 +84,47 @@ pub(super) static PROCESS_MISSING_CODECS: MissingCodecs = MissingCodecs::new();
 
 /// Clears the process-wide missing-codec cache so a user-initiated manual scan
 /// retries formats that previously reported [`DecodeErrorKind::CodecMissing`].
-#[cfg(test)]
 pub(crate) fn clear_missing_codecs() {
     PROCESS_MISSING_CODECS.clear();
+}
+
+/// Pictures that need not be made again, because a file with the same content has one. That may be
+/// a copy, or the same photo in the folder where it was before.
+#[derive(Debug)]
+pub(super) struct KnownPictures {
+    index: Mutex<IndexReader>,
+    /// Made by this scan, and not in the index yet.
+    unsaved: Mutex<HashMap<ContentHash, KnownPicture>>,
+}
+
+impl KnownPictures {
+    pub(super) fn new(index: IndexReader) -> Self {
+        Self {
+            index: Mutex::new(index),
+            unsaved: Mutex::default(),
+        }
+    }
+
+    fn find(&self, content: ContentHash) -> Option<KnownPicture> {
+        let unsaved = self.unsaved.lock().ok()?.get(&content).copied();
+        // What is no longer in the map is in the index, so the order matters.
+        unsaved.or_else(|| self.index.lock().ok()?.picture_of(content).ok()?)
+    }
+
+    fn add(&self, content: ContentHash, picture: KnownPicture) {
+        if let Ok(mut unsaved) = self.unsaved.lock() {
+            unsaved.insert(content, picture);
+        }
+    }
+
+    /// These are in the index now.
+    pub(super) fn forget(&self, contents: &[ContentHash]) {
+        if let Ok(mut unsaved) = self.unsaved.lock() {
+            for content in contents {
+                unsaved.remove(content);
+            }
+        }
+    }
 }
 
 /// What the threads that read files share.
@@ -99,6 +134,7 @@ pub(super) struct ReadContext {
     pub(super) journal: Arc<PoisonJournal>,
     pub(super) packs: Arc<Mutex<PackWriter>>,
     pub(super) max_pixels: u64,
+    pub(super) known: Arc<KnownPictures>,
 }
 
 #[derive(Debug)]
@@ -138,6 +174,20 @@ pub(super) fn prepare_job_with(
     }
     if missing_codecs.is_missing(item.format) {
         return None;
+    }
+    if item.format == ImageFormat::Jpeg {
+        // Decoded at reduced size, it hardly needs more than the file itself. One thread gets here
+        // for all files, and virus scanners make opening a file slow. The workers open JPEGs, which
+        // most photos are, side by side.
+        let actual_size = item.file_size;
+        return Some(FileJob {
+            item,
+            path,
+            key,
+            header: None,
+            file: None,
+            actual_size,
+        });
     }
     // Check cloud placeholder attributes before opening the file (ADR 0007).
     if !probe_is_cloud_placeholder(&path).is_ok_and(|cloud| !cloud) {
@@ -351,6 +401,19 @@ impl ReadContext {
             let xmp = embedded.as_ref()?.xmp_packet.as_deref();
             albumen_media::embedded_clip(bytes, format, xmp)
         });
+        // Of larger files, the hash covers only parts.
+        let is_exact = job.actual_size <= FULL_HASH_THRESHOLD;
+        let known = is_exact.then(|| self.known.find(content_hash)).flatten();
+        if let Some(known) = known {
+            drop(bytes);
+            guard.finish().ok()?;
+            let mut contents = describe_image(job, content_hash, embedded.as_ref());
+            contents.clip = clip;
+            contents.size = Some(known.size);
+            contents.dhash = known.dhash;
+            contents.grid_thumb = Some(known.thumb);
+            return Some(contents);
+        }
         let request = DecodeRequest {
             path: Some(job.path.clone()),
             bytes,
@@ -388,7 +451,16 @@ impl ReadContext {
             Ok(built) => {
                 contents.size = Some(built.source_size);
                 contents.dhash = Some(built.dhash);
-                contents.grid_thumb = Some(self.store(&built, content_hash)?);
+                let thumb = self.store(&built, content_hash)?;
+                contents.grid_thumb = Some(thumb);
+                if is_exact {
+                    let picture = KnownPicture {
+                        thumb,
+                        dhash: contents.dhash,
+                        size: built.source_size,
+                    };
+                    self.known.add(content_hash, picture);
+                }
             }
             Err(ThumbError::Decode(err)) if err.kind() == DecodeErrorKind::CodecMissing => {
                 missing_codecs.mark(format);
@@ -554,11 +626,9 @@ mod tests {
     }
 
     #[test]
-    fn max_in_memory_matches_pointer_width_budget() {
+    fn the_time_of_a_large_photo_is_still_read() {
         const {
-            assert!(MAX_IN_MEMORY <= 32 * MB);
-            #[cfg(target_pointer_width = "32")]
-            assert!(MAX_IN_MEMORY <= 16 * MB);
+            assert!(MAX_IN_MEMORY >= 64 * MB);
         }
     }
 
@@ -607,10 +677,11 @@ mod tests {
             estimate_image_memory(Some(&webp_ll), ImageFormat::WebP, 100_000, MAX_PX) > webp_mem
         );
 
-        // 100 MP non-interlaced SDR PNG (170 MiB file > MAX_IN_MEMORY) streams with tiny RAM.
+        // A PNG that is not interlaced is scaled row by row, so only the file itself counts.
         let png_hdr = sample_header(ImageFormat::Png, 12256, 8160);
-        let png_mem = estimate_image_memory(Some(&png_hdr), ImageFormat::Png, 177 * MB, MAX_PX);
-        assert!(png_mem < 16 * MB, "png_mem={}", png_mem / MB);
+        let png = |size| estimate_image_memory(Some(&png_hdr), ImageFormat::Png, size, MAX_PX);
+        assert!(png(MAX_IN_MEMORY) < MAX_IN_MEMORY + 16 * MB);
+        assert!(png(MAX_IN_MEMORY + 1) < 16 * MB);
 
         // 100 MP interlaced 16-bit PNG falls back to full frame + into_sdr (> 1 GiB).
         let mut png_inter = png_hdr;
@@ -661,7 +732,10 @@ mod tests {
         reg.register(Box::new(MissingCodecSpy {
             calls: Arc::clone(&calls),
         }));
+        let index = albumen_db::IndexDb::open(&dir.path().join("index.db")).unwrap();
+        let index = index.db.open_reader().unwrap();
         let ctx = ReadContext {
+            known: Arc::new(KnownPictures::new(index)),
             decoders: Arc::new(reg),
             journal: Arc::new(PoisonJournal::open(dir.path().join("poison.journal")).unwrap()),
             packs: Arc::new(Mutex::new(
@@ -759,25 +833,43 @@ mod tests {
         let meta = make_full(b"meta", 0, &iprp);
         let ftyp = make_box(b"ftyp", b"avif\0\0\0\0mif1");
         let avif_bytes = [ftyp, meta].concat();
-        let path = dir.path().join("renamed_as.jpg");
+        let path = dir.path().join("renamed_as.heic");
         std::io::Write::write_all(&mut File::create(&path).unwrap(), &avif_bytes).unwrap();
 
         let item = PendingItem {
             id: FileId(9),
-            rel_path: "renamed_as.jpg".to_owned(),
+            rel_path: "renamed_as.heic".to_owned(),
             file_size: avif_bytes.len() as u64,
             mtime_ns: 0,
             content_hash: None,
             kind: MediaKind::Image,
             // Intentionally wrong extension format; header probe detects real AVIF.
-            format: ImageFormat::Jpeg,
+            format: ImageFormat::Heif,
         };
         let missing = MissingCodecs::new();
-        let key = PoisonKey::from_volume_and_path("v", "renamed_as.jpg", item.file_size, 0);
+        let key = PoisonKey::from_volume_and_path("v", "renamed_as.heic", item.file_size, 0);
         let job = prepare_job_with(item, path, key, &missing).expect("prepared");
         assert_eq!(job.header.unwrap().format, ImageFormat::Avif);
         assert!(job.file.is_some());
         let mem = job.memory(256_000_000);
         assert!(mem > 800 * MB, "expected >800 MiB, got {} MiB", mem / MB);
+    }
+
+    /// Virus scanners make opening slow, and one thread prepares all files.
+    #[test]
+    fn a_jpeg_is_not_opened_before_a_worker_has_it() {
+        let item = PendingItem {
+            id: FileId(1),
+            rel_path: "a.jpg".into(),
+            file_size: 3 * MB,
+            mtime_ns: 0,
+            kind: MediaKind::Image,
+            format: ImageFormat::Jpeg,
+            content_hash: None,
+        };
+        let key = PoisonKey::from_volume_and_path("v", "a.jpg", 3 * MB, 0);
+        let job = prepare_job(item, "not/there/a.jpg".into(), key).expect("a job");
+        assert!(job.file.is_none() && job.header.is_none());
+        assert_eq!(job.memory(256_000_000), 11 * MB);
     }
 }

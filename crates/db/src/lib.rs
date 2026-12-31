@@ -33,8 +33,8 @@ pub use dedupe::{
     DhashCandidate, DuplicateGroup, DuplicateMember, find_exact_duplicates, list_dhash_candidates,
 };
 pub use index::{
-    FileContents, IndexDb, IndexOpenOutcome, IndexReader, IndexStats, ItemSearchMeta, PackUse,
-    PendingItem, VideoContents, open_index_reader,
+    FileContents, IndexDb, IndexOpenOutcome, IndexReader, IndexStats, ItemSearchMeta, KnownPicture,
+    PackUse, PendingItem, VideoContents, open_index_reader,
 };
 pub use library::{LibraryDb, probe_library_schema_version};
 pub use live::LiveClip;

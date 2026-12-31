@@ -186,11 +186,7 @@ impl Detail {
 
 use thiserror::Error;
 
-/// Default maximum pixel count for fast viewer decode.
-/// Capped at 64 MP on 32-bit targets (2–4 GiB address space) and 128 MP on 64-bit.
-#[cfg(target_pointer_width = "32")]
-pub const DEFAULT_VIEWER_MAX_PIXELS: u64 = 64_000_000;
-#[cfg(not(target_pointer_width = "32"))]
+/// Default maximum pixel count for fast viewer decode (128 MP ≈ 512 MiB RGBA).
 pub const DEFAULT_VIEWER_MAX_PIXELS: u64 = 128_000_000;
 
 /// Up to this size, photos get a few more pixels than the window needs, so that they stay

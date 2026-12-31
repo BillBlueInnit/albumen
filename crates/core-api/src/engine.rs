@@ -27,7 +27,8 @@ pub(crate) mod tidy;
 
 pub(crate) use build::{BuildCounts, Pace, step_aside};
 pub use index::ScanScope;
-use read::ReadContext;
+pub(crate) use read::clear_missing_codecs;
+use read::{KnownPictures, ReadContext};
 
 const DEFAULT_MAX_DECODE_PIXELS: u64 = 256_000_000;
 const DB_PAGE_SIZE: usize = 512;
@@ -320,13 +321,15 @@ impl HeadlessEngine {
         Ok(query(&library)?)
     }
 
-    fn read_context(&self) -> ReadContext {
-        ReadContext {
+    fn read_context(&self) -> Result<ReadContext, EngineError> {
+        let index = albumen_db::open_index_reader(&self.config.paths.index_db_path())?;
+        Ok(ReadContext {
+            known: Arc::new(KnownPictures::new(index)),
             decoders: Arc::clone(&self.decoders),
             journal: Arc::clone(&self.poison_journal),
             packs: Arc::clone(&self.grid_writer),
             max_pixels: self.config.max_decode_pixels,
-        }
+        })
     }
 
     /// Marks an unmounted/unreachable volume offline in `index.db`

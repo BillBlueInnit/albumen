@@ -53,6 +53,15 @@ pub struct IndexStats {
     pub preview_thumb_count: u64,
 }
 
+/// What files with the same content can share.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KnownPicture {
+    pub thumb: ThumbLocation,
+    pub dhash: Option<u64>,
+    /// Pixel size before orientation.
+    pub size: (u32, u32),
+}
+
 /// What is in use of a pack file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PackUse {
@@ -581,6 +590,30 @@ impl IndexReader {
     /// Lists all tracked storage volumes.
     pub fn list_volumes(&self) -> Result<Vec<VolumeInfo>, DbError> {
         list_volumes_conn(&self.conn)
+    }
+
+    /// What was made from a photo with this content before, also if that file is gone by now.
+    pub fn picture_of(&self, content: ContentHash) -> Result<Option<KnownPicture>, DbError> {
+        let sql = "SELECT grid_pack_id, grid_offset, grid_len, dhash, width, height FROM files
+             WHERE content_hash = ?1 AND grid_pack_id IS NOT NULL AND grid_stale = 0
+               AND media_kind <> ?2 AND width IS NOT NULL AND height IS NOT NULL
+             LIMIT 1;";
+        let mut stmt = self.conn.prepare_cached(sql).map_err(map_sqlite)?;
+        let video = media_kind_to_i64(MediaKind::Video);
+        let found = stmt
+            .query_row(params![content.0.as_slice(), video], |row| {
+                let picture = read_thumb_loc(row, 0, 1, 2)?.map(|thumb| {
+                    Ok(KnownPicture {
+                        thumb,
+                        dhash: row.get::<_, Option<i64>>(3)?.map(i64::cast_unsigned),
+                        size: (row.get(4)?, row.get(5)?),
+                    })
+                });
+                picture.transpose()
+            })
+            .optional()
+            .map_err(map_sqlite)?;
+        Ok(found.flatten())
     }
 
     /// How much of each grid pack is in use.

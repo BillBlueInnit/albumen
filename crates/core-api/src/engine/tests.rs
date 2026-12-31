@@ -737,3 +737,48 @@ fn a_deleted_pack_is_closed() {
         "a deleted pack is still pinned by the compactor, even with no outstanding reads"
     );
 }
+
+#[test]
+fn identical_photos_share_one_thumbnail_and_a_moved_one_keeps_it() {
+    let packs = Packs::with(3);
+    let photos = packs.tmp.path().join("photos");
+    let size = packs.files()[0].1;
+    fs::create_dir(photos.join("copies")).unwrap();
+    for i in 0..3 {
+        fs::copy(
+            photos.join(format!("{i}.jpg")),
+            photos.join(format!("copies/{i}.jpg")),
+        )
+        .unwrap();
+    }
+    assert_eq!(packs.scan().thumbs_built, 3);
+    assert_eq!(packs.files()[0].1, size, "nothing was written");
+    let thumbs = packs.thumbs();
+    for i in 0..3 {
+        assert_eq!(thumbs[i].1, thumbs[i + 3].1);
+    }
+    let index = rusqlite::Connection::open(packs.engine.config.paths.index_db_path()).unwrap();
+    let known = |name: &str| {
+        let sql = "SELECT width, height, dhash FROM files WHERE rel_path = ?1;";
+        let row = |row: &rusqlite::Row<'_>| {
+            let dhash: Option<i64> = row.get(2)?;
+            Ok((row.get::<_, u32>(0)?, row.get::<_, u32>(1)?, dhash))
+        };
+        index.query_row(sql, [name], row).unwrap()
+    };
+    assert_eq!(known("1.jpg"), known("copies/1.jpg"));
+    assert!(known("1.jpg").2.is_some());
+
+    // To the scan, a photo in another folder is a new file.
+    fs::create_dir(photos.join("2026")).unwrap();
+    fs::rename(photos.join("1.jpg"), photos.join("2026/1.jpg")).unwrap();
+    fs::remove_file(photos.join("copies/1.jpg")).unwrap();
+    assert_eq!(packs.scan().thumbs_built, 1);
+    assert_eq!(packs.files()[0].1, size);
+    let moved = packs.thumbs();
+    let moved = moved
+        .iter()
+        .find(|(name, ..)| name == "2026/1.jpg")
+        .unwrap();
+    assert_eq!((moved.1, &moved.2), (thumbs[1].1, &thumbs[1].2));
+}

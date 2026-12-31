@@ -21,7 +21,7 @@ use albumen_scan::{
 use super::snapshot::reachable_volumes;
 use super::{CoreEvent, SharedState};
 use crate::engine::tidy::LEAST_WASTE;
-use crate::engine::{BuildCounts, Pace, ScanScope, step_aside};
+use crate::engine::{BuildCounts, Pace, ScanScope, clear_missing_codecs, step_aside};
 use crate::settings::AutoScanSetting;
 use crate::{EngineConfig, EngineError, EnginePaths, HeadlessEngine};
 
@@ -418,6 +418,10 @@ impl Service {
     fn try_scan(&self, scope: &ScanScope, asked: bool) -> Result<bool, EngineError> {
         if !self.folders.all_local_disks && self.folders.roots.is_empty() {
             return Ok(false);
+        }
+        if asked {
+            // A codec may have been installed since the last scan.
+            clear_missing_codecs();
         }
         let engine = self.open_engine()?;
         let stop = &self.shared.interrupt;
