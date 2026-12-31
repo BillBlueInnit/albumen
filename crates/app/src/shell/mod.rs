@@ -139,7 +139,6 @@ pub(crate) struct AppShell {
     look: album_look::Look,
     peek: peek::Peek,
     viewer_clear_timer: Timer,
-    viewer_nav_timer: Timer,
     viewer_reduce_timer: Timer,
     monitor_timer: Timer,
     skim: viewer::Skim,
@@ -227,7 +226,6 @@ impl AppShell {
             look: album_look::Look::default(),
             peek: peek::Peek::default(),
             viewer_clear_timer: Timer::default(),
-            viewer_nav_timer: Timer::default(),
             viewer_reduce_timer: Timer::default(),
             monitor_timer: Timer::default(),
             skim: viewer::Skim::default(),
@@ -349,7 +347,6 @@ impl AppShell {
         shell.touchpad.stop();
         shell.swipe_timer.stop();
         shell.viewer_clear_timer.stop();
-        shell.viewer_nav_timer.stop();
         shell.viewer_reduce_timer.stop();
         shell.monitor_timer.stop();
         shell.skim.stop();

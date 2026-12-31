@@ -39,8 +39,19 @@ export global ViewerState {
     in property <length> image-y;
     in property <length> image-w;
     in property <length> image-h;
-    // Set for one frame when the next photo is shown, which then slides into place.
-    in property <length> slide-from;
+    // Counts the photos that were gone through. If `page-moves`, the open one comes in from the side
+    // of `page-way`, and pushes out the one that was open before.
+    in property <float> page;
+    in property <float> page-way: 1;
+    in property <bool> page-moves;
+    in property <bool> has-leaving;
+    in property <image> leaving;
+    in property <length> leaving-x;
+    in property <length> leaving-y;
+    in property <length> leaving-w;
+    in property <length> leaving-h;
+    // The open photo has arrived.
+    callback page-turned();
     // How far two fingers have pulled the photo on the way to the next one. While they do, it
     // follows them without delay.
     in property <length> swipe;

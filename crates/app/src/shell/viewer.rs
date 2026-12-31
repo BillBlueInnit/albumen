@@ -31,8 +31,6 @@ use crate::{AppWindow, Metrics, Theme, ViewerState};
 
 /// Longer than the closing spring takes to settle (`Motion.spatial`).
 const EXIT_CLEAR_MS: u64 = 450;
-const NAV_RESET_MS: u64 = 16;
-const NAV_OFFSET_PX: f32 = 40.0;
 /// Photos that follow each other sooner than this pass by and are not decoded.
 const SKIM_GAP: Duration = Duration::from_millis(250);
 /// How long a photo has to stay before it is decoded after all.
@@ -164,6 +162,81 @@ pub(super) fn clear_image(ui: &AppWindow) {
     state.set_has_image(false);
     state.set_image(Image::default());
     set_preview(ui, None);
+}
+
+/// What was open before the next photo, exactly as it was shown.
+pub(crate) struct Leaving(Option<(Image, SourceRect)>);
+
+impl Leaving {
+    pub(crate) fn of(ui: &AppWindow) -> Self {
+        let state = ui.global::<ViewerState>();
+        let image = if state.get_has_image() {
+            state.get_image()
+        } else {
+            state.get_preview()
+        };
+        let size = image.size();
+        if size.width == 0 || size.height == 0 {
+            return Self(None);
+        }
+        let rect = if state.get_is_video() {
+            let window = ui.window().size().to_logical(ui.window().scale_factor());
+            let (w, h) = (size.width as f32, size.height as f32);
+            let scale = (window.width / w).min(window.height / h);
+            let (width, height) = (w * scale, h * scale);
+            SourceRect {
+                x: (window.width - width) / 2.,
+                y: (window.height - height) / 2.,
+                width,
+                height,
+            }
+        } else {
+            SourceRect {
+                x: state.get_image_x(),
+                y: state.get_image_y(),
+                width: state.get_image_w(),
+                height: state.get_image_h(),
+            }
+        };
+        Self(Some((image, rect)))
+    }
+
+    /// The photo that is open now pushes it out. It comes from the right if `by` is positive.
+    pub(crate) fn push_out(self, ui: &AppWindow, by: isize) {
+        if by == 0 || ui.global::<Metrics>().get_reduced_motion() {
+            return stand_still(ui);
+        }
+        let state = ui.global::<ViewerState>();
+        let way = if by > 0 { 1. } else { -1. };
+        state.set_has_leaving(self.0.is_some());
+        if let Some((image, rect)) = self.0 {
+            state.set_leaving(image);
+            state.set_leaving_x(rect.x);
+            state.set_leaving_y(rect.y);
+            state.set_leaving_w(rect.width);
+            state.set_leaving_h(rect.height);
+        }
+        state.set_page_way(way);
+        state.set_page_moves(true);
+        state.set_page(state.get_page() + way);
+    }
+}
+
+/// The open photo is in its place at once, and nothing is left of the one before.
+fn stand_still(ui: &AppWindow) {
+    let state = ui.global::<ViewerState>();
+    state.set_page_moves(false);
+    // A spring that is still moving ends only with another target.
+    state.set_page(state.get_page() + 1.);
+    forget_leaving(ui);
+}
+
+fn forget_leaving(ui: &AppWindow) {
+    let state = ui.global::<ViewerState>();
+    if state.get_has_leaving() {
+        state.set_has_leaving(false);
+        state.set_leaving(Image::default());
+    }
 }
 
 /// Paging through many photos quickly.
@@ -462,6 +535,7 @@ impl AppShell {
         self.plays_when_shown.set(false);
         self.video.close(&ui);
         ui.global::<ViewerState>().set_quick(hint.quick);
+        stand_still(&ui);
         let size = ui.window().size().to_logical(ui.window().scale_factor());
         let (snapshot, ready) = {
             let Ok(mut viewer) = self.viewer.try_borrow_mut() else {
@@ -678,6 +752,7 @@ impl AppShell {
         if matches!(action, NavigateAction::NoChange) {
             return;
         }
+        let leaving = Leaving::of(&ui);
         let state = ui.global::<ViewerState>();
         state.set_animate_zoom(false);
         state.set_candidate(SharedString::default());
@@ -689,11 +764,11 @@ impl AppShell {
         match action {
             NavigateAction::NoChange => return,
             NavigateAction::Ready(image) => {
-                self.slide(&ui, slide_by);
+                leaving.push_out(&ui, slide_by);
                 snapshot.push_result(&ui, Ok(image), self.locale.get());
             }
             NavigateAction::Loading => {
-                self.slide(&ui, slide_by);
+                leaving.push_out(&ui, slide_by);
                 let is_known = preview.is_some();
                 // Never pair the new title and selection with pixels from another file.
                 clear_image(&ui);
@@ -761,28 +836,6 @@ impl AppShell {
         }
     }
 
-    fn slide(&self, ui: &AppWindow, delta: isize) {
-        if ui.global::<Metrics>().get_reduced_motion() || delta == 0 {
-            ui.global::<ViewerState>().set_slide_from(0.0);
-            return;
-        }
-        ui.global::<ViewerState>().set_slide_from(if delta > 0 {
-            NAV_OFFSET_PX
-        } else {
-            -NAV_OFFSET_PX
-        });
-        let ui = ui.as_weak();
-        self.viewer_nav_timer.start(
-            TimerMode::SingleShot,
-            Duration::from_millis(NAV_RESET_MS),
-            move || {
-                if let Some(ui) = ui.upgrade() {
-                    ui.global::<ViewerState>().set_slide_from(0.0);
-                }
-            },
-        );
-    }
-
     fn close_viewer(&self) {
         if !self.blocked_by_unsaved_edits(PendingMetaAction::CloseViewer) {
             self.close_viewer_unchecked();
@@ -837,6 +890,7 @@ impl AppShell {
             move || {
                 if let Some(ui) = ui.upgrade() {
                     clear_image(&ui);
+                    stand_still(&ui);
                 }
             },
         );
@@ -1100,6 +1154,12 @@ impl AppShell {
 pub(super) fn wire(ui: &AppWindow) {
     let state = ui.global::<ViewerState>();
     state.on_close(|| with_shell(AppShell::close_viewer));
+    let weak = ui.as_weak();
+    state.on_page_turned(move || {
+        if let Some(ui) = weak.upgrade() {
+            forget_leaving(&ui);
+        }
+    });
     state.on_go(|delta| {
         with_shell(|shell| shell.navigate_viewer(if delta < 0 { -1 } else { 1 }));
     });

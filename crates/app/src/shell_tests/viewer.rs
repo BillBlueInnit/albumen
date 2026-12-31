@@ -781,7 +781,10 @@ fn a_swipe_over_the_controls_of_a_video_reaches_the_photo() {
     state.set_swiping(true);
     state.set_swipe(60.);
     advance(16);
-    assert_eq!(left_edge(&window), Some(60));
+    let edge = left_edge(&window).expect("the picture");
+    assert!((36..60).contains(&edge), "most of the way at once: {edge}");
+    advance(48);
+    assert_eq!(left_edge(&window), Some(60), "and all of it soon");
 }
 
 /// Whoever opens a photo wants to see it. The bars leave soon unless the pointer really moves,
