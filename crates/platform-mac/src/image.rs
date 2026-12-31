@@ -7,12 +7,14 @@ use objc2_core_foundation::{
     CGSize,
 };
 use objc2_core_graphics::{
-    CGBitmapContextCreate, CGColorSpace, CGContext, CGImage, CGImageAlphaInfo, kCGColorSpaceSRGB,
+    CGBitmapContextCreate, CGColorSpace, CGContext, CGImage, CGImageAlphaInfo,
+    CGImageByteOrderInfo, CGImageComponentInfo, kCGColorSpaceExtendedLinearSRGB, kCGColorSpaceSRGB,
 };
 use objc2_image_io::{
     CGImageSource, kCGImagePropertyPixelHeight, kCGImagePropertyPixelWidth,
     kCGImageSourceCreateThumbnailFromImageAlways, kCGImageSourceCreateThumbnailWithTransform,
-    kCGImageSourceShouldCache, kCGImageSourceThumbnailMaxPixelSize,
+    kCGImageSourceDecodeRequest, kCGImageSourceDecodeToHDR, kCGImageSourceShouldCache,
+    kCGImageSourceThumbnailMaxPixelSize,
 };
 use thiserror::Error;
 
@@ -78,6 +80,123 @@ pub fn decode(data: &[u8], max_pixels: u64, min_edge: Option<u32>) -> Result<Ima
         source_size,
         rgba8,
     })
+}
+
+/// Upright linear extended sRGB (`1.0` = SDR diffuse white) RGBA `f32` pixels.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HdrImage {
+    pub width: u32,
+    pub height: u32,
+    pub source_size: (u32, u32),
+    pub rgba_f32: Vec<f32>,
+}
+
+/// Decodes an HDR HEIF/AVIF (PQ, HLG, ISO 21496-1, or Apple gain map) via Image I/O
+/// `kCGImageSourceDecodeToHDR` into extended linear sRGB `f32` RGBA pixels.
+pub fn decode_hdr_float(
+    data: &[u8],
+    max_pixels: u64,
+    min_edge: Option<u32>,
+) -> Result<HdrImage, ImageError> {
+    let data = CFData::from_bytes(data);
+    // SAFETY: there are no options whose types could be wrong.
+    let source = unsafe { CGImageSource::with_data(&data, None) }.ok_or(ImageError::Unsupported)?;
+    // SAFETY: the source is live.
+    let index = unsafe { source.primary_image_index() };
+    let (width, height) = stored_size(&source, index).ok_or(ImageError::Unsupported)?;
+    if u64::from(width) * u64::from(height) > max_pixels {
+        return Err(ImageError::PixelLimit { width, height });
+    }
+    let (long, short) = (width.max(height), width.min(height));
+    let longest = match min_edge {
+        Some(edge) if edge > 0 && edge < short => {
+            let long = u64::from(long) * u64::from(edge);
+            u32::try_from(long.div_ceil(u64::from(short))).unwrap_or(u32::MAX)
+        }
+        _ => long,
+    };
+    let longest_num = CFNumber::new_i64(i64::from(longest));
+    let (yes, no) = (CFBoolean::new(true), CFBoolean::new(false));
+    // SAFETY: framework constants with matching documented types.
+    let keys = unsafe {
+        [
+            kCGImageSourceCreateThumbnailFromImageAlways,
+            kCGImageSourceCreateThumbnailWithTransform,
+            kCGImageSourceShouldCache,
+            kCGImageSourceThumbnailMaxPixelSize,
+            kCGImageSourceDecodeRequest,
+        ]
+    };
+    // SAFETY: framework constant value for `kCGImageSourceDecodeRequest`.
+    let decode_hdr: &CFType = unsafe { kCGImageSourceDecodeToHDR };
+    let values: [&CFType; 5] = [yes, yes, no, &longest_num, decode_hdr];
+    let options = CFDictionary::<CFString, CFType>::from_slices(&keys, &values);
+    // SAFETY: each option matches the documented type for `CGImageSourceCreateThumbnailAtIndex`.
+    let picture = unsafe { source.thumbnail_at_index(index, Some(options.as_opaque())) }
+        .ok_or(ImageError::Invalid)?;
+    let (shown_w, shown_h) = size(&picture);
+    if shown_w == 0 || shown_h == 0 {
+        return Err(ImageError::Invalid);
+    }
+    let is_turned = (shown_w > shown_h) != (width > height) && shown_w != shown_h;
+    let source_size = if is_turned {
+        (height, width)
+    } else {
+        (width, height)
+    };
+    let mut rgba_f32 =
+        draw_extended_linear_f32(&picture, shown_w, shown_h).ok_or(ImageError::Invalid)?;
+    if CGImage::alpha_info(Some(&picture)) != CGImageAlphaInfo::NoneSkipLast {
+        for px in rgba_f32.as_chunks_mut::<4>().0 {
+            let a = px[3];
+            if a > 0.0 && a != 1.0 && a.is_finite() {
+                px[0] /= a;
+                px[1] /= a;
+                px[2] /= a;
+            }
+            px[3] = 1.0;
+        }
+    }
+    Ok(HdrImage {
+        width: shown_w,
+        height: shown_h,
+        source_size,
+        rgba_f32,
+    })
+}
+
+fn draw_extended_linear_f32(image: &CGImage, width: u32, height: u32) -> Option<Vec<f32>> {
+    let (columns, rows) = (width as usize, height as usize);
+    let sample_count = columns.checked_mul(rows)?.checked_mul(4)?;
+    let bytes_per_row = columns.checked_mul(16)?;
+    let mut pixels = vec![0.0_f32; sample_count];
+    // SAFETY: framework constant.
+    let space = CGColorSpace::with_name(Some(unsafe { kCGColorSpaceExtendedLinearSRGB }))?;
+    let bitmap_info = CGImageAlphaInfo::PremultipliedLast.0
+        | CGImageComponentInfo::Float.0
+        | CGImageByteOrderInfo::Order32Little.0;
+    // SAFETY: `pixels` holds `bytes_per_row * rows` bytes and outlives `context`.
+    let context = unsafe {
+        CGBitmapContextCreate(
+            pixels.as_mut_ptr().cast::<c_void>(),
+            columns,
+            rows,
+            32,
+            bytes_per_row,
+            Some(&space),
+            bitmap_info,
+        )
+    }?;
+    let all = CGRect {
+        origin: CGPoint { x: 0., y: 0. },
+        size: CGSize {
+            width: f64::from(width),
+            height: f64::from(height),
+        },
+    };
+    CGContext::draw_image(Some(&context), all, Some(image));
+    drop(context);
+    Some(pixels)
 }
 
 fn stored_size(source: &CGImageSource, index: usize) -> Option<(u32, u32)> {

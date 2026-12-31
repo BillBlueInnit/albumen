@@ -435,6 +435,198 @@ pub fn decode_file_wic(
     })
 }
 
+/// High-precision decoded pixel payload returned by [`decode_hdr_wic`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum WicHdrPixels {
+    /// 8-bit straight RGBA (typically SDR base of a gain-map container).
+    Rgba8(Vec<u8>),
+    /// 16-bit unsigned normalized straight RGBA (preserving 10/12/16-bit PQ/HLG code values).
+    Rgba16(Vec<u16>),
+    /// 32-bit float straight RGBA (scRGB / extended linear or HDR float source).
+    RgbaF32(Vec<f32>),
+}
+
+/// High-precision frame decoded from WIC without discarding bit depth.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WicHdrFrame {
+    pub width: u32,
+    pub height: u32,
+    pub pixels: WicHdrPixels,
+    pub orientation: Option<u8>,
+    pub icc_profile: Option<Vec<u8>>,
+}
+
+/// Decodes frame 0 of `path` via WIC while preserving 10/12/16-bit integer or
+/// floating-point samples when the source codec exposes a high-precision pixel format.
+#[cfg(windows)]
+pub fn decode_hdr_wic(path: &Path, max_pixels: u64) -> Result<WicHdrFrame, WicError> {
+    use std::os::windows::io::AsRawHandle;
+
+    use windows::Win32::Graphics::Imaging::{
+        GUID_WICPixelFormat32bppRGBA, GUID_WICPixelFormat32bppRGBA1010102,
+        GUID_WICPixelFormat32bppRGBA1010102XR, GUID_WICPixelFormat48bppRGB,
+        GUID_WICPixelFormat48bppRGBHalf, GUID_WICPixelFormat64bppPRGBAHalf,
+        GUID_WICPixelFormat64bppRGBA, GUID_WICPixelFormat64bppRGBAHalf,
+        GUID_WICPixelFormat128bppPRGBAFloat, GUID_WICPixelFormat128bppRGBAFloat,
+        WICBitmapDitherTypeNone, WICBitmapPaletteTypeCustom, WICDecodeMetadataCacheOnDemand,
+    };
+
+    let file = crate::fs::open_local_readonly_no_recall(path).map_err(|err| {
+        let hresult = io_error_to_hresult(&err);
+        WicError::Wic {
+            context: "open_local_readonly_no_recall",
+            hresult,
+        }
+    })?;
+    let raw_handle = file.as_raw_handle() as usize;
+
+    with_thread_factory(|factory| {
+        // SAFETY: `file` remains open throughout decode and `factory` is COM-initialized.
+        let decoder = unsafe {
+            factory.CreateDecoderFromFileHandle(
+                raw_handle,
+                std::ptr::null(),
+                WICDecodeMetadataCacheOnDemand,
+            )
+        }
+        .map_err(|e| map_wic_err("CreateDecoderFromFileHandle", e))?;
+        // SAFETY: `decoder` is a valid initialized decoder.
+        let frame = unsafe { decoder.GetFrame(0) }.map_err(|e| map_wic_err("GetFrame(0)", e))?;
+        let mut width = 0u32;
+        let mut height = 0u32;
+        // SAFETY: `frame` is valid and output dimensions are valid writable `u32`s.
+        unsafe { frame.GetSize(&mut width, &mut height) }.map_err(|e| map_wic_err("GetSize", e))?;
+        if width == 0 || height == 0 {
+            return Err(WicError::InvalidDimensions { width, height });
+        }
+        let pixels_u64 = u64::from(width) * u64::from(height);
+        if pixels_u64 > max_pixels {
+            return Err(WicError::PixelLimitExceeded {
+                width,
+                height,
+                pixels: pixels_u64,
+                max_pixels,
+            });
+        }
+        let orientation = read_orientation(&frame, &decoder);
+        let (icc_profile, _) = read_color_metadata(factory, &frame);
+        // SAFETY: `frame` is a valid initialized frame decode object.
+        let fmt =
+            unsafe { frame.GetPixelFormat() }.map_err(|e| map_wic_err("GetPixelFormat", e))?;
+
+        // SAFETY: `factory` is valid.
+        let converter = unsafe { factory.CreateFormatConverter() }
+            .map_err(|e| map_wic_err("CreateFormatConverter", e))?;
+
+        let is_float = fmt == GUID_WICPixelFormat64bppRGBAHalf
+            || fmt == GUID_WICPixelFormat64bppPRGBAHalf
+            || fmt == GUID_WICPixelFormat48bppRGBHalf
+            || fmt == GUID_WICPixelFormat128bppRGBAFloat
+            || fmt == GUID_WICPixelFormat128bppPRGBAFloat
+            || fmt == GUID_WICPixelFormat32bppRGBA1010102XR;
+        let is_wide_int = fmt == GUID_WICPixelFormat32bppRGBA1010102
+            || fmt == GUID_WICPixelFormat48bppRGB
+            || fmt == GUID_WICPixelFormat64bppRGBA;
+
+        let pixels = if is_float {
+            let stride = width
+                .checked_mul(16)
+                .ok_or(WicError::BufferOverflow { width, height })?;
+            let total = u32::try_from(u64::from(stride) * u64::from(height))
+                .map_err(|_| WicError::BufferOverflow { width, height })?;
+            // SAFETY: `converter` and `frame` are valid; static target GUID constant.
+            unsafe {
+                converter.Initialize(
+                    &frame,
+                    &GUID_WICPixelFormat128bppRGBAFloat,
+                    WICBitmapDitherTypeNone,
+                    None,
+                    0.0,
+                    WICBitmapPaletteTypeCustom,
+                )
+            }
+            .map_err(|e| map_wic_err("IWICFormatConverter::Initialize(128bppRGBAFloat)", e))?;
+            let mut raw = vec![0u8; total as usize];
+            // SAFETY: `raw` holds `stride * height` bytes matching 128bppRGBAFloat.
+            unsafe { converter.CopyPixels(std::ptr::null(), stride, &mut raw) }
+                .map_err(|e| map_wic_err("CopyPixels(128bppRGBAFloat)", e))?;
+            let floats = raw
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|&b| f32::from_le_bytes(b))
+                .collect();
+            WicHdrPixels::RgbaF32(floats)
+        } else if is_wide_int {
+            let stride = width
+                .checked_mul(8)
+                .ok_or(WicError::BufferOverflow { width, height })?;
+            let total = u32::try_from(u64::from(stride) * u64::from(height))
+                .map_err(|_| WicError::BufferOverflow { width, height })?;
+            // SAFETY: `converter` and `frame` are valid; static target GUID constant.
+            unsafe {
+                converter.Initialize(
+                    &frame,
+                    &GUID_WICPixelFormat64bppRGBA,
+                    WICBitmapDitherTypeNone,
+                    None,
+                    0.0,
+                    WICBitmapPaletteTypeCustom,
+                )
+            }
+            .map_err(|e| map_wic_err("IWICFormatConverter::Initialize(64bppRGBA)", e))?;
+            let mut raw = vec![0u8; total as usize];
+            // SAFETY: `raw` holds `stride * height` bytes matching 64bppRGBA.
+            unsafe { converter.CopyPixels(std::ptr::null(), stride, &mut raw) }
+                .map_err(|e| map_wic_err("CopyPixels(64bppRGBA)", e))?;
+            let words = raw
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&b| u16::from_le_bytes(b))
+                .collect();
+            WicHdrPixels::Rgba16(words)
+        } else {
+            let stride = width
+                .checked_mul(4)
+                .ok_or(WicError::BufferOverflow { width, height })?;
+            let total = u32::try_from(u64::from(stride) * u64::from(height))
+                .map_err(|_| WicError::BufferOverflow { width, height })?;
+            // SAFETY: `converter` and `frame` are valid; static target GUID constant.
+            unsafe {
+                converter.Initialize(
+                    &frame,
+                    &GUID_WICPixelFormat32bppRGBA,
+                    WICBitmapDitherTypeNone,
+                    None,
+                    0.0,
+                    WICBitmapPaletteTypeCustom,
+                )
+            }
+            .map_err(|e| map_wic_err("IWICFormatConverter::Initialize(32bppRGBA)", e))?;
+            let mut raw = vec![0u8; total as usize];
+            // SAFETY: `raw` holds `stride * height` bytes matching 32bppRGBA.
+            unsafe { converter.CopyPixels(std::ptr::null(), stride, &mut raw) }
+                .map_err(|e| map_wic_err("CopyPixels(32bppRGBA)", e))?;
+            WicHdrPixels::Rgba8(raw)
+        };
+
+        Ok(WicHdrFrame {
+            width,
+            height,
+            pixels,
+            orientation,
+            icc_profile,
+        })
+    })
+}
+
+/// Non-Windows stub returning [`WicError::UnsupportedPlatform`].
+#[cfg(not(windows))]
+pub fn decode_hdr_wic(_path: &Path, _max_pixels: u64) -> Result<WicHdrFrame, WicError> {
+    Err(WicError::UnsupportedPlatform)
+}
+
 /// Non-Windows stub returning [`WicError::UnsupportedPlatform`].
 #[cfg(not(windows))]
 pub fn decode_file_wic(
