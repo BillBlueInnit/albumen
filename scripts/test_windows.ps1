@@ -155,33 +155,45 @@ function Test-AlbumenWindowClose {
     }
 }
 
-$scanPhotos = Join-Path ([System.IO.Path]::GetTempPath()) ("albumen-close-photos-" + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Path $scanPhotos -Force | Out-Null
-try {
-    Add-Type -AssemblyName System.Drawing
-    $bitmap = [System.Drawing.Bitmap]::new(640, 480)
-    $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
-    $brush = [System.Drawing.SolidBrush]::new([System.Drawing.Color]::SteelBlue)
+# Every check runs, whatever happens to the ones before it, so one run tells everything.
+$failures = [System.Collections.Generic.List[string]]::new()
+function Invoke-Check {
+    param([string] $Name, [scriptblock] $Check)
+    try { & $Check } catch {
+        Write-Output "FAILED $Name`: $_"
+        $failures.Add("$Name`: $_")
+    }
+}
+
+Invoke-Check 'closing the window' {
+    $scanPhotos = Join-Path ([System.IO.Path]::GetTempPath()) ("albumen-close-photos-" + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $scanPhotos -Force | Out-Null
     try {
-        for ($i = 0; $i -lt 3000; $i++) {
-            $brush.Color = [System.Drawing.Color]::FromArgb(($i * 37) % 256, ($i * 73) % 256, ($i * 19) % 256)
-            $graphics.FillRectangle($brush, 0, 0, 640, 480)
-            $path = Join-Path $scanPhotos ('photo-{0:D4}.jpg' -f $i)
-            $bitmap.Save($path, [System.Drawing.Imaging.ImageFormat]::Jpeg)
+        Add-Type -AssemblyName System.Drawing
+        $bitmap = [System.Drawing.Bitmap]::new(640, 480)
+        $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+        $brush = [System.Drawing.SolidBrush]::new([System.Drawing.Color]::SteelBlue)
+        try {
+            for ($i = 0; $i -lt 3000; $i++) {
+                $brush.Color = [System.Drawing.Color]::FromArgb(($i * 37) % 256, ($i * 73) % 256, ($i * 19) % 256)
+                $graphics.FillRectangle($brush, 0, 0, 640, 480)
+                $path = Join-Path $scanPhotos ('photo-{0:D4}.jpg' -f $i)
+                $bitmap.Save($path, [System.Drawing.Imaging.ImageFormat]::Jpeg)
+            }
+        } finally {
+            $brush.Dispose()
+            $graphics.Dispose()
+            $bitmap.Dispose()
+        }
+
+        for ($i = 0; $i -lt 20; $i++) {
+            $scanRoot = if (($i % 2) -eq 1) { $scanPhotos } else { '' }
+            Test-AlbumenWindowClose -ScanRoot $scanRoot
+            Write-Output ("window close {0}/20 ok (scan={1})" -f ($i + 1), [bool]$scanRoot)
         }
     } finally {
-        $brush.Dispose()
-        $graphics.Dispose()
-        $bitmap.Dispose()
+        Remove-Item -LiteralPath $scanPhotos -Recurse -Force -ErrorAction SilentlyContinue
     }
-
-    for ($i = 0; $i -lt 20; $i++) {
-        $scanRoot = if (($i % 2) -eq 1) { $scanPhotos } else { '' }
-        Test-AlbumenWindowClose -ScanRoot $scanRoot
-        Write-Output ("window close {0}/20 ok (scan={1})" -f ($i + 1), [bool]$scanRoot)
-    }
-} finally {
-    Remove-Item -LiteralPath $scanPhotos -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 function Format-MeanRgb {
@@ -530,7 +542,7 @@ $f.Show()
     }
 }
 
-Test-AlbumenSpaceQuickLook -SourceExe $exe
+Invoke-Check 'Quick Look' { Test-AlbumenSpaceQuickLook -SourceExe $exe }
 
 if ($Benchmark) {
     $report = Invoke-AlbumenCheck -Options '--bench-grid' -ExpectedOutput 'bench-grid: .*avg_fps='
@@ -564,3 +576,5 @@ if ($env:ALBUMEN_ZOOM_FRAMES) {
         }
     }
 }
+
+if ($failures.Count -gt 0) { throw "$($failures.Count) checks failed:`n$($failures -join "`n")" }
