@@ -309,7 +309,8 @@ impl Surface {
         unsafe { GetClientRect(self.hwnd, &mut client)? };
         let Some([left, top, right, bottom]) = visible(view.photo, [client.right, client.bottom])
         else {
-            return self.hide();
+            // Panning back into view must not require a new decode.
+            return self.detach();
         };
         let size = [(right - left) as u32, (bottom - top) as u32];
         let place = [
@@ -480,6 +481,11 @@ impl Surface {
 
     /// Takes the photo off the window and gives its memory back.
     pub fn hide(&mut self) -> windows::core::Result<()> {
+        self.photo = None;
+        self.detach()
+    }
+
+    fn detach(&mut self) -> windows::core::Result<()> {
         // SAFETY: a visual without content shows nothing.
         unsafe {
             self.visual.SetContent(None)?;
@@ -633,7 +639,19 @@ mod tests {
         near(at(32, 40), [4. * white, 2. * white, white, 1.]);
         near(at(16, 16), [0.; 4]);
         near(at(48, 16), [2. * white, white, 0.5 * white, 0.5]);
+        drop((photo, scaled));
+        let offscreen = View {
+            photo: [80., 0., 64., 48.],
+            ..view.clone()
+        };
+        surface.draw(&offscreen).expect("off screen");
+        assert!(surface.swap_chain.is_none() && surface.photo.is_some());
+        surface.draw(&view).expect("back on screen");
+        assert!(surface.swap_chain.is_some());
         surface.hide().expect("hidden");
+        assert!(
+            surface.photo.is_none() && surface.scaled.is_none() && surface.swap_chain.is_none()
+        );
         drop(surface);
         // SAFETY: made by this thread above.
         unsafe { DestroyWindow(hwnd) }.expect("destroyed");
