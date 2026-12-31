@@ -238,10 +238,12 @@ fn run_window(
         join_events();
         return renderer_failed(opts, "window.show() failed", &err);
     }
+    tracing::info!(ms = started.elapsed().as_millis() as u64, "window shown");
     with_shell(|shell| {
         shell.window_shown();
         start_content(opts, shell);
     });
+    tracing::info!(ms = started.elapsed().as_millis() as u64, "content started");
     #[cfg(target_os = "macos")]
     follow_finder();
     let ipc = opts.is_normal_launch().then(start_ipc).flatten();

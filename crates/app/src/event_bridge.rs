@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 use albumen_core_api::{CoreEvent, PREVIEW_GENERATION};
 
@@ -17,6 +18,8 @@ use crate::shell::with_shell;
 
 const MAX_QUEUE_LEN: usize = 64;
 const MAX_DRAIN_PER_TICK: usize = 16;
+/// Several frames at once are missed by then, which has to be found and fixed.
+const NOTICEABLE: Duration = Duration::from_millis(100);
 
 #[derive(Debug)]
 pub(crate) struct EventBridge {
@@ -102,7 +105,12 @@ impl EventBridge {
     fn drain(self: &Arc<Self>) {
         let (batch, has_more) = self.next_batch();
         if !batch.is_empty() {
+            let started = Instant::now();
             with_shell(|shell| shell.apply_core_events(batch));
+            let took = started.elapsed();
+            if took >= NOTICEABLE {
+                tracing::warn!(ms = took.as_millis() as u64, "the window had to wait");
+            }
         }
         if has_more {
             self.wake();

@@ -111,6 +111,13 @@ function Test-AlbumenWindowClose {
                 $_.ProcessId -eq $process.Id -or $_.ParentProcessId -eq $process.Id -or $_.ExecutablePath -eq $runExe
             }
             Write-Output "Remaining processes:`n$($left | ForEach-Object { "  pid=$($_.ProcessId) ppid=$($_.ParentProcessId) name=$($_.Name)" })"
+            # What every thread is doing. The program knows where its symbols are.
+            $debugger = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\Debuggers\x64\cdb.exe'
+            if (Test-Path -LiteralPath $debugger) {
+                & $debugger -pv -p $process.Id -lines -c '~*kc 40; qd' 2>&1 | Select-Object -First 1200 | Write-Output
+            } else {
+                Write-Output "No debugger at $debugger"
+            }
             # The app writes down what it is waiting for.
             Write-Output "WM_CLOSE was accepted: $posted"
             Get-ChildItem -LiteralPath $runDir -Recurse -Filter '*.log' -ErrorAction SilentlyContinue | ForEach-Object {
