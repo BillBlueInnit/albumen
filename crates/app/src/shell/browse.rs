@@ -22,6 +22,7 @@ use crate::controllers::grid::image_from_pixels;
 use crate::format::{UiLocale, format_count_number, format_item_count};
 use crate::{
     AppView, AppWindow, CardItem, GridState, Library, LibraryDialog, NavItem, PeriodLevel,
+    SearchState,
 };
 
 /// Covers that stay loaded. More than any page shows at once.
@@ -250,8 +251,6 @@ impl AppShell {
     /// Opens the folder `level` steps below the overview of all folders.
     fn open_crumb(&self, level: i32) {
         let Some((root, dir)) = self.browse.folder() else {
-            // The only level above an album.
-            self.open_view(self.browse.view());
             return;
         };
         // The overview is missing from the path if there is only one folder.
@@ -342,6 +341,7 @@ impl AppShell {
             .map_or_else(Vec::new, |(root, dir)| grid.subfolders(*root, dir));
         let photos = grid.item_count();
         let favorites = grid.favorites_count();
+        let highest_rating = grid.highest_rating();
         let view = self.browse.view();
         // Without photos there is nothing to sum up.
         let level = match self.browse.spot.borrow().level {
@@ -382,6 +382,7 @@ impl AppShell {
             favorites,
             title: self.title(&albums, &roots, folder.as_ref()),
             crumbs: self.crumbs(&roots, folder.as_ref()),
+            highest_rating,
         };
         if view == AppView::Folders && self.browse.folder_count.get().is_none() {
             let count = self.count_folders();
@@ -463,12 +464,11 @@ impl AppShell {
         }
     }
 
-    /// Names of the folders above the open one, starting with the overview.
+    /// Names of the folders above the open one, starting with the overview. Albums have nothing
+    /// above them but the button that goes back.
     fn crumbs(&self, roots: &[FolderSummary], folder: Option<&(VolumeId, String)>) -> Vec<String> {
         let Some((root, dir)) = folder else {
-            let in_album = self.browse.album().is_some();
-            let albums = self.locale.get().pick("Albums", "相册").to_owned();
-            return in_album.then_some(albums).into_iter().collect();
+            return Vec::new();
         };
         let mut crumbs = Vec::new();
         if roots.len() != 1 {
@@ -521,6 +521,8 @@ impl AppShell {
         library.set_nav_albums(ModelRc::new(VecModel::from(nav_albums)));
         library.set_nav_folders(ModelRc::new(VecModel::from(nav_folders)));
         library.set_favorites_count(count_label(place.favorites).into());
+        ui.global::<SearchState>()
+            .set_highest_rating(place.highest_rating.into());
         library.set_title(place.title.into());
         library.set_crumbs(strings(place.crumbs));
         library.set_count_label(
@@ -938,6 +940,7 @@ struct Place {
     favorites: usize,
     title: String,
     crumbs: Vec<String>,
+    highest_rating: i8,
 }
 
 /// Whether `dir` is `folder` or somewhere below it. The root contains everything.

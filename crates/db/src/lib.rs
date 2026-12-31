@@ -39,7 +39,7 @@ pub use index::{
 pub use library::{LibraryDb, probe_library_schema_version};
 pub use live::LiveClip;
 pub use schema::{INDEX_SCHEMA_VERSION, LIBRARY_SCHEMA_VERSION};
-pub use search::{SearchFilter, search_items};
+pub use search::{SearchFilter, highest_rating, search_items};
 pub use writer::{DbWriteCmd, DbWriterHandle};
 
 /// Error returned by database operations (no `rusqlite` types leak publicly,

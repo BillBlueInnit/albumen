@@ -707,6 +707,11 @@ impl CoreHandle {
         self.snapshot().map_or((0, None), Snapshot::favorites)
     }
 
+    /// The most stars that a photo of the library has, 0 if none was ever rated.
+    pub fn highest_rating(&self) -> i8 {
+        self.snapshot().map_or(0, |library| library.highest_rating)
+    }
+
     /// The configured folders.
     pub fn root_folders(&self) -> Vec<FolderSummary> {
         self.snapshot()

@@ -190,6 +190,10 @@ impl GridController {
         self.core.as_ref().map_or(0, |core| core.favorites().0)
     }
 
+    pub(crate) fn highest_rating(&self) -> i8 {
+        self.core.as_ref().map_or(0, CoreHandle::highest_rating)
+    }
+
     pub(crate) fn root_folders(&self) -> Vec<FolderSummary> {
         let core = self.core.as_ref();
         core.map_or_else(Vec::new, CoreHandle::root_folders)
