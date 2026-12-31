@@ -70,9 +70,15 @@ impl FolderFiles {
             // Hardly visible in a picture of this size.
             short.saturating_mul(4) >= edge.saturating_mul(3)
         };
-        let stored = library
-            .zip(*known)
-            .and_then(|((thumbs, snapshot), known)| thumbs.stored(snapshot, known));
+        let stored = library.zip(*known).and_then(|((thumbs, snapshot), known)| {
+            thumbs.stored(
+                snapshot,
+                known,
+                edge,
+                &mut super::TileBuffers::default(),
+                || false,
+            )
+        });
         if stored.is_some() {
             return stored;
         }

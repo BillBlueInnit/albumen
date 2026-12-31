@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use albumen_db::{DbError, IndexReader, LibraryDb};
 use albumen_decode::{DecodeRequest, DecoderRegistry};
@@ -43,6 +43,11 @@ const ANCHOR_DAY_INDEX: i64 = days_from_civil(2026, 12, 27);
 const MIN_TARGET_PX: u16 = 1;
 const MAX_TARGET_PX: u16 = 2048;
 const MAX_WORKER_THREADS: usize = 16;
+// Extra threads only drain visible grid tiles. Keep the original limit on
+// full-size decodes, shell previews and videos opened from a folder.
+const GENERAL_WORKERS: usize = 2;
+const MAX_GRID_WORKERS: usize = 6;
+const RELEASE_AFTER: Duration = Duration::from_secs(1);
 const SLEEP_SLICE_MS: u64 = 2;
 const EVENT_CHANNEL_CAPACITY: usize = 32;
 const MAX_VISIBLE_QUEUE: usize = 512;
@@ -317,6 +322,8 @@ struct QueueState {
     shutdown: bool,
     visible: VecDeque<ThumbJob>,
     prefetch: VecDeque<ThumbJob>,
+    spare: Vec<TileBuffers>,
+    release_at: Option<Instant>,
 }
 
 /// Reads the pictures of a real library.
@@ -490,6 +497,9 @@ impl CoreHandle {
         Self::start(
             SyntheticConfig {
                 item_count: 0,
+                worker_threads: thread::available_parallelism()
+                    .map_or(GENERAL_WORKERS, |n| n.get().saturating_sub(1))
+                    .clamp(GENERAL_WORKERS, MAX_GRID_WORKERS),
                 simulated_decode_ms: 0,
                 ..Default::default()
             },
@@ -524,6 +534,8 @@ impl CoreHandle {
                 shutdown: false,
                 visible: VecDeque::new(),
                 prefetch: VecDeque::new(),
+                spare: Vec::new(),
+                release_at: None,
             }),
             cv: Condvar::new(),
         });
@@ -532,11 +544,12 @@ impl CoreHandle {
         let worker_count = config.worker_threads.clamp(1, MAX_WORKER_THREADS);
         let mut workers = Vec::with_capacity(worker_count);
         for worker_idx in 0..worker_count {
+            let grid_only = library.is_some() && workers.len() >= GENERAL_WORKERS;
             let shared_ref = Arc::clone(&shared);
             let tx_clone = tx.clone();
             let spawn_res = thread::Builder::new()
                 .name(format!("albumen-thumb-{worker_idx}"))
-                .spawn(move || worker_loop(shared_ref, tx_clone));
+                .spawn(move || worker_loop(shared_ref, tx_clone, grid_only));
             if let Ok(handle) = spawn_res {
                 workers.push(handle);
             }
@@ -978,35 +991,71 @@ impl Drop for CoreHandle {
     }
 }
 
-fn worker_loop(shared: Arc<SharedState>, tx: SyncSender<CoreEvent>) {
-    loop {
-        let job = {
-            let mut queue = shared.lock_queue();
-            loop {
-                if queue.shutdown {
-                    return;
-                }
-                // The viewer and the settings cover the grid, so what they show does not wait
-                // for tiles. During the first scan there can be hundreds of them.
-                if let Some(job) = queue.prefetch.pop_front_if(|job| {
-                    matches!(job.generation, PREVIEW_GENERATION | STRIP_GENERATION)
-                }) {
-                    break job;
-                }
-                // LIFO for `Visible` so newest viewport requests win immediately (ADR 0012).
-                if let Some(job) = queue.visible.pop_back() {
-                    break job;
-                }
-                if let Some(job) = queue.prefetch.pop_front() {
-                    break job;
-                }
-                queue = match shared.cv.wait(queue) {
-                    Ok(guard) => guard,
-                    Err(poisoned) => poisoned.into_inner(),
-                };
-            }
-        };
+impl QueueState {
+    fn take_job(&mut self, grid_only: bool) -> Option<ThumbJob> {
+        if grid_only {
+            return self.visible.pop_back_if(|job| {
+                !FolderFiles::is_file(job.item_id)
+                    && u32::from(job.target_px) <= ThumbTier::GRID_SHORT_EDGE
+            });
+        }
+        // The viewer and settings cover the grid. Give them priority over
+        // visible tiles, then serve newer viewports first (ADR 0012).
+        self.prefetch
+            .pop_front_if(|job| matches!(job.generation, PREVIEW_GENERATION | STRIP_GENERATION))
+            .or_else(|| self.visible.pop_back())
+            .or_else(|| self.prefetch.pop_front())
+    }
+}
 
+fn next_job(shared: &SharedState, grid_only: bool, buffers: &mut TileBuffers) -> Option<ThumbJob> {
+    let mut queue = shared.lock_queue();
+    loop {
+        if queue.shutdown {
+            return None;
+        }
+        if let Some(job) = queue.take_job(grid_only) {
+            if buffers.frame.capacity() == 0
+                && let Some(spare) = queue.spare.pop()
+            {
+                *buffers = spare;
+            }
+            return Some(job);
+        }
+        // Pool scratch buffers only between bursts. One sleeper frees the
+        // entire pool outside the UI lock, then all sleep without a timer.
+        if buffers.frame.capacity() != 0 {
+            queue.spare.push(std::mem::take(buffers));
+            queue.release_at = Some(Instant::now() + RELEASE_AFTER);
+        }
+        if let Some(deadline) = queue.release_at {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                queue.release_at = None;
+                let spare = std::mem::take(&mut queue.spare);
+                drop(queue);
+                drop(spare);
+                crate::return_unused_memory();
+                queue = shared.lock_queue();
+            } else {
+                queue = shared
+                    .cv
+                    .wait_timeout(queue, remaining)
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .0;
+            }
+        } else {
+            queue = shared
+                .cv
+                .wait(queue)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+}
+
+fn worker_loop(shared: Arc<SharedState>, tx: SyncSender<CoreEvent>, grid_only: bool) {
+    let mut buffers = TileBuffers::default();
+    while let Some(job) = next_job(&shared, grid_only, &mut buffers) {
         if shared.is_stale(job.generation) {
             shared.stale_dropped_count.fetch_add(1, Ordering::Relaxed);
             continue;
@@ -1058,7 +1107,12 @@ fn worker_loop(shared: Arc<SharedState>, tx: SyncSender<CoreEvent>) {
             let picture = files.load(library, job.item_id, u32::from(job.target_px));
             loaded(picture.and_then(|picture| fit_to_job(picture, job)))
         } else if let Some(thumbs) = &shared.thumbs {
-            loaded(thumbs.load(&shared.newest(), job))
+            let picture = thumbs.load(&shared.newest(), job, &mut buffers, &shared);
+            // A damaged pack or a panorama must not permanently grow each worker.
+            if buffers.frame.capacity() > 512 * 1024 || buffers.pixels.capacity() > 1024 * 1024 {
+                buffers = TileBuffers::default();
+            }
+            loaded(picture)
         } else {
             CoreEvent::ThumbnailReady(generate_synthetic_thumbnail(
                 job.item_id,
@@ -1101,23 +1155,41 @@ fn fit_to_job(
     })
 }
 
+#[derive(Default)]
+struct TileBuffers {
+    frame: Vec<u8>,
+    pixels: Vec<u8>,
+}
+
 impl LibraryThumbs {
-    fn load(&self, library: &Snapshot, job: ThumbJob) -> Option<ThumbnailPixels> {
+    fn load(
+        &self,
+        library: &Snapshot,
+        job: ThumbJob,
+        buffers: &mut TileBuffers,
+        shared: &SharedState,
+    ) -> Option<ThumbnailPixels> {
         let edge = u32::from(job.target_px);
-        let sharper = || {
-            if edge <= ThumbTier::GRID_SHORT_EDGE {
-                return None;
-            }
-            self.decode_original(library.quick_source(job.item_id)?, edge)
-        };
-        let picture = match sharper() {
-            Some(image) => image,
-            None => self.stored(library, job.item_id)?,
-        };
+        if edge > ThumbTier::GRID_SHORT_EDGE
+            && let Some(source) = library.quick_source(job.item_id)
+            && let Some(image) = self.decode_original(source, edge)
+        {
+            return fit_to_job(image, job);
+        }
+        let canceled =
+            || shared.is_stale(job.generation) || shared.shutdown_flag.load(Ordering::Acquire);
+        let picture = self.stored(library, job.item_id, edge, buffers, canceled)?;
         fit_to_job(picture, job)
     }
 
-    fn stored(&self, library: &Snapshot, id: model::FileId) -> Option<(u32, u32, Vec<u8>)> {
+    fn stored(
+        &self,
+        library: &Snapshot,
+        id: model::FileId,
+        edge: u32,
+        buffers: &mut TileBuffers,
+        canceled: impl Fn() -> bool,
+    ) -> Option<(u32, u32, Vec<u8>)> {
         match library.thumb_source(id)? {
             ThumbSource::System(path) => {
                 let edge = ThumbTier::GRID_SHORT_EDGE;
@@ -1138,17 +1210,35 @@ impl LibraryThumbs {
                 }
             }
             ThumbSource::Pack(location) => {
-                let bytes = self.packs.read(location).ok()?;
-                let request =
-                    DecodeRequest::from_bytes(bytes, model::ImageFormat::Jpeg, MAX_STORED_PIXELS);
-                let image = self.decoders.decode(&request).ok()?;
-                let mut rgba = image.rgba;
+                let bytes = self.packs.read_into(location, &mut buffers.frame).ok()?;
+                if canceled() {
+                    return None;
+                }
+                // Leave room for cover_size to round the long edge up by one.
+                let mut image = albumen_decode::JpegDecoder::thumbnail(
+                    bytes,
+                    MAX_STORED_PIXELS,
+                    edge + 1,
+                    std::mem::take(&mut buffers.pixels),
+                )
+                .ok()?;
+                if canceled() {
+                    return None;
+                }
                 albumen_thumb::color::to_display(
-                    &mut rgba,
+                    &mut image.rgba,
                     image.icc_profile.as_deref(),
                     image.color_hint,
                 );
-                Some((image.width, image.height, rgba))
+                let target =
+                    albumen_thumb::cover_size(image.source_size.0, image.source_size.1, edge);
+                let size = (image.width, image.height);
+                if target == size {
+                    return Some((size.0, size.1, image.rgba));
+                }
+                buffers.pixels = image.rgba;
+                let rgba = albumen_thumb::downscale_rgba(size, &buffers.pixels, target).ok()?;
+                Some((target.0, target.1, rgba))
             }
         }
     }

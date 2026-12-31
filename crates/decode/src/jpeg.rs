@@ -8,7 +8,7 @@ use albumen_model::{DecodeErrorKind, ImageFormat, Orientation};
 use zune_jpeg::zune_core::bytestream::{ZByteReaderTrait, ZCursor};
 use zune_jpeg::zune_core::colorspace::ColorSpace;
 use zune_jpeg::zune_core::options::DecoderOptions;
-use zune_jpeg::{JpegDecoder as ZuneJpegDecoder, ScanlineReadStatus, ScanlineStatus};
+use zune_jpeg::{JpegDecoder as ZuneJpegDecoder, JpegScale, ScanlineReadStatus, ScanlineStatus};
 
 use crate::{
     DecodeError, DecodeRequest, DecodedImage, Decoder, MAX_ICC_BYTES, cap_icc_profile,
@@ -224,6 +224,28 @@ fn decode_stream<R: ZByteReaderTrait>(
     reader: R,
     max_pixels: u64,
 ) -> Result<DecodedImage, DecodeError> {
+    decode_buffer(reader, max_pixels, 0, Vec::new())
+}
+
+impl JpegDecoder {
+    /// Decode an upright packed JPEG into a worker-owned buffer. Reject oversized
+    /// coded dimensions before attempting any reduced decode.
+    pub fn thumbnail(
+        bytes: &[u8],
+        max_pixels: u64,
+        edge: u32,
+        scratch: Vec<u8>,
+    ) -> Result<DecodedImage, DecodeError> {
+        decode_buffer(ZCursor::new(bytes), max_pixels, edge, scratch)
+    }
+}
+
+fn decode_buffer<R: ZByteReaderTrait>(
+    reader: R,
+    max_pixels: u64,
+    edge: u32,
+    mut scratch: Vec<u8>,
+) -> Result<DecodedImage, DecodeError> {
     let mut decoder = ZuneJpegDecoder::new_with_options(reader, options());
 
     decoder
@@ -253,17 +275,43 @@ fn decode_stream<R: ZByteReaderTrait>(
         )
     })?;
 
-    let pixels = decoder
-        .decode()
-        .map_err(|err| DecodeError::new(DecodeErrorKind::CorruptData, err.to_string()))?;
-
-    let rgba = pixels_to_rgba(output_colorspace, pixels, pixel_count, width, height)?;
+    let source_size = (width, height);
+    let (width, height, rgba) = if edge > 0 && output_colorspace == ColorSpace::RGBA {
+        let short = width.min(height);
+        let scale = if short >= edge.saturating_mul(4) {
+            Some(JpegScale::Quarter)
+        } else if short >= edge.saturating_mul(2) {
+            Some(JpegScale::Half)
+        } else {
+            None
+        };
+        if let Some(scale) = scale
+            && let Some((w, h)) = decoder.scaled_dimensions(scale)
+        {
+            scratch.resize(w * h * 4, 0);
+            decoder
+                .decode_scaled_into(scale, &mut scratch)
+                .map_err(corrupt)?;
+            (w as u32, h as u32, scratch)
+        } else {
+            scratch.resize(pixel_count * 4, 0);
+            decoder.decode_into(&mut scratch).map_err(corrupt)?;
+            (width, height, scratch)
+        }
+    } else {
+        let pixels = decoder.decode().map_err(corrupt)?;
+        (
+            width,
+            height,
+            pixels_to_rgba(output_colorspace, pixels, pixel_count, width, height)?,
+        )
+    };
 
     let color_hint = derive_color_hint(icc_profile.as_deref(), false);
     Ok(DecodedImage {
         width,
         height,
-        source_size: (width, height),
+        source_size,
         rgba,
         orientation,
         icc_profile,

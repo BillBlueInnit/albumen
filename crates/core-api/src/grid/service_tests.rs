@@ -794,3 +794,49 @@ fn an_unplugged_drive_is_away_and_a_former_folder_is_not() {
     volume.mount_point.clear();
     assert!(!super::service::is_away(&volume));
 }
+
+#[test]
+fn reduced_pack_decodes_keep_odd_cover_sizes_and_reject_oversized_sources() {
+    let (w, h) = (513, 383);
+    let jpeg = make_jpeg(w, h);
+    let decode = |edge, scratch| {
+        albumen_decode::JpegDecoder::thumbnail(&jpeg, MAX_STORED_PIXELS, edge, scratch).unwrap()
+    };
+    let mut scratch = Vec::with_capacity((w * h * 4) as usize);
+    let capacity = scratch.capacity();
+    for (edge, size) in [(80, (129, 96)), (160, (257, 192)), (193, (513, 383))] {
+        let image = decode(edge, scratch);
+        assert_eq!(image.source_size, (w, h));
+        assert_eq!((image.width, image.height), size);
+        assert_eq!(image.rgba.capacity(), capacity);
+        assert_eq!(image.rgba.len(), (size.0 * size.1 * 4) as usize);
+        assert!(image.rgba.chunks_exact(4).all(|px| px[3] == 255));
+        scratch = image.rgba;
+    }
+    assert!(albumen_decode::JpegDecoder::thumbnail(&jpeg, 100, 80, scratch).is_err());
+
+    let dir = TempDir::new().unwrap();
+    let photos = dir.path().join("photos");
+    fs::create_dir(&photos).unwrap();
+    write_bytes(&photos.join("odd.jpg"), &jpeg);
+    let paths = EnginePaths::new(dir.path().join("data"), dir.path().join("cache"));
+    let (mut handle, events) = CoreHandle::start_library(config(&paths, &[&photos]));
+    assert!(!wait_for_scan(&mut handle, &events));
+    for edge in [80, 160, 191, 192, 384] {
+        handle.send(CoreCommand::RequestThumbnails {
+            generation: u64::from(edge),
+            tier: ThumbTier::Grid,
+            target_px: edge,
+            visible: handle.query_item_ids(0, 1),
+            prefetch: Vec::new(),
+        });
+        let CoreEvent::ThumbnailReady(image) = events.recv_timeout(TIMEOUT).unwrap() else {
+            panic!("no tile")
+        };
+        assert_eq!(
+            (image.width, image.height),
+            albumen_thumb::cover_size(w, h, u32::from(edge))
+        );
+    }
+    handle.shutdown();
+}
