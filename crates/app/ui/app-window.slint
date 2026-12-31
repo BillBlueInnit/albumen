@@ -542,7 +542,7 @@ export component AppWindow inherits Window {
     }
     editor := PhotoEditor {
         enabled: EditState.open && !root.asking;
-        private property <bool> writes-on-backdrop: self.present;
+        private property <bool> writes-on-backdrop: self.present && viewer.info-gone;
         changed writes-on-backdrop => { Theme.on-backdrop = self.writes-on-backdrop; }
     }
     if Metrics.windows-chrome && !ViewerState.fullscreen : WindowButtons {

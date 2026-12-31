@@ -31,7 +31,8 @@ export component PeekPanel inherits Rectangle {
     // It covers the tile at first and stays centered on it.
     private property <float> smallest: max(root.source-w / max(1px, root.panel-w), root.source-h / max(1px, root.panel-h));
     private property <float> grown: root.smallest + (1 - root.smallest) * root.morph;
-    private property <float> drawn: Metrics.software ? root.grown : 1;
+    // The software renderer cannot scale, so there everything on the panel has to be this small.
+    out property <float> drawn: Metrics.software ? root.grown : 1;
     // A photo is wider or higher than its square tile, which shows only the middle. So the panel
     // is cut to the shape of the tile. Otherwise its ends would lie beside the tile until they
     // vanish with the last frame.
@@ -126,10 +127,11 @@ export component QuickView inherits Rectangle {
                 height: parent.height;
                 image-fit: cover;
             }
-            // It would hide most of the photo while that is still as small as its tile.
+            // It would hide most of the photo while that is still as small as its tile. A very
+            // wide panorama has no room for it at all.
             Glass {
                 interactive: false;
-                opacity: clamp(look.opened * 2 - 1, 0, 1);
+                opacity: root.target-h < 64px ? 0 : clamp(look.opened * 2 - 1, 0, 1);
                 visible: self.opacity > 0.01;
                 x: 8px;
                 y: 8px;

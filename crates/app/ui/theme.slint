@@ -152,7 +152,9 @@ export global Theme {
         : dark ? #ffffff : #1a1a1a;
     // Active secondary text maps to hc-window-text in High Contrast; reserve
     // hc-gray-text (COLOR_GRAYTEXT) strictly for disabled controls (`text-disabled`).
+    // On the grey backdrop itself, muted text could hardly be read.
     out property <color> text-secondary: high-contrast ? hc-window-text
+        : root.on-backdrop && root.viewer-background == ViewerBackground.grey ? #ffffff
         : dark ? #c5c5c5 : #5c5c5c;
     out property <color> text-disabled: high-contrast ? hc-gray-text
         : dark ? #787878 : #8a8a8a;

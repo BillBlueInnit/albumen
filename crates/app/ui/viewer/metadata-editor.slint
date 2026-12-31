@@ -292,6 +292,8 @@ export component MetadataEditor inherits FocusScope {
         }
         root.had-columns = self.asked-columns;
     }
+    private property <int> field-count: MetaState.fields.length;
+    changed field-count => { root.glides = false; }
     glided := Timer { interval: 500ms; running: root.glides; triggered => { root.glides = false; } }
 
     // There are about a hundred fields. Making all of them at once takes longer than a frame, so

@@ -52,34 +52,34 @@ export component AlbumPeek inherits Rectangle {
         expand => { Peek.expand(0px, 0px, 0px, 0px); }
         Rectangle { background: Theme.surface; }
         title := Text {
-            x: 16px;
-            height: 48px;
+            x: 16px * look.drawn;
+            height: 48px * look.drawn;
             y: 0px;
-            width: min(self.preferred-width, max(0px, look.content-w - 32px - count.preferred-width - 10px));
+            width: min(self.preferred-width, max(0px, look.content-w - count.preferred-width - 42px * look.drawn));
             text: AlbumLook.title;
             color: Theme.text-primary;
             font-family: Metrics.font-family;
-            font-size: 16px;
+            font-size: 16px * look.drawn;
             font-weight: 600;
             vertical-alignment: center;
             overflow: elide;
         }
         count := Text {
-            x: title.x + title.width + 10px;
+            x: title.x + title.width + 10px * look.drawn;
             y: 0px;
-            height: 48px;
+            height: 48px * look.drawn;
             text: AlbumLook.count;
             color: Theme.text-secondary;
             font-family: Metrics.font-family;
-            font-size: Metrics.font-size-caption;
+            font-size: Metrics.font-size-caption * look.drawn;
             vertical-alignment: center;
         }
         for picture[index] in AlbumLook.pictures : Rectangle {
             private property <bool> stands-for-more: AlbumLook.more != "" && index == AlbumLook.pictures.length - 1;
-            x: root.gap + mod(index, root.columns) * (root.cell + root.gap);
-            y: 48px + floor(index / root.columns) * (root.cell + root.gap);
-            width: root.cell;
-            height: root.cell;
+            x: (root.gap + mod(index, root.columns) * (root.cell + root.gap)) * look.drawn;
+            y: (48px + floor(index / root.columns) * (root.cell + root.gap)) * look.drawn;
+            width: root.cell * look.drawn;
+            height: root.cell * look.drawn;
             Rectangle {
                 clip: true;
                 background: Theme.placeholder;
@@ -95,10 +95,10 @@ export component AlbumPeek inherits Rectangle {
             }
             RoundCorners { ground: Theme.surface; }
             if picture.is-video && !self.stands-for-more : Glyph {
-                x: parent.width - self.width - 8px;
-                y: 8px;
-                width: 14px;
-                height: 14px;
+                x: parent.width - self.width - 8px * look.drawn;
+                y: 8px * look.drawn;
+                width: 14px * look.drawn;
+                height: 14px * look.drawn;
                 name: "play";
                 ink: Theme.badge-foreground;
             }
@@ -106,7 +106,7 @@ export component AlbumPeek inherits Rectangle {
                 text: AlbumLook.more;
                 color: Theme.badge-foreground;
                 font-family: Metrics.font-family;
-                font-size: 18px;
+                font-size: 18px * look.drawn;
                 font-weight: 600;
             }
         }
