@@ -131,37 +131,79 @@ pub fn rename_folder(
 ) -> Result<std::path::PathBuf, crate::EditError> {
     use crate::EditError::{InvalidName, Storage};
     use crate::settings::{load_settings, save_settings};
+    use std::path::Component;
     let old = &album.path;
     if !directory_name(name) || old.file_name().is_none() {
         return Err(InvalidName);
     }
-    if album.offline
-        || !old.starts_with(&album.root)
-        || !safe_ancestors(&old.join("child"))
-        || config.starts_with(old)
-        || crate::metadata_api::probe_is_cloud_placeholder(old).unwrap_or(true)
+    if album.offline {
+        return Err(Storage);
+    }
+    let real_root = albumen_scan::resolve_user_root(&album.root).map_err(|_| Storage)?;
+    let rel = old
+        .strip_prefix(&album.root)
+        .or_else(|_| old.strip_prefix(&real_root))
+        .map_err(|_| Storage)?;
+    if !rel.components().all(|c| matches!(c, Component::Normal(_))) {
+        return Err(Storage);
+    }
+    let real_old = if rel.as_os_str().is_empty() {
+        real_root.clone()
+    } else {
+        real_root.join(rel)
+    };
+    if real_old.file_name().is_none() {
+        return Err(Storage);
+    }
+    let config_abs = std::path::absolute(config).map_err(|_| Storage)?;
+    let config_resolved = std::fs::canonicalize(&config_abs)
+        .ok()
+        .map(albumen_scan::strip_verbatim_prefix)
+        .or_else(|| albumen_scan::resolve_path_lexical(&config_abs))
+        .unwrap_or(config_abs);
+    if config_resolved.starts_with(&real_old)
+        || !safe_ancestors(&real_old.join("child"))
+        || crate::metadata_api::probe_is_cloud_placeholder(&real_old).unwrap_or(true)
     {
         return Err(Storage);
     }
+    let resolve_root = |path: &Path| {
+        albumen_scan::resolve_user_root(path)
+            .ok()
+            .or_else(|| albumen_scan::resolve_path_lexical(path))
+    };
     let mut settings = load_settings(config).map_err(|_| Storage)?.settings;
-    if !settings.library_roots.contains(&album.root) {
+    if !settings
+        .library_roots
+        .iter()
+        .any(|p| p == &real_root || resolve_root(p).as_ref() == Some(&real_root))
+    {
         return Err(Storage);
     }
-    let new = old.with_file_name(name);
-    if old == &new {
+    let new = real_old.with_file_name(name);
+    if real_old == new {
         return Ok(new);
     }
     if new.try_exists().map_err(|_| Storage)?
-        || settings
-            .library_roots
-            .iter()
-            .any(|p| p == &new || p.starts_with(&new))
+        || settings.library_roots.iter().any(|p| {
+            let resolved = resolve_root(p);
+            p == &new
+                || p.starts_with(&new)
+                || resolved
+                    .as_ref()
+                    .is_some_and(|rp| rp == &new || rp.starts_with(&new))
+        })
     {
         return Err(crate::EditError::NameTaken);
     }
     let previous = settings.library_roots.clone();
     for root in &mut settings.library_roots {
-        if let Ok(suffix) = root.strip_prefix(old) {
+        let candidate = resolve_root(root);
+        if let Some(suffix) = candidate
+            .as_deref()
+            .and_then(|rp| rp.strip_prefix(&real_old).ok())
+            .or_else(|| root.strip_prefix(&real_old).ok())
+        {
             *root = if suffix.as_os_str().is_empty() {
                 new.clone()
             } else {
@@ -169,9 +211,9 @@ pub fn rename_folder(
             };
         }
     }
-    rename_exclusive(old, &new)?;
+    rename_exclusive(&real_old, &new)?;
     if previous != settings.library_roots && save_settings(config, &settings).is_err() {
-        if rename_exclusive(&new, old).is_err() {
+        if rename_exclusive(&new, &real_old).is_err() {
             return Err(crate::EditError::Recovery);
         }
         return Err(Storage);
@@ -345,6 +387,97 @@ mod tests {
         ));
         assert!(matches!(
             AlbumsService::move_items_to_recycle_bin(&[&tmp.path().join("missing.jpg")]),
+            Err(AlbumsError::NotRecyclable)
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rename_and_recycle_handle_symlinked_roots_and_block_interior_symlinks() {
+        use crate::settings::{AppSettings, load_settings, save_settings};
+        use std::os::unix::fs::symlink;
+
+        let tmp_dir = TempDir::new().unwrap();
+        let base = tmp_dir.path().canonicalize().unwrap();
+        let real_parent = base.join("real-parent");
+        let real_root = real_parent.join("trip");
+        let outside = base.join("outside");
+        fs::create_dir_all(real_root.join("day")).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::File::create(real_root.join("day/picture.jpg")).unwrap();
+        fs::File::create(outside.join("secret.jpg")).unwrap();
+
+        let anc_link = base.join("anc-link");
+        symlink(&real_parent, &anc_link).unwrap();
+        let root_link = anc_link.join("trip");
+        symlink(&outside, real_root.join("evil_dir")).unwrap();
+        symlink(outside.join("secret.jpg"), real_root.join("evil.jpg")).unwrap();
+
+        // Config saved with symlinked root path still matches rename via real or symlink root.
+        let config = base.join("config.toml");
+        let mut settings = AppSettings::default();
+        settings.library_roots.push(root_link.clone());
+        save_settings(&config, &settings).unwrap();
+
+        // Config residing inside the renamed folder behind a symlink is still rejected.
+        let inside_config = root_link.join("day/config.toml");
+        save_settings(&inside_config, &settings).unwrap();
+        let root_album = crate::AlbumSummary {
+            root: root_link.clone(),
+            path: root_link.clone(),
+            name: "trip".into(),
+            offline: false,
+            id: 1,
+            count: 1,
+            cover: None,
+        };
+        assert_eq!(
+            rename_folder(&root_album, "blocked", &inside_config),
+            Err(crate::EditError::Storage)
+        );
+        fs::remove_file(real_root.join("day/config.toml")).unwrap();
+
+        // Interior symlink album and child under interior symlink are rejected.
+        for bad_path in [root_link.join("evil_dir"), real_root.join("evil_dir/sub")] {
+            let bad_album = crate::AlbumSummary {
+                root: root_link.clone(),
+                path: bad_path,
+                name: "evil".into(),
+                offline: false,
+                id: 2,
+                count: 0,
+                cover: None,
+            };
+            assert_eq!(
+                rename_folder(&bad_album, "escaped", &config),
+                Err(crate::EditError::Storage)
+            );
+        }
+
+        // Rename root via symlink path moves the real directory and updates config.toml cleanly.
+        let expected_new = real_parent.join("journey");
+        assert_eq!(
+            rename_folder(&root_album, "journey", &config),
+            Ok(expected_new.clone())
+        );
+        assert!(expected_new.join("day/picture.jpg").is_file());
+        assert_eq!(
+            load_settings(&config).unwrap().settings.library_roots,
+            vec![expected_new.clone()]
+        );
+
+        // Unrooted recycle rejects symlinked file and symlinked ancestor.
+        let new_link = anc_link.join("journey");
+        assert!(matches!(
+            AlbumsService::move_items_to_recycle_bin(&[&expected_new.join("evil.jpg")]),
+            Err(AlbumsError::NotRecyclable)
+        ));
+        assert!(matches!(
+            AlbumsService::move_items_to_recycle_bin(&[&expected_new.join("evil_dir/secret.jpg")]),
+            Err(AlbumsError::NotRecyclable)
+        ));
+        assert!(matches!(
+            AlbumsService::move_items_to_recycle_bin(&[&new_link.join("day/picture.jpg")]),
             Err(AlbumsError::NotRecyclable)
         ));
     }

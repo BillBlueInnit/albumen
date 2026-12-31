@@ -201,7 +201,7 @@ pub fn load_settings(path: &Path) -> Result<SettingsLoadOutcome, SettingsError> 
         Err(err) => return Err(SettingsError::Io(err)),
     };
 
-    let settings: AppSettings =
+    let mut settings: AppSettings =
         toml::from_str(&raw).map_err(|err| SettingsError::Parse(err.to_string()))?;
 
     if settings.schema_version > SETTINGS_SCHEMA_VERSION {
@@ -211,10 +211,22 @@ pub fn load_settings(path: &Path) -> Result<SettingsLoadOutcome, SettingsError> 
         });
     }
 
+    strip_verbatim_paths(&mut settings);
+
     Ok(SettingsLoadOutcome {
         settings,
         was_missing: false,
     })
+}
+
+fn strip_verbatim_paths(settings: &mut AppSettings) {
+    for root in &mut settings.library_roots {
+        let taken = std::mem::take(root);
+        *root = albumen_scan::strip_verbatim_prefix(taken);
+    }
+    if let Some(cache_dir) = settings.custom_cache_dir.take() {
+        settings.custom_cache_dir = Some(albumen_scan::strip_verbatim_prefix(cache_dir));
+    }
 }
 
 /// Atomically persists `settings` to `path` via sibling temp file -> `sync_all`
@@ -242,8 +254,10 @@ pub fn save_settings(path: &Path, settings: &AppSettings) -> Result<(), Settings
         });
     }
 
-    let serialized = toml::to_string_pretty(settings)
-        .map_err(|err| SettingsError::Serialize(err.to_string()))?;
+    let mut clean = settings.clone();
+    strip_verbatim_paths(&mut clean);
+    let serialized =
+        toml::to_string_pretty(&clean).map_err(|err| SettingsError::Serialize(err.to_string()))?;
 
     let parent = parent_dir_for(path);
     fs::create_dir_all(parent)?;
@@ -426,5 +440,64 @@ future_threshold = 42
         assert_ne!(p1, p2);
         drop((f1, f2));
         assert!(p1.exists() && p2.exists());
+    }
+
+    #[test]
+    fn load_and_save_strip_verbatim_prefixes_without_touching_offline_or_volume_paths() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let path = tmp.path().join("config.toml");
+        let raw = r#"
+schema_version = 1
+library_roots = [
+    '\\?\C:\OfflinePhotos',
+    '\\?\unc\server\share\Family',
+    '\\?\Volume{01234567-89ab-cdef-0123-456789abcdef}\',
+]
+custom_cache_dir = '\\?\D:\AlbumenCache'
+"#;
+        write_raw(&path, raw);
+
+        let loaded = load_settings(&path).expect("load").settings;
+        assert_eq!(
+            loaded.library_roots,
+            vec![
+                PathBuf::from(r"C:\OfflinePhotos"),
+                PathBuf::from(r"\\server\share\Family"),
+                PathBuf::from(r"\\?\Volume{01234567-89ab-cdef-0123-456789abcdef}\"),
+            ]
+        );
+        assert_eq!(
+            loaded.custom_cache_dir,
+            Some(PathBuf::from(r"D:\AlbumenCache"))
+        );
+
+        let mut dirty = AppSettings {
+            library_roots: vec![
+                PathBuf::from(r"\\?\E:\Trip"),
+                PathBuf::from(r"\\?\UNC\nas\pics\2026"),
+                PathBuf::from(r"\\.\pipe\keep"),
+            ],
+            custom_cache_dir: Some(PathBuf::from(r"\\?\F:\Cache")),
+            ..AppSettings::default()
+        };
+        save_settings(&path, &dirty).expect("save");
+        let saved_text = fs::read_to_string(&path).expect("read saved");
+        assert!(!saved_text.contains(r"\\?\E:\Trip"));
+        assert!(!saved_text.contains(r"\\?\UNC\nas"));
+        assert!(!saved_text.contains(r"\\?\F:\Cache"));
+        assert!(saved_text.contains(r"\\.\pipe\keep"));
+
+        // Caller struct stays unchanged; reload yields stripped paths.
+        dirty.library_roots.clear();
+        let reloaded = load_settings(&path).expect("reload").settings;
+        assert_eq!(
+            reloaded.library_roots,
+            vec![
+                PathBuf::from(r"E:\Trip"),
+                PathBuf::from(r"\\nas\pics\2026"),
+                PathBuf::from(r"\\.\pipe\keep"),
+            ]
+        );
+        assert_eq!(reloaded.custom_cache_dir, Some(PathBuf::from(r"F:\Cache")));
     }
 }

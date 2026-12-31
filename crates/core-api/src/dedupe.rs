@@ -173,22 +173,46 @@ impl DedupeService {
                 .next()
                 .unwrap_or(&normalized)
                 .to_owned();
-            let mount = Path::new(&vol.mount_point);
+            if vol.mount_point.contains('\0') {
+                return Err(EngineError::InvalidArgument(
+                    "invalid volume root".to_owned(),
+                ));
+            }
+            let mount = albumen_scan::strip_verbatim_prefix(PathBuf::from(&vol.mount_point));
             if !mount.is_absolute()
                 || mount
                     .components()
                     .any(|c| matches!(c, std::path::Component::ParentDir))
-                || vol.mount_point.contains('\0')
             {
                 return Err(EngineError::InvalidArgument(
                     "invalid volume root".to_owned(),
                 ));
             }
-            let path = mount.join(safe_rel);
-            let is_online = vol.is_online
+            let (path, root_usable) = match albumen_scan::resolve_user_root(&mount) {
+                Ok(real_mount) => (real_mount.join(safe_rel), true),
+                Err(_) => (mount.join(safe_rel), false),
+            };
+            let leaf_safe = !root_usable
+                || match std::fs::symlink_metadata(&path) {
+                    Ok(meta) => {
+                        #[cfg(windows)]
+                        let reparse = {
+                            use std::os::windows::fs::MetadataExt;
+                            meta.file_attributes() & 0x0400 != 0
+                        };
+                        #[cfg(not(windows))]
+                        let reparse = false;
+                        meta.is_file() && !meta.file_type().is_symlink() && !reparse
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => true,
+                    Err(_) => false,
+                };
+            let is_online = root_usable
+                && vol.is_online
                 && item.entry.status == FileStatus::Online
                 && !item.entry.is_cloud_placeholder
-                && crate::albums::safe_ancestors(&path);
+                && crate::albums::safe_ancestors(&path)
+                && leaf_safe;
             out.push(ResolvedDuplicatePath {
                 file_id: id,
                 rel_path: normalized,
@@ -517,17 +541,12 @@ mod tests {
         };
         use tempfile::TempDir;
 
-        let tmp = TempDir::new().unwrap();
-        let db_path = tmp.path().join("cache/index.db");
+        let tmp_dir = TempDir::new().unwrap();
+        let tmp = tmp_dir.path().canonicalize().unwrap();
+        let db_path = tmp.join("cache/index.db");
         let mut db = IndexDb::open(&db_path).unwrap().db;
         let vol = db
-            .upsert_volume(
-                "vol-r",
-                tmp.path().to_str().unwrap(),
-                Some("NTFS"),
-                1000,
-                true,
-            )
+            .upsert_volume("vol-r", tmp.to_str().unwrap(), Some("NTFS"), 1000, true)
             .unwrap();
         let ids = db
             .upsert_items(&[
@@ -588,11 +607,11 @@ mod tests {
         let keeper = db.upsert_items(&[keep]).unwrap()[0];
         drop(db);
 
-        std::fs::create_dir_all(tmp.path().join("2026")).unwrap();
+        std::fs::create_dir_all(tmp.join("2026")).unwrap();
         let ok = DedupeService::resolve_member_paths(&db_path, &[ids[0], ids[0]]).unwrap();
         assert_eq!(ok.len(), 1);
         assert_eq!(ok[0].file_name, "a.jpg");
-        assert_eq!(ok[0].path, tmp.path().join("2026").join("a.jpg"));
+        assert_eq!(ok[0].path, tmp.join("2026").join("a.jpg"));
         assert!(ok[0].is_online);
 
         let target = ids[0];
@@ -605,7 +624,7 @@ mod tests {
             DedupeService::resolve_recycle_pairs(&db_path, pairs, true).unwrap()
         };
         assert!(resolve(&[(target, keeper)]).is_empty());
-        let mut kept = std::fs::File::create_new(tmp.path().join("2026/keeper.jpg")).unwrap();
+        let mut kept = std::fs::File::create_new(tmp.join("2026/keeper.jpg")).unwrap();
         kept.write_all(b"image").unwrap();
         assert_eq!(
             resolve(&[(target, keeper), (target, keeper)]),
@@ -617,5 +636,112 @@ mod tests {
 
         let err = DedupeService::resolve_member_paths(&db_path, &[ids[1]]).unwrap_err();
         assert!(matches!(err, EngineError::InvalidArgument(_)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_member_paths_resolves_symlinked_root_blocks_interior_symlinks_and_protects_keeper() {
+        use albumen_db::IndexDb;
+        use albumen_model::{
+            DualTime, ImageFormat, ItemRecord, MediaEntry, MediaKind, Orientation, TimeSource,
+        };
+        use std::io::Write;
+        use std::os::unix::fs::symlink;
+        use tempfile::TempDir;
+
+        let tmp_dir = TempDir::new().unwrap();
+        let tmp = tmp_dir.path().canonicalize().unwrap();
+        let real_root = tmp.join("real");
+        let link_root = tmp.join("link");
+        let outside = tmp.join("outside");
+        std::fs::create_dir_all(real_root.join("2026")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        symlink(&real_root, &link_root).unwrap();
+        symlink(&outside, real_root.join("ext_dir")).unwrap();
+        symlink(outside.join("ext.jpg"), real_root.join("ext.jpg")).unwrap();
+
+        std::fs::File::create_new(real_root.join("2026/a.jpg"))
+            .unwrap()
+            .write_all(b"same")
+            .unwrap();
+        std::fs::File::create_new(outside.join("ext.jpg"))
+            .unwrap()
+            .write_all(b"same")
+            .unwrap();
+
+        let db_path = tmp.join("cache/index.db");
+        let mut db = IndexDb::open(&db_path).unwrap().db;
+        let vol_link = db
+            .upsert_volume("vol-link", link_root.to_str().unwrap(), None, 1000, true)
+            .unwrap();
+        let vol_real = db
+            .upsert_volume("vol-real", real_root.to_str().unwrap(), None, 1000, true)
+            .unwrap();
+        let rec = |vol, rel: &str| ItemRecord {
+            entry: MediaEntry {
+                id: FileId(0),
+                content_hash: Some(ContentHash([9u8; 32])),
+                volume_id: vol,
+                kind: MediaKind::Image,
+                time: DualTime {
+                    local_wall_ms: 1000,
+                    utc_sort_ms: 1000,
+                    tz_offset_min: Some(0),
+                    source: TimeSource::ExifWithOffset,
+                },
+                width: Some(100),
+                height: Some(100),
+                orientation: Orientation::IDENTITY,
+                status: FileStatus::Online,
+                is_cloud_placeholder: false,
+            },
+            rel_path: rel.to_owned(),
+            file_size: 4,
+            mtime_ns: 1_000_000_000,
+            format: ImageFormat::Jpeg,
+            grid_thumb: None,
+            preview_thumb: None,
+        };
+        let ids = db
+            .upsert_items(&[
+                rec(vol_link, "2026/a.jpg"),
+                rec(vol_real, "2026/a.jpg"),
+                rec(vol_link, "ext.jpg"),
+                rec(vol_link, "ext_dir/ext.jpg"),
+            ])
+            .unwrap();
+        let vol_dangling = db
+            .upsert_volume(
+                "vol-dangling",
+                tmp.join("missing").to_str().unwrap(),
+                None,
+                1000,
+                true,
+            )
+            .unwrap();
+        let dangling_id = db.upsert_items(&[rec(vol_dangling, "2026/a.jpg")]).unwrap()[0];
+        drop(db);
+
+        let resolved = DedupeService::resolve_member_paths(
+            &db_path,
+            &[ids[0], ids[1], ids[2], ids[3], dangling_id],
+        )
+        .unwrap();
+        assert_eq!(resolved[0].path, real_root.join("2026/a.jpg"));
+        assert!(resolved[0].is_online);
+        assert_eq!(resolved[1].path, real_root.join("2026/a.jpg"));
+        assert!(resolved[1].is_online);
+        // Interior file and directory symlinks inside a symlinked root stay blocked.
+        assert!(!resolved[2].is_online);
+        assert!(!resolved[3].is_online);
+        // Missing/dangling volume is offline, not an error.
+        assert!(!resolved[4].is_online);
+
+        // Same file reached via symlink volume and real volume must never recycle the keeper.
+        assert!(
+            DedupeService::resolve_recycle_pairs(&db_path, &[(ids[0], ids[1])], true)
+                .unwrap()
+                .is_empty()
+        );
     }
 }
