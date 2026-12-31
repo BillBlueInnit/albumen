@@ -42,27 +42,41 @@ pub enum ShellIntegrationError {
 /// without a message loop, so there it belongs on a background thread.
 pub const FOLDER_DIALOG_NEEDS_UI_THREAD: bool = !cfg!(target_os = "linux");
 
+#[cfg(any(windows, target_os = "linux", target_os = "macos", test))]
+fn normalize_picked_folder_with(
+    picked: PathBuf,
+    resolve: impl FnOnce(&Path) -> io::Result<PathBuf>,
+) -> io::Result<PathBuf> {
+    let input = albumen_scan::strip_verbatim_prefix(picked);
+    let canonical = resolve(&input)?;
+    Ok(albumen_scan::strip_verbatim_prefix(canonical))
+}
+
+#[cfg(any(windows, target_os = "linux", target_os = "macos", test))]
+fn normalize_picked_folder(picked: PathBuf) -> io::Result<PathBuf> {
+    normalize_picked_folder_with(picked, albumen_scan::resolve_user_root)
+}
+
 /// Return a selected directory, or None if the dialog was dismissed.
 pub fn pick_library_folder(owner: isize) -> Result<Option<PathBuf>, ShellIntegrationError> {
     #[cfg(windows)]
-    {
-        albumen_platform_win::file_ops::pick_library_folder(owner)
-            .map_err(|_| io::Error::other("folder dialog unavailable").into())
-    }
+    let picked = albumen_platform_win::file_ops::pick_library_folder(owner)
+        .map_err(|_| io::Error::other("folder dialog unavailable"))?;
     #[cfg(target_os = "linux")]
-    {
+    let picked = {
         let _ = owner;
-        let picked = albumen_platform_linux::portal::pick_folder("Albumen")
-            .map_err(|_| io::Error::other("folder dialog unavailable"))?;
-        // Scans refuse symlinked ancestors, which are common in Linux home folders.
-        Ok(picked.map(std::fs::canonicalize).transpose()?)
-    }
+        albumen_platform_linux::portal::pick_folder("Albumen")
+            .map_err(|_| io::Error::other("folder dialog unavailable"))?
+    };
     #[cfg(target_os = "macos")]
-    {
+    let picked = {
         let _ = owner;
-        let picked = albumen_platform_mac::dialog::pick_folder()?;
-        // Scans refuse symlinked ancestors.
-        Ok(picked.map(std::fs::canonicalize).transpose()?)
+        albumen_platform_mac::dialog::pick_folder()?
+    };
+
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    {
+        Ok(picked.map(normalize_picked_folder).transpose()?)
     }
 
     #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
@@ -366,5 +380,53 @@ mod tests {
         )
         .expect_err("must block portable registration");
         assert!(matches!(err, ShellIntegrationError::PortableModeBlocked));
+    }
+
+    #[test]
+    fn normalize_picked_folder_strips_verbatim_prefixes_and_preserves_device_paths() {
+        let mut seen = None;
+        let drive = normalize_picked_folder_with(PathBuf::from(r"\\?\C:\Link\Photos"), |p| {
+            seen = Some(p.to_path_buf());
+            Ok(PathBuf::from(r"\\?\C:\Real\Photos"))
+        })
+        .expect("drive path");
+        assert_eq!(seen, Some(PathBuf::from(r"C:\Link\Photos")));
+        assert_eq!(drive, PathBuf::from(r"C:\Real\Photos"));
+
+        let mut seen_unc = None;
+        let unc =
+            normalize_picked_folder_with(PathBuf::from(r"\\?\UNC\nas\share\link\Photos"), |p| {
+                seen_unc = Some(p.to_path_buf());
+                Ok(PathBuf::from(r"\\?\unc\nas\share\real\Photos"))
+            })
+            .expect("unc path");
+        assert_eq!(seen_unc, Some(PathBuf::from(r"\\nas\share\link\Photos")));
+        assert_eq!(unc, PathBuf::from(r"\\nas\share\real\Photos"));
+
+        let volume = PathBuf::from(r"\\?\Volume{12345678-1234-1234-1234-1234567890ab}\Photos");
+        let volume_out =
+            normalize_picked_folder_with(volume.clone(), |p| Ok(p.to_path_buf())).expect("volume");
+        assert_eq!(volume_out, volume);
+
+        let device = PathBuf::from(r"\\.\pipe\albumen");
+        let device_out =
+            normalize_picked_folder_with(device.clone(), |p| Ok(p.to_path_buf())).expect("device");
+        assert_eq!(device_out, device);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn normalize_picked_folder_resolves_symlinks_and_rejects_files() {
+        let tmp = tempfile::TempDir::new().expect("tempdir");
+        let real = tmp.path().join("real");
+        let link = tmp.path().join("link");
+        std::fs::create_dir(&real).expect("create real dir");
+        std::os::unix::fs::symlink(&real, &link).expect("create symlink");
+        let file = real.join("photo.jpg");
+        std::fs::File::create(&file).expect("create file");
+
+        let resolved = normalize_picked_folder(link).expect("resolve symlinked folder");
+        assert_eq!(resolved, std::fs::canonicalize(&real).expect("canonical"));
+        assert!(normalize_picked_folder(file).is_err());
     }
 }
