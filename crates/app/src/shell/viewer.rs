@@ -326,10 +326,7 @@ impl AppShell {
         if let Ok(mut grid) = self.grid.try_borrow_mut() {
             grid.on_scroll_by(0.);
         }
-        self.open_tile(index, true);
-        self.ui
-            .upgrade()
-            .is_some_and(|ui| ui.global::<ViewerState>().get_open())
+        self.open_tile(index, true)
     }
 
     pub(super) fn look_at_duplicate(&self, group: i32, member: i32, tile: SourceRect) -> bool {
@@ -394,30 +391,33 @@ impl AppShell {
         }
     }
 
-    /// Space was let go. Anything else that is open stays.
+    /// Space was let go. Anything else that is open stays. Edits in the panel next to the library
+    /// belong to another photo, so they do not keep it open.
     pub(super) fn end_quick_view(&self) {
-        self.with_ui(|_, ui| {
+        let is_quick = |ui: AppWindow| {
             let state = ui.global::<ViewerState>();
-            if state.get_open() && state.get_quick() {
-                state.invoke_close();
-            }
-        });
+            state.get_open() && state.get_quick()
+        };
+        if self.ui.upgrade().is_some_and(is_quick) {
+            self.close_viewer_unchecked();
+        }
     }
 
     pub(super) fn open_grid_item(&self, index: usize) {
-        self.open_tile(index, false);
+        let _ = self.open_tile(index, false);
     }
 
-    fn open_tile(&self, index: usize, quick: bool) {
+    /// Returns whether there is something to see.
+    fn open_tile(&self, index: usize, quick: bool) -> bool {
         let Some(ui) = self.ui.upgrade() else {
-            return;
+            return false;
         };
         let rect = self.tile_rect(&ui, index).unwrap_or_default();
         let Ok(grid) = self.grid.try_borrow() else {
-            return;
+            return false;
         };
         let Some(filename) = grid.item_filename(index) else {
-            return;
+            return false;
         };
         let (indexed, path) = (grid.is_library(), grid.local_path(index));
         let preview = grid.thumbnail(index);
@@ -439,11 +439,13 @@ impl AppShell {
         );
         if indexed {
             if let Some(path) = path {
-                return self.open_with_hint(path, hint);
+                self.open_with_hint(path, hint);
+                return true;
             }
             // A quick look still shows the picture that is known of it.
             if !quick || hint.preview.is_none() {
-                return self.set_status(unavailable);
+                self.set_status(unavailable);
+                return false;
             }
         }
         self.viewer_clear_timer.stop();
@@ -471,6 +473,7 @@ impl AppShell {
         state.set_open(true);
         self.sync_client_areas(&ui);
         self.update_metadata(|m| m.clear_target(""));
+        true
     }
 
     /// Opens a file and decodes it on the viewer worker.

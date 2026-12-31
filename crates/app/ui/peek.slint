@@ -12,9 +12,16 @@ export global Peek {
     in-out property <bool> held;
     // The pointer was used last, and not the keys that move the focus.
     in-out property <bool> by-pointer;
-    // Text fields that have the keyboard. Space belongs to them.
-    in-out property <int> fields;
     in-out property <bool> on-sample;
+    // `who` sends this through the window like a key, and nobody else uses it. It finds out who
+    // would get a real one: `heard` if anybody, and `typing` if that is a text field, which Space
+    // belongs to. Counting who takes and loses the focus does not work, because nothing tells
+    // that something with the focus has gone, such as the field of a dialog that was closed.
+    out property <string> probe: "\u{f8fe}";
+    in-out property <bool> heard;
+    in-out property <bool> typing;
+    // Whether it could be sent.
+    callback who() -> bool;
 
     callback begin();
     // A photo of the grid, or -1 for the one that the keyboard is at.
@@ -39,8 +46,11 @@ export component PeekTarget inherits Rectangle {
     // What scrolls can lie below a bar. Only what is between these can be pointed at.
     in property <length> above: 0px;
     in property <length> below: 1000000px;
+    in property <length> left-end: 0px;
+    in property <length> right-end: 1000000px;
     public pure function is-below-pointer() -> bool {
-        Pointer.inside && Pointer.x >= root.absolute-position.x && Pointer.x < root.absolute-position.x + root.width
+        Pointer.inside && Pointer.x >= max(root.left-end, root.absolute-position.x)
+            && Pointer.x < min(root.right-end, root.absolute-position.x + root.width)
             && Pointer.y >= max(root.above, root.absolute-position.y)
             && Pointer.y < min(root.below, root.absolute-position.y + root.height)
     }

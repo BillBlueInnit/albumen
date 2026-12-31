@@ -122,7 +122,11 @@ export component AppWindow inherits Window {
     // A dialog above the viewer gives the keyboard back to the viewer.
     changed asking => { if self.asking { Peek.end(); } else { root.focus-page(); } }
     private property <AppView> view: Library.view;
-    changed view => { root.focus-page(); }
+    changed view => {
+        Peek.on-sample = false;
+        if Peek.held { Peek.end(); }
+        root.focus-page();
+    }
 
     init => { root.focus-page(); }
 
@@ -135,6 +139,17 @@ export component AppWindow inherits Window {
         if Library.view == AppView.search { if root.wide-search { search-field.focus(); } else { search-bar.focus-field(); } }
         else if Library.shows-grid { grid.focus(); }
         else { page.focus(); }
+    }
+
+    // What had the keyboard can be gone, for instance a button that hides itself. No key reaches
+    // anything then, not even the part below that hears them first.
+    function find-keyboard() {
+        Peek.heard = false;
+        if Peek.who() && !Peek.heard {
+            // A text field that is gone has not told the input method either.
+            TextInputInterface.text-input-focused = false;
+            root.focus-page();
+        }
     }
 
     // Looking at things while Space is held, see `peek.slint`. This part of it stands above all
@@ -160,6 +175,8 @@ export component AppWindow inherits Window {
         if Peek.held && Peek.by-pointer {
             let photo = root.photo-below();
             if photo >= 0 { Peek.photo(photo); }
+        } else if !Peek.held {
+            root.find-keyboard();
         }
     }
     // Whether the pointer is above the photos or what else is on the page, or above the navigation.
@@ -185,7 +202,9 @@ export component AppWindow inherits Window {
             return true;
         }
         let photo = root.photo-below();
-        if Peek.fields > 0 && !grid.has-focus && !page.has-focus {
+        Peek.typing = false;
+        Peek.who();
+        if Peek.typing {
             // Someone is typing. In the search, the results below the field can still be looked
             // at, but only by going there first.
             if Library.view != AppView.search || root.info-open || root.rests || photo < 0 { return false; }
@@ -210,6 +229,10 @@ export component AppWindow inherits Window {
         focus-on-click: false;
         focus-on-tab-navigation: false;
         capture-key-pressed(event) => {
+            if event.text == Peek.probe {
+                Peek.heard = true;
+                return EventResult.reject;
+            }
             if event.text == Key.Space {
                 if event.repeat || Peek.held { return root.space-taken || Peek.held ? EventResult.accept : EventResult.reject; }
                 root.space-taken = !event.modifiers.control && !event.modifiers.shift && !event.modifiers.alt

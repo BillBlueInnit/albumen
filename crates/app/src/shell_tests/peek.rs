@@ -1,4 +1,4 @@
-//! Minimal failing repro tests from the H14 Quick Look review (`shell/peek.rs`, `ui/peek.slint`).
+//! What can go wrong between the things that Space shows (`shell/peek.rs`, `ui/peek.slint`).
 #![forbid(unsafe_code)]
 
 use std::cell::RefCell;
@@ -103,7 +103,7 @@ impl Audit {
     }
 
     fn real_with_albums(albums: &[(&str, usize)], width: f32, height: f32) -> Self {
-        let dir = TempDir::new("h14-peek");
+        let dir = TempDir::new("peek");
         let root = dir.0.join("photos");
         let sample_png = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/albumen-256.png");
         let mut total = 0usize;
@@ -218,7 +218,7 @@ fn find_sample_tile(audit: &Audit) -> LogicalPosition {
 }
 
 #[test]
-fn photo_to_sidebar_album_then_enter_leaves_quick_view_stuck_open() {
+fn a_photo_leaves_when_an_album_is_looked_into() {
     let audit = Audit::real_with_albums(&[("trip", 3)], 1160., 900.);
     audit.point(audit.tile(0));
     audit.hold();
@@ -241,7 +241,7 @@ fn photo_to_sidebar_album_then_enter_leaves_quick_view_stuck_open() {
 }
 
 #[test]
-fn sidebar_album_to_photo_then_expand_and_close_leaves_album_peek_stuck_open() {
+fn an_album_leaves_when_a_photo_is_looked_at() {
     let audit = Audit::real_with_albums(&[("trip", 3)], 1160., 900.);
     audit.hold();
     let _album_pos = audit.find_sidebar_album_pos();
@@ -264,7 +264,7 @@ fn sidebar_album_to_photo_then_expand_and_close_leaves_album_peek_stuck_open() {
 }
 
 #[test]
-fn sample_to_sidebar_album_then_enter_leaves_quick_view_stuck_open() {
+fn the_sample_leaves_when_an_album_is_looked_into() {
     let audit = Audit::real_with_albums(&[("trip", 2)], 1400., 1400.);
     audit
         .ui
@@ -293,7 +293,7 @@ fn sample_to_sidebar_album_then_enter_leaves_quick_view_stuck_open() {
 }
 
 #[test]
-fn releasing_space_with_unsaved_metadata_edits_leaves_quick_view_stuck_open() {
+fn unsaved_edits_do_not_keep_a_look_open() {
     let audit = Audit::real_with_albums(&[("trip", 2)], 1160., 900.);
     audit.ui.set_info_open(true);
     audit.grid.borrow_mut().on_tile_clicked(0, true, false);
@@ -319,48 +319,111 @@ fn releasing_space_with_unsaved_metadata_edits_leaves_quick_view_stuck_open() {
     );
 }
 
-#[test]
-fn closing_rename_album_dialog_leaks_peek_fields() {
-    let audit = Audit::synthetic(12, 1160., 900.);
-    let peek = audit.ui.global::<Peek>();
-    let lib = audit.ui.global::<Library>();
-
-    lib.set_dialog(LibraryDialog::RenameAlbum);
-    draw(&audit.window);
-    advance(50);
-    let during = peek.get_fields();
-    lib.set_dialog(LibraryDialog::None);
-    draw(&audit.window);
-    advance(50);
-    let after = peek.get_fields();
-    assert_eq!(
-        after, 0,
-        "Peek.fields leaked after closing RenameAlbum (during={during}, after={after})"
-    );
+impl Audit {
+    fn assert_space_shows_a_photo(&self, after: &str) {
+        self.point(self.tile(2));
+        self.point(self.tile(1));
+        self.hold();
+        assert!(self.viewer_open(), "Space does nothing {after}");
+        self.release();
+        advance(600);
+        assert!(!self.viewer_open());
+    }
 }
 
+/// The field of a dialog has the keyboard when the dialog goes, and nothing says so.
 #[test]
-fn closing_batch_info_dialog_leaks_peek_fields() {
+fn space_works_after_a_dialog_with_a_field_has_closed() {
     let audit = Audit::synthetic(12, 1160., 900.);
-    let peek = audit.ui.global::<Peek>();
+    let library = audit.ui.global::<Library>();
     let batch = audit.ui.global::<BatchInfoState>();
+    audit.assert_space_shows_a_photo("at first");
+    for _ in 0..2 {
+        library.set_dialog(LibraryDialog::RenameAlbum);
+        draw(&audit.window);
+        advance(50);
+        library.set_dialog(LibraryDialog::None);
+        draw(&audit.window);
+        advance(50);
+        audit.assert_space_shows_a_photo("after renaming an album");
+        batch.set_phase(BatchInfoPhase::Edit);
+        draw(&audit.window);
+        advance(50);
+        batch.set_phase(BatchInfoPhase::None);
+        draw(&audit.window);
+        advance(50);
+        audit.assert_space_shows_a_photo("after editing the info of many photos");
+    }
+}
 
-    batch.set_phase(BatchInfoPhase::Edit);
-    draw(&audit.window);
-    advance(50);
-    let during = peek.get_fields();
-    batch.set_phase(BatchInfoPhase::None);
-    draw(&audit.window);
-    advance(50);
-    let after = peek.get_fields();
+/// The button that clears the selection leaves with it, and has the keyboard if it was pressed
+/// with a key.
+#[test]
+fn space_works_after_a_button_with_the_focus_has_gone() {
+    let audit = Audit::synthetic(12, 1160., 900.);
+    // How many times Tab has to be pressed is not what this is about.
+    let was_pressed = (1..12).any(|steps| {
+        audit
+            .ui
+            .global::<Library>()
+            .invoke_open_view(AppView::Favorites);
+        audit
+            .ui
+            .global::<Library>()
+            .invoke_open_view(AppView::Timeline);
+        while audit.grid.borrow().selected_count() == 0 {
+            audit.grid.borrow_mut().on_tile_clicked(0, true, false);
+        }
+        draw(&audit.window);
+        advance(50);
+        for _ in 0..steps {
+            press(&audit.window, Key::Backtab);
+        }
+        assert_eq!(audit.grid.borrow().selected_count(), 1);
+        press(&audit.window, Key::Return);
+        draw(&audit.window);
+        advance(50);
+        let was_cleared = audit.grid.borrow().selected_count() == 0;
+        if audit.viewer_open() {
+            press(&audit.window, Key::Escape);
+            advance(600);
+        }
+        audit.ui.global::<Library>().set_dialog(LibraryDialog::None);
+        was_cleared && audit.ui.global::<Library>().get_view() == AppView::Timeline
+    });
+    assert!(was_pressed, "the button was never reached");
+    audit.assert_space_shows_a_photo("after the selection was cleared");
+    press(&audit.window, Key::End);
     assert_eq!(
-        after, 0,
-        "Peek.fields leaked after closing BatchInfo edit dialog (during={during}, after={after})"
+        audit.grid.borrow().focused_index(),
+        11,
+        "the grid has the keys"
     );
 }
 
+/// Space belongs to the text while somebody writes.
 #[test]
-fn leaving_settings_leaves_on_sample_true_and_swallows_space_on_periods() {
+fn space_is_typed_into_a_field_that_has_the_keyboard() {
+    let audit = Audit::synthetic(12, 1160., 900.);
+    audit.ui.set_info_open(false);
+    audit
+        .ui
+        .global::<Library>()
+        .set_dialog(LibraryDialog::RenameAlbum);
+    audit.ui.global::<Library>().set_dialog_text("Trip".into());
+    draw(&audit.window);
+    advance(50);
+    audit.point(audit.tile(1));
+    press(&audit.window, Key::End);
+    press(&audit.window, Key::Space);
+    press(&audit.window, "2");
+    let text = audit.ui.global::<Library>().get_dialog_text();
+    assert_eq!(text, "Trip 2");
+    assert!(!audit.held());
+}
+
+#[test]
+fn the_sample_is_forgotten_with_the_settings() {
     let audit = Audit::synthetic(12, 1400., 1400.);
     audit
         .ui
@@ -396,7 +459,7 @@ fn leaving_settings_leaves_on_sample_true_and_swallows_space_on_periods() {
 }
 
 #[test]
-fn switching_page_while_peeking_sample_leaves_quick_view_open() {
+fn a_look_ends_with_its_page() {
     let audit = Audit::synthetic(12, 1400., 1400.);
     audit
         .ui
@@ -425,7 +488,7 @@ fn switching_page_while_peeking_sample_leaves_quick_view_open() {
 }
 
 #[test]
-fn scrolled_sidebar_album_behind_title_bar_peeks() {
+fn an_album_behind_the_title_bar_is_not_there() {
     let names: Vec<String> = (0..20).map(|i| format!("alb{i:02}")).collect();
     let specs: Vec<(&str, usize)> = names.iter().map(|n| (n.as_str(), 1)).collect();
     let audit = Audit::real_with_albums(&specs, 1160., 460.);
@@ -438,23 +501,24 @@ fn scrolled_sidebar_album_behind_title_bar_peeks() {
         });
     }
     draw(&audit.window);
+    let title = || {
+        let look = audit.ui.global::<AlbumLook>();
+        look.get_open().then(|| look.get_title())
+    };
     audit.point(LogicalPosition::new(100., 260.));
     audit.hold();
     advance(80);
+    let shown = title();
+    assert!(shown.is_some());
+    // Nothing is there, so what was shown last stays.
     audit.point(LogicalPosition::new(100., 24.));
     advance(120);
-    let title_bar_peek = audit
-        .album_open()
-        .then(|| audit.ui.global::<AlbumLook>().get_title().to_string());
+    assert_eq!(title(), shown);
     audit.release();
-    assert!(
-        title_bar_peek.is_none(),
-        "scrolled-out sidebar album {title_bar_peek:?} peeked while pointer was over the title bar"
-    );
 }
 
 #[test]
-fn scrolled_settings_sample_behind_title_bar_sets_on_sample() {
+fn the_sample_behind_the_title_bar_is_not_there() {
     let audit = Audit::synthetic(12, 1160., 500.);
     audit
         .ui

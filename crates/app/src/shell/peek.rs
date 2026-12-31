@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use albumen_core_api::model::FileId;
+use slint::platform::WindowEvent;
 use slint::{ComponentHandle, Timer, TimerMode};
 
 use super::viewer::VIEWER_REACH;
@@ -104,6 +105,11 @@ impl AppShell {
             } => self.look_into(in_navigation, index, tile),
         };
         if is_there {
+            // An album is looked into in another place than a photo. What was shown there leaves.
+            match target {
+                Target::Album { .. } => self.end_quick_view(),
+                _ => self.end_look_into(),
+            }
             self.peek.shown.set(Some(target));
             let tile = match target {
                 Target::Photo(index) => self.ui.upgrade().and_then(|ui| self.tile_rect(&ui, index)),
@@ -190,6 +196,14 @@ impl AppShell {
 
 pub(super) fn wire(ui: &AppWindow) {
     let state = ui.global::<PeekState>();
+    let weak = ui.as_weak();
+    state.on_who(move || {
+        weak.upgrade().is_some_and(|ui| {
+            let text = ui.global::<PeekState>().get_probe();
+            let key = WindowEvent::KeyPressed { text };
+            ui.window().dispatch_event_with_result(key).is_ok()
+        })
+    });
     state.on_begin(|| with_shell(AppShell::begin_peek));
     state.on_end(|| with_shell(AppShell::end_peek));
     state.on_photo(|index| {

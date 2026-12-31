@@ -46,6 +46,9 @@ export component Pressable inherits FocusScope {
     callback clicked();
 
     enabled: root.is-enabled;
+    // A click leaves the keyboard where it is, with the photos. The ring is for those who came
+    // here with the Tab key.
+    focus-on-click: false;
     accessible-role: button;
     accessible-label: root.name;
     accessible-enabled: root.is-enabled;
@@ -502,7 +505,11 @@ export component TextField inherits Rectangle {
         accessible-role: text-input;
         accessible-label: root.name != "" ? root.name : root.placeholder;
         accessible-read-only: root.read-only;
-        changed has-focus => { Peek.fields = max(0, Peek.fields + (self.has-focus && !root.read-only ? 1 : -1)); }
+        key-pressed(event) => {
+            if event.text != Peek.probe { return EventResult.reject; }
+            Peek.typing = !root.read-only;
+            EventResult.accept
+        }
         edited => { root.edited(self.text); }
         accepted => { root.accepted(self.text); }
     }

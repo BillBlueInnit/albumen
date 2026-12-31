@@ -191,6 +191,8 @@ component StripPreview inherits FocusScope {
 component QuickPreview inherits FocusScope {
     in property <length> window-width;
     in property <length> window-height;
+    in property <length> page-top;
+    in property <length> page-bottom;
     private property <float> ratio: SettingsState.sample.width > 0 && SettingsState.sample.height > 0
         ? SettingsState.sample.width / max(1, SettingsState.sample.height) : 1.5;
     private property <float> zoom: min(min(232px, (root.width - 48px) * 0.6) / max(1px, root.window-width), 128px / max(1px, root.window-height));
@@ -260,6 +262,8 @@ component QuickPreview inherits FocusScope {
         Image { width: parent.width; height: parent.height; source: SettingsState.sample; image-fit: cover; }
         target := PeekTarget {
             kind: PeekKind.sample;
+            above: root.page-top;
+            below: root.page-bottom;
             private property <bool> beneath: self.is-below-pointer();
             changed beneath => { Peek.on-sample = self.beneath; }
             init => { Peek.on-sample = self.beneath; }
@@ -485,7 +489,12 @@ export component SettingsView inherits Flickable {
                     }
                 }
             }
-            QuickPreview { window-width: root.window-width; window-height: root.window-height; }
+            QuickPreview {
+                window-width: root.window-width;
+                window-height: root.window-height;
+                page-top: root.absolute-position.y;
+                page-bottom: root.absolute-position.y + root.height;
+            }
             Row {
                 icon: "general";
                 title: @tr("High contrast");
