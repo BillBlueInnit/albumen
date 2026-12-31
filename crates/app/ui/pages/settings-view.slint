@@ -1,5 +1,6 @@
-// Settings as one page of cards. Everything is visible at once, so nothing has to be
-// searched for behind a heading.
+// Settings as one page of cards. Every setting is visible at once and says how it is set, so
+// nothing has to be searched for behind a heading. Only details that few people need open below
+// the row that sums them up.
 import { Peek, PeekKind, PeekTarget } from "../peek.slint";
 import { ViewerState } from "../viewer/viewer-state.slint";
 import { Filmstrip, StripItem } from "../viewer/filmstrip.slint";
@@ -7,7 +8,7 @@ import { Motion } from "../motion.slint";
 import { Theme, Metrics, FocusRing } from "../theme.slint";
 import { Glyph } from "../widgets/glyph.slint";
 import {
-    Button, ButtonKind, IconButton, Choice, Switch, Card, Hairline, Label, Caption, ProgressLine, Badge,
+    Button, ButtonKind, IconButton, Choice, Switch, Pressable, Card, Hairline, Label, Caption, ProgressLine, Badge,
 } from "../widgets/controls.slint";
 import { Library } from "library.slint";
 import { StorageState, StoragePhase } from "storage.slint";
@@ -34,16 +35,19 @@ export global SettingsState {
     in property <[StripItem]> strip;
     in property <int> strip-reach: 20;
     in property <[RootItem]> roots;
-    // What scans leave out: folders, and two kinds of places that most people do not want.
+    // What scans leave out: folders, and kinds of places that most people do not want.
     in property <[RootItem]> excluded;
-    // Only where apps fill it with pictures.
-    in property <string> documents-path;
+    in property <string> skipped;
+    // Only where other apps fill it with pictures.
+    in property <bool> has-documents;
     in property <bool> skip-documents: true;
     in property <bool> skip-app-folders: true;
+    in property <bool> skip-hidden: true;
     callback exclude-folder();
     callback include-folder(int);
     callback toggle-skip-documents();
     callback toggle-skip-app-folders();
+    callback toggle-skip-hidden();
 
     in property <bool> integration-supported: true;
     // A package of the system has registered the app already.
@@ -107,10 +111,13 @@ component Row inherits Rectangle {
     in property <color> tone: Theme.text-secondary;
     in property <bool> first;
     in property <bool> elide-start;
+    // Belongs to the row above, which opened it.
+    in property <bool> inset;
+    private property <length> start: root.inset ? 52px : 16px;
     min-height: 60px;
-    if !root.first : Hairline { x: 1px; y: 0px; width: parent.width - 2px; }
+    if !root.first : Hairline { x: root.inset ? root.start : 1px; y: 0px; width: parent.width - self.x - 1px; }
     HorizontalLayout {
-        padding-left: 16px;
+        padding-left: root.start;
         padding-right: 16px;
         padding-top: 10px;
         padding-bottom: 10px;
@@ -141,6 +148,116 @@ component Row inherits Rectangle {
             }
         }
         @children
+    }
+}
+
+// Centers a control in a row without stretching it.
+component Trailing inherits VerticalLayout { alignment: center; @children }
+
+// Says in one line what is skipped. Who wants to change it finds everything below.
+component SkippedFolders inherits VerticalLayout {
+    private property <bool> is-open;
+    private property <float> shown: root.is-open ? 1 : 0;
+    animate shown { duration: Motion.spatial; easing: Motion.effects-curve; }
+    private property <bool> usable: root.is-open && !SettingsState.read-only;
+    head := Pressable {
+        name: @tr("Skipped folders");
+        accessible-description: SettingsState.skipped;
+        accessible-expandable: true;
+        accessible-expanded: root.is-open;
+        height: summary.min-height;
+        clicked => { root.is-open = !root.is-open; }
+        Rectangle {
+            background: head.pressed ? Theme.nav-selected : head.hovered ? Theme.surface-hover : transparent;
+            animate background { duration: Motion.effects-fast; easing: Motion.effects-curve; }
+        }
+        summary := Row {
+            width: parent.width;
+            icon: "skip";
+            title: head.name;
+            description: SettingsState.skipped;
+            Trailing {
+                Glyph {
+                    width: 14px;
+                    height: 14px;
+                    name: root.is-open ? "up" : "down";
+                    ink: Theme.text-secondary;
+                }
+            }
+        }
+    }
+    Rectangle {
+        height: rows.preferred-height * root.shown;
+        clip: root.shown < 1;
+        visible: root.shown > 0.001;
+        rows := VerticalLayout {
+            y: 0px;
+            height: self.preferred-height;
+            if SettingsState.has-documents : Row {
+                inset: true;
+                title: @tr("Documents");
+                description: @tr("Other apps often keep pictures here");
+                Trailing {
+                    Switch {
+                        name: @tr("Skip {}", @tr("Documents"));
+                        is-enabled: root.usable;
+                        checked: SettingsState.skip-documents;
+                        clicked => { SettingsState.toggle-skip-documents(); }
+                    }
+                }
+            }
+            Row {
+                inset: true;
+                title: @tr("Folders of chat apps");
+                description: @tr("Mostly pictures that were saved automatically");
+                Trailing {
+                    Switch {
+                        name: @tr("Skip {}", @tr("Folders of chat apps"));
+                        is-enabled: root.usable;
+                        checked: SettingsState.skip-app-folders;
+                        clicked => { SettingsState.toggle-skip-app-folders(); }
+                    }
+                }
+            }
+            Row {
+                inset: true;
+                title: @tr("Hidden folders");
+                description: @tr("And folders with a .nomedia file");
+                Trailing {
+                    Switch {
+                        name: @tr("Skip {}", @tr("Hidden folders"));
+                        is-enabled: root.usable;
+                        checked: SettingsState.skip-hidden;
+                        clicked => { SettingsState.toggle-skip-hidden(); }
+                    }
+                }
+            }
+            for folder[index] in SettingsState.excluded : Row {
+                inset: true;
+                title: folder.name;
+                description: folder.path;
+                Trailing {
+                    IconButton {
+                        icon: "close";
+                        icon-size: 13px;
+                        is-enabled: root.usable;
+                        label: @tr("Do not skip {}", folder.name);
+                        clicked => { SettingsState.include-folder(index); }
+                    }
+                }
+            }
+            Row {
+                inset: true;
+                title: @tr("Skip another folder");
+                Trailing {
+                    Button {
+                        label: @tr("Choose Folder");
+                        is-enabled: root.usable;
+                        clicked => { SettingsState.exclude-folder(); }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -312,9 +429,6 @@ component QuickPreview inherits FocusScope {
     }
 }
 
-// Centers a control in a row without stretching it.
-component Trailing inherits VerticalLayout { alignment: center; @children }
-
 export component SettingsView inherits Flickable {
     callback clicked-empty();
     private property <length> pad: root.width < 520px ? 12px : 20px;
@@ -380,6 +494,7 @@ export component SettingsView inherits Flickable {
                     }
                 }
             }
+            SkippedFolders {}
             Row {
                 icon: "clock";
                 title: @tr("Look for new photos automatically");
@@ -409,64 +524,6 @@ export component SettingsView inherits Flickable {
                         label: @tr("Scan now");
                         is-enabled: !SettingsState.read-only;
                         clicked => { Library.scan-now(); }
-                    }
-                }
-            }
-        }
-
-        Section {
-            title: @tr("Skip These Places");
-            if SettingsState.documents-path != "" : Row {
-                first: true;
-                icon: "folder";
-                title: @tr("Documents");
-                description: SettingsState.documents-path;
-                Trailing {
-                    Switch {
-                        name: @tr("Skip {}", @tr("Documents"));
-                        is-enabled: !SettingsState.read-only;
-                        checked: SettingsState.skip-documents;
-                        clicked => { SettingsState.toggle-skip-documents(); }
-                    }
-                }
-            }
-            Row {
-                first: SettingsState.documents-path == "";
-                icon: "folder";
-                title: @tr("Folders of chat apps");
-                description: @tr("QQ, WeChat, WeCom, DingTalk and Lark, on any drive");
-                Trailing {
-                    Switch {
-                        name: @tr("Skip {}", @tr("Folders of chat apps"));
-                        is-enabled: !SettingsState.read-only;
-                        checked: SettingsState.skip-app-folders;
-                        clicked => { SettingsState.toggle-skip-app-folders(); }
-                    }
-                }
-            }
-            for folder[index] in SettingsState.excluded : Row {
-                icon: "folder";
-                title: folder.name;
-                description: folder.path;
-                Trailing {
-                    IconButton {
-                        icon: "close";
-                        icon-size: 13px;
-                        is-enabled: !SettingsState.read-only;
-                        label: @tr("Do not skip {}", folder.name);
-                        clicked => { SettingsState.include-folder(index); }
-                    }
-                }
-            }
-            Row {
-                icon: "add-folder";
-                title: @tr("Skip another folder");
-                description: @tr("Hidden folders and those with a .nomedia file are always skipped.");
-                Trailing {
-                    Button {
-                        label: @tr("Choose Folder");
-                        is-enabled: !SettingsState.read-only;
-                        clicked => { SettingsState.exclude-folder(); }
                     }
                 }
             }

@@ -338,7 +338,7 @@ fn an_arrow_key_that_was_let_go_does_not_repeat_in_the_sample() {
         .global::<Library>()
         .invoke_open_view(AppView::Settings);
     rig.frames(40);
-    super::scroll_settings(&rig.window, 200.);
+    super::scroll_settings(&rig.window, 60.);
 
     let pos = rig.centroid(|p| p.g > 150 && p.r < 80 && p.b < 80);
     rig.window

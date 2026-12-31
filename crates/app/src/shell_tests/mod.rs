@@ -429,7 +429,7 @@ fn library_shell_across_sizes() {
         render(&window, "settings");
         if width == 1160. {
             settings_choices(&window, &ui);
-            scroll_settings(&window, -163.);
+            scroll_settings(&window, -57.);
         }
         press(&window, slint::platform::Key::Escape);
         assert_eq!(library.get_view(), AppView::Timeline, "{size}");
@@ -667,6 +667,8 @@ fn skipped_places(window: &MinimalSoftwareWindow, ui: &AppWindow) {
     let calls = done.clone();
     settings.on_toggle_skip_app_folders(move || calls.borrow_mut().push("apps".into()));
     let calls = done.clone();
+    settings.on_toggle_skip_hidden(move || calls.borrow_mut().push("hidden".into()));
+    let calls = done.clone();
     settings.on_include_folder(move |n| calls.borrow_mut().push(format!("include {n}")));
     let calls = done.clone();
     settings.on_exclude_folder(move || calls.borrow_mut().push("exclude".into()));
@@ -675,15 +677,36 @@ fn skipped_places(window: &MinimalSoftwareWindow, ui: &AppWindow) {
         path: format!("D:\\{name}").into(),
     };
     let folders = [folder("Scans"), folder("Wallpapers")];
-    settings.set_documents_path("C:\\Users\\me\\Documents".into());
+    settings.set_has_documents(true);
+    settings.set_skipped("文档、聊天软件、隐藏的文件夹、Scans、Wallpapers".into());
     settings.set_excluded(slint::ModelRc::new(slint::VecModel::from_iter(folders)));
+    // One row says it all, and below it the others are where they were.
+    render(window, "settings-skipped-closed");
+    let rows = |window| {
+        for row in 0..6 {
+            click(window, 1108., 283. + row as f32 * 60.);
+        }
+    };
+    click(window, 600., 223.);
+    draw(window);
+    advance(80);
     render(window, "settings-skipped");
-    for row in 0..5 {
-        click(window, 1108., 392. + row as f32 * 60.);
-    }
-    let expected = ["documents", "apps", "include 0", "include 1", "exclude"];
+    rows(window);
+    let expected = [
+        "documents",
+        "apps",
+        "hidden",
+        "include 0",
+        "include 1",
+        "exclude",
+    ];
     assert_eq!(*done.borrow(), expected);
-    settings.set_documents_path("".into());
+    done.borrow_mut().clear();
+    click(window, 600., 223.);
+    draw(window);
+    advance(600);
+    draw(window);
+    settings.set_has_documents(false);
     settings.set_excluded(slint::ModelRc::default());
     draw(window);
 }
@@ -708,7 +731,7 @@ fn settings_choices(window: &MinimalSoftwareWindow, ui: &AppWindow) {
     // Row centers in the wide, one-line layout. The popup aligns the current
     // entry with the control, and the entries are 36 logical pixels apart.
     for (label, y, current, target) in [
-        ("scan", 226., 0, 1),
+        ("scan", 286., 0, 1),
         ("language", 398., 0, 2),
         ("theme", 458., 0, 2),
         ("animations", 518., 0, 1),
@@ -716,8 +739,8 @@ fn settings_choices(window: &MinimalSoftwareWindow, ui: &AppWindow) {
         ("strip", 638., 1, 0),
     ] {
         if label == "language" {
-            // The rows below what is skipped come to where the first ones were.
-            scroll_settings(window, 163.);
+            // There is room for all of the next rows and their menus.
+            scroll_settings(window, 57.);
         }
         click(window, 1020., y);
         draw(window);

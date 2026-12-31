@@ -74,6 +74,9 @@ msgstr "全部本地磁盘"
 msgid "Always"
 msgstr "始终"
 
+msgid "And folders with a .nomedia file"
+msgstr "也包括带有 .nomedia 文件的文件夹"
+
 msgid "Animations"
 msgstr "动画"
 
@@ -311,8 +314,8 @@ msgstr "高度（像素）"
 msgid "Hidden"
 msgstr "隐藏"
 
-msgid "Hidden folders and those with a .nomedia file are always skipped."
-msgstr "隐藏的文件夹和带有 .nomedia 文件的文件夹总是跳过。"
+msgid "Hidden folders"
+msgstr "隐藏的文件夹"
 
 msgid "Hide albums"
 msgstr "收起相册"
@@ -415,6 +418,9 @@ msgstr "已修改"
 
 msgid "Months"
 msgstr "月"
+
+msgid "Mostly pictures that were saved automatically"
+msgstr "大多是自动存下的图片"
 
 msgid "Move"
 msgstr "移动"
@@ -521,6 +527,9 @@ msgstr "打开 {}"
 msgid "Opens photos in Albumen when you double-click them."
 msgstr "双击照片时用 Albumen 打开。"
 
+msgid "Other apps often keep pictures here"
+msgstr "其他软件常把图片存在这里"
+
 msgid "Pair as Live Photo"
 msgstr "配对为实况照片"
 
@@ -586,9 +595,6 @@ msgstr "上一张"
 
 msgid "Project page"
 msgstr "GitHub 项目主页"
-
-msgid "QQ, WeChat, WeCom, DingTalk and Lark, on any drive"
-msgstr "QQ、微信、企业微信、钉钉和飞书，在哪个磁盘都算"
 
 msgid "Quick Look"
 msgstr "速览"
@@ -752,11 +758,11 @@ msgstr "在窗口中的大小"
 msgid "Skip another folder"
 msgstr "跳过其他文件夹"
 
-msgid "Skip These Places"
-msgstr "跳过这些位置"
-
 msgid "Skip {}"
 msgstr "跳过「{}」"
+
+msgid "Skipped folders"
+msgstr "跳过的文件夹"
 
 msgid "Small"
 msgstr "小"
@@ -788,11 +794,17 @@ msgstr "校正角度"
 msgid "Switch to portable mode?"
 msgstr "切换到便携模式？"
 
-msgid "System folders, Documents, folders of chat apps and hidden folders are skipped."
-msgstr "会跳过系统文件夹、“文档”、聊天软件的文件夹和隐藏文件夹。"
+msgid "System folders and Documents are skipped."
+msgstr "会跳过系统文件夹和“文档”。"
 
-msgid "System folders, folders of chat apps and hidden folders are skipped."
-msgstr "会跳过系统文件夹、聊天软件的文件夹和隐藏文件夹。"
+msgid "System folders and folders of chat apps are skipped."
+msgstr "会跳过系统文件夹和聊天软件的文件夹。"
+
+msgid "System folders are skipped."
+msgstr "会跳过系统文件夹。"
+
+msgid "System folders, Documents and folders of chat apps are skipped."
+msgstr "会跳过系统文件夹、“文档”和聊天软件的文件夹。"
 
 msgid "System Integration"
 msgstr "系统集成"

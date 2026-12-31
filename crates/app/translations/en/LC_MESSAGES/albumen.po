@@ -74,6 +74,9 @@ msgstr "All local drives"
 msgid "Always"
 msgstr "Always"
 
+msgid "And folders with a .nomedia file"
+msgstr "And folders with a .nomedia file"
+
 msgid "Animations"
 msgstr "Animations"
 
@@ -311,8 +314,8 @@ msgstr "Height in pixels"
 msgid "Hidden"
 msgstr "Hidden"
 
-msgid "Hidden folders and those with a .nomedia file are always skipped."
-msgstr "Hidden folders and those with a .nomedia file are always skipped."
+msgid "Hidden folders"
+msgstr "Hidden folders"
 
 msgid "Hide albums"
 msgstr "Hide albums"
@@ -415,6 +418,9 @@ msgstr "Modified"
 
 msgid "Months"
 msgstr "Months"
+
+msgid "Mostly pictures that were saved automatically"
+msgstr "Mostly pictures that were saved automatically"
 
 msgid "Move"
 msgstr "Move"
@@ -521,6 +527,9 @@ msgstr "Open {}"
 msgid "Opens photos in Albumen when you double-click them."
 msgstr "Opens photos in Albumen when you double-click them."
 
+msgid "Other apps often keep pictures here"
+msgstr "Other apps often keep pictures here"
+
 msgid "Pair as Live Photo"
 msgstr "Pair as Live Photo"
 
@@ -586,9 +595,6 @@ msgstr "Previous"
 
 msgid "Project page"
 msgstr "Project page"
-
-msgid "QQ, WeChat, WeCom, DingTalk and Lark, on any drive"
-msgstr "QQ, WeChat, WeCom, DingTalk and Lark, on any drive"
 
 msgid "Quick Look"
 msgstr "Quick Look"
@@ -752,11 +758,11 @@ msgstr "Size in this window"
 msgid "Skip another folder"
 msgstr "Skip another folder"
 
-msgid "Skip These Places"
-msgstr "Skip These Places"
-
 msgid "Skip {}"
 msgstr "Skip {}"
+
+msgid "Skipped folders"
+msgstr "Skipped folders"
 
 msgid "Small"
 msgstr "Small"
@@ -788,11 +794,17 @@ msgstr "Straighten"
 msgid "Switch to portable mode?"
 msgstr "Switch to portable mode?"
 
-msgid "System folders, Documents, folders of chat apps and hidden folders are skipped."
-msgstr "System folders, Documents, folders of chat apps and hidden folders are skipped."
+msgid "System folders and Documents are skipped."
+msgstr "System folders and Documents are skipped."
 
-msgid "System folders, folders of chat apps and hidden folders are skipped."
-msgstr "System folders, folders of chat apps and hidden folders are skipped."
+msgid "System folders and folders of chat apps are skipped."
+msgstr "System folders and folders of chat apps are skipped."
+
+msgid "System folders are skipped."
+msgstr "System folders are skipped."
+
+msgid "System folders, Documents and folders of chat apps are skipped."
+msgstr "System folders, Documents and folders of chat apps are skipped."
 
 msgid "System Integration"
 msgstr "System Integration"

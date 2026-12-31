@@ -137,6 +137,9 @@ pub struct AppSettings {
     /// Folders of chat apps, by their names.
     #[serde(default = "default_true")]
     pub skip_app_folders: bool,
+    /// What the system does not show, and folders with a `.nomedia` file.
+    #[serde(default = "default_true")]
+    pub skip_hidden: bool,
     #[serde(default)]
     pub auto_scan: AutoScanSetting,
     #[serde(default)]
@@ -167,6 +170,7 @@ impl Default for AppSettings {
             excluded_folders: Vec::new(),
             skip_documents: true,
             skip_app_folders: true,
+            skip_hidden: true,
             auto_scan: AutoScanSetting::default(),
             custom_cache_dir: None,
             check_updates_on_startup: true,
@@ -188,6 +192,7 @@ impl AppSettings {
                 .chain(documents)
                 .collect(),
             skip_app_folders: self.skip_app_folders,
+            skip_hidden: self.skip_hidden,
         }
     }
 }

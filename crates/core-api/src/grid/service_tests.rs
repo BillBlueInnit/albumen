@@ -1080,6 +1080,7 @@ fn a_folder_that_is_skipped_leaves_and_comes_back_with_its_favorites() {
     core.send(CoreCommand::Configure(with(ScanRules {
         folders: vec![real],
         skip_app_folders: true,
+        ..ScanRules::default()
     })));
     assert!(!wait_for_scan(&mut core, &events));
     assert_eq!(names(&core), ["a.jpg"]);

@@ -291,6 +291,10 @@ impl SettingsController {
         self.set_option(|settings| &mut settings.skip_app_folders, value)
     }
 
+    pub(crate) fn set_skip_hidden(&mut self, value: bool) -> Result<(), SettingsError> {
+        self.set_option(|settings| &mut settings.skip_hidden, value)
+    }
+
     pub(crate) fn reload_roots(&mut self) {
         if let Ok(loaded) = load_settings(&self.paths.config_path()) {
             self.settings.library_roots = loaded.settings.library_roots;
@@ -506,7 +510,9 @@ mod tests {
         let documents = Some(dir("documents"));
         let rules = ctrl.settings().scan_rules(documents.clone());
         assert_eq!(rules.folders, [dir("photos/a"), dir("documents")]);
-        assert!(!rules.skip_app_folders);
+        assert!(!rules.skip_app_folders && rules.skip_hidden);
+        ctrl.set_skip_hidden(false).unwrap();
+        assert!(!load().settings().scan_rules(None).skip_hidden);
         ctrl.include_folder(0).unwrap();
         ctrl.set_skip_documents(false).unwrap();
         assert!(load().settings().scan_rules(documents).folders.is_empty());

@@ -7,8 +7,8 @@ use std::thread;
 use albumen_core_api::appearance::ThemeMode;
 use albumen_core_api::paths::cluttered_documents_dir;
 use albumen_core_api::settings::{
-    AnimationSetting, AutoScanSetting, FilmstripSetting, QuickLookSetting, ThemeModeSetting,
-    UpdateChannel, ViewerBackdropSetting,
+    AnimationSetting, AppSettings, AutoScanSetting, FilmstripSetting, QuickLookSetting,
+    ThemeModeSetting, UpdateChannel, ViewerBackdropSetting,
 };
 use albumen_core_api::shell_integration::{
     FOLDER_DIALOG_NEEDS_UI_THREAD, ShellIntegrationError, pick_library_folder,
@@ -24,6 +24,44 @@ use crate::{
     AppWindow, DiagnosticsState, Library, RootItem, SettingsState, Theme, ViewerBackground,
     ViewerState,
 };
+
+/// Names everything that is skipped in one line, so that nobody has to open the list to know.
+fn skipped_summary(settings: &AppSettings, has_documents: bool, locale: UiLocale) -> String {
+    /// More names than this say less than their number.
+    const NAMES: usize = 2;
+    let kinds = [
+        (
+            has_documents && settings.skip_documents,
+            "Documents",
+            "文档",
+        ),
+        (settings.skip_app_folders, "chat apps", "聊天软件"),
+        (settings.skip_hidden, "hidden folders", "隐藏的文件夹"),
+    ];
+    let kinds = kinds.into_iter().filter(|(is_skipped, ..)| *is_skipped);
+    let mut parts: Vec<String> = kinds
+        .map(|(_, en, zh)| locale.pick(en, zh).to_owned())
+        .collect();
+    // Chinese has no capitals, and its characters are longer than a byte.
+    if let Some(letter) = parts.first_mut().and_then(|first| first.get_mut(..1)) {
+        letter.make_ascii_uppercase();
+    }
+    let folders = &settings.excluded_folders;
+    if folders.len() <= NAMES {
+        parts.extend(folders.iter().map(|folder| folder_name(folder)));
+    } else {
+        parts.push(match locale {
+            UiLocale::ZhCn => format!("另外 {} 个文件夹", folders.len()),
+            UiLocale::En => format!("{} more folders", folders.len()),
+        });
+    }
+    if parts.is_empty() {
+        return locale
+            .pick("Nothing is skipped", "没有跳过任何文件夹")
+            .into();
+    }
+    parts.join(locale.pick(", ", "、"))
+}
 
 // The settings page addresses these options by position.
 const THEMES: [ThemeModeSetting; 3] = [
@@ -221,7 +259,8 @@ impl AppShell {
         let roots: Vec<RootItem> = settings.library_roots.iter().map(item).collect();
         let excluded: Vec<RootItem> = settings.excluded_folders.iter().map(item).collect();
         let documents = cluttered_documents_dir();
-        let documents = documents.map(|dir| dir.to_string_lossy().into_owned());
+        let has_documents = documents.is_some();
+        let skipped = skipped_summary(&settings, has_documents, self.locale.get());
 
         state.set_is_portable(paths.is_portable);
         state.set_read_only(read_only);
@@ -261,9 +300,11 @@ impl AppShell {
         library.set_can_add_folder(!read_only);
         state.set_roots(ModelRc::new(VecModel::from(roots)));
         state.set_excluded(ModelRc::new(VecModel::from(excluded)));
-        state.set_documents_path(documents.unwrap_or_default().into());
+        state.set_skipped(skipped.into());
+        state.set_has_documents(has_documents);
         state.set_skip_documents(settings.skip_documents);
         state.set_skip_app_folders(settings.skip_app_folders);
+        state.set_skip_hidden(settings.skip_hidden);
     }
 
     fn set_theme(&self, setting: ThemeModeSetting) {
@@ -440,8 +481,8 @@ impl AppShell {
                 });
             }
             Some(Excluded::IsAdded) => self.set_status(locale.pick(
-                "This folder was added to the library. Remove it there instead.",
-                "这个文件夹是你添加到图库的，请直接在上面移除它。",
+                "You added this folder to the library. To leave it out, remove it from the list above.",
+                "这个文件夹是你添加到图库的。不想要它，直接在上面移除就行。",
             )),
             None => {
                 self.set_status(locale.pick("Could not save the folder.", "无法保存这个文件夹。"))
@@ -634,6 +675,14 @@ pub(super) fn wire(ui: &AppWindow) {
             });
         });
     });
+    state.on_toggle_skip_hidden(|| {
+        with_shell(|shell| {
+            shell.change_rules(|s| {
+                let next = !s.settings().skip_hidden;
+                s.set_skip_hidden(next).is_ok()
+            });
+        });
+    });
     state.on_enable_integration(|| {
         with_settings(|s| {
             let _ = s.enable_shell_integration(false);
@@ -691,5 +740,40 @@ mod tests {
         assert_eq!(option_at(&THEMES, -1), ThemeModeSetting::FollowSystem);
         assert_eq!(option_at(&BACKDROPS, 99), ViewerBackdropSetting::Dark);
         assert_eq!(option_at(&CHANNELS, 1), UpdateChannel::Beta);
+    }
+
+    #[test]
+    fn one_line_says_what_is_skipped() {
+        let mut settings = AppSettings::default();
+        let summary = |settings: &AppSettings, documents, locale| {
+            skipped_summary(settings, documents, locale)
+        };
+        let (zh, en) = (UiLocale::ZhCn, UiLocale::En);
+        assert_eq!(summary(&settings, true, zh), "文档、聊天软件、隐藏的文件夹");
+        assert_eq!(
+            summary(&settings, true, en),
+            "Documents, chat apps, hidden folders"
+        );
+        assert_eq!(summary(&settings, false, en), "Chat apps, hidden folders");
+        settings.skip_app_folders = false;
+        settings.excluded_folders = vec!["/data/Scans".into(), "/data/scratch".into()];
+        assert_eq!(
+            summary(&settings, false, zh),
+            "隐藏的文件夹、Scans、scratch"
+        );
+        settings.excluded_folders.push("/data/Old".into());
+        assert_eq!(
+            summary(&settings, false, en),
+            "Hidden folders, 3 more folders"
+        );
+        settings.excluded_folders.clear();
+        settings.skip_hidden = false;
+        assert_eq!(summary(&settings, false, zh), "没有跳过任何文件夹");
+        settings.excluded_folders.push("/data/scratch".into());
+        assert_eq!(
+            summary(&settings, false, en),
+            "scratch",
+            "names stay as they are"
+        );
     }
 }

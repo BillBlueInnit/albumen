@@ -570,9 +570,11 @@ export component AppWindow inherits Window {
             color: Theme.text-primary;
         }
         Paragraph {
-            text: SettingsState.documents-path != "" && SettingsState.skip-documents
-                ? @tr("System folders, Documents, folders of chat apps and hidden folders are skipped.")
-                : @tr("System folders, folders of chat apps and hidden folders are skipped.");
+            private property <bool> documents: SettingsState.has-documents && SettingsState.skip-documents;
+            text: self.documents && SettingsState.skip-app-folders ? @tr("System folders, Documents and folders of chat apps are skipped.")
+                : self.documents ? @tr("System folders and Documents are skipped.")
+                : SettingsState.skip-app-folders ? @tr("System folders and folders of chat apps are skipped.")
+                : @tr("System folders are skipped.");
         }
         if !Library.expanding-scope : HorizontalLayout {
             alignment: start;

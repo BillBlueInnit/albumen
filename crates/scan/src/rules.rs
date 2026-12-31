@@ -23,18 +23,28 @@ const APP_FOLDERS: [&str; 6] = [
     "DingTalk",
     "LarkShell",
 ];
-/// Previews of Lightroom. A catalog has such a folder for each kind.
-const APP_FOLDER_ENDINGS: [&str; 1] = [".lrdata"];
 
 /// Count this up if the rules themselves change, so that every folder is looked at again.
 const VERSION: u32 = 1;
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScanRules {
     /// Left out with everything inside of them.
     pub folders: Vec<PathBuf>,
-    /// Leaves out the folders of chat apps and the like, by their names.
+    /// Leaves out the folders of chat apps, by their names.
     pub skip_app_folders: bool,
+    /// Leaves out what is hidden, and folders with a `.nomedia` file.
+    pub skip_hidden: bool,
+}
+
+impl Default for ScanRules {
+    fn default() -> Self {
+        Self {
+            folders: Vec::new(),
+            skip_app_folders: false,
+            skip_hidden: true,
+        }
+    }
 }
 
 impl ScanRules {
@@ -48,8 +58,9 @@ impl ScanRules {
             hash.update(&[0]);
         }
         format!(
-            "{VERSION}-{}-{}",
+            "{VERSION}-{}{}-{}",
             u8::from(self.skip_app_folders),
+            u8::from(self.skip_hidden),
             &hash.finalize().to_hex()[..16]
         )
     }
@@ -59,13 +70,7 @@ impl ScanRules {
             let Some(name) = path.file_name().map(|name| name.to_string_lossy()) else {
                 return false;
             };
-            let ends_with = |end: &&str| {
-                let at = name.len().checked_sub(end.len());
-                at.and_then(|at| name.get(at..))
-                    .is_some_and(|tail| tail.eq_ignore_ascii_case(end))
-            };
             APP_FOLDERS.iter().any(|app| name.eq_ignore_ascii_case(app))
-                || APP_FOLDER_ENDINGS.iter().any(ends_with)
         };
         (self.skip_app_folders && named_like_app())
             || self.folders.iter().any(|folder| same_path(folder, path))
@@ -96,11 +101,12 @@ impl std::fmt::Debug for RuledReader<'_> {
 impl RuledReader<'_> {
     fn keep(&self, dir: &Path, entries: Vec<RawDirEntry>) -> Vec<RawDirEntry> {
         let is_marked = |entry: &RawDirEntry| !entry.is_dir && entry.name == NO_MEDIA;
-        if entries.iter().any(is_marked) {
+        if self.rules.skip_hidden && entries.iter().any(is_marked) {
             return Vec::new();
         }
         let is_kept = |entry: &RawDirEntry| {
-            !entry.is_hidden && !(entry.is_dir && self.rules.skips_folder(&dir.join(&entry.name)))
+            !(self.rules.skip_hidden && entry.is_hidden)
+                && !(entry.is_dir && self.rules.skips_folder(&dir.join(&entry.name)))
         };
         entries.into_iter().filter(is_kept).collect()
     }
@@ -114,7 +120,10 @@ impl DirReader for RuledReader<'_> {
     fn read_subdirs(&self, path: &Path) -> io::Result<Vec<RawDirEntry>> {
         let entries = self.inner.read_subdirs(path)?;
         // This listing may have no files, and with them no mark.
-        if entries.iter().all(|entry| entry.is_dir) && self.inner.has_file(path, NO_MEDIA) {
+        if self.rules.skip_hidden
+            && entries.iter().all(|entry| entry.is_dir)
+            && self.inner.has_file(path, NO_MEDIA)
+        {
             return Ok(Vec::new());
         }
         Ok(self.keep(path, entries))
@@ -200,8 +209,6 @@ mod tests {
             "Stuff/WeChat Files/wxid_1/FileStorage/Image/b.jpg",
             "Stuff/xwechat_files/c.jpg",
             "tencent files/123/Image/Group2/d.jpg",
-            "Lightroom/Catalog Previews.lrdata/e.jpg",
-            "Lightroom/f.jpg",
             // Not the same name.
             "WeChat Files from Mum/g.jpg",
         ]);
@@ -211,13 +218,9 @@ mod tests {
         };
         assert_eq!(
             drive.found("", &rules),
-            set(&[
-                "Photos/a.jpg",
-                "Lightroom/f.jpg",
-                "WeChat Files from Mum/g.jpg"
-            ])
+            set(&["Photos/a.jpg", "WeChat Files from Mum/g.jpg"])
         );
-        assert_eq!(drive.found("", &ScanRules::default()).len(), 7);
+        assert_eq!(drive.found("", &ScanRules::default()).len(), 5);
         // Added by itself, such a folder is wanted.
         let chosen = drive.found("Stuff/WeChat Files", &rules);
         assert_eq!(chosen, set(&["wxid_1/FileStorage/Image/b.jpg"]));
@@ -277,6 +280,12 @@ mod tests {
             drive.found(".own", &ScanRules::default()),
             set(&["b/4.jpg"])
         );
+        let all = ScanRules {
+            skip_hidden: false,
+            ..ScanRules::default()
+        };
+        drive.add("a/.nomedia");
+        assert_eq!(drive.found("", &all).len(), 4);
     }
 
     #[test]
@@ -286,6 +295,7 @@ mod tests {
             ScanRules {
                 folders,
                 skip_app_folders,
+                ..ScanRules::default()
             }
             .fingerprint()
         };
