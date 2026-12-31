@@ -1430,47 +1430,55 @@ impl GridController {
             return;
         }
 
-        while self.header_pool.row_count() < slice.headers.len() {
-            self.header_pool.push(HeaderData::default());
+        let flow = self.flow.as_ref().filter(|_| self.tiles_move);
+        let mut headings: Vec<(u32, [f32; 2])> = Vec::new();
+        for shown in &slice.headers {
+            let y = (shown.doc_y - self.origin_y) as f32;
+            let start = flow.and_then(|flow| flow.header_y(shown.section_index));
+            let from = start.map_or(y, |start| start as f32);
+            headings.push((shown.section_index, [from, y]));
+        }
+        let staying = headings.len();
+        if let Some(flow) = flow {
+            let sticky = slice.sticky_header.map(|h| h.section_index);
+            let is_shown = |section| {
+                Some(section) == sticky || slice.headers.iter().any(|h| h.section_index == section)
+            };
+            let leaving = flow.leaving_headings(is_shown).into_iter();
+            headings.extend(leaving.map(|(section, way)| (section, way.map(|y| y as f32))));
         }
 
+        while self.header_pool.row_count() < headings.len() {
+            self.header_pool.push(HeaderData::default());
+        }
         self.active_headers.clear();
-        for (slot, vh) in slice.headers.iter().enumerate() {
-            if let Some(sec) = sections.get(vh.section_index as usize) {
-                let y = (vh.doc_y - self.origin_y) as f32;
-                let flow = self.flow.as_ref().filter(|_| self.tiles_move);
-                let start = flow.and_then(|flow| flow.header_y(vh.section_index));
-                let data = HeaderData {
-                    valid: true,
-                    y,
-                    from_y: start.map_or(y, |start| start as f32),
-                    title: format_day_heading(
-                        self.locale,
-                        (sec.year, sec.month, sec.day),
-                        local_today(),
-                    )
-                    .into(),
-                    count_label: SharedString::from(format_item_count(self.locale, sec.item_count)),
-                    accessible_label: SharedString::from(format_header_accessible_label(
-                        self.locale,
-                        sec.year,
-                        sec.month,
-                        sec.day,
-                        sec.item_count,
-                    )),
-                };
-                self.header_pool.set_row_data(slot, data);
-                self.active_headers.push((vh.section_index, slot));
+        for (slot, &(section, [from_y, y])) in headings.iter().enumerate() {
+            let Some(sec) = sections.get(section as usize) else {
+                continue;
+            };
+            let day = (sec.year, sec.month, sec.day);
+            let data = HeaderData {
+                valid: true,
+                y,
+                from_y,
+                title: format_day_heading(self.locale, day, local_today()).into(),
+                count_label: format_item_count(self.locale, sec.item_count).into(),
+                accessible_label: SharedString::from(format_header_accessible_label(
+                    self.locale,
+                    sec.year,
+                    sec.month,
+                    sec.day,
+                    sec.item_count,
+                )),
+            };
+            self.header_pool.set_row_data(slot, data);
+            // Those that leave end out of sight, and are gone as soon as other dates are shown.
+            if slot < staying {
+                self.active_headers.push((section, slot));
             }
         }
-        for slot in slice.headers.len()..self.header_pool.row_count() {
-            self.header_pool.set_row_data(
-                slot,
-                HeaderData {
-                    valid: false,
-                    ..HeaderData::default()
-                },
-            );
+        for slot in headings.len()..self.header_pool.row_count() {
+            self.header_pool.set_row_data(slot, HeaderData::default());
         }
     }
 

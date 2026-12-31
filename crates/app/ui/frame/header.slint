@@ -34,7 +34,10 @@ export component Header inherits Rectangle {
 
     // Where you are.
     HorizontalLayout {
+        private property <float> back: root.selecting ? 0 : 1;
+        animate back { duration: root.selecting ? 0ms : Motion.effects; easing: Motion.effects-curve; }
         visible: !root.selecting;
+        opacity: self.back;
         padding-left: Library.is-open ? 10px : Metrics.grid-padding-x;
         padding-right: 12px;
         spacing: 4px;

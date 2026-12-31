@@ -26,6 +26,7 @@ Use a disposable portable directory with a `data/config.toml` that lists test fo
 | 8 | 看图时用左右方向键翻页，底部照片条的动画效果不好 | 完成。原来第一帧就跳过一半，停住 80 毫秒再爬完。现在白框固定在正中，照片连续滑过（`filmstrip.slint`） |
 | 9 | 设置里的照片条预览，动画和行为要和看图时的一致 | 完成，测试逐帧比对两处 |
 | 10 | 还有很多动画需要调整 | 进行中，和第 6 条一起逐个检查 |
+| 11 | 做 HDR 显示，按各平台的规范 | 进行中。Windows 用 Advanced Color（scRGB 浮点交换链），macOS 用 EDR，Linux 用 Wayland 的色彩管理协议。不支持的系统和屏幕照旧显示 SDR |
 
 #### 停在这里（2026-12-31）
 

@@ -95,6 +95,14 @@ impl Shape {
         Some(self.layout.section_top(section)? - self.origin_y)
     }
 
+    /// Sections whose date is on the screen and moves with the photos.
+    fn headings(&self) -> impl Iterator<Item = u32> {
+        let slice = self
+            .layout
+            .visible_slice(self.scroll_y, self.height, 0, true);
+        slice.headers.into_iter().map(|h| h.section_index)
+    }
+
     fn rows(&self) -> BTreeSet<Row> {
         let slice = self
             .layout
@@ -178,6 +186,22 @@ impl Flow {
             }
             None => to,
         })
+    }
+
+    /// Dates that leave the screen with their photos, as the section and the way it goes. The
+    /// new arrangement shows those in `staying` itself.
+    pub(super) fn leaving_headings(&self, staying: impl Fn(u32) -> bool) -> Vec<(u32, [f64; 2])> {
+        let mut sections: BTreeSet<u32> = self.before.headings().collect();
+        let mut last = &self.last;
+        while let Some((flow, _)) = last {
+            sections.extend(flow.before.headings());
+            last = &flow.last;
+        }
+        let way = |section| Some([self.header_y(section)?, self.after.header_y(section)?]);
+        let leaving = sections.into_iter().filter(|&section| !staying(section));
+        leaving
+            .filter_map(|section| Some((section, way(section)?)))
+            .collect()
     }
 
     /// Where a photo comes from that will be at its place in the new arrangement.
@@ -325,5 +349,29 @@ mod tests {
         let turned = seen(&back, 0., 1300.);
         assert_same(&halfway, &turned);
         assert_same(&turned, &halfway);
+    }
+
+    /// A date that was on the screen stays above its photos until both have left.
+    #[test]
+    fn dates_leave_with_their_photos() {
+        let mut left = 0;
+        for (from, to) in [(1400., 700.), (700., 1400.), (1200., 1100.)] {
+            for anchor in [0, 10, 40] {
+                let (before, after) = (shape(from, anchor), shape(to, anchor));
+                let staying: Vec<u32> = after.headings().collect();
+                let was: Vec<_> = before.headings().map(|s| (s, before.header_y(s))).collect();
+                let flow = Flow::new(anchor, before, after, None);
+                let leaving = flow.leaving_headings(|section| staying.contains(&section));
+                for (section, y) in was {
+                    let way = leaving.iter().find(|(left, _)| *left == section);
+                    assert_eq!(way.is_none(), staying.contains(&section), "{section}");
+                    if let Some((_, [from, _])) = way {
+                        assert_eq!(Some(*from), y);
+                        left += 1;
+                    }
+                }
+            }
+        }
+        assert!(left > 0, "none has left");
     }
 }

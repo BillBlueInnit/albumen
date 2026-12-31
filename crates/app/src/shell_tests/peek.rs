@@ -565,3 +565,21 @@ fn the_sample_behind_the_title_bar_is_not_there() {
     }
     assert!(sample_x.is_some(), "settings sample tile was never found");
 }
+
+/// Asking who has the keyboard is not the same as using it.
+#[test]
+fn moving_the_pointer_marks_no_photo() {
+    let audit = Audit::synthetic(12, 1160., 900.);
+    // The page has to have come in first.
+    draw(&audit.window);
+    advance(2_000);
+    let before = draw(&audit.window);
+    // Over the empty part of the header, where nothing reacts to it.
+    for x in [600., 620., 640.] {
+        audit.point(LogicalPosition::new(x, 60.));
+    }
+    advance(500);
+    let after = draw(&audit.window);
+    let changed = before.as_slice().iter().zip(after.as_slice());
+    assert_eq!(changed.filter(|(a, b)| a != b).count(), 0);
+}

@@ -127,6 +127,7 @@ component PeriodTile inherits FocusScope {
 export component PeriodOverview inherits Entrance {
     in property <bool> large;
     in property <bool> interactive;
+    after: Motion.handover;
     opacity: root.progress;
 
     // Going closer, the periods come towards the viewer. Going back, they move away.

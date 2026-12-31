@@ -3,7 +3,7 @@
 //
 // Strings go through @tr() (ADR 0023), colors come from `Theme` (ADR 0015), and nothing
 // moves while nothing happens (ADR 0021).
-import { Motion, Page, Entrance } from "motion.slint";
+import { Motion, Page, Entrance, Arrival } from "motion.slint";
 import { Theme, Metrics, ViewerBackground, DesktopStyle } from "theme.slint";
 import { Dialog, Paragraph, Button, Tip, IconButton, TextField, EmptyState, Label, Caption, MenuPanel, MenuEntry } from "widgets/controls.slint";
 import { TimelineGrid, GridState, TileData, HeaderData, MediaBadgeKind } from "pages/timeline-grid.slint";
@@ -451,8 +451,9 @@ export component AppWindow inherits Window {
                         height: parent.height - self.y;
                     }
 
-                    page := Page {
-                        active: !Library.shows-grid;
+                    page := FocusScope {
+                        visible: !Library.shows-grid;
+                        focus-on-click: false;
                         enabled: !Library.shows-grid && !root.covered;
                         if Library.view == AppView.timeline && Periods.level == PeriodLevel.years : PeriodOverview {
                             large: true;
@@ -461,16 +462,21 @@ export component AppWindow inherits Window {
                         if Library.view == AppView.timeline && Periods.level == PeriodLevel.months : PeriodOverview {
                             interactive: page.enabled;
                         }
-                        if Library.view == AppView.albums : CollectionOverview {
-                            empty-icon: "albums";
-                            empty-title: @tr("No albums yet");
-                            empty-message: @tr("Albums show photos and videos directly inside each folder.");
-                            empty-action: Library.can-add-folder && !Library.scan-active ? @tr("Start indexing") : "";
-                            empty-action-icon: "search";
-                            empty-clicked => { Library.index-photos(); }
+                        // An open album is still in this view, but its photos are in the grid.
+                        if Library.view == AppView.albums && !Library.shows-grid : Arrival {
+                            CollectionOverview {
+                                empty-icon: "albums";
+                                empty-title: @tr("No albums yet");
+                                empty-message: @tr("Albums show photos and videos directly inside each folder.");
+                                empty-action: Library.can-add-folder && !Library.scan-active ? @tr("Start indexing") : "";
+                                empty-action-icon: "search";
+                                empty-clicked => { Library.index-photos(); }
+                            }
                         }
-                        if Library.view == AppView.duplicates : DedupeView {}
-                        if Library.view == AppView.settings : SettingsView { x: 0px; width: sheet.width; window-width: root.width; window-height: root.height; }
+                        if Library.view == AppView.duplicates : Arrival { DedupeView {} }
+                        if Library.view == AppView.settings : Arrival {
+                            SettingsView { x: 0px; width: sheet.width; window-width: root.width; window-height: root.height; }
+                        }
                     }
                 }
             }
@@ -626,6 +632,15 @@ export component AppWindow inherits Window {
                 }
             }
         }
+    }
+
+    // A dialog darkens what is below it. That light comes back a moment after it has closed.
+    Rectangle {
+        private property <float> dimmed: root.asking ? 1 : 0;
+        animate dimmed { duration: root.asking ? 0ms : Motion.effects-fast; easing: Motion.effects-curve; }
+        visible: !root.asking && self.dimmed > 0.01;
+        opacity: self.dimmed;
+        background: Theme.scrim;
     }
 
     // What just happened.
