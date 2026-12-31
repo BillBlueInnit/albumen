@@ -17,6 +17,8 @@ use albumen_model::{self as model, ThumbTier};
 use albumen_scan::read_local_file;
 use albumen_thumb::PackReader;
 
+#[cfg(test)]
+mod closing_audit_tests;
 mod edit;
 mod files;
 mod service;
