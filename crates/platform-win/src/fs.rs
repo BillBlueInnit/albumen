@@ -51,6 +51,8 @@ pub struct DirEntryInfo {
     pub reparse_tag: Option<u32>,
     /// `true` when `FILE_ATTRIBUTE_DIRECTORY` is set.
     pub is_dir: bool,
+    /// Whether the Windows hidden attribute is set on this file or directory.
+    pub is_hidden: bool,
     /// `true` when the entry represents a dehydrated cloud placeholder or offline
     /// file that must not be opened during background scanning (ADR 0007).
     pub is_cloud_placeholder: bool,
@@ -75,6 +77,12 @@ pub struct ResolvedVolume {
     pub serial: Option<u32>,
     /// `true` when resolved from a UNC network share path or `DRIVE_REMOTE`.
     pub is_network: bool,
+}
+
+/// Checks only the hidden bit. A visible folder with a custom icon can have the system bit alone.
+pub const fn is_hidden_attr(attributes: u32) -> bool {
+    const FILE_ATTRIBUTE_HIDDEN: u32 = 0x0000_0002;
+    attributes & FILE_ATTRIBUTE_HIDDEN != 0
 }
 
 /// Returns `true` when `attributes` indicates a dehydrated cloud placeholder or
@@ -452,6 +460,7 @@ pub fn read_dir_fast(dir: &Path) -> io::Result<Vec<DirEntryInfo>> {
                 ),
                 reparse_tag,
                 is_dir,
+                is_hidden: is_hidden_attr(attrs),
                 is_cloud_placeholder: is_cloud_or_offline_attr(attrs),
                 is_symlink_or_junction: is_symlink_or_junction(attrs, data.dwReserved0),
             });
@@ -753,21 +762,46 @@ pub fn available_bytes(dir: &Path) -> Option<u64> {
     Some(available)
 }
 
-/// The user's Pictures folder, wherever it was moved to.
 #[cfg(windows)]
-pub fn pictures_dir() -> Option<PathBuf> {
+fn known_folder(
+    id: &windows_core::GUID,
+    flags: windows::Win32::UI::Shell::KNOWN_FOLDER_FLAG,
+) -> Option<PathBuf> {
     use std::os::windows::ffi::OsStringExt;
 
     use windows::Win32::System::Com::CoTaskMemFree;
-    use windows::Win32::UI::Shell::{FOLDERID_Pictures, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
+    use windows::Win32::UI::Shell::SHGetKnownFolderPath;
 
-    // SAFETY: the folder ID is a static constant, and no access token means the current user.
-    let raw = unsafe { SHGetKnownFolderPath(&FOLDERID_Pictures, KF_FLAG_DEFAULT, None) }.ok()?;
+    // SAFETY: the folder ID outlives the call and no access token means the current user.
+    let raw = unsafe { SHGetKnownFolderPath(id, flags, None) }.ok()?;
     // SAFETY: on success the function returns a NUL-terminated string.
     let path = PathBuf::from(OsString::from_wide(unsafe { raw.as_wide() }));
     // SAFETY: the caller has to free the string with `CoTaskMemFree`, exactly once.
     unsafe { CoTaskMemFree(Some(raw.as_ptr().cast())) };
-    path.is_dir().then_some(path)
+    Some(path)
+}
+
+/// The user's Pictures folder, wherever it was moved to.
+#[cfg(windows)]
+pub fn pictures_dir() -> Option<PathBuf> {
+    use windows::Win32::UI::Shell::{FOLDERID_Pictures, KF_FLAG_DEFAULT};
+
+    known_folder(&FOLDERID_Pictures, KF_FLAG_DEFAULT).filter(|path| path.is_dir())
+}
+
+/// The current Documents location, including redirection to OneDrive or another drive.
+/// Exclusion rules need only its path, even when the folder is offline.
+#[cfg(windows)]
+pub fn documents_folder() -> Option<PathBuf> {
+    use windows::Win32::UI::Shell::{FOLDERID_Documents, KF_FLAG_DONT_VERIFY};
+
+    known_folder(&FOLDERID_Documents, KF_FLAG_DONT_VERIFY)
+}
+
+/// Only Windows supplies this known folder.
+#[cfg(not(windows))]
+pub fn documents_folder() -> Option<PathBuf> {
+    None
 }
 
 /// Always `None`: only Windows answers here.
@@ -810,6 +844,22 @@ pub fn local_drives() -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hidden_attribute_is_independent_of_system_and_directory_bits() {
+        const HIDDEN: u32 = 0x2;
+        const SYSTEM: u32 = 0x4;
+        assert!(!is_hidden_attr(0));
+        assert!(!is_hidden_attr(SYSTEM | FILE_ATTRIBUTE_DIRECTORY));
+        assert!(is_hidden_attr(HIDDEN));
+        assert!(is_hidden_attr(HIDDEN | SYSTEM | FILE_ATTRIBUTE_DIRECTORY));
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn documents_folder_is_unavailable_outside_windows() {
+        assert!(documents_folder().is_none());
+    }
 
     #[test]
     fn filetime_conversion_checked_math() {
@@ -971,6 +1021,72 @@ mod tests {
             let ext = to_extended_length_path(Path::new(&raw));
             let ext_units: Vec<u16> = ext.encode_wide().collect();
             assert!(ext_units.contains(&0xD800u16));
+        }
+
+        #[test]
+        fn read_dir_fast_marks_hidden_files_and_directories_only() {
+            use windows::Win32::Storage::FileSystem::{
+                FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM, SetFileAttributesW,
+            };
+            use windows::core::HSTRING;
+
+            let tmp = TempDir::new("hidden");
+            for name in ["hidden-dir", "visible-dir", "custom-icon"] {
+                fs::create_dir(tmp.0.join(name)).unwrap();
+            }
+            for name in ["hidden.jpg", "visible.jpg"] {
+                File::create(tmp.0.join(name)).unwrap();
+            }
+            for (name, flags) in [
+                ("hidden-dir", FILE_ATTRIBUTE_HIDDEN),
+                ("hidden.jpg", FILE_ATTRIBUTE_HIDDEN),
+                ("custom-icon", FILE_ATTRIBUTE_SYSTEM),
+            ] {
+                let path = HSTRING::from(tmp.0.join(name).as_os_str());
+                // SAFETY: the NUL-terminated path names an entry in our temporary directory.
+                unsafe { SetFileAttributesW(&path, flags) }.unwrap();
+            }
+
+            let entries = read_dir_fast(&tmp.0).unwrap();
+            for (name, hidden) in [
+                ("hidden-dir", true),
+                ("hidden.jpg", true),
+                ("visible-dir", false),
+                ("visible.jpg", false),
+                ("custom-icon", false),
+            ] {
+                let entry = entries.iter().find(|entry| entry.name == name).unwrap();
+                assert_eq!(entry.is_hidden, hidden, "{name}");
+            }
+        }
+
+        #[test]
+        fn documents_folder_matches_the_current_personal_folder() {
+            use std::os::windows::ffi::OsStrExt;
+            use windows::Win32::UI::Shell::{
+                CSIDL_FLAG_DONT_VERIFY, CSIDL_PERSONAL, SHGFP_TYPE_CURRENT, SHGetFolderPathW,
+            };
+
+            let path = documents_folder().expect("current Documents known folder");
+            assert!(path.is_absolute());
+            // Cross-check the legacy ID when the path fits its MAX_PATH buffer.
+            let mut expected = [0u16; 260];
+            let units = path.as_os_str().encode_wide();
+            if units.clone().count() >= expected.len() {
+                return;
+            }
+            // SAFETY: the buffer has MAX_PATH entries and no token means the current user.
+            unsafe {
+                SHGetFolderPathW(
+                    None,
+                    (CSIDL_PERSONAL | CSIDL_FLAG_DONT_VERIFY) as i32,
+                    None,
+                    SHGFP_TYPE_CURRENT.0 as u32,
+                    &mut expected,
+                )
+            }
+            .expect("read current personal folder");
+            assert!(units.eq(expected.into_iter().take_while(|&c| c != 0)));
         }
 
         #[test]
