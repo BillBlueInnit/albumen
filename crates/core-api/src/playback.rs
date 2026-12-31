@@ -121,6 +121,16 @@ pub struct Playback {
 impl Playback {
     /// The wake callback should schedule one call to `take_update` on the UI thread.
     pub fn new(journal: Option<PathBuf>, wake: fn()) -> std::io::Result<Self> {
+        Self::with_session(
+            move |movie, shared| run_session(movie, journal.as_deref(), shared, wake),
+            wake,
+        )
+    }
+
+    fn with_session(
+        session: impl Fn(&Movie, &Mutex<Mailbox>) -> Result<(), PlaybackError> + Send + 'static,
+        wake: fn(),
+    ) -> std::io::Result<Self> {
         let mailbox = Arc::new(Mutex::new(Mailbox::default()));
         let shared = Arc::clone(&mailbox);
         let worker = thread::Builder::new()
@@ -139,7 +149,7 @@ impl Playback {
                         thread::park();
                         continue;
                     };
-                    if run_session(&movie, journal.as_deref(), &shared, wake).is_err()
+                    if session(&movie, &shared).is_err()
                         && shared
                             .lock()
                             .expect("video mailbox")
@@ -187,9 +197,7 @@ impl Playback {
 impl Drop for Playback {
     fn drop(&mut self) {
         self.change(|m| m.shutdown = true);
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
-        }
+        albumen_jobs::finish_workers(self.worker.take(), Duration::from_millis(40));
     }
 }
 
@@ -220,6 +228,12 @@ fn run_session(
         .map_err(|_| PlaybackError)?;
     // Codecs crash when they open a file. Once there is a picture, the movie counts as safe:
     // whoever turns the computer off while it plays should be able to watch it again.
+    {
+        let state = shared.lock().expect("video mailbox");
+        if state.replace || state.shutdown {
+            return Ok(());
+        }
+    }
     let mut guard = journal
         .as_ref()
         .map(|j| j.guard(key))
@@ -269,6 +283,45 @@ fn run_session(
 mod tests {
     use super::*;
     use albumen_media::VideoFrame;
+
+    #[test]
+    fn shutdown_during_video_open_discards_late_results() {
+        let (entered, opening) = std::sync::mpsc::channel();
+        let (release, blocked) = std::sync::mpsc::channel();
+        let player = Playback::with_session(
+            move |_, _| {
+                entered.send(()).unwrap();
+                let _ = blocked.recv_timeout(Duration::from_secs(2));
+                Err(PlaybackError)
+            },
+            || panic!("late wake after shutdown"),
+        )
+        .unwrap();
+        player.open(
+            Movie {
+                path: "synthetic.mov".into(),
+                part: None,
+            },
+            0.,
+            true,
+            false,
+        );
+        opening.recv_timeout(Duration::from_secs(5)).unwrap();
+        let state = player.mailbox.clone();
+        let start = Instant::now();
+        drop(player);
+        let elapsed = start.elapsed();
+        eprintln!("video shutdown {elapsed:?}");
+        release.send(()).unwrap();
+        assert!(elapsed < Duration::from_millis(200), "{elapsed:?}");
+        assert!(state.lock().unwrap().shutdown);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Arc::strong_count(&state) > 1 && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(Arc::strong_count(&state), 1);
+        assert!(state.lock().unwrap().update.is_none());
+    }
 
     #[test]
     fn coalesces_updates_and_drops_late_frames_on_navigation() {

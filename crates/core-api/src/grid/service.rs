@@ -8,7 +8,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -63,7 +63,7 @@ pub(super) struct Service {
     pub(super) paths: EnginePaths,
     pub(super) folders: LibraryFolders,
     pub(super) shared: Arc<SharedState>,
-    pub(super) events: SyncSender<CoreEvent>,
+    pub(super) discover: Box<dyn Fn() -> crate::disks::Disks + Send>,
     pub(super) requests: Sender<Request>,
     /// Folders that should be watched but are gone.
     pub(super) away: Arc<Mutex<HashSet<PathBuf>>>,
@@ -119,9 +119,18 @@ pub(super) fn should_skip_reconfigure(
 
 impl Service {
     pub(super) fn run(mut self, inbox: &Receiver<Request>) {
+        if self.shutting_down() {
+            return;
+        }
         self.resolve_disks();
+        if self.shutting_down() {
+            return;
+        }
         if self.show_last_known().is_err() {
             self.emit(CoreEvent::LibraryFailed);
+        }
+        if self.shutting_down() {
+            return;
         }
         // Watch first, so that changes during the first scan are not missed.
         let mut watchers = self.watch();
@@ -130,7 +139,9 @@ impl Service {
         } else {
             self.scan(&ScanScope::default(), true);
         }
-        while let Some(request) = self.next(inbox) {
+        while !self.shutting_down()
+            && let Some(request) = self.next(inbox)
+        {
             let Some(mut work) = Work::collect(request, inbox) else {
                 return;
             };
@@ -140,6 +151,9 @@ impl Service {
                     .store(self.shutting_down(), Ordering::Release);
                 let previous = std::mem::replace(&mut self.folders, folders);
                 self.resolve_disks();
+                if self.shutting_down() {
+                    return;
+                }
                 drop(watchers);
                 watchers = self.watch();
                 if should_skip_reconfigure(&previous, &self.folders, work.asked) {
@@ -158,7 +172,7 @@ impl Service {
 
     fn resolve_disks(&mut self) {
         if self.folders.all_local_disks {
-            self.folders.roots = crate::disks::Disks::discover().roots;
+            self.folders.roots = (self.discover)().roots;
         }
     }
 
@@ -175,7 +189,7 @@ impl Service {
                     Err(RecvTimeoutError::Disconnected) => return None,
                     Err(RecvTimeoutError::Timeout) => {
                         if started.elapsed() >= Duration::from_secs(600)
-                            || crate::disks::Disks::discover().roots != self.folders.roots
+                            || (self.discover)().roots != self.folders.roots
                         {
                             return Some(Request::Returned);
                         }
@@ -252,7 +266,7 @@ impl Service {
     }
 
     fn emit(&self, event: CoreEvent) {
-        self.shared.emit(&self.events, event, None);
+        self.shared.emit(event, None);
     }
 
     fn open_engine(&self) -> Result<HeadlessEngine, EngineError> {
@@ -352,10 +366,10 @@ impl Service {
         let stop = &self.shared.interrupt;
         let mut incomplete = false;
         let mut roots = Vec::new();
-        let disks = self
-            .folders
-            .all_local_disks
-            .then(crate::disks::Disks::discover);
+        let disks = self.folders.all_local_disks.then(&self.discover);
+        if self.stopping() {
+            return engine.shutdown().map(|()| incomplete);
+        }
         if disks.is_some() && self.folders.roots.is_empty() {
             incomplete = true;
         }
@@ -457,12 +471,15 @@ impl Service {
                 total: counts.total,
             });
             let started = Instant::now();
-            if started >= next_update && counts.done() < counts.total {
+            if !self.stopping() && started >= next_update && counts.done() < counts.total {
                 let _ = pair().and_then(|()| self.publish(&engine, &online));
                 // Stay well below the cost of the scan, however large the library is.
                 next_update = Instant::now() + UPDATE_INTERVAL.max(started.elapsed() * 8);
             }
         })?;
+        if self.stopping() {
+            return engine.shutdown().map(|()| incomplete);
+        }
         pair()?;
         self.publish(&engine, &online)?;
         engine.shutdown()?;

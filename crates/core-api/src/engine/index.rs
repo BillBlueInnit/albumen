@@ -7,7 +7,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use albumen_db::DbWriteCmd;
 use albumen_jobs::{PoisonKey, compact_journal};
@@ -97,6 +97,11 @@ impl HeadlessEngine {
         // message would repeatedly copy most of a large first scan.
         let mut remaining = batch.upserts.into_iter();
         while remaining.len() != 0 {
+            // Do not record directory timestamps for a partially submitted
+            // batch. The next scan must revisit every unfinished directory.
+            if stop.load(Ordering::Acquire) {
+                return Err(io::Error::from(io::ErrorKind::Interrupted).into());
+            }
             let items = remaining.by_ref().take(UPSERT_CHUNK).collect();
             writer.send(DbWriteCmd::UpsertItems { items })?;
         }

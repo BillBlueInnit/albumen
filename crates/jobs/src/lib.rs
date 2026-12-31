@@ -42,3 +42,24 @@ pub enum JobsError {
     #[error("poison journal lock poisoned")]
     LockPoisoned,
 }
+
+/// Give canceled, read-only workers one shared grace period. Dropping a still
+/// running JoinHandle detaches it: a native codec or disconnected disk can
+/// block indefinitely. Never use this for a pending user write.
+pub fn finish_workers(
+    workers: impl IntoIterator<Item = std::thread::JoinHandle<()>>,
+    grace: std::time::Duration,
+) {
+    let start = std::time::Instant::now();
+    for worker in workers {
+        while !worker.is_finished() {
+            let left = grace.saturating_sub(start.elapsed());
+            if left.is_zero() {
+                return;
+            }
+            std::thread::sleep(left.min(std::time::Duration::from_millis(1)));
+        }
+        // is_finished can precede thread-local destructors. Do not wait on
+        // arbitrary platform cleanup, even after the Rust closure returned.
+    }
+}

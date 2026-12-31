@@ -4,7 +4,8 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, SyncSender};
+use std::sync::atomic::Ordering;
+use std::sync::mpsc::Receiver;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use albumen_db::{LibraryDb, open_index_reader};
@@ -71,12 +72,7 @@ pub(super) enum EditJob {
     Stop,
 }
 
-pub(super) fn run(
-    paths: &EnginePaths,
-    shared: &Arc<SharedState>,
-    events: &SyncSender<CoreEvent>,
-    inbox: &Receiver<EditJob>,
-) {
+pub(super) fn run(paths: &EnginePaths, shared: &Arc<SharedState>, inbox: &Receiver<EditJob>) {
     while let Ok(job) = inbox.recv() {
         let report = match job {
             EditJob::Apply(edit) => Some(EditReport {
@@ -86,12 +82,18 @@ pub(super) fn run(
             EditJob::Reload => None,
             EditJob::Stop => return,
         };
+        if report.is_some() {
+            shared.pending_edits.fetch_sub(1, Ordering::Release);
+        }
+        if shared.shutdown_flag.load(Ordering::Acquire) {
+            continue;
+        }
         let failed = report.as_ref().is_some_and(|report| report.result.is_err());
         if !failed && matches!(shared.republish(paths), Ok(true)) {
-            shared.emit(events, CoreEvent::LibraryChanged, None);
+            shared.emit(CoreEvent::LibraryChanged, None);
         }
         if let Some(report) = report {
-            shared.emit(events, CoreEvent::EditFinished(Box::new(report)), None);
+            shared.emit(CoreEvent::EditFinished(Box::new(report)), None);
         }
     }
 }

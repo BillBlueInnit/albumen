@@ -810,7 +810,7 @@ fn reduced_pack_decodes_keep_odd_cover_sizes_and_reject_oversized_sources() {
         assert_eq!((image.width, image.height), size);
         assert_eq!(image.rgba.capacity(), capacity);
         assert_eq!(image.rgba.len(), (size.0 * size.1 * 4) as usize);
-        assert!(image.rgba.chunks_exact(4).all(|px| px[3] == 255));
+        assert!(image.rgba.as_chunks::<4>().0.iter().all(|px| px[3] == 255));
         scratch = image.rgba;
     }
     assert!(albumen_decode::JpegDecoder::thumbnail(&jpeg, 100, 80, scratch).is_err());
@@ -839,4 +839,113 @@ fn reduced_pack_decodes_keep_odd_cover_sizes_and_reject_oversized_sources() {
         );
     }
     handle.shutdown();
+}
+
+fn shutdown_within_budget(handle: CoreHandle, events: Receiver<CoreEvent>) {
+    let start = Instant::now();
+    handle.shutdown();
+    let elapsed = start.elapsed();
+    eprintln!("shutdown {elapsed:?}");
+    assert!(elapsed < Duration::from_millis(200), "{elapsed:?}");
+    // No worker may keep the window's event bridge waiting for a sender.
+    while events.try_recv().is_ok() {}
+    assert_eq!(events.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+}
+
+#[test]
+fn shutdown_during_first_scan() {
+    let tmp = TempDir::new().unwrap();
+    let photos = tmp.path().join("photos");
+    fs::create_dir(&photos).unwrap();
+    let jpeg = make_jpeg(96, 64);
+    for i in 0..600 {
+        write_bytes(&photos.join(format!("image-{i}.jpg")), &jpeg);
+    }
+    let paths = EnginePaths::new(tmp.path().join("data"), tmp.path().join("cache"));
+    let (handle, events) = CoreHandle::start_library(config(&paths, &[&photos]));
+    loop {
+        match events.recv_timeout(TIMEOUT).unwrap() {
+            CoreEvent::LibraryChanged => break,
+            CoreEvent::ScanFinished { .. } | CoreEvent::LibraryFailed => {
+                panic!("expected a scan in progress")
+            }
+            _ => {}
+        }
+    }
+    shutdown_within_budget(handle, events);
+}
+
+#[test]
+fn shutdown_during_thumbnail_read() {
+    let tmp = TempDir::new().unwrap();
+    let paths = EnginePaths::new(tmp.path().join("data"), tmp.path().join("cache"));
+    let (mut handle, events) = CoreHandle::start_library(config(&paths, &[]));
+    assert!(!wait_for_scan(&mut handle, &events));
+    // Stall the worker between dequeuing the request and reading its source.
+    let state = handle.shared.clone();
+    let blocked = state.newest.lock().unwrap();
+    handle.send(CoreCommand::RequestThumbnails {
+        generation: 1,
+        tier: ThumbTier::Grid,
+        target_px: 160,
+        visible: vec![model::FileId(1)],
+        prefetch: Vec::new(),
+    });
+    let start = Instant::now();
+    while !state.lock_queue().visible.is_empty() {
+        assert!(start.elapsed() < TIMEOUT);
+        thread::yield_now();
+    }
+    shutdown_within_budget(handle, events);
+    drop(blocked);
+}
+
+#[test]
+fn shutdown_during_blocked_disk_discovery() {
+    let tmp = TempDir::new().unwrap();
+    let paths = EnginePaths::new(tmp.path().join("data"), tmp.path().join("cache"));
+    let mut library = config(&paths, &[]);
+    library.folders.all_local_disks = true;
+    let (entered, started) = mpsc::channel();
+    let (release, blocked) = mpsc::channel();
+    let (handle, events) = CoreHandle::start(
+        SyntheticConfig {
+            item_count: 0,
+            ..Default::default()
+        },
+        Some(library),
+        move || {
+            entered.send(()).unwrap();
+            let _ = blocked.recv_timeout(Duration::from_secs(2));
+            crate::disks::Disks::default()
+        },
+    );
+    started.recv_timeout(TIMEOUT).unwrap();
+    let state = Arc::downgrade(&handle.shared);
+    shutdown_within_budget(handle, events);
+    release.send(()).unwrap();
+    let deadline = Instant::now() + TIMEOUT;
+    while state.upgrade().is_some() {
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(1));
+    }
+    assert!(!paths.index_db_path().exists());
+}
+
+#[test]
+fn shutdown_commits_an_accepted_favorite_before_returning() {
+    let tmp = TempDir::new().unwrap();
+    let photos = tmp.path().join("photos");
+    fs::create_dir(&photos).unwrap();
+    write_bytes(&photos.join("first.jpg"), &make_jpeg(32, 24));
+    let paths = EnginePaths::new(tmp.path().join("data"), tmp.path().join("cache"));
+    let (mut handle, events) = CoreHandle::start_library(config(&paths, &[&photos]));
+    assert!(!wait_for_scan(&mut handle, &events));
+    handle.send(CoreCommand::Edit(LibraryEdit::SetFavorite {
+        items: handle.query_item_ids(0, 1),
+        favorite: true,
+    }));
+    handle.shutdown();
+    let library = LibraryDb::open(&paths.library_db_path(), &paths.backups_dir()).unwrap();
+    assert_eq!(library.list_favorites().unwrap().len(), 1);
 }

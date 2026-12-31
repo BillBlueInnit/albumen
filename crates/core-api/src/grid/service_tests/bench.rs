@@ -252,7 +252,7 @@ fn cached_scroll(dir: &Path) {
         "opened {:?}, row {} bytes, workers {}",
         start.elapsed(),
         size_of::<snapshot::Row>(),
-        handle.workers.len() - 2
+        handle.workers.len() - 1
     );
     rss("loaded");
     // First requests are disjoint (cold in the app, OS cache not controlled).

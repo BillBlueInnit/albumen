@@ -5,7 +5,7 @@
 use std::collections::{HashSet, VecDeque};
 use std::fmt;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
@@ -340,6 +340,10 @@ struct Visible {
 }
 
 struct SharedState {
+    // The bridge must disconnect on close even if a native worker never returns.
+    // Never hold this lock over a wait, file access or codec call.
+    events: Mutex<Option<SyncSender<CoreEvent>>>,
+    pending_edits: AtomicUsize,
     thumbs: Option<LibraryThumbs>,
     /// The newest state of the library. Pictures always come from this one, whatever the
     /// interface shows, because items keep their ID.
@@ -405,7 +409,7 @@ impl SharedState {
 
     /// Delivers `event` unless the library is closing or `generation` is outdated.
     /// Returns `false` when nobody is listening any more.
-    fn emit(&self, tx: &SyncSender<CoreEvent>, event: CoreEvent, generation: Option<u64>) -> bool {
+    fn emit(&self, event: CoreEvent, generation: Option<u64>) -> bool {
         let mut event = event;
         loop {
             if self.shutdown_flag.load(Ordering::Acquire) {
@@ -415,7 +419,14 @@ impl SharedState {
                 self.stale_dropped_count.fetch_add(1, Ordering::Relaxed);
                 return true;
             }
-            match tx.try_send(event) {
+            let sent = {
+                let events = self.events.lock().unwrap_or_else(PoisonError::into_inner);
+                let Some(tx) = &*events else {
+                    return false;
+                };
+                tx.try_send(event)
+            };
+            match sent {
                 Ok(()) => return true,
                 Err(TrySendError::Full(returned)) => {
                     event = returned;
@@ -467,6 +478,7 @@ pub struct CoreHandle {
     library: Option<View>,
     requests: Option<Sender<Request>>,
     edits: Option<Sender<EditJob>>,
+    edit_worker: Option<JoinHandle<()>>,
     shared: Arc<SharedState>,
     workers: Vec<JoinHandle<()>>,
 }
@@ -488,7 +500,7 @@ impl CoreHandle {
     ///
     /// `config.item_count` must fit in `u32`; `config.worker_threads` is clamped to `1..=16`.
     pub fn start_synthetic(config: SyntheticConfig) -> (Self, Receiver<CoreEvent>) {
-        Self::start(config, None)
+        Self::start(config, None, crate::disks::Disks::discover)
     }
 
     /// Opens the library in the configured folders. Everything happens on other threads,
@@ -504,12 +516,14 @@ impl CoreHandle {
                 ..Default::default()
             },
             Some(config),
+            crate::disks::Disks::discover,
         )
     }
 
     fn start(
         config: SyntheticConfig,
         library: Option<LibraryConfig>,
+        discover: impl Fn() -> crate::disks::Disks + Send + 'static,
     ) -> (Self, Receiver<CoreEvent>) {
         assert!(
             u32::try_from(config.item_count).is_ok(),
@@ -517,7 +531,10 @@ impl CoreHandle {
         );
         let (sections, items) = generate_timeline(config.item_count, config.seed, config.days_span);
 
+        let (tx, rx) = mpsc::sync_channel(EVENT_CHANNEL_CAPACITY);
         let shared = Arc::new(SharedState {
+            events: Mutex::new(Some(tx)),
+            pending_edits: AtomicUsize::new(0),
             thumbs: library.as_ref().map(|library| LibraryThumbs {
                 packs: PackReader::new(library.paths.thumbs_dir(), ThumbTier::Grid),
                 decoders: DecoderRegistry::default_registry(),
@@ -540,16 +557,14 @@ impl CoreHandle {
             cv: Condvar::new(),
         });
 
-        let (tx, rx) = mpsc::sync_channel(EVENT_CHANNEL_CAPACITY);
         let worker_count = config.worker_threads.clamp(1, MAX_WORKER_THREADS);
         let mut workers = Vec::with_capacity(worker_count);
         for worker_idx in 0..worker_count {
             let grid_only = library.is_some() && workers.len() >= GENERAL_WORKERS;
             let shared_ref = Arc::clone(&shared);
-            let tx_clone = tx.clone();
             let spawn_res = thread::Builder::new()
                 .name(format!("albumen-thumb-{worker_idx}"))
-                .spawn(move || worker_loop(shared_ref, tx_clone, grid_only));
+                .spawn(move || worker_loop(shared_ref, grid_only));
             if let Ok(handle) = spawn_res {
                 workers.push(handle);
             }
@@ -559,13 +574,14 @@ impl CoreHandle {
             "failed to spawn any thumbnail worker thread"
         );
         let shown = library.is_some().then(View::default);
+        let mut edit_worker = None;
         let edits = library.as_ref().map(|config| {
             let (edits, inbox) = mpsc::channel();
-            let (paths, state, events) = (config.paths.clone(), Arc::clone(&shared), tx.clone());
-            let spawned = thread::Builder::new()
+            let (paths, state) = (config.paths.clone(), Arc::clone(&shared));
+            edit_worker = thread::Builder::new()
                 .name("albumen-edits".into())
-                .spawn(move || edit::run(&paths, &state, &events, &inbox));
-            workers.extend(spawned);
+                .spawn(move || edit::run(&paths, &state, &inbox))
+                .ok();
             edits
         });
         let requests = library.map(|config| {
@@ -574,7 +590,7 @@ impl CoreHandle {
                 paths: config.paths,
                 folders: config.folders,
                 shared: Arc::clone(&shared),
-                events: tx.clone(),
+                discover: Box::new(discover),
                 requests: requests.clone(),
                 away: Arc::default(),
             };
@@ -584,12 +600,11 @@ impl CoreHandle {
             {
                 Ok(worker) => workers.push(worker),
                 Err(_) => {
-                    let _ = tx.try_send(CoreEvent::LibraryFailed);
+                    shared.emit(CoreEvent::LibraryFailed, None);
                 }
             }
             requests
         });
-        drop(tx);
 
         let handle = Self {
             sections,
@@ -597,6 +612,7 @@ impl CoreHandle {
             library: shown,
             requests,
             edits,
+            edit_worker,
             shared,
             workers,
         };
@@ -789,6 +805,9 @@ impl CoreHandle {
     /// Enqueues a command, synchronously advancing `latest_generation` on the caller thread
     /// before queuing so workers drop stale work immediately.
     pub fn send(&self, cmd: CoreCommand) {
+        if self.shared.shutdown_flag.load(Ordering::Acquire) {
+            return;
+        }
         match cmd {
             CoreCommand::RequestThumbnails {
                 generation,
@@ -884,7 +903,10 @@ impl CoreHandle {
             }
             CoreCommand::Edit(edit) => {
                 if let Some(edits) = &self.edits {
-                    let _ = edits.send(EditJob::Apply(edit));
+                    self.shared.pending_edits.fetch_add(1, Ordering::Relaxed);
+                    if edits.send(EditJob::Apply(edit)).is_err() {
+                        self.shared.pending_edits.fetch_sub(1, Ordering::Relaxed);
+                    }
                 }
             }
             CoreCommand::Reload => {
@@ -956,13 +978,21 @@ impl CoreHandle {
         self.shared.stale_dropped_count.load(Ordering::Relaxed)
     }
 
-    /// Signals all workers to stop and joins them cleanly.
-    pub fn shutdown(mut self) {
-        self.stop_and_join();
+    /// Disconnect the UI immediately. User edits drain in order, while reads
+    /// and scans get a single grace period, including blocked native calls.
+    pub fn shutdown(self) {
+        drop(self);
     }
 
     fn signal_shutdown(&self) {
-        self.shared.shutdown_flag.store(true, Ordering::Release);
+        if self.shared.shutdown_flag.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        self.shared
+            .events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
         self.shared.interrupt.store(true, Ordering::Release);
         if let Some(requests) = &self.requests {
             let _ = requests.send(Request::Stop);
@@ -977,17 +1007,24 @@ impl CoreHandle {
         self.shared.cv.notify_all();
     }
 
-    fn stop_and_join(&mut self) {
+    fn stop_workers(&mut self) {
         self.signal_shutdown();
-        for worker in self.workers.drain(..) {
-            let _ = worker.join();
+        if let Some(worker) = self.edit_worker.take() {
+            // A favorite or recycle request accepted before close must not be
+            // abandoned. A mere reload can be stuck behind a scan or a disk.
+            if self.shared.pending_edits.load(Ordering::Acquire) != 0 {
+                let _ = worker.join();
+            } else {
+                self.workers.push(worker);
+            }
         }
+        albumen_jobs::finish_workers(self.workers.drain(..), Duration::from_millis(80));
     }
 }
 
 impl Drop for CoreHandle {
     fn drop(&mut self) {
-        self.stop_and_join();
+        self.stop_workers();
     }
 }
 
@@ -1053,7 +1090,7 @@ fn next_job(shared: &SharedState, grid_only: bool, buffers: &mut TileBuffers) ->
     }
 }
 
-fn worker_loop(shared: Arc<SharedState>, tx: SyncSender<CoreEvent>, grid_only: bool) {
+fn worker_loop(shared: Arc<SharedState>, grid_only: bool) {
     let mut buffers = TileBuffers::default();
     while let Some(job) = next_job(&shared, grid_only, &mut buffers) {
         if shared.is_stale(job.generation) {
@@ -1129,7 +1166,7 @@ fn worker_loop(shared: Arc<SharedState>, tx: SyncSender<CoreEvent>, grid_only: b
             continue;
         }
 
-        if !shared.emit(&tx, event, Some(job.generation)) {
+        if !shared.emit(event, Some(job.generation)) {
             return;
         }
     }
