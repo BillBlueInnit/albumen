@@ -8,7 +8,15 @@
 
 ## 界面预览
 
-界面截图仅使用合成照片，计划收录的画面见 [`docs/images/`](docs/images/README.md)（`home-light.png`、`home-dark.png`、`viewer-dark.png`、`quick-view.png`、`editor.png`）。
+界面截图仅使用合成照片，文件说明见 [`docs/images/`](docs/images/README.md)。
+
+| 图库（浅色） | 图库（深色） |
+| --- | --- |
+| ![浅色模式下的 Albumen 时间轴](docs/images/home-light.png) | ![深色模式下的 Albumen 时间轴](docs/images/home-dark.png) |
+
+| 看图 | 速览 |
+| --- | --- |
+| ![看图页面](docs/images/viewer-dark.png) | ![按住空格速览一张照片](docs/images/quick-look.png) |
 
 ## 下载
 

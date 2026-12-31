@@ -8,7 +8,15 @@ A local photo library and image viewer built with Rust and Slint for **Windows a
 
 ## Screenshots
 
-Screenshots use synthetic photos only. Planned captures are listed in [`docs/images/`](docs/images/README.md) (`home-light.png`, `home-dark.png`, `viewer-dark.png`, `quick-view.png`, `editor.png`).
+Screenshots use synthetic photos only. See [`docs/images/`](docs/images/README.md) for the files.
+
+| Library (light) | Library (dark) |
+| --- | --- |
+| ![Albumen timeline in light mode](docs/images/home-light.png) | ![Albumen timeline in dark mode](docs/images/home-dark.png) |
+
+| Viewer | Quick Look |
+| --- | --- |
+| ![Photo viewer](docs/images/viewer-dark.png) | ![A quick look at a photo while Space is held](docs/images/quick-look.png) |
 
 ## Download
 

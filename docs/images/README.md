@@ -1,11 +1,7 @@
 # Screenshots
 
-All captures must use synthetic media only — never personal photos or paths.
+All captures use synthetic media only, never personal photos, user names or machine paths. They show the window at 1160 × 760 with the software renderer.
 
-Planned files:
-
-- `home-light.png` — timeline home in light mode (16:10 or 1280×800+)
-- `home-dark.png` — timeline home in dark mode
-- `viewer-dark.png` — full viewer with floating controls
-- `quick-view.png` — Quick Look opened from the grid with Space
-- `editor.png` — full-page editor with crop handles and straighten ruler
+- `home-light.png` and `home-dark.png`: the timeline
+- `viewer-dark.png`: a photo with the controls and the strip
+- `quick-look.png`: a photo while Space is held
