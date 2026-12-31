@@ -26,7 +26,7 @@ export global StorageState {
 export component StorageDialogs inherits Rectangle {
     if StorageState.phase == StoragePhase.ask-clear : Dialog {
         title: @tr("Clear the cache?");
-        message: @tr("Frees {}. Previews and the index are made again. Albums, favorites and settings stay.", StorageState.cache-size);
+        message: @tr("Frees {}. Thumbnails are created again. Albums, favorites, and settings aren’t affected.", StorageState.cache-size);
         confirm: @tr("Clear Cache");
         confirmed => { StorageState.clear-cache(); }
         dismissed => { StorageState.phase = StoragePhase.none; }
@@ -34,8 +34,8 @@ export component StorageDialogs inherits Rectangle {
     if StorageState.phase == StoragePhase.ask-switch : Dialog {
         title: StorageState.is-portable ? @tr("Leave portable mode?") : @tr("Switch to portable mode?");
         message: StorageState.is-portable
-            ? @tr("The data of your library moves to your user folder. Your photos stay where they are. Albumen starts again afterwards.")
-            : @tr("The data of your library moves next to the program, so you can take both with you. Your photos stay where they are. Albumen starts again afterwards.");
+            ? @tr("Your library data moves to your user folder. Your photos stay where they are. Albumen then restarts.")
+            : @tr("Your library data moves next to the app, so both move together. Your photos stay where they are. Albumen then restarts.");
         confirm: @tr("Move");
         confirmed => { StorageState.switch-mode(); }
         dismissed => { StorageState.phase = StoragePhase.none; }

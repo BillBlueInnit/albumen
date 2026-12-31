@@ -149,7 +149,7 @@ component Member inherits Rectangle {
     if !item.is-kept : CheckBox {
         x: -6px;
         y: 204px;
-        label: @tr("Recycle");
+        label: @tr("Move to Recycle Bin");
         name: @tr("Mark {} for Recycle Bin", item.file-name);
         checked: item.is-selected;
         is-enabled: item.can-recycle && !item.is-cloud;
@@ -253,10 +253,10 @@ export component DedupeView inherits FocusScope {
                 busy: DedupeState.scanning;
                 title: DedupeState.error != "" ? DedupeState.error
                     : DedupeState.scanning ? @tr("Comparing your photos…")
-                    : !DedupeState.scanned ? @tr("Find photos you have more than once")
+                    : !DedupeState.scanned ? @tr("Find duplicate photos")
                     : DedupeState.mode == DedupeMode.exact ? @tr("No duplicates found") : @tr("No similar photos found");
                 message: DedupeState.scanning || DedupeState.error != "" ? ""
-                    : !DedupeState.scanned ? @tr("One copy always stays. The others go to the recycle bin, where you can get them back.")
+                    : !DedupeState.scanned ? @tr("One copy of each stays. The others go to the Recycle Bin and can be restored.")
                     : "";
                 action: DedupeState.scanning ? "" : DedupeState.scanned ? @tr("Search Again") : @tr("Search for Duplicates");
                 action-icon: "search";
@@ -320,7 +320,7 @@ export component DedupeView inherits FocusScope {
                     Button {
                         icon: "trash";
                         kind: ButtonKind.danger;
-                        label: DedupeState.selected-count > 0 ? @tr("Recycle {}", DedupeState.selected-count) : @tr("Recycle");
+                        label: DedupeState.selected-count > 0 ? @tr("Move {} to Recycle Bin", DedupeState.selected-count) : @tr("Move to Recycle Bin");
                         is-enabled: DedupeState.selected-count > 0 && !DedupeState.scanning;
                         clicked => { DedupeState.confirm-open = true; }
                     }

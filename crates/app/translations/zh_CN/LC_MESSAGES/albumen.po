@@ -11,9 +11,6 @@ msgstr ""
 msgid "4 or more stars"
 msgstr "四星及以上"
 
-msgid "A Live Photo keeps its original. The copy is a still photo."
-msgstr "实况照片会保留原件，另存的是静态照片。"
-
 msgid "About"
 msgstr "关于"
 
@@ -32,17 +29,20 @@ msgstr "添加更多照片"
 msgid "Add to Favorites"
 msgstr "加入收藏"
 
+msgid "Add to “Open with”"
+msgstr "添加到“打开方式”"
+
 msgid "Album name"
 msgstr "相册名称"
 
 msgid "Albumen"
 msgstr "Albumen"
 
+msgid "Albumen appears in “Open with”"
+msgstr "“打开方式”中已有 Albumen"
+
 msgid "Albumen finds your photos and videos and shows them in your library. The originals stay where they are and are never changed or uploaded."
 msgstr "Albumen 会查找照片和视频，并将它们显示在图库中。原始文件保留在原位置，不会被修改或上传。"
-
-msgid "Albumen is offered in “Open with”."
-msgstr "「打开方式」中已有 Albumen。"
 
 msgid "Albumen {} is available"
 msgstr "Albumen {} 可以更新"
@@ -50,14 +50,14 @@ msgstr "Albumen {} 可以更新"
 msgid "Albums"
 msgstr "相册"
 
-msgid "Albums and settings are in your user folder."
-msgstr "相册和设置保存在你的用户文件夹。"
+msgid "Albums and settings are stored in your user folder"
+msgstr "相册和设置保存在用户文件夹中"
 
-msgid "Albums and settings are next to the program and move with it."
-msgstr "相册和设置放在程序旁边，可以一起带走。"
+msgid "Albums and settings are stored next to the app and move with it"
+msgstr "相册和设置保存在应用旁边，可随应用一起移动"
 
-msgid "Albums show photos and videos directly inside each folder."
-msgstr "相册只显示每个文件夹内直接存放的照片和视频。"
+msgid "Albums show the photos in a folder, not those in its subfolders"
+msgstr "相册显示文件夹中的照片，不包括子文件夹"
 
 msgid "All"
 msgstr "全部"
@@ -77,16 +77,22 @@ msgstr "始终"
 msgid "Animations"
 msgstr "动画"
 
+msgid "Another library isn’t in use"
+msgstr "另有一个未使用的图库"
+
 msgid "Any source"
 msgstr "不限来源"
 
 msgid "Appearance"
 msgstr "外观"
 
+msgid "Applies until Albumen closes. The system setting is also followed."
+msgstr "仅在本次运行期间有效，同时遵循系统设置"
+
 msgid "Apply"
 msgstr "应用"
 
-msgid "Applying..."
+msgid "Applying…"
 msgstr "正在应用…"
 
 msgid "At startup"
@@ -125,14 +131,14 @@ msgstr "取消"
 msgid "Capture time"
 msgstr "拍摄时间"
 
+msgid "Changes only the orientation. Quality and information stay the same."
+msgstr "仅更改照片的方向，画质和信息不变"
+
 msgid "Chat apps"
-msgstr "聊天软件"
+msgstr "聊天应用"
 
-msgid "Check at startup"
-msgstr "启动时检查"
-
-msgid "Check for updates"
-msgstr "检查更新"
+msgid "Check for updates at startup"
+msgstr "启动时检查更新"
 
 msgid "Check Now"
 msgstr "立即检查"
@@ -173,14 +179,14 @@ msgstr "正在比对照片…"
 msgid "Copyright"
 msgstr "版权"
 
-msgid "Corrects a camera clock that was set wrong. The photo files stay as they are."
-msgstr "用来修正相机时钟的误差，不会改动照片文件。"
+msgid "Corrects a camera clock that was set wrong. Original files stay unchanged."
+msgstr "修正相机时钟的误差，原文件不变"
 
 msgid "Could not download file"
 msgstr "无法下载文件"
 
-msgid "Crash minidumps may contain snippets of in-memory state; inspect the zip before sharing."
-msgstr "崩溃转储文件可能包含内存状态片段；分享压缩包前请先检查内容。"
+msgid "Crash dumps may contain data from memory. Check the archive before sharing it."
+msgstr "崩溃转储可能包含内存中的数据，分享前请检查"
 
 msgid "Crop"
 msgstr "裁剪"
@@ -191,8 +197,8 @@ msgstr "深色"
 msgid "Decrease similarity threshold"
 msgstr "降低相似度阈值"
 
-msgid "Default photo viewer"
-msgstr "默认看图应用"
+msgid "Default photo app"
+msgstr "默认照片应用"
 
 msgid "Description"
 msgstr "描述"
@@ -218,11 +224,11 @@ msgstr "下载已取消"
 msgid "Download from cloud?"
 msgstr "从云端下载？"
 
-msgid "Downloading original..."
+msgid "Downloading original…"
 msgstr "正在下载原图…"
 
-msgid "Drag over what nobody should see. It is removed from the saved photo for good."
-msgstr "拖动选出要遮住的内容，保存后会彻底去除，无法还原。"
+msgid "Drag to cover an area. What you cover can’t be recovered after saving."
+msgstr "拖动以遮盖内容。保存后，被遮盖的内容无法恢复。"
 
 msgid "Draw"
 msgstr "涂鸦"
@@ -245,6 +251,9 @@ msgstr "编辑信息"
 msgid "Edit photo"
 msgstr "编辑照片"
 
+msgid "Edits are saved in the library. The original file stays unchanged."
+msgstr "修改保存在图库中，原文件不变"
+
 msgid "Exact Duplicates"
 msgstr "完全相同"
 
@@ -260,7 +269,7 @@ msgstr "排除的文件夹"
 msgid "Export Diagnostic Zip"
 msgstr "导出诊断压缩包"
 
-msgid "Exporting..."
+msgid "Exporting…"
 msgstr "正在导出…"
 
 msgid "Favorites"
@@ -272,17 +281,11 @@ msgstr "筛选"
 msgid "Find a folder"
 msgstr "查找文件夹"
 
-msgid "Find a photo"
-msgstr "查找照片"
-
-msgid "Find photos and videos on your drives and browse them together in Albumen."
-msgstr "从磁盘中找到照片和视频，在 Albumen 中统一浏览。"
-
-msgid "Find photos you have more than once"
-msgstr "找出重复的照片"
+msgid "Find duplicate photos"
+msgstr "查找重复照片"
 
 msgid "Fix invalid fields before saving"
-msgstr "保存前请先修正无效字段"
+msgstr "请先修正无效字段再保存"
 
 msgid "Folder"
 msgstr "文件夹"
@@ -293,8 +296,8 @@ msgstr "跟随系统"
 msgid "Follow Theme"
 msgstr "跟随主题"
 
-msgid "Frees {}. Previews and the index are made again. Albums, favorites and settings stay."
-msgstr "会释放 {}。缩略图和索引会重新生成，相册、收藏和设置都不受影响。"
+msgid "Frees {}. Thumbnails are created again. Albums, favorites, and settings aren’t affected."
+msgstr "将释放 {}。缩略图会重新生成，相册、收藏和设置不受影响。"
 
 msgid "From"
 msgstr "从"
@@ -339,19 +342,13 @@ msgid "Include latest crash minidump"
 msgstr "包含最新崩溃转储文件"
 
 msgid "Include offline drives"
-msgstr "包含离线设备"
+msgstr "包含离线磁盘"
 
 msgid "Includes folders that contain a .nomedia file"
 msgstr "包括含有 .nomedia 文件的文件夹"
 
 msgid "Increase similarity threshold"
 msgstr "提高相似度阈值"
-
-msgid "Index photos"
-msgstr "建立照片索引"
-
-msgid "Indexing paused"
-msgstr "索引已暂停"
 
 msgid "Info"
 msgstr "信息"
@@ -398,9 +395,6 @@ msgstr "实况"
 msgid "Live Photos"
 msgstr "实况照片"
 
-msgid "Look for new photos automatically"
-msgstr "自动扫描新照片"
-
 msgid "Loop"
 msgstr "循环"
 
@@ -411,7 +405,7 @@ msgid "Make smaller"
 msgstr "收起"
 
 msgid "Mark {} for Recycle Bin"
-msgstr "标记 {} 移至回收站"
+msgstr "将“{}”标记为移到回收站"
 
 msgid "Media type"
 msgstr "类型"
@@ -431,14 +425,17 @@ msgstr "月"
 msgid "Move"
 msgstr "移动"
 
-msgid "Move duplicates to Recycle Bin?"
-msgstr "将重复文件移至回收站？"
+msgid "Move duplicate photos to the Recycle Bin?"
+msgstr "将重复照片移到回收站？"
 
 msgid "Move to Recycle Bin"
-msgstr "移至回收站"
+msgstr "移到回收站"
 
 msgid "Move to Recycle Bin?"
-msgstr "移至回收站？"
+msgstr "移到回收站？"
+
+msgid "Move {} to Recycle Bin"
+msgstr "将 {} 项移到回收站"
 
 msgid "Moving…"
 msgstr "正在移动…"
@@ -461,47 +458,50 @@ msgstr "没有发现重复照片"
 msgid "No favorites yet"
 msgstr "还没有收藏的照片"
 
-msgid "No items selected for time shift."
-msgstr "未选择要调整时间的项目。"
+msgid "No fields match this filter"
+msgstr "没有匹配的字段"
 
 msgid "No matching folders"
 msgstr "没有匹配的文件夹"
-
-msgid "No metadata fields match the current filter."
-msgstr "没有符合当前筛选条件的元数据字段。"
 
 msgid "No photo selected"
 msgstr "没有选中照片"
 
 msgid "No photos in this folder"
-msgstr "这个文件夹里没有照片"
+msgstr "此文件夹没有照片"
 
 msgid "No photos match"
 msgstr "没有找到照片"
 
-msgid "No photos or videos were found in these folders."
-msgstr "这些文件夹中还没有照片或视频。"
+msgid "No photos or videos found in these folders"
+msgstr "没有找到照片或视频"
+
+msgid "No photos selected"
+msgstr "未选择照片"
+
+msgid "No photos yet"
+msgstr "图库中还没有照片"
 
 msgid "No similar photos found"
 msgstr "没有发现相似照片"
 
+msgid "Not available in portable mode"
+msgstr "便携模式下不可用"
+
 msgid "Not completed"
 msgstr "没有完成"
 
-msgid "Offers Albumen in “Open with” for photos and videos."
-msgstr "在照片和视频的「打开方式」中加入 Albumen。"
+msgid "Not now"
+msgstr "稍后"
 
 msgid "On"
 msgstr "开启"
 
-msgid "One copy always stays. The others go to the recycle bin, where you can get them back."
-msgstr "每组始终保留一张，其余移至回收站，随时可以恢复。"
+msgid "One copy of each photo stays, with its albums and favorites. The others can be restored from the Recycle Bin."
+msgstr "每组保留一张，相册和收藏不受影响。其余照片可从回收站恢复。"
 
-msgid "One copy of each photo stays, with its albums and favorites. You can get the others back from the recycle bin."
-msgstr "每组保留一张，所在相册和收藏不受影响。其余的可以从回收站恢复。"
-
-msgid "Only the direction of the photo is changed in its file. Its quality and information stay as they are."
-msgstr "只会修改文件里的方向标记，画质和照片信息都不变。"
+msgid "One copy of each stays. The others go to the Recycle Bin and can be restored."
+msgstr "每组保留一张，其余移到回收站，可从中恢复"
 
 msgid "Only the fields that you fill in are changed."
 msgstr "只会修改你填写的项目，留空的保持不变。"
@@ -512,14 +512,14 @@ msgstr "只在手动扫描时更新"
 msgid "Open"
 msgstr "打开"
 
+msgid "Open folder"
+msgstr "查看"
+
 msgid "Open Logs Folder"
 msgstr "打开日志文件夹"
 
 msgid "Open navigation"
 msgstr "展开导航"
-
-msgid "Open photos with Albumen"
-msgstr "用 Albumen 打开照片"
 
 msgid "Open with another app"
 msgstr "用其他应用打开"
@@ -527,8 +527,8 @@ msgstr "用其他应用打开"
 msgid "Open {}"
 msgstr "打开 {}"
 
-msgid "Opens photos in Albumen when you double-click them."
-msgstr "双击照片时用 Albumen 打开。"
+msgid "Opens photos in Albumen when you double-click them"
+msgstr "双击照片时使用 Albumen 打开"
 
 msgid "Pair as Live Photo"
 msgstr "配对为实况照片"
@@ -536,8 +536,8 @@ msgstr "配对为实况照片"
 msgid "Pause"
 msgstr "暂停"
 
-msgid "Pause indexing"
-msgstr "暂停索引"
+msgid "Pause scanning"
+msgstr "暂停扫描"
 
 msgid "Photo"
 msgstr "照片"
@@ -546,7 +546,7 @@ msgid "Photo or Video"
 msgstr "照片或视频"
 
 msgid "Photo Strip"
-msgstr "照片预览条"
+msgstr "照片条"
 
 msgid "Photo viewer"
 msgstr "照片查看器"
@@ -557,8 +557,8 @@ msgstr "照片"
 msgid "Photos nearby"
 msgstr "附近的照片"
 
-msgid "Photos stay where they are. Nothing is copied or moved."
-msgstr "照片留在原处，不会复制或移动。"
+msgid "Photos stay where they are and are never copied or moved"
+msgstr "照片保留在原位置，不会被复制或移动"
 
 msgid "Pictures saved automatically from chats aren’t scanned"
 msgstr "不扫描聊天中自动保存的图片"
@@ -581,17 +581,14 @@ msgstr "播放控件"
 msgid "Playback position"
 msgstr "播放进度"
 
-msgid "Point at a photo and hold Space to see it large. Move on for others, click to open it."
-msgstr "指针放在照片上，按住空格放大看。移到别的照片会跟着换，点一下就打开"
+msgid "Point to a photo and hold Space to preview it. Click to open it."
+msgstr "将指针移到照片上，按住空格键预览，单击打开"
 
 msgid "Populated"
 msgstr "已有值"
 
 msgid "Portable mode"
 msgstr "便携模式"
-
-msgid "Portable mode: file associations are off, so no stale entries are left behind."
-msgstr "便携模式：文件关联已关闭，以免留下失效条目。"
 
 msgid "Previews and the index, which can be made again"
 msgstr "缩略图和索引，可以重新生成"
@@ -600,7 +597,7 @@ msgid "Previous"
 msgstr "上一张"
 
 msgid "Project page"
-msgstr "GitHub 项目主页"
+msgstr "项目主页"
 
 msgid "Quick Look"
 msgstr "速览"
@@ -610,12 +607,6 @@ msgstr "评分"
 
 msgid "Ready to view"
 msgstr "已就绪，可以查看"
-
-msgid "Recycle"
-msgstr "回收"
-
-msgid "Recycle {}"
-msgstr "回收 {} 项"
 
 msgid "Red"
 msgstr "红色"
@@ -647,6 +638,9 @@ msgstr "重命名"
 msgid "Rename Album"
 msgstr "重命名相册"
 
+msgid "Renames the folder on disk and changes the path of every file in it."
+msgstr "将重命名磁盘上的文件夹，其中所有文件的路径也会改变。"
+
 msgid "Replace"
 msgstr "覆盖"
 
@@ -668,8 +662,8 @@ msgstr "调整尺寸"
 msgid "Restart to finish"
 msgstr "重启以完成更新"
 
-msgid "Resume indexing"
-msgstr "继续索引"
+msgid "Resume scanning"
+msgstr "继续扫描"
 
 msgid "Rotate left 90°"
 msgstr "向左旋转 90°"
@@ -683,8 +677,14 @@ msgstr "保存"
 msgid "Save a Copy"
 msgstr "保存副本"
 
+msgid "Saves a still photo. The original Live Photo stays unchanged."
+msgstr "将保存为静态照片，原实况照片不变。"
+
 msgid "Saving…"
 msgstr "正在保存…"
+
+msgid "Scan automatically"
+msgstr "自动扫描"
 
 msgid "Scan local drives?"
 msgstr "扫描本地磁盘？"
@@ -695,17 +695,23 @@ msgstr "立即扫描"
 msgid "Scan the library"
 msgstr "扫描图库"
 
+msgid "Scan your drives to see your photos and videos here"
+msgstr "扫描本地磁盘后，照片和视频会显示在这里"
+
+msgid "Scanning paused"
+msgstr "扫描已暂停"
+
 msgid "Search Again"
 msgstr "重新查找"
+
+msgid "Search by name, folder, camera, lens, title, or keyword"
+msgstr "可搜索文件名、文件夹、相机、镜头、标题和关键词"
 
 msgid "Search fields"
 msgstr "搜索字段"
 
 msgid "Search for Duplicates"
 msgstr "开始查找"
-
-msgid "Search for names, folders, cameras, lenses, titles and keywords."
-msgstr "可以搜索文件名、文件夹、相机、镜头、标题和关键词。"
 
 msgid "Search photos"
 msgstr "搜索照片"
@@ -716,14 +722,14 @@ msgstr "正在查找…"
 msgid "Select"
 msgstr "选择"
 
-msgid "Select a photo to see when, where and how it was taken."
-msgstr "选中一张照片，查看它的拍摄时间、地点和参数。"
+msgid "Select a photo to see when, where, and how it was taken"
+msgstr "选择一张照片，查看拍摄时间、地点和参数"
 
 msgid "Select All Extras"
 msgstr "选中多余副本"
 
-msgid "Select photos and press the heart to find them here."
-msgstr "选中照片后点心形按钮，就会出现在这里。"
+msgid "Select photos and click the heart to see them here"
+msgstr "选中照片后点心形按钮，即可在此处查看"
 
 msgid "Separated by commas"
 msgstr "用逗号分隔"
@@ -743,17 +749,17 @@ msgstr "调整拍摄时间"
 msgid "Shift capture time"
 msgstr "调整拍摄时间"
 
-msgid "Show"
-msgstr "显示"
-
 msgid "Show albums"
 msgstr "展开相册"
 
 msgid "Show in Folder"
 msgstr "在文件夹中显示"
 
-msgid "Shows their highlights brighter than the rest, if the screen has HDR turned on."
-msgstr "在打开了 HDR 的屏幕上，高光比界面更亮。"
+msgid "Shows Albumen in “Open with” for photos and videos"
+msgstr "在照片和视频的“打开方式”中显示 Albumen"
+
+msgid "Shows brighter highlights. HDR must be turned on in the system."
+msgstr "更明亮地显示高光，需在系统中打开 HDR"
 
 msgid "Similar Photos"
 msgstr "相似照片"
@@ -770,13 +776,16 @@ msgstr "打开照片时底部的小图，用来快速翻页"
 msgid "Smaller thumbnails"
 msgstr "缩小缩略图"
 
+msgid "Software update"
+msgstr "软件更新"
+
 msgid "Stable"
 msgstr "稳定版"
 
-msgid "Start indexing"
-msgstr "开始索引"
-
 msgid "Start scan"
+msgstr "开始扫描"
+
+msgid "Start scanning"
 msgstr "开始扫描"
 
 msgid "Stop"
@@ -795,7 +804,7 @@ msgid "Switch to portable mode?"
 msgstr "切换到便携模式？"
 
 msgid "System folders and chat app folders aren’t included. You can change this in Settings at any time."
-msgstr "不包括系统文件夹和聊天软件的文件夹。你可以随时在设置中更改。"
+msgstr "不包括系统文件夹和聊天应用的文件夹。你可以随时在设置中更改。"
 
 msgid "System folders and Documents aren’t included. You can change this in Settings at any time."
 msgstr "不包括系统文件夹和“文档”。你可以随时在设置中更改。"
@@ -804,46 +813,37 @@ msgid "System folders aren’t included. You can change this in Settings at any 
 msgstr "不包括系统文件夹。你可以随时在设置中更改。"
 
 msgid "System folders, Documents, and chat app folders aren’t included. You can change this in Settings at any time."
-msgstr "不包括系统文件夹、“文档”和聊天软件的文件夹。你可以随时在设置中更改。"
+msgstr "不包括系统文件夹、“文档”和聊天应用的文件夹。你可以随时在设置中更改。"
 
 msgid "System Integration"
 msgstr "系统集成"
 
-msgid "The cloud provider could not complete this download."
-msgstr "云盘服务未能完成本次下载。"
+msgid "The app’s folder is read-only. Data is stored in your user folder."
+msgstr "应用所在的文件夹为只读，数据保存在用户文件夹中"
+
+msgid "The cloud provider couldn’t complete the download"
+msgstr "云端服务未能完成下载"
 
 msgid "The color around a photo that is open"
 msgstr "查看照片时四周的颜色"
 
-msgid "The data of your library moves next to the program, so you can take both with you. Your photos stay where they are. Albumen starts again afterwards."
-msgstr "图库数据会移到程序旁边，可以一起带走。照片不会移动。完成后 Albumen 会重新启动。"
-
-msgid "The data of your library moves to your user folder. Your photos stay where they are. Albumen starts again afterwards."
-msgstr "图库数据会移到你的用户文件夹，照片不会移动。完成后 Albumen 会重新启动。"
-
 msgid "The file remains online only and was not downloaded."
-msgstr "该文件仍仅保存在云端，尚未下载。"
+msgstr "文件仍在云端，尚未下载"
 
-msgid "The files leave your folders. You can get them back from the recycle bin."
-msgstr "文件会从原文件夹移走，可以从回收站恢复。"
-
-msgid "The folder of the program is read-only, so everything stays in your user folder."
-msgstr "程序所在的文件夹不能写入，数据只能放在你的用户文件夹。"
+msgid "The files move to the Recycle Bin and can be restored from there."
+msgstr "文件将移到回收站，可从中恢复。"
 
 msgid "The old data is only deleted once the copy has been checked."
 msgstr "核对无误后才会删除旧数据。"
 
-msgid "The photo in its folder is overwritten and cannot be restored. Some of its information may be lost."
-msgstr "文件夹里的原图会被覆盖，无法恢复，部分照片信息可能丢失。"
+msgid "The original photo is overwritten and can’t be restored. Some of its information may be lost."
+msgstr "原图会被覆盖，无法恢复。部分照片信息可能丢失。"
 
 msgid "The photo stays as it was."
 msgstr "照片会保持原样。"
 
 msgid "Theme"
 msgstr "主题"
-
-msgid "There is a second library that is not used"
-msgstr "另一处还有一份没有使用的图库数据"
 
 msgid "Thick"
 msgstr "粗"
@@ -854,23 +854,20 @@ msgstr "细"
 msgid "This album is empty"
 msgstr "相册暂无照片"
 
-msgid "This build does not update itself. Install a newer version to update."
-msgstr "此版本不会自动更新。请安装新版本来更新。"
+msgid "This format can only be saved as a copy"
+msgstr "此格式只能保存为副本"
 
-msgid "This format can only be saved as a copy."
-msgstr "这种格式只能保存为副本。"
+msgid "This photo is stored online only ({}). Download the original?"
+msgstr "此照片仅保存在云端（{}）。要下载原图吗？"
 
-msgid "This format is never changed. Your edits are kept in the library."
-msgstr "这种格式的原文件不会改动，修改保存在图库中。"
+msgid "This photo is stored online only. Download the original?"
+msgstr "此照片仅保存在云端。要下载原图吗？"
 
-msgid "This item is stored online only ({}). Download it to view the original?"
-msgstr "此项目仅保存在云端（{}）。是否下载以查看原图？"
+msgid "This version doesn’t update automatically. Install new versions manually."
+msgstr "此版本不支持自动更新，请手动安装新版本"
 
-msgid "This item is stored online only. Download it to view the original?"
-msgstr "此项目仅保存在云端。是否下载以查看原图？"
-
-msgid "This renames the folder on disk, including the path of every file inside."
-msgstr "这会重命名磁盘上的文件夹，其中所有文件的路径也会改变。"
+msgid "This video can’t be played"
+msgstr "无法播放此视频"
 
 msgid "Timeline"
 msgstr "时间轴"
@@ -890,17 +887,14 @@ msgstr "宽松程度"
 msgid "Tools"
 msgstr "工具"
 
-msgid "Try fewer or other words, or reset the filters."
-msgstr "换个词或减少关键词，也可以重置筛选条件。"
-
 msgid "Try it: point here and hold Space"
 msgstr "指针移到这里，按住空格试试"
 
-msgid "Turned off in the system settings"
-msgstr "系统设置里已关闭动画"
+msgid "Try other keywords or reset the filters"
+msgstr "请换用其他关键词，或重置筛选条件"
 
-msgid "Unable to play this video."
-msgstr "无法播放此视频。"
+msgid "Turned off in system settings"
+msgstr "已在系统设置中关闭"
 
 msgid "Unchanged"
 msgstr "保持不变"
@@ -909,19 +903,16 @@ msgid "Undo"
 msgstr "撤销"
 
 msgid "Undo Last"
-msgstr "撤销上次"
+msgstr "撤销上次调整"
 
-msgid "Undo previous batch"
-msgstr "撤销上一批操作"
+msgid "Undo last batch edit"
+msgstr "撤销上次批量修改"
 
 msgid "Unmute"
 msgstr "取消静音"
 
 msgid "Unpair"
 msgstr "解除配对"
-
-msgid "Until Albumen is closed. The system setting is followed as well."
-msgstr "仅在本次运行期间有效，同时也会跟随系统设置。"
 
 msgid "Update Now"
 msgstr "立即更新"
@@ -930,10 +921,10 @@ msgid "Updates"
 msgstr "更新"
 
 msgid "Updates come from where you installed Albumen"
-msgstr "请通过安装来源更新"
+msgstr "由安装来源提供更新"
 
-msgid "Uses a fixed UTC offset (no automatic DST adjustment)."
-msgstr "使用固定 UTC 偏移量（不自动调整夏令时）。"
+msgid "Uses a fixed UTC offset without daylight saving time"
+msgstr "使用固定的 UTC 偏移，不随夏令时变化"
 
 msgid "UTC offset"
 msgstr "UTC 偏移"
@@ -944,11 +935,11 @@ msgstr "版本 {}"
 msgid "Video"
 msgstr "视频"
 
-msgid "Video and Live Photo playback are unavailable on this system."
-msgstr "当前系统不支持播放视频和实况照片。"
-
 msgid "Videos"
 msgstr "视频"
+
+msgid "Videos and Live Photos can’t be played on this system"
+msgstr "此系统不支持播放视频和实况照片"
 
 msgid "Viewer Backdrop"
 msgstr "查看器背景"
@@ -959,14 +950,14 @@ msgstr "视图"
 msgid "Volume"
 msgstr "音量"
 
-msgid "Waiting for cloud provider..."
-msgstr "正在等待云盘服务…"
+msgid "Waiting for cloud provider…"
+msgstr "正在等待云端服务…"
 
 msgid "What is new"
 msgstr "更新内容"
 
-msgid "What you covered is removed for good, so it can only be saved as a new photo. The original stays unchanged."
-msgstr "打码内容会彻底去除，因此只能保存为新照片，原图不变。"
+msgid "What you cover is removed for good. A copy is saved, and the original stays unchanged."
+msgstr "打码的内容会彻底去除，无法恢复。将保存为副本，原图不变。"
 
 msgid "White"
 msgstr "白色"
@@ -986,8 +977,14 @@ msgstr "年"
 msgid "Yellow"
 msgstr "黄色"
 
-msgid "You have unsaved changes."
-msgstr "你有未保存的更改。"
+msgid "You have unsaved changes"
+msgstr "你有未保存的更改"
+
+msgid "Your library data moves next to the app, so both move together. Your photos stay where they are. Albumen then restarts."
+msgstr "图库数据将移到应用旁边，可随应用一起移动。照片不会移动。完成后 Albumen 将重新启动。"
+
+msgid "Your library data moves to your user folder. Your photos stay where they are. Albumen then restarts."
+msgstr "图库数据将移到用户文件夹，照片不会移动。完成后 Albumen 将重新启动。"
 
 msgid "Zero telemetry. Logs redact paths and exclude GPS."
 msgstr "无遥测。日志会隐藏路径，不包含 GPS 信息。"

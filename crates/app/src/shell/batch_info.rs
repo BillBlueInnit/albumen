@@ -104,8 +104,8 @@ impl AppShell {
             self.locale
                 .get()
                 .pick(
-                    "A photo cannot store a text like this.",
-                    "照片无法保存这样的文字。",
+                    "This text can’t be saved in a photo",
+                    "照片中无法保存这段文字",
                 )
                 .into()
         });
@@ -180,7 +180,7 @@ impl AppShell {
             self.set_status(
                 self.locale
                     .get()
-                    .pick("Library database is unavailable.", "图库数据库不可用。"),
+                    .pick("The library is unavailable", "图库不可用"),
             );
             return;
         };
@@ -198,13 +198,13 @@ impl AppShell {
             self.count_text(
                 count,
                 ("Restored {} photo.", "Restored {} photos."),
-                "已恢复 {} 张照片。",
+                "已恢复 {} 张照片",
             )
         } else {
             self.count_text(
                 count,
                 ("Changed {} photo.", "Changed {} photos."),
-                "已更新 {} 张照片。",
+                "已更新 {} 张照片",
             )
         };
         if is_undo || count > 0 {
@@ -247,25 +247,22 @@ impl AppShell {
                         .get()
                         .pick("Stopped before this file", "已停止，尚未处理"),
                     InfoProblem::Conflict => self.locale.get().pick(
-                        "Changed since the previous operation. Skipped",
-                        "文件或资料已更改，已跳过",
+                        "Skipped. The file or its information has changed.",
+                        "已跳过，文件或信息已更改",
                     ),
                     InfoProblem::Partial => self.locale.get().pick(
                         "Photo written. Could not finish all updates",
                         "照片已写入，部分更新未完成",
                     ),
-                    InfoProblem::InCloud => self
-                        .locale
-                        .get()
-                        .pick("Has to be downloaded first", "需要先下载到本机"),
+                    InfoProblem::InCloud => self.locale.get().pick("Download required", "需先下载"),
                     InfoProblem::Video => self
                         .locale
                         .get()
                         .pick("Videos cannot be changed", "视频不支持修改"),
                     InfoProblem::Missing => self.locale.get().pick("Not found", "找不到文件"),
                     InfoProblem::Locked => self.locale.get().pick(
-                        "Write-protected or in use by another app",
-                        "文件只读，或正被其他应用使用",
+                        "Read-only or in use by another app",
+                        "文件为只读，或正被其他应用使用",
                     ),
                     InfoProblem::Unsupported => self.locale.get().pick(
                         "Damaged or cannot be changed safely",

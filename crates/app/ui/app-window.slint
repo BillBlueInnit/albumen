@@ -437,14 +437,14 @@ export component AppWindow inherits Window {
                             : Library.view == AppView.albums ? @tr("This album is empty")
                             : Library.view == AppView.folders ? @tr("No photos in this folder")
                             : Library.scan-active ? Library.scan-status
-                            : Library.has-folders ? @tr("No photos or videos were found in these folders.")
-                            : @tr("Index photos");
-                        message: Library.view == AppView.favorites ? @tr("Select photos and press the heart to find them here.")
-                            : Library.view == AppView.albums ? @tr("Albums show photos and videos directly inside each folder.")
+                            : Library.has-folders ? @tr("No photos or videos found in these folders")
+                            : @tr("No photos yet");
+                        message: Library.view == AppView.favorites ? @tr("Select photos and click the heart to see them here")
+                            : Library.view == AppView.albums ? @tr("Albums show the photos in a folder, not those in its subfolders")
                             : Library.view != AppView.timeline || Library.scan-active ? ""
-                            : Library.has-folders ? "" : @tr("Find photos and videos on your drives and browse them together in Albumen.");
+                            : Library.has-folders ? "" : @tr("Scan your drives to see your photos and videos here");
                         private property <bool> can-add: Library.view == AppView.timeline && Library.can-add-folder && !Library.scan-active;
-                        action: self.can-add ? @tr("Start indexing") : "";
+                        action: self.can-add ? @tr("Start scanning") : "";
                         action-icon: "search";
                         clicked => { Library.index-photos(); }
                     }
@@ -469,8 +469,8 @@ export component AppWindow inherits Window {
                             CollectionOverview {
                                 empty-icon: "albums";
                                 empty-title: @tr("No albums yet");
-                                empty-message: @tr("Albums show photos and videos directly inside each folder.");
-                                empty-action: Library.can-add-folder && !Library.scan-active ? @tr("Start indexing") : "";
+                                empty-message: @tr("Albums show the photos in a folder, not those in its subfolders");
+                                empty-action: Library.can-add-folder && !Library.scan-active ? @tr("Start scanning") : "";
                                 empty-action-icon: "search";
                                 empty-clicked => { Library.index-photos(); }
                             }

@@ -662,7 +662,7 @@ export component PhotoViewer inherits FocusScope {
                 width: parent.width - 40px;
                 horizontal-alignment: center;
                 font-size: Metrics.font-size-body;
-                text: ViewerState.is-video && ViewerState.failed ? (ViewerState.no-video-backend ? @tr("Video and Live Photo playback are unavailable on this system.") : @tr("Unable to play this video.")) : ViewerState.status;
+                text: ViewerState.is-video && ViewerState.failed ? (ViewerState.no-video-backend ? @tr("Videos and Live Photos can’t be played on this system") : @tr("This video can’t be played")) : ViewerState.status;
                 accessible-live-region: polite;
             }
         }

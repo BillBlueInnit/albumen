@@ -199,9 +199,9 @@ export component SearchBar inherits Rectangle {
 export component SearchHint inherits EmptyState {
     icon: "search";
     title: SearchState.error != "" ? SearchState.error
-        : !SearchState.active ? @tr("Find a photo")
+        : !SearchState.active ? @tr("Search photos")
         : SearchState.searching ? @tr("Searching…") : @tr("No photos match");
     message: SearchState.error != "" ? ""
-        : !SearchState.active ? @tr("Search for names, folders, cameras, lenses, titles and keywords.")
-        : SearchState.searching ? "" : @tr("Try fewer or other words, or reset the filters.");
+        : !SearchState.active ? @tr("Search by name, folder, camera, lens, title, or keyword")
+        : SearchState.searching ? "" : @tr("Try other keywords or reset the filters");
 }

@@ -484,7 +484,7 @@ export component SettingsView inherits Flickable {
                 first: SettingsState.roots.length == 0;
                 icon: "add-folder";
                 title: SettingsState.roots.length == 0 ? @tr("All local drives") : @tr("Add more photos");
-                description: SettingsState.roots.length == 0 ? @tr("Add a folder to show only photos from the folders you choose") : @tr("Photos stay where they are. Nothing is copied or moved.");
+                description: SettingsState.roots.length == 0 ? @tr("Add a folder to show only photos from the folders you choose") : @tr("Photos stay where they are and are never copied or moved");
                 Trailing {
                     Button {
                         label: @tr("Add Folder");
@@ -497,14 +497,14 @@ export component SettingsView inherits Flickable {
             SkippedFolders {}
             Row {
                 icon: "clock";
-                title: @tr("Look for new photos automatically");
+                title: @tr("Scan automatically");
                 description: SettingsState.auto-scan == 0 ? @tr("At startup and as soon as something changes in your folders")
                     : SettingsState.auto-scan == 1 ? @tr("Each time Albumen starts")
                     : @tr("Only when you ask for it");
                 Trailing {
                     Choice {
                         width: root.choice-width;
-                        label: @tr("Look for new photos automatically");
+                        label: @tr("Scan automatically");
                         is-enabled: !SettingsState.read-only;
                         options: [@tr("Always"), @tr("At startup"), @tr("Never")];
                         current: SettingsState.auto-scan;
@@ -565,7 +565,7 @@ export component SettingsView inherits Flickable {
                 icon: "play";
                 title: @tr("Animations");
                 description: SettingsState.animations == 0 && Metrics.reduced-motion
-                    ? @tr("Turned off in the system settings") : "";
+                    ? @tr("Turned off in system settings") : "";
                 Trailing {
                     Choice {
                         width: root.choice-width;
@@ -612,7 +612,7 @@ export component SettingsView inherits Flickable {
             Row {
                 icon: "fullscreen";
                 title: @tr("Quick Look");
-                description: @tr("Point at a photo and hold Space to see it large. Move on for others, click to open it.");
+                description: @tr("Point to a photo and hold Space to preview it. Click to open it.");
                 Trailing {
                     Choice {
                         width: root.choice-width;
@@ -633,7 +633,7 @@ export component SettingsView inherits Flickable {
             Row {
                 icon: "light";
                 title: @tr("HDR photos");
-                description: @tr("Shows their highlights brighter than the rest, if the screen has HDR turned on.");
+                description: @tr("Shows brighter highlights. HDR must be turned on in the system.");
                 Trailing {
                     Switch {
                         name: @tr("HDR photos");
@@ -646,7 +646,7 @@ export component SettingsView inherits Flickable {
             Row {
                 icon: "general";
                 title: @tr("High contrast");
-                description: @tr("Until Albumen is closed. The system setting is followed as well.");
+                description: @tr("Applies until Albumen closes. The system setting is also followed.");
                 Trailing {
                     Switch {
                         name: @tr("High contrast");
@@ -672,16 +672,16 @@ export component SettingsView inherits Flickable {
             if !SettingsState.integration-from-package : Row {
                 first: true;
                 icon: "system";
-                title: @tr("Open photos with Albumen");
+                title: @tr("Add to “Open with”");
                 description: SettingsState.is-portable
-                    ? @tr("Portable mode: file associations are off, so no stale entries are left behind.")
+                    ? @tr("Not available in portable mode")
                     : SettingsState.stale-exe-warning != "" ? SettingsState.stale-exe-warning
-                    : SettingsState.integration-enabled ? @tr("Albumen is offered in “Open with”.")
-                    : @tr("Offers Albumen in “Open with” for photos and videos.");
+                    : SettingsState.integration-enabled ? @tr("Albumen appears in “Open with”")
+                    : @tr("Shows Albumen in “Open with” for photos and videos");
                 tone: SettingsState.stale-exe-warning != "" && !SettingsState.is-portable ? Theme.status-warning : Theme.text-secondary;
                 Trailing {
                     Switch {
-                        name: @tr("Open photos with Albumen");
+                        name: @tr("Add to “Open with”");
                         checked: SettingsState.integration-enabled && !SettingsState.is-portable;
                         is-enabled: !SettingsState.is-portable && !SettingsState.read-only;
                         clicked => {
@@ -694,8 +694,8 @@ export component SettingsView inherits Flickable {
             Row {
                 first: SettingsState.integration-from-package;
                 icon: "check";
-                title: @tr("Default photo viewer");
-                description: @tr("Opens photos in Albumen when you double-click them.");
+                title: @tr("Default photo app");
+                description: @tr("Opens photos in Albumen when you double-click them");
                 Trailing {
                     Button {
                         label: @tr("Set Default");
@@ -712,12 +712,12 @@ export component SettingsView inherits Flickable {
                 first: true;
                 icon: "refresh";
                 title: @tr("Updates come from where you installed Albumen");
-                description: @tr("This build does not update itself. Install a newer version to update.");
+                description: @tr("This version doesn’t update automatically. Install new versions manually.");
             }
             if SettingsState.updates-supported : Row {
                 first: true;
                 icon: "refresh";
-                title: SettingsState.update-available ? @tr("Albumen {} is available", SettingsState.update-version) : @tr("Check for updates");
+                title: SettingsState.update-available ? @tr("Albumen {} is available", SettingsState.update-version) : @tr("Software update");
                 description: SettingsState.update-status;
                 Trailing {
                     Button {
@@ -736,14 +736,14 @@ export component SettingsView inherits Flickable {
             if SettingsState.updates-supported && SettingsState.update-available && SettingsState.update-notes != "" : Row {
                 title: @tr("What is new");
                 description: SettingsState.update-notes;
-                Trailing { Button { kind: ButtonKind.subtle; label: @tr("Later"); clicked => { SettingsState.dismiss-update(); } } }
+                Trailing { Button { kind: ButtonKind.subtle; label: @tr("Not now"); clicked => { SettingsState.dismiss-update(); } } }
             }
             if SettingsState.updates-supported : Row {
                 icon: "clock";
-                title: @tr("Check at startup");
+                title: @tr("Check for updates at startup");
                 Trailing {
                     Switch {
-                        name: @tr("Check at startup");
+                        name: @tr("Check for updates at startup");
                         checked: SettingsState.check-on-startup;
                         is-enabled: !SettingsState.read-only;
                         clicked => { SettingsState.toggle-check-on-startup(); }
@@ -792,9 +792,9 @@ export component SettingsView inherits Flickable {
             Row {
                 icon: "system";
                 title: @tr("Portable mode");
-                description: (StorageState.is-portable ? @tr("Albums and settings are next to the program and move with it.")
-                    : StorageState.can-switch ? @tr("Albums and settings are in your user folder.")
-                    : @tr("The folder of the program is read-only, so everything stays in your user folder."))
+                description: (StorageState.is-portable ? @tr("Albums and settings are stored next to the app and move with it")
+                    : StorageState.can-switch ? @tr("Albums and settings are stored in your user folder")
+                    : @tr("The app’s folder is read-only. Data is stored in your user folder."))
                     + "\n" + StorageState.place;
                 Trailing {
                     Switch {
@@ -807,9 +807,9 @@ export component SettingsView inherits Flickable {
             }
             if StorageState.unused-place != "" : Row {
                 icon: "warning";
-                title: @tr("There is a second library that is not used");
+                title: @tr("Another library isn’t in use");
                 description: StorageState.unused-place;
-                Trailing { Button { label: @tr("Show"); clicked => { StorageState.open-place(true); } } }
+                Trailing { Button { label: @tr("Open folder"); clicked => { StorageState.open-place(true); } } }
             }
             Row {
                 icon: "refresh";

@@ -95,8 +95,8 @@ impl AppShell {
     fn cache_cleared(&self, freed: Option<u64>) {
         let Some(freed) = freed else {
             self.storage_failed(self.locale.get().pick(
-                "Some files are in use. Nothing that matters was changed.",
-                "有些文件正在使用，没有清理干净。重要的数据都没有动。",
+                "Some files are in use and couldn’t be cleared. Your library isn’t affected.",
+                "部分文件正在使用，未能全部清理。图库数据不受影响。",
             ));
             return;
         };
@@ -182,7 +182,7 @@ impl AppShell {
                 if let Leftovers::Changed(dir) = left {
                     let dir = dir.display();
                     shell.set_status(match shell.locale.get() {
-                        UiLocale::ZhCn => format!("旧位置的数据后来有改动，没有删除：{dir}"),
+                        UiLocale::ZhCn => format!("旧位置的数据已更改，未删除：{dir}"),
                         UiLocale::En => format!("The old data has changed and was kept: {dir}"),
                     });
                 }
@@ -197,10 +197,11 @@ impl AppShell {
             false => Some(paths.data_dir.clone()),
         });
         if dir.is_none_or(|dir| open_folder(&dir).is_err()) {
-            self.set_status(self.locale.get().pick(
-                "The file manager could not be opened.",
-                "无法打开文件管理器。",
-            ));
+            self.set_status(
+                self.locale
+                    .get()
+                    .pick("Couldn’t open the file manager", "无法打开文件管理器"),
+            );
         }
     }
 
@@ -224,10 +225,7 @@ fn shown(path: &std::path::Path) -> slint::SharedString {
 fn storage_error(locale: UiLocale, error: &StorageError) -> String {
     match error {
         StorageError::NotWritable => locale
-            .pick(
-                "The folder of the program is read-only.",
-                "目标文件夹不能写入。",
-            )
+            .pick("The target folder is read-only", "目标文件夹为只读")
             .to_owned(),
         StorageError::Occupied(dir) => match locale {
             UiLocale::ZhCn => format!("那里已经有其他文件，请先移开：\n{}", dir.display()),
@@ -239,14 +237,14 @@ fn storage_error(locale: UiLocale, error: &StorageError) -> String {
         StorageError::NoSpace { needed, available } => {
             let (needed, available) = (format_bytes_si(*needed), format_bytes_si(*available));
             match locale {
-                UiLocale::ZhCn => format!("空间不够：需要 {needed}，还剩 {available}。"),
+                UiLocale::ZhCn => format!("存储空间不足：需要 {needed}，可用 {available}"),
                 UiLocale::En => format!("Not enough space: {needed} needed, {available} free."),
             }
         }
         StorageError::Damaged | StorageError::Io(_) => locale
             .pick(
-                "Copying failed. Check the drive and try again.",
-                "复制没有完成，请检查磁盘后再试。",
+                "Couldn’t finish copying. Check the drive and try again.",
+                "复制未完成，请检查磁盘后重试",
             )
             .to_owned(),
     }

@@ -35,7 +35,7 @@ fn skipped_summary(settings: &AppSettings, has_documents: bool, locale: UiLocale
             "Documents",
             "文档",
         ),
-        (settings.skip_app_folders, "chat apps", "聊天软件"),
+        (settings.skip_app_folders, "chat apps", "聊天应用"),
         (settings.skip_hidden, "hidden folders", "隐藏文件夹"),
     ];
     let kinds = kinds.into_iter().filter(|(is_skipped, ..)| *is_skipped);
@@ -156,7 +156,7 @@ impl UpdateView {
             },
             UpdateUiState::UpToDate => Self {
                 status: locale
-                    .pick("You are up to date.", "已是最新版本。")
+                    .pick("Albumen is up to date", "已是最新版本")
                     .to_owned(),
                 ..Self::default()
             },
@@ -183,8 +183,8 @@ impl UpdateView {
             UpdateUiState::ReadyToRestart { version } => Self {
                 ready: true,
                 status: match locale {
-                    UiLocale::ZhCn => format!("v{version} 已准备就绪，重启以完成更新。"),
-                    UiLocale::En => format!("v{version} is staged. Restart to finish updating."),
+                    UiLocale::ZhCn => format!("v{version} 已就绪，重启以完成更新"),
+                    UiLocale::En => format!("v{version} is ready. Restart to finish updating."),
                 },
                 ..Self::default()
             },
@@ -245,7 +245,7 @@ impl AppShell {
         let stale_warning = if shell_status.stale_registered_exe.is_some() {
             self.locale.get().pick(
                 "Albumen was moved. Turn this off and on again to update the entry.",
-                "Albumen 换过位置。关闭后重新开启即可更新。",
+                "Albumen 的位置已更改。关闭再打开此选项以更新。",
             )
         } else {
             ""
@@ -438,10 +438,11 @@ impl AppShell {
             Ok(None) => {}
             Ok(Some(folder)) if self.picks_excluded.get() => self.exclude_folder(folder),
             Ok(Some(root)) => self.add_root(root),
-            Err(_) => self.set_status(self.locale.get().pick(
-                "The folder dialog could not be opened.",
-                "无法打开文件夹选择窗口。",
-            )),
+            Err(_) => self.set_status(
+                self.locale
+                    .get()
+                    .pick("Couldn’t open the folder dialog", "无法打开文件夹选择窗口"),
+            ),
         }
     }
 
@@ -453,14 +454,14 @@ impl AppShell {
             Some(AddedRoot::PartOf(outer)) => {
                 let outer = folder_name(&outer);
                 self.set_status(match self.locale.get() {
-                    UiLocale::ZhCn => format!("这个文件夹已经包含在「{outer}」中"),
-                    UiLocale::En => format!("This folder is already part of “{outer}”"),
+                    UiLocale::ZhCn => format!("此文件夹已包含在“{outer}”中"),
+                    UiLocale::En => format!("This folder is already in “{outer}”"),
                 });
             }
             None => self.set_status(
                 self.locale
                     .get()
-                    .pick("Could not add the library folder.", "无法添加图库文件夹。"),
+                    .pick("Couldn’t add the folder", "无法添加文件夹"),
             ),
         }
     }
@@ -519,8 +520,10 @@ impl AppShell {
             self.configure_library();
             let name = folder_name(&root);
             self.set_status(match self.locale.get() {
-                UiLocale::ZhCn => format!("已从图库移除「{name}」，照片文件没有改动"),
-                UiLocale::En => format!("“{name}” left the library. Its files are unchanged."),
+                UiLocale::ZhCn => format!("已从图库移除“{name}”，原文件未改动"),
+                UiLocale::En => {
+                    format!("Removed “{name}” from the library. The original files are unchanged.")
+                }
             });
         }
     }
@@ -747,7 +750,7 @@ mod tests {
             skipped_summary(settings, documents, locale)
         };
         let (zh, en) = (UiLocale::ZhCn, UiLocale::En);
-        assert_eq!(summary(&settings, true, zh), "文档、聊天软件、隐藏文件夹");
+        assert_eq!(summary(&settings, true, zh), "文档、聊天应用、隐藏文件夹");
         assert_eq!(
             summary(&settings, true, en),
             "Documents, chat apps, hidden folders"

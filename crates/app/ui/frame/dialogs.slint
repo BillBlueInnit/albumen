@@ -72,12 +72,12 @@ component NameDialog inherits Dialog {
 export component LibraryDialogs inherits Rectangle {
     if Library.dialog == LibraryDialog.rename-album : NameDialog {
         title: @tr("Rename Album");
-        message: @tr("This renames the folder on disk, including the path of every file inside.") + "\n" + Library.rename-path;
+        message: @tr("Renames the folder on disk and changes the path of every file in it.") + "\n" + Library.rename-path;
         confirm: @tr("Rename");
     }
     if Library.dialog == LibraryDialog.recycle : Dialog {
         title: @tr("Move to Recycle Bin?");
-        message: @tr("The files leave your folders. You can get them back from the recycle bin.");
+        message: @tr("The files move to the Recycle Bin and can be restored from there.");
         confirm: @tr("Move to Recycle Bin");
         danger: true;
         prefer-confirm: true;
@@ -86,8 +86,8 @@ export component LibraryDialogs inherits Rectangle {
         Label { text: Library.dialog-text; }
     }
     if DedupeState.confirm-open : Dialog {
-        title: @tr("Move duplicates to Recycle Bin?");
-        message: @tr("One copy of each photo stays, with its albums and favorites. You can get the others back from the recycle bin.");
+        title: @tr("Move duplicate photos to the Recycle Bin?");
+        message: @tr("One copy of each photo stays, with its albums and favorites. The others can be restored from the Recycle Bin.");
         confirm: @tr("Move to Recycle Bin");
         danger: true;
         confirmed => { DedupeState.confirm-open = false; DedupeState.recycle-selected(); }
@@ -101,18 +101,18 @@ export component CloudDialog inherits Rectangle {
     if root.phase == HydrationOverlayPhase.confirm : Dialog {
         title: @tr("Download from cloud?");
         message: CloudState.size-label != ""
-            ? @tr("This item is stored online only ({}). Download it to view the original?", CloudState.size-label)
-            : @tr("This item is stored online only. Download it to view the original?");
+            ? @tr("This photo is stored online only ({}). Download the original?", CloudState.size-label)
+            : @tr("This photo is stored online only. Download the original?");
         confirm: @tr("Download");
         confirmed => { CloudState.download(); }
         dismissed => { CloudState.dismiss(); }
     }
     if root.phase == HydrationOverlayPhase.downloading : Dialog {
-        title: @tr("Downloading original...");
+        title: @tr("Downloading original…");
         dismissed => { CloudState.cancel(); }
         ProgressLine { ratio: CloudState.has-progress ? CloudState.percent / 100 : -1; }
         Paragraph {
-            text: CloudState.has-progress ? @tr("{}% downloaded", clamp(CloudState.percent, 0, 100)) : @tr("Waiting for cloud provider...");
+            text: CloudState.has-progress ? @tr("{}% downloaded", clamp(CloudState.percent, 0, 100)) : @tr("Waiting for cloud provider…");
             accessible-live-region: polite;
         }
     }
@@ -120,7 +120,7 @@ export component CloudDialog inherits Rectangle {
         title: root.phase == HydrationOverlayPhase.ready ? @tr("Ready to view")
             : root.phase == HydrationOverlayPhase.failed ? @tr("Could not download file") : @tr("Download cancelled");
         message: root.phase == HydrationOverlayPhase.failed
-            ? (CloudState.error != "" ? CloudState.error : @tr("The cloud provider could not complete this download."))
+            ? (CloudState.error != "" ? CloudState.error : @tr("The cloud provider couldn’t complete the download"))
             : root.phase == HydrationOverlayPhase.cancelled ? @tr("The file remains online only and was not downloaded.") : "";
         cancel: @tr("Close");
         dismissed => { CloudState.dismiss(); }
@@ -129,8 +129,8 @@ export component CloudDialog inherits Rectangle {
 
 export component TimeShiftDialog inherits Dialog {
     title: @tr("Shift Capture Time");
-    message: @tr("Corrects a camera clock that was set wrong. The photo files stay as they are.");
-    confirm: TimeShiftState.applying ? @tr("Applying...") : @tr("Apply");
+    message: @tr("Corrects a camera clock that was set wrong. Original files stay unchanged.");
+    confirm: TimeShiftState.applying ? @tr("Applying…") : @tr("Apply");
     card-width: 520px;
     can-confirm: TimeShiftState.error == "" && TimeShiftState.rows.length > 0 && !TimeShiftState.applying;
     confirmed => { TimeShiftState.apply(); }
@@ -175,9 +175,9 @@ export component TimeShiftDialog inherits Dialog {
             edited => { TimeShiftState.changed-input(); }
         }
     }
-    Paragraph { text: @tr("Uses a fixed UTC offset (no automatic DST adjustment)."); }
+    Paragraph { text: @tr("Uses a fixed UTC offset without daylight saving time"); }
     if TimeShiftState.error != "" : Paragraph { text: TimeShiftState.error; color: Theme.status-error; accessible-live-region: polite; }
-    if TimeShiftState.error == "" && TimeShiftState.rows.length == 0 : Paragraph { text: @tr("No items selected for time shift."); }
+    if TimeShiftState.error == "" && TimeShiftState.rows.length == 0 : Paragraph { text: @tr("No photos selected"); }
     if TimeShiftState.rows.length > 0 : Rectangle {
         height: min(184px, TimeShiftState.rows.length * 46px);
         border-radius: Metrics.radius-control;
@@ -205,7 +205,7 @@ export component DiagnosticsDialog inherits Dialog {
     title: @tr("Diagnostics");
     message: @tr("Zero telemetry. Logs redact paths and exclude GPS.");
     cancel: @tr("Close");
-    confirm: DiagnosticsState.exporting ? @tr("Exporting...") : @tr("Export Diagnostic Zip");
+    confirm: DiagnosticsState.exporting ? @tr("Exporting…") : @tr("Export Diagnostic Zip");
     can-confirm: !DiagnosticsState.exporting;
     confirmed => { DiagnosticsState.export(); }
     dismissed => { DiagnosticsState.open = false; }
@@ -217,7 +217,7 @@ export component DiagnosticsDialog inherits Dialog {
             clicked => { DiagnosticsState.include-dump = !DiagnosticsState.include-dump; }
         }
     }
-    Paragraph { text: @tr("Crash minidumps may contain snippets of in-memory state; inspect the zip before sharing."); }
+    Paragraph { text: @tr("Crash dumps may contain data from memory. Check the archive before sharing it."); }
     if DiagnosticsState.status != "" : Paragraph {
         text: DiagnosticsState.status;
         color: DiagnosticsState.status-is-error ? Theme.status-error : Theme.status-success;

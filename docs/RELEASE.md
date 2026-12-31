@@ -68,7 +68,7 @@ A version with a suffix such as `0.2.0-beta.1` becomes a pre-release. To publish
 
 ### Beta 3 hardware and data gates
 
-- Launch with no roots. Expect an empty timeline and no scan. Click Start indexing, cancel, verify no configuration write, restart and try again. Use only isolated, synthetic volumes for the all-disk check. Check custom scope, last-folder confirmation, pause, cancel, remount and direct file open.
+- Launch with no roots. Expect an empty timeline and no scan. Click Start scanning, cancel, verify no configuration write, restart and try again. Use only isolated, synthetic volumes for the all-disk check. Check custom scope, last-folder confirmation, pause, cancel, remount and direct file open.
 - Hover a different photo while several are selected. Hold Space and let go, after a moment and at once. End it with Escape, with a click outside and by switching to another window while Space is held. Verify no close button, unchanged selection and scroll position, playback on entry for videos and Live Photos and silence on exit. Check the first and subsequent hide delays, rapid direction changes, key release, trackpad, pinch, drag and reduced motion.
 - Check crop handles, dragging the angle ruler both ways, quarter turns, real output dimensions, drawing and the mosaic. Save must offer a copy first. Confirm that cancel preserves the original, replacement asks again and redaction cannot replace. Inspect the RGB and luminance plot below the details in both themes and verify that the editor has no plot.
 - Test real folder renames, collisions, disconnection and favorites. Reopen the last metadata batch in a new process, replace a file and check conflict handling. Run the independent ABI tests.

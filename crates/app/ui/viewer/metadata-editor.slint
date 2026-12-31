@@ -359,7 +359,7 @@ export component MetadataEditor inherits FocusScope {
                 vertical-stretch: 1;
                 icon: "info";
                 title: @tr("No photo selected");
-                message: @tr("Select a photo to see when, where and how it was taken.");
+                message: @tr("Select a photo to see when, where, and how it was taken");
             }
 
             if MetaState.has-target : Rectangle {
@@ -429,7 +429,7 @@ export component MetadataEditor inherits FocusScope {
                     }
                     Choice {
                         width: 112px;
-                        label: @tr("Show");
+                        label: @tr("Open folder");
                         options: [@tr("All fields"), @tr("Populated"), @tr("Modified")];
                         current: MetaState.filter-mode == MetadataFilterMode.all ? 0 : MetaState.filter-mode == MetadataFilterMode.populated ? 1 : 2;
                         chosen(index) => { MetaState.filter-changed(index == 0 ? MetadataFilterMode.all : index == 1 ? MetadataFilterMode.populated : MetadataFilterMode.modified); }
@@ -453,7 +453,7 @@ export component MetadataEditor inherits FocusScope {
                             wrap: word-wrap;
                         }
                         if MetaState.is-format-read-only : Text {
-                            text: @tr("This format is never changed. Your edits are kept in the library.");
+                            text: @tr("Edits are saved in the library. The original file stays unchanged.");
                             color: Theme.text-secondary;
                             font-family: Metrics.font-family;
                             font-size: Metrics.font-size-caption;
@@ -471,7 +471,7 @@ export component MetadataEditor inherits FocusScope {
                 }
                 if MetaState.fields.length == 0 && MetaState.sections.length == 0 : Rectangle {
                     height: 72px;
-                    Caption { text: @tr("No metadata fields match the current filter."); horizontal-alignment: center; }
+                    Caption { text: @tr("No fields match this filter"); horizontal-alignment: center; }
                 }
                 area := Flickable {
                     vertical-stretch: 1;
@@ -513,7 +513,7 @@ export component MetadataEditor inherits FocusScope {
                     padding-right: 16px;
                     spacing: 10px;
                     Text {
-                        text: MetaState.unsaved-prompt-open ? @tr("You have unsaved changes.")
+                        text: MetaState.unsaved-prompt-open ? @tr("You have unsaved changes")
                             : MetaState.has-errors ? @tr("Fix invalid fields before saving")
                             : MetaState.status != "" ? MetaState.status
                             : @tr("{} unsaved change(s)", MetaState.dirty-count);

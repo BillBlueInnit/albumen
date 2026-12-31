@@ -58,7 +58,7 @@ export component BatchInfoDialogs inherits Rectangle {
         if BatchInfoState.error != "" : Paragraph { text: BatchInfoState.error; color: Theme.status-error; accessible-live-region: polite; }
         if BatchInfoState.can-undo : HorizontalLayout {
             alignment: start;
-            Button { kind: ButtonKind.subtle; icon: "undo"; label: @tr("Undo previous batch"); clicked => { BatchInfoState.undo(); } }
+            Button { kind: ButtonKind.subtle; icon: "undo"; label: @tr("Undo last batch edit"); clicked => { BatchInfoState.undo(); } }
         }
     }
     if BatchInfoState.phase == BatchInfoPhase.working : Dialog {
@@ -77,7 +77,7 @@ export component BatchInfoDialogs inherits Rectangle {
         for problem in BatchInfoState.problems : Paragraph { text: problem; }
         if BatchInfoState.can-undo : HorizontalLayout {
             alignment: start;
-            Button { kind: ButtonKind.subtle; icon: "undo"; label: @tr("Undo previous batch"); clicked => { BatchInfoState.undo(); } }
+            Button { kind: ButtonKind.subtle; icon: "undo"; label: @tr("Undo last batch edit"); clicked => { BatchInfoState.undo(); } }
         }
     }
 }

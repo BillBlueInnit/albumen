@@ -442,8 +442,8 @@ impl AppShell {
         };
         drop(grid);
         let unavailable = self.locale.get().pick(
-            "This item is unavailable locally.",
-            "该项目当前无法在本地打开。",
+            "This item isn’t available on this computer",
+            "当前无法在本地打开",
         );
         if indexed {
             if let Some(path) = path {
@@ -474,8 +474,8 @@ impl AppShell {
         state.set_in_library(false);
         set_preview(&ui, hint.preview.filter(|_| indexed));
         let synthetic = self.locale.get().pick(
-            "Synthetic preview item (no file on disk)",
-            "合成预览项目（无本地文件）",
+            "Synthetic preview (no file on disk)",
+            "合成预览（无本地文件）",
         );
         state.set_status(if indexed { unavailable } else { synthetic }.into());
         state.set_open(true);
@@ -993,10 +993,12 @@ impl AppShell {
                 move || open_with_another_app(&path).is_ok(),
                 |shell, opened| {
                     if !opened {
-                        shell.set_status(shell.locale.get().pick(
-                            "No other app could be opened.",
-                            "没有找到可以打开它的应用。",
-                        ));
+                        shell.set_status(
+                            shell
+                                .locale
+                                .get()
+                                .pick("No other app can open it", "没有可打开它的其他应用"),
+                        );
                     }
                 },
             );
@@ -1055,10 +1057,11 @@ impl AppShell {
         });
         if inspecting {
             self.update_metadata(|m| {
-                m.clear_target(self.locale.get().pick(
-                    "This photo was moved to the Recycle Bin.",
-                    "该照片已移至回收站。",
-                ));
+                m.clear_target(
+                    self.locale
+                        .get()
+                        .pick("Moved to the Recycle Bin", "此照片已移到回收站"),
+                );
             });
         }
     }

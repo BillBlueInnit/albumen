@@ -468,16 +468,12 @@ impl MetaRunner {
 
 fn lib_unavailable_msg(locale: TagLocale, reason: Option<&str>) -> String {
     match (locale, reason) {
-        (TagLocale::ZhCn, Some("library_open_failed")) => {
-            "无法打开图库数据库，无法保存修改。".to_owned()
-        }
+        (TagLocale::ZhCn, Some("library_open_failed")) => "无法保存，图库无法打开".to_owned(),
         (TagLocale::En, Some("library_open_failed")) => {
-            "Failed to open library database; changes cannot be saved.".to_owned()
+            "Couldn’t save. The library can’t be opened.".to_owned()
         }
-        (TagLocale::ZhCn, _) => "图库数据库不可用，无法保存修改。".to_owned(),
-        (TagLocale::En, _) => {
-            "Library database is unavailable; changes cannot be saved.".to_owned()
-        }
+        (TagLocale::ZhCn, _) => "无法保存，图库不可用".to_owned(),
+        (TagLocale::En, _) => "Couldn’t save. The library is unavailable.".to_owned(),
     }
 }
 
@@ -485,33 +481,29 @@ fn lib_unavailable_msg(locale: TagLocale, reason: Option<&str>) -> String {
 pub(crate) fn format_meta_api_error(locale: TagLocale, err: &MetadataApiError) -> String {
     match (locale, err) {
         (TagLocale::ZhCn, MetadataApiError::CloudPlaceholderBlocked) => {
-            "仅云端文件必须先确认下载，才能读取或编辑元数据。".to_owned()
+            "下载后才能查看和编辑此文件的信息".to_owned()
         }
         (TagLocale::En, MetadataApiError::CloudPlaceholderBlocked) => {
-            "Cloud-only file must be downloaded before reading or editing metadata.".to_owned()
+            "Download this file to view and edit its information".to_owned()
         }
         (TagLocale::ZhCn, MetadataApiError::MissingContentHash) => {
-            "缺少文件内容摘要，无法保存只读格式的图库覆盖。".to_owned()
+            "无法保存到图库，缺少文件校验信息".to_owned()
         }
         (TagLocale::En, MetadataApiError::MissingContentHash) => {
-            "Missing content hash required to save read-only override.".to_owned()
+            "Couldn’t save to the library. The checksum of the file is missing.".to_owned()
         }
-        (TagLocale::ZhCn, MetadataApiError::Validation { .. }) => {
-            "存在无效的字段值，请修正后重试。".to_owned()
-        }
+        (TagLocale::ZhCn, MetadataApiError::Validation { .. }) => "请修正无效字段后重试".to_owned(),
         (TagLocale::En, MetadataApiError::Validation { .. }) => {
-            "Invalid field value; fix highlighted input and try again.".to_owned()
+            "Correct the invalid field and try again".to_owned()
         }
         (TagLocale::ZhCn, MetadataApiError::Metadata { .. }) => {
-            "元数据操作失败，请检查文件状态后重试。".to_owned()
+            "无法完成操作，请检查文件后重试".to_owned()
         }
         (TagLocale::En, MetadataApiError::Metadata { .. }) => {
-            "Metadata operation failed; check file status and try again.".to_owned()
+            "Couldn’t complete the operation. Check the file and try again.".to_owned()
         }
-        (TagLocale::ZhCn, MetadataApiError::Db(_)) => "更新图库元数据数据库失败。".to_owned(),
-        (TagLocale::En, MetadataApiError::Db(_)) => {
-            "Failed to update library metadata database.".to_owned()
-        }
+        (TagLocale::ZhCn, MetadataApiError::Db(_)) => "无法保存到图库".to_owned(),
+        (TagLocale::En, MetadataApiError::Db(_)) => "Couldn’t save to the library".to_owned(),
     }
 }
 
@@ -791,8 +783,8 @@ impl MetadataController {
                     self.validation_errors.insert(
                         tag_id.to_owned(),
                         match self.locale {
-                            TagLocale::ZhCn => "格式无效，请检查输入。".to_owned(),
-                            TagLocale::En => "Invalid format; check input value.".to_owned(),
+                            TagLocale::ZhCn => "格式无效".to_owned(),
+                            TagLocale::En => "Invalid format".to_owned(),
                         },
                     );
                 }
@@ -975,35 +967,36 @@ impl MetadataController {
                             self.status_is_error = false;
                             self.status_message = match (self.locale, dest) {
                                 (TagLocale::ZhCn, WriteDestination::InPlaceFile) => {
-                                    "已安全写入原文件（像素摘要已校验）。".to_owned()
+                                    "已保存到原文件，画质未变".to_owned()
                                 }
                                 (TagLocale::En, WriteDestination::InPlaceFile) => {
-                                    "Saved to file (pixel digest verified).".to_owned()
+                                    "Saved to the file. Image quality is unchanged.".to_owned()
                                 }
                                 (
                                     TagLocale::ZhCn,
                                     WriteDestination::LibraryOverride {
                                         sidecar_written: true,
                                     },
-                                ) => "已保存到图库覆盖与 .xmp 附属文件。".to_owned(),
+                                ) => "已保存到图库和 .xmp 文件".to_owned(),
                                 (
                                     TagLocale::En,
                                     WriteDestination::LibraryOverride {
                                         sidecar_written: true,
                                     },
-                                ) => "Saved to library overrides and .xmp sidecar.".to_owned(),
+                                ) => "Saved to the library and the .xmp file".to_owned(),
                                 (
                                     TagLocale::ZhCn,
                                     WriteDestination::LibraryOverride {
                                         sidecar_written: false,
                                     },
-                                ) => "已保存到图库覆盖（未修改原文件）。".to_owned(),
+                                ) => "已保存到图库，原文件未改动".to_owned(),
                                 (
                                     TagLocale::En,
                                     WriteDestination::LibraryOverride {
                                         sidecar_written: false,
                                     },
-                                ) => "Saved to library overrides (original untouched).".to_owned(),
+                                ) => "Saved to the library. The original file is unchanged."
+                                    .to_owned(),
                             };
                             if self.save_then_continue {
                                 self.save_then_continue = false;
@@ -1051,16 +1044,16 @@ impl MetadataController {
                             self.status_is_error = false;
                             self.status_message = match (self.locale, dest) {
                                 (TagLocale::ZhCn, WriteDestination::InPlaceFile) => {
-                                    "已无损更新方向标记。".to_owned()
+                                    "方向已更新，画质未变".to_owned()
                                 }
                                 (TagLocale::En, WriteDestination::InPlaceFile) => {
-                                    "Rotated losslessly (orientation updated).".to_owned()
+                                    "Orientation updated without quality loss".to_owned()
                                 }
                                 (TagLocale::ZhCn, WriteDestination::LibraryOverride { .. }) => {
-                                    "方向已保存为图库覆盖（原文件只读）。".to_owned()
+                                    "方向已保存到图库，原文件为只读".to_owned()
                                 }
                                 (TagLocale::En, WriteDestination::LibraryOverride { .. }) => {
-                                    "Rotation saved as library override (file read-only)."
+                                    "Orientation saved to the library. The original file is read-only."
                                         .to_owned()
                                 }
                             };

@@ -70,14 +70,14 @@ impl SearchInputs {
     fn to_filter(&self, locale: UiLocale) -> Result<SearchFilter, &'static str> {
         let date_from_ms = SearchService::parse_date_start_ms(&self.date_from).map_err(|_| {
             locale.pick(
-                "The first date is not valid. Write it like 2026-01-31.",
-                "起始日期无效，请按 2026-01-31 的格式填写。",
+                "The start date isn’t valid. Use the format 2026-01-31.",
+                "起始日期无效，格式应为 2026-01-31",
             )
         })?;
         let date_to_ms = SearchService::parse_date_end_ms(&self.date_to).map_err(|_| {
             locale.pick(
-                "The last date is not valid. Write it like 2026-01-31.",
-                "结束日期无效，请按 2026-01-31 的格式填写。",
+                "The end date isn’t valid. Use the format 2026-01-31.",
+                "结束日期无效，格式应为 2026-01-31",
             )
         })?;
         if date_from_ms
@@ -85,8 +85,8 @@ impl SearchInputs {
             .is_some_and(|(from, to)| from > to)
         {
             return Err(locale.pick(
-                "The first date is after the last one.",
-                "起始日期不能晚于结束日期。",
+                "The start date is after the end date",
+                "起始日期不能晚于结束日期",
             ));
         }
         let text = |value: &str| {
@@ -257,8 +257,8 @@ impl SearchController {
         self.searching = false;
         if outcome.found.is_none() {
             self.error = Some(self.locale.pick(
-                "The library could not be searched.",
-                "搜索失败，请稍后重试。",
+                "Couldn’t search the library. Try again later.",
+                "无法搜索，请稍后重试",
             ));
         }
         Some(outcome.found.unwrap_or_default())
@@ -289,10 +289,10 @@ mod tests {
         assert!(
             search
                 .error()
-                .is_some_and(|e| e.starts_with("The first date is not"))
+                .is_some_and(|e| e.starts_with("The start date isn’t"))
         );
         assert!(search.search(with_dates("2026-02-01", "2026-01-31")));
-        assert!(search.error().is_some_and(|e| e.contains("after the last")));
+        assert!(search.error().is_some_and(|e| e.contains("after the end")));
         assert!(!search.search(with_dates("2026-01-31", "2026-01-31")));
         assert_eq!(search.error(), None);
         assert!(

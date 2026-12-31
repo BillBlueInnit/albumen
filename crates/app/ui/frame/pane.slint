@@ -186,9 +186,9 @@ component ScanRow inherits Pressable {
     private property <bool> scanning: Library.scan-active;
     private property <float> ratio: clamp(Library.scan-ratio, 0.03, 0.999);
     animate ratio { duration: Motion.effects; easing: Motion.effects-curve; }
-    private property <string> action: root.scanning ? @tr("Pause indexing")
-        : Library.scan-paused ? @tr("Resume indexing") : @tr("Scan now");
-    private property <string> status: Library.scan-paused ? @tr("Indexing paused") : Library.scan-status;
+    private property <string> action: root.scanning ? @tr("Pause scanning")
+        : Library.scan-paused ? @tr("Resume scanning") : @tr("Scan now");
+    private property <string> status: Library.scan-paused ? @tr("Scanning paused") : Library.scan-status;
 
     height: 36px;
     horizontal-stretch: 1;

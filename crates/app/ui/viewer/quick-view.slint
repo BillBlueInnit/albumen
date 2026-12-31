@@ -153,7 +153,7 @@ export component QuickView inherits Rectangle {
                     width: max(0px, parent.width - 32px);
                     height: parent.height;
                     horizontal-alignment: center;
-                    text: ViewerState.is-video && ViewerState.failed ? @tr("Unable to play this video.") : ViewerState.status;
+                    text: ViewerState.is-video && ViewerState.failed ? @tr("This video can’t be played") : ViewerState.status;
                 }
             }
         }

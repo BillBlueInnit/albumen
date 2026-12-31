@@ -829,8 +829,8 @@ impl AppShell {
         };
         if paths.data_dir.starts_with(&album.path) || paths.cache_dir.starts_with(&album.path) {
             self.set_status(self.locale.get().pick(
-                "This folder contains the library database.",
-                "此文件夹包含图库数据库，无法重命名。",
+                "This folder contains your library data and can’t be renamed",
+                "此文件夹包含图库数据，无法重命名",
             ));
             return;
         }
@@ -860,15 +860,15 @@ impl AppShell {
         let locale = self.locale.get();
         self.set_status(match error {
             EditError::InvalidName => {
-                locale.pick("Choose a valid folder name.", "请使用有效的文件夹名称。")
+                locale.pick("Enter a valid folder name", "请输入有效的文件夹名称")
             }
             EditError::NameTaken => locale.pick(
-                "A file or folder already has this name.",
-                "已有同名文件或文件夹。",
+                "A file or folder already has this name",
+                "已有同名文件或文件夹",
             ),
             EditError::Storage => locale.pick(
-                "Could not save. Check the drive and permissions.",
-                "无法保存，请检查驱动器和访问权限。",
+                "Couldn’t save. Check the drive and permissions.",
+                "无法保存，请检查磁盘和权限",
             ),
             EditError::Recovery => locale.pick(
                 "Folder renamed, but settings could not be saved. Add the new folder in Settings.",
@@ -888,10 +888,12 @@ impl AppShell {
                 move || show_in_folder(&path).is_ok(),
                 |shell, shown| {
                     if !shown {
-                        shell.set_status(shell.locale.get().pick(
-                            "The file manager could not be opened.",
-                            "无法打开文件管理器。",
-                        ));
+                        shell.set_status(
+                            shell
+                                .locale
+                                .get()
+                                .pick("Couldn’t open the file manager", "无法打开文件管理器"),
+                        );
                     }
                 },
             );
@@ -917,12 +919,12 @@ impl AppShell {
                 self.evict_recycled(&outcome.recycled);
                 match (zh, outcome.skipped) {
                     (true, 0) => format!("已将 {count}移到回收站"),
-                    (false, 0) => format!("{count} moved to the recycle bin"),
+                    (false, 0) => format!("{count} moved to the Recycle Bin"),
                     (true, skipped) => {
                         format!("已将 {count}移到回收站，另有 {skipped} 项无法移动")
                     }
                     (false, skipped) => {
-                        format!("{count} moved to the recycle bin, {skipped} could not be moved")
+                        format!("{count} moved to the Recycle Bin, {skipped} could not be moved")
                     }
                 }
             }

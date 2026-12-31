@@ -162,7 +162,7 @@ impl BatchTimeController {
                 self.validation_error.clear();
                 self.is_open = false;
                 match self.locale {
-                    UiLocale::ZhCn => format!("已更新 {count} 项的拍摄时间（可撤销）。"),
+                    UiLocale::ZhCn => format!("已更新 {count} 项的拍摄时间，可撤销"),
                     UiLocale::En => format!("Shifted time for {count} item(s). Undo available."),
                 }
             }
@@ -182,7 +182,7 @@ impl BatchTimeController {
                 self.validation_error.clear();
                 self.recompute_preview();
                 match self.locale {
-                    UiLocale::ZhCn => format!("已撤销 {count} 项的时间调整。"),
+                    UiLocale::ZhCn => format!("已撤销 {count} 项的时间调整"),
                     UiLocale::En => format!("Undid time shift for {count} item(s)."),
                 }
             }
@@ -215,15 +215,15 @@ impl BatchTimeController {
             .checked_mul(60)
             .and_then(|h| h.checked_add(mins))
             .ok_or_else(|| match self.locale {
-                UiLocale::ZhCn => "时间偏移超出安全范围。".to_owned(),
-                UiLocale::En => "Shift duration overflows safe range.".to_owned(),
+                UiLocale::ZhCn => "时间偏移超出范围".to_owned(),
+                UiLocale::En => "The time shift is out of range".to_owned(),
             })?;
         let delta_minutes = if self.shift_positive {
             abs_total
         } else {
             abs_total.checked_neg().ok_or_else(|| match self.locale {
-                UiLocale::ZhCn => "时间偏移超出安全范围。".to_owned(),
-                UiLocale::En => "Shift duration overflows safe range.".to_owned(),
+                UiLocale::ZhCn => "时间偏移超出范围".to_owned(),
+                UiLocale::En => "The time shift is out of range".to_owned(),
             })?
         };
         let new_tz_offset_min = if self.reassign_tz {
@@ -246,8 +246,8 @@ impl BatchTimeController {
         }
         match self.parse_request().and_then(|req| {
             preview_time_shift(&req).map_err(|_| match self.locale {
-                UiLocale::ZhCn => "无法预览时间调整，请检查输入参数。".to_owned(),
-                UiLocale::En => "Cannot preview shift; check offset and duration.".to_owned(),
+                UiLocale::ZhCn => "无法预览，请检查输入".to_owned(),
+                UiLocale::En => "Couldn’t show a preview. Check your entries.".to_owned(),
             })
         }) {
             Ok(rows) => {
@@ -264,10 +264,10 @@ impl BatchTimeController {
                         after_time: row.after_display.clone(),
                         destination_badge: match (self.locale, row.target_mode) {
                             (UiLocale::ZhCn, TimeShiftTargetMode::LibraryOverride) => {
-                                "图库覆盖".to_owned()
+                                "仅保存在图库".to_owned()
                             }
                             (UiLocale::En, TimeShiftTargetMode::LibraryOverride) => {
-                                "DB override".to_owned()
+                                "Library only".to_owned()
                             }
                         },
                         is_read_only: !matches!(
@@ -293,15 +293,15 @@ pub(crate) fn run_apply_time_shift_job(
     req: BatchTimeShiftRequest,
 ) -> Result<Vec<TimeShiftDiffRow>, String> {
     let mut lib = LibraryDb::open(&library_db_path, &backups_dir).map_err(|_| match locale {
-        UiLocale::ZhCn => "无法打开图库数据库。".to_owned(),
-        UiLocale::En => "Could not open library database.".to_owned(),
+        UiLocale::ZhCn => "无法打开图库".to_owned(),
+        UiLocale::En => "Couldn’t open the library".to_owned(),
     })?;
     let now_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
     apply_time_shift(&req, now_ms, &mut lib).map_err(|_| match locale {
-        UiLocale::ZhCn => "保存时间调整失败。".to_owned(),
-        UiLocale::En => "Failed to save time shift.".to_owned(),
+        UiLocale::ZhCn => "无法保存时间调整".to_owned(),
+        UiLocale::En => "Couldn’t save the time shift".to_owned(),
     })
 }
 
@@ -313,16 +313,16 @@ pub(crate) fn run_undo_time_shift_job(
     hashes: Vec<ContentHash>,
 ) -> Result<usize, String> {
     let mut lib = LibraryDb::open(&library_db_path, &backups_dir).map_err(|_| match locale {
-        UiLocale::ZhCn => "无法打开图库数据库。".to_owned(),
-        UiLocale::En => "Could not open library database.".to_owned(),
+        UiLocale::ZhCn => "无法打开图库".to_owned(),
+        UiLocale::En => "Couldn’t open the library".to_owned(),
     })?;
     let mut undone = 0usize;
     for hash in hashes {
         if lib
             .undo_last_override(hash)
             .map_err(|_| match locale {
-                UiLocale::ZhCn => "撤销时间调整失败。".to_owned(),
-                UiLocale::En => "Failed to undo time shift.".to_owned(),
+                UiLocale::ZhCn => "无法撤销时间调整".to_owned(),
+                UiLocale::En => "Couldn’t undo the time shift".to_owned(),
             })?
             .is_some()
         {
@@ -338,17 +338,17 @@ fn parse_non_neg_int(locale: UiLocale, raw: &str, is_hours: bool) -> Result<i64,
         return Ok(0);
     }
     let val = t.parse::<i64>().map_err(|_| match (locale, is_hours) {
-        (UiLocale::ZhCn, true) => "小时必须是整数。".to_owned(),
-        (UiLocale::ZhCn, false) => "分钟必须是整数。".to_owned(),
-        (UiLocale::En, true) => "Invalid hours: enter a whole number.".to_owned(),
-        (UiLocale::En, false) => "Invalid minutes: enter a whole number.".to_owned(),
+        (UiLocale::ZhCn, true) => "小时必须是整数".to_owned(),
+        (UiLocale::ZhCn, false) => "分钟必须是整数".to_owned(),
+        (UiLocale::En, true) => "Enter a whole number for hours".to_owned(),
+        (UiLocale::En, false) => "Enter a whole number for minutes".to_owned(),
     })?;
     if val < 0 {
         return Err(match (locale, is_hours) {
-            (UiLocale::ZhCn, true) => "请使用 +/− 按钮，不要输入负小时。".to_owned(),
-            (UiLocale::ZhCn, false) => "请使用 +/− 按钮，不要输入负分钟。".to_owned(),
-            (UiLocale::En, true) => "Use the +/- toggle instead of negative hours.".to_owned(),
-            (UiLocale::En, false) => "Use the +/- toggle instead of negative minutes.".to_owned(),
+            (UiLocale::ZhCn, true) => "小时不能为负数，请使用 +/− 按钮".to_owned(),
+            (UiLocale::ZhCn, false) => "分钟不能为负数，请使用 +/− 按钮".to_owned(),
+            (UiLocale::En, true) => "Use the +/− button instead of negative hours".to_owned(),
+            (UiLocale::En, false) => "Use the +/− button instead of negative minutes".to_owned(),
         });
     }
     Ok(val)
@@ -358,16 +358,18 @@ fn parse_non_neg_int(locale: UiLocale, raw: &str, is_hours: bool) -> Result<i64,
 /// checked `i32` arithmetic so inputs like `"+600:00"` or `"+1092:16"` never overflow (`arch H-01`).
 pub(crate) fn parse_tz_offset_minutes(locale: UiLocale, raw: &str) -> Result<i16, String> {
     let range_err = || match locale {
-        UiLocale::ZhCn => "时区偏移必须在 -14:00 到 +14:00 之间。".to_owned(),
-        UiLocale::En => "Timezone offset must be between -14:00 and +14:00.".to_owned(),
+        UiLocale::ZhCn => "时区偏移必须在 -14:00 到 +14:00 之间".to_owned(),
+        UiLocale::En => "The time zone offset must be between -14:00 and +14:00".to_owned(),
     };
     let fmt_err = || match locale {
-        UiLocale::ZhCn => "无效的时区偏移（例如 +08:00 或 -05:00）。".to_owned(),
-        UiLocale::En => "Invalid timezone offset (use +08:00 or -05:00).".to_owned(),
+        UiLocale::ZhCn => "时区偏移无效，格式应为 +08:00 或 -05:00".to_owned(),
+        UiLocale::En => {
+            "The time zone offset isn’t valid. Use the format +08:00 or -05:00.".to_owned()
+        }
     };
     let mins_err = || match locale {
-        UiLocale::ZhCn => "时区分钟数须在 00..59 之间。".to_owned(),
-        UiLocale::En => "Invalid timezone offset minutes (00..59).".to_owned(),
+        UiLocale::ZhCn => "时区偏移的分钟必须在 00 到 59 之间".to_owned(),
+        UiLocale::En => "The minutes of the time zone offset must be between 00 and 59".to_owned(),
     };
 
     let t = raw.trim();

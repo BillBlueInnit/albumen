@@ -220,8 +220,8 @@ fn run_window(
         ui.set_status_text(
             locale
                 .pick(
-                    "App data directory unavailable; settings and diagnostics disabled.",
-                    "无法确定应用数据目录，设置和诊断导出已禁用。",
+                    "The app data folder can’t be determined. Settings and diagnostics are unavailable.",
+                    "无法确定应用数据文件夹，设置和诊断导出不可用",
                 )
                 .into(),
         );

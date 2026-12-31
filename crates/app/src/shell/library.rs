@@ -44,8 +44,8 @@ impl ScanReport {
             let done = format_count_number(self.done as u64);
             let total = format_count_number(self.total as u64);
             return match locale {
-                UiLocale::ZhCn => format!("正在读取照片 {done} / {total}"),
-                UiLocale::En => format!("Reading photos {done} of {total}"),
+                UiLocale::ZhCn => format!("正在扫描照片 {done} / {total}"),
+                UiLocale::En => format!("Scanning photos {done} of {total}"),
             };
         }
         match (&self.finished_at, locale) {
@@ -165,7 +165,7 @@ impl AppShell {
         };
         let now = self.photo_total();
         let message = match (self.locale.get(), now.checked_sub(before)) {
-            (UiLocale::ZhCn, None) => format!("已移除 {} 张不存在的照片", before - now),
+            (UiLocale::ZhCn, None) => format!("已从图库移除 {} 张找不到的照片", before - now),
             (UiLocale::En, None) => format!("{} missing photos removed", before - now),
             (UiLocale::ZhCn, Some(0)) => "没有发现新照片".to_owned(),
             (UiLocale::En, Some(0)) => "No new photos".to_owned(),
@@ -200,8 +200,8 @@ impl AppShell {
                     self.scan_finished(!incomplete);
                     if incomplete {
                         self.set_status(self.locale.get().pick(
-                            "Some library folders could not be read.",
-                            "部分图库文件夹无法读取。",
+                            "Some library folders couldn’t be read",
+                            "部分图库文件夹无法读取",
                         ));
                     }
                     finished = true;
@@ -209,8 +209,8 @@ impl AppShell {
                 CoreEvent::LibraryFailed => {
                     self.scan_finished(false);
                     self.set_status(self.locale.get().pick(
-                        "The library could not be read. Check the cache folder.",
-                        "图库读取失败，请检查缓存目录。",
+                        "Couldn’t read the library. Check the cache folder.",
+                        "无法读取图库，请检查缓存文件夹",
                     ));
                 }
                 CoreEvent::EditFinished(report) => reports.push(report.clone()),

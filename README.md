@@ -36,7 +36,7 @@ Get packages from [Releases](https://github.com/BillBlueInnit/albumen/releases).
 
 ## First launch
 
-The timeline starts empty. Clicking **Start indexing** asks for confirmation before scanning local disks (including connected removable drives). Canceling writes nothing to config. To restrict scanning to specific folders, add them in **Settings**; removing the last folder asks for confirmation before expanding back to local disks.
+The timeline starts empty. Clicking **Start scanning** asks for confirmation before scanning local disks (including connected removable drives). Canceling writes nothing to config. To restrict scanning to specific folders, add them in **Settings**; removing the last folder asks for confirmation before expanding back to local disks.
 
 Albums map directly to folders on disk. Renaming an album renames its real folder.
 

@@ -247,25 +247,23 @@ fn execute_decode(
 /// Formats a viewer error for local UI status without leaking raw directory paths (`SAF-L9`).
 pub(crate) fn format_viewer_error(locale: UiLocale, err: &ViewerError) -> &'static str {
     match (locale, err) {
-        (UiLocale::ZhCn, ViewerError::UnsupportedFormat) => "不支持的图像格式",
+        (UiLocale::ZhCn, ViewerError::UnsupportedFormat) => "不支持的图片格式",
         (UiLocale::En, ViewerError::UnsupportedFormat) => "Unsupported image format",
         (UiLocale::ZhCn, ViewerError::CodecMissing) => "缺少所需的系统解码器",
         (UiLocale::En, ViewerError::CodecMissing) => "Required system codec is missing",
-        (UiLocale::ZhCn, ViewerError::CloudPlaceholderBlocked) => "仅云端文件需先确认下载后再查看",
-        (UiLocale::En, ViewerError::CloudPlaceholderBlocked) => {
-            "Cloud file must be downloaded before viewing"
+        (UiLocale::ZhCn, ViewerError::CloudPlaceholderBlocked) => "下载后才能查看此照片",
+        (UiLocale::En, ViewerError::CloudPlaceholderBlocked) => "Download this photo to view it",
+        (UiLocale::ZhCn, ViewerError::Poisoned) => "此文件曾导致应用意外退出，已跳过",
+        (UiLocale::En, ViewerError::Poisoned) => {
+            "Skipped because this file made Albumen quit before"
         }
-        (UiLocale::ZhCn, ViewerError::Poisoned) => "该文件曾导致解码崩溃，已跳过",
-        (UiLocale::En, ViewerError::Poisoned) => "File skipped because a previous decode crashed",
-        (UiLocale::ZhCn, ViewerError::PixelLimitExceeded) => "图像尺寸超出最大解码限制",
-        (UiLocale::En, ViewerError::PixelLimitExceeded) => {
-            "Image exceeds maximum decode dimensions"
-        }
-        (UiLocale::ZhCn, ViewerError::CorruptData) => "图像文件可能已损坏或无法读取",
+        (UiLocale::ZhCn, ViewerError::PixelLimitExceeded) => "图片尺寸过大，无法打开",
+        (UiLocale::En, ViewerError::PixelLimitExceeded) => "This image is too large to open",
+        (UiLocale::ZhCn, ViewerError::CorruptData) => "图片可能已损坏，无法打开",
         (UiLocale::En, ViewerError::CorruptData) => "Image file appears corrupt or unreadable",
-        (UiLocale::ZhCn, ViewerError::Io(_)) => "无法读取图像文件",
+        (UiLocale::ZhCn, ViewerError::Io(_)) => "无法读取图片文件",
         (UiLocale::En, ViewerError::Io(_)) => "Could not read image file",
-        (UiLocale::ZhCn, ViewerError::Decode(_)) => "无法解码图像",
+        (UiLocale::ZhCn, ViewerError::Decode(_)) => "无法打开图片",
         (UiLocale::En, ViewerError::Decode(_)) => "Could not decode image",
     }
 }
