@@ -75,6 +75,30 @@ public static class AlbumenUiWin32 {
         return found;
     }
 
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(IntPtr hWnd, System.Text.StringBuilder name, int max);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowText(IntPtr hWnd, System.Text.StringBuilder text, int max);
+
+    // Every top-level window of a process, one per line.
+    public static string WindowsOf(uint targetPid) {
+        var all = new System.Text.StringBuilder();
+        EnumWindows(delegate(IntPtr hWnd, IntPtr extra) {
+            uint pid;
+            GetWindowThreadProcessId(hWnd, out pid);
+            if (pid == targetPid) {
+                var name = new System.Text.StringBuilder(128);
+                var text = new System.Text.StringBuilder(128);
+                RECT r;
+                GetClassName(hWnd, name, 128);
+                GetWindowText(hWnd, text, 128);
+                GetWindowRect(hWnd, out r);
+                all.AppendFormat("  0x{0:x} visible={1} class={2} title={3} at {4},{5} size {6}x{7}\n", hWnd.ToInt64(),
+                    IsWindowVisible(hWnd), name, text, r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top);
+            }
+            return true;
+        }, IntPtr.Zero);
+        return all.ToString();
+    }
+
     public static bool SendMouse(uint flags, int data) {
         INPUT[] batch = new INPUT[1];
         batch[0].type = 0;

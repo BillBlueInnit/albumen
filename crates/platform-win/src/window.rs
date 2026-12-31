@@ -380,6 +380,15 @@ impl WindowThemeGuard {
             .replace(Some(std::rc::Rc::new(on_monitor_change)));
     }
 
+    /// Registers what happens as soon as the window is asked to close, before anything else hears
+    /// of it.
+    #[cfg(windows)]
+    pub fn set_on_close(&self, on_close: impl Fn() + 'static) {
+        self.state
+            .on_close
+            .replace(Some(std::rc::Rc::new(on_close)));
+    }
+
     /// Clears any previously registered monitor-change callback.
     #[cfg(windows)]
     pub fn clear_on_monitor_change(&self) {
@@ -409,6 +418,10 @@ impl WindowThemeGuard {
     /// Non-Windows no-op stub.
     #[cfg(not(windows))]
     pub fn clear_on_monitor_change(&self) {}
+
+    /// Non-Windows no-op stub.
+    #[cfg(not(windows))]
+    pub fn set_on_close(&self, _on_close: impl Fn() + 'static) {}
 
     /// Returns `true` if the subclass listener is currently installed.
     #[cfg(windows)]
@@ -483,9 +496,9 @@ mod win_subclass {
     use windows::Win32::System::Threading::GetCurrentThreadId;
     use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetWindowThreadProcessId, HTCLIENT, IsWindow, IsZoomed, SIZE_MAXIMIZED, SIZE_RESTORED,
-        SPI_SETCLIENTAREAANIMATION, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_MOVE, WM_NCDESTROY,
-        WM_NCHITTEST, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOLORCHANGE,
+        GetWindowThreadProcessId, HTCLIENT, IsWindow, IsZoomed, PostMessageW, SIZE_MAXIMIZED,
+        SIZE_RESTORED, SPI_SETCLIENTAREAANIMATION, WM_CLOSE, WM_DISPLAYCHANGE, WM_DPICHANGED,
+        WM_MOVE, WM_NCDESTROY, WM_NCHITTEST, WM_NULL, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOLORCHANGE,
     };
 
     use super::{OsAppearance, THEME_SUBCLASS_ID, is_theme_setting_param, query_os_appearance};
@@ -505,6 +518,7 @@ mod win_subclass {
         on_maximized: Option<Box<dyn Fn(bool)>>,
         pub(super) on_monitor_change: RefCell<Option<Rc<dyn Fn()>>>,
         last_monitor: Cell<isize>,
+        pub(super) on_close: RefCell<Option<Rc<dyn Fn()>>>,
     }
 
     fn current_monitor(hwnd: HWND) -> isize {
@@ -547,6 +561,7 @@ mod win_subclass {
             on_maximized,
             on_monitor_change: RefCell::new(None),
             last_monitor: Cell::new(current_monitor(handle)),
+            on_close: RefCell::new(None),
         });
         let raw_ref = Rc::into_raw(Rc::clone(&state));
         state.raw_self.set(raw_ref);
@@ -661,8 +676,23 @@ mod win_subclass {
             }));
         }
 
+        if msg == WM_CLOSE {
+            let cb = state.on_close.borrow().clone();
+            if let Some(cb) = cb {
+                let _ = catch_unwind(AssertUnwindSafe(|| cb()));
+            }
+        }
+
         // SAFETY: Always delegate message processing down the subclass chain.
         let result = unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
+
+        if msg == WM_CLOSE {
+            // The toolkit may have put the event aside until the next message, and nobody moves
+            // the pointer over a window that they have closed from the taskbar.
+            // SAFETY: a message without a meaning to a window of this thread. If the window is gone
+            // already, it fails and there is nothing left to wake.
+            let _ = unsafe { PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0)) };
+        }
 
         if matches!(msg, WM_MOVE | WM_DISPLAYCHANGE | WM_DPICHANGED) {
             let monitor = current_monitor(hwnd);
@@ -1042,8 +1072,8 @@ mod tests {
         use std::rc::Rc;
         use windows::Win32::Foundation::{LPARAM, WPARAM};
         use windows::Win32::UI::WindowsAndMessaging::{
-            CreateWindowExW, DestroyWindow, HWND_MESSAGE, SendMessageW, WM_DISPLAYCHANGE,
-            WM_DPICHANGED, WM_MOVE,
+            CreateWindowExW, HWND_MESSAGE, SendMessageW, WM_CLOSE, WM_DISPLAYCHANGE, WM_DPICHANGED,
+            WM_MOVE,
         };
         use windows::core::w;
 
@@ -1077,13 +1107,18 @@ mod tests {
             SendMessageW(hwnd, WM_MOVE, Some(WPARAM(0)), Some(LPARAM(0)));
         }
         assert_eq!(count.get(), 2);
+        let seen = Rc::clone(&count);
+        guard.set_on_close(move || seen.set(seen.get() + 10));
         guard.clear_on_monitor_change();
         // SAFETY: Window is live and owned by this thread.
         unsafe {
             SendMessageW(hwnd, WM_DISPLAYCHANGE, Some(WPARAM(32)), Some(LPARAM(0)));
-            DestroyWindow(hwnd).expect("destroy window");
         }
         assert_eq!(count.get(), 2);
+        // A window without a procedure of its own is destroyed by this.
+        // SAFETY: as above.
+        unsafe { SendMessageW(hwnd, WM_CLOSE, Some(WPARAM(0)), Some(LPARAM(0))) };
+        assert_eq!(count.get(), 12);
         assert!(!guard.is_active());
     }
 

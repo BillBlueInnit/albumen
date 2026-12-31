@@ -38,7 +38,7 @@ use harness::{GridStats, Harness};
 pub(crate) const DEFAULT_WINDOW_WIDTH_PX: f64 = 1160.0;
 pub(crate) const DEFAULT_WINDOW_HEIGHT_PX: f64 = 760.0;
 /// The process is gone at the latest this long after its window.
-const CLOSES_WITHIN: Duration = Duration::from_secs(3);
+pub(crate) const CLOSES_WITHIN: Duration = Duration::from_secs(3);
 const MIN_WINDOW_SIZE_PX: (f32, f32) = (360.0, 240.0);
 
 pub(crate) fn run() -> ExitCode {

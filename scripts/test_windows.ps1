@@ -105,6 +105,10 @@ function Test-AlbumenWindowClose {
         $posted = [AlbumenWindowTest]::PostMessage($handle, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
         $exited = $process.WaitForExit(5000)
         if (-not $exited) {
+            Write-Output ("Asked window 0x{0:x} of:`n{1}" -f $handle.ToInt64(), [AlbumenUiWin32]::WindowsOf([uint32]$process.Id))
+            # An event that only waits for the next message would explain an idle loop.
+            [void][AlbumenWindowTest]::PostMessage($handle, 0, [IntPtr]::Zero, [IntPtr]::Zero)
+            Write-Output "Another message ends it: $($process.WaitForExit(1500))"
             try {
                 $threads = $process.Threads | ForEach-Object { "  tid=$($_.Id) state=$($_.ThreadState) wait=$($_.WaitReason)" }
                 Write-Output "Remaining threads for pid $($process.Id):`n$($threads -join "`n")"
