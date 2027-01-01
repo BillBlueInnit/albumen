@@ -209,13 +209,33 @@ fn a_cache_in_a_place_of_its_own_stays_there() {
 #[test]
 fn clearing_keeps_what_cannot_be_made_again() {
     let place = Place::new();
-    let paths = place.fill(false);
-    write(&paths.cache_dir.join("updates/new.zip"), "update");
+    let paths = place.mode(false);
+    paths.ensure_dirs().unwrap();
+    save_settings(&paths.config_path(), &AppSettings::default()).unwrap();
+    write(&paths.library_db_path(), "albums");
+    write(&paths.logs_dir().join("albumen.log"), "log");
+    drop(albumen_db::IndexDb::open(&paths.index_db_path()).unwrap());
+    let pack = paths.thumbs_dir().join("grid-0001.pack");
+    write(&pack, "ABPKpictures");
+    write(
+        &paths
+            .cache_dir
+            .join("updates/albumen-0.1.0-windows-x64.zip"),
+        "PKupdate",
+    );
+    write(&paths.thumbs_dir().join("my.jpg"), "original");
     write(&paths.poison_journal_path(), "");
-    let size = ("index".len() + "pictures".len() + "update".len()) as u64;
+    let size = ("ABPKpictures".len() + "PKupdate".len()) as u64;
+    let lock = File::options().read(true).write(true).open(&pack).unwrap();
+    lock.lock().unwrap();
+    assert!(clear_cache(&paths).is_err());
+    drop(lock);
+    assert_eq!(read(pack.clone()), "ABPKpictures");
     assert_eq!(cache_bytes(&paths), size);
     assert_eq!(clear_cache(&paths).unwrap(), size);
     assert_eq!(cache_bytes(&paths), 0);
+    assert!(!pack.exists() && paths.thumbs_dir().is_dir());
+    assert_eq!(read(paths.thumbs_dir().join("my.jpg")), "original");
     assert_eq!(clear_cache(&paths).unwrap(), 0, "nothing left to do");
     assert_eq!(read(paths.library_db_path()), "albums");
     assert_eq!(read(paths.logs_dir().join("albumen.log")), "log");

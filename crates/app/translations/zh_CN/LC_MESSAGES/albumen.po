@@ -581,8 +581,8 @@ msgstr "已有值"
 msgid "Portable mode"
 msgstr "便携模式"
 
-msgid "Previews and the index, which can be made again"
-msgstr "缩略图和索引，可以重新生成"
+msgid "Thumbnails and downloaded updates"
+msgstr "缩略图和已下载的更新"
 
 msgid "Previous"
 msgstr "上一张"

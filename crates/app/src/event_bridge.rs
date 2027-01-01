@@ -94,6 +94,14 @@ impl EventBridge {
         })
     }
 
+    /// The producer of the previous library has joined. Covers, strip requests
+    /// and progress reports are not filtered by the viewport generation.
+    pub(crate) fn forget_library(&self) {
+        if let Ok(mut queue) = self.queue.lock() {
+            queue.clear();
+        }
+    }
+
     /// Forwards `events` until the core that sends them shuts down.
     pub(crate) fn forward(
         self: &Arc<Self>,

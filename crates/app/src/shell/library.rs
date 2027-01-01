@@ -83,9 +83,21 @@ impl AppShell {
 
     /// Opens the library, or applies changed folder settings to the open one.
     pub(crate) fn configure_library(&self) {
-        let Some(folders) = self.library_folders() else {
-            return;
-        };
+        if let Some(folders) = self.library_folders() {
+            self.open_library(folders);
+        }
+    }
+
+    pub(super) fn rebuild_previews(&self) {
+        if let Some(mut folders) = self.library_folders()
+            && (folders.all_local_disks || !folders.roots.is_empty())
+        {
+            folders.rebuild_once();
+            self.open_library(folders);
+        }
+    }
+
+    fn open_library(&self, folders: LibraryFolders) {
         let has_folders = folders.all_local_disks || !folders.roots.is_empty();
         self.with_ui(|_, ui| {
             ui.global::<Library>().set_has_folders(has_folders);

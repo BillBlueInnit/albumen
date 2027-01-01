@@ -135,8 +135,8 @@ fn known_files(dir: &Path, files: &mut Vec<PathBuf>, kind: &str) -> io::Result<(
     Ok(())
 }
 
-/// A shared cache may contain somebody else's files inside thumbs or updates.
-pub(super) fn clear_shared_cache(paths: &AppPaths) -> io::Result<u64> {
+/// Both cache locations can contain unrelated files. Never remove their parents.
+pub(super) fn previews(paths: &AppPaths) -> io::Result<Vec<PathBuf>> {
     if !paths.cache_dir.is_absolute()
         || paths.cache_dir.parent().is_none()
         || !present(&paths.cache_dir, true)?
@@ -144,9 +144,31 @@ pub(super) fn clear_shared_cache(paths: &AppPaths) -> io::Result<u64> {
         return Err(invalid());
     }
     let mut files = Vec::new();
-    database(&mut files, paths.index_db_path(), false)?;
     for kind in ["thumbs", "updates"] {
         known_files(&paths.cache_dir, &mut files, kind)?;
+    }
+    Ok(files)
+}
+
+fn check_locks(files: &[PathBuf]) -> io::Result<()> {
+    for file in files {
+        let handle = File::options().read(true).write(true).open(file)?;
+        handle.try_lock().map_err(io::Error::from)?;
+    }
+    Ok(())
+}
+
+pub(super) fn clear_previews(paths: &AppPaths) -> io::Result<u64> {
+    let files = previews(paths)?;
+    let mut db = Vec::new();
+    database(&mut db, paths.index_db_path(), false)?;
+    check_locks(&files)?;
+    check_locks(&db)?;
+    if !present(&paths.thumbs_dir(), true)? {
+        fs::create_dir(paths.thumbs_dir())?;
+    }
+    if !db.is_empty() {
+        albumen_db::forget_cached_previews(&paths.index_db_path()).map_err(io::Error::other)?;
     }
     let mut freed: u64 = 0;
     for file in files {
@@ -224,11 +246,7 @@ pub fn reset_app(paths: &AppPaths) -> io::Result<()> {
     if configured {
         files.push(config);
     }
-    // Probe locks without holding thousands of pack handles at once.
-    for file in &files {
-        let handle = File::options().read(true).write(true).open(file)?;
-        handle.try_lock().map_err(io::Error::from)?;
-    }
+    check_locks(&files)?;
     if (moved || paths.unused_data.is_some()) && !keeps_mode(data, paths.is_portable) {
         let mut marker = File::create_new(data.join(MODE))?;
         marker.write_all(mode(paths.is_portable).as_bytes())?;

@@ -474,6 +474,80 @@ fn the_timeline_is_complete_at_once_when_somebody_comes_back() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[test]
+fn cache_cancel_keeps_pixels_and_reopen_populates_the_same_grid() {
+    use crate::{StoragePhase, StorageState};
+    let dir = std::env::temp_dir().join(format!(
+        "albumen-rebuild-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir(&dir).unwrap();
+    let photos = dir.join("photos");
+    std::fs::create_dir(&photos).unwrap();
+    let paths =
+        albumen_core_api::paths::AppPaths::resolve(&dir.join("albumen"), Some(&dir), None).unwrap();
+    paths.ensure_dirs().unwrap();
+    for n in 0..5 {
+        std::fs::copy(
+            concat!(env!("CARGO_MANIFEST_DIR"), "/assets/albumen-256.png"),
+            photos.join(format!("{n}.png")),
+        )
+        .unwrap();
+    }
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let (ui, grid) = setup(window.clone(), UiLocale::En);
+    ui.global::<Library>().invoke_open_view(AppView::Timeline);
+    let pictures = || {
+        ui.global::<crate::GridState>()
+            .get_tiles()
+            .iter()
+            .filter(|tile| tile.valid && tile.has_image)
+            .count()
+    };
+    for attempt in 0..3 {
+        let mut folders = LibraryFolders {
+            roots: vec![photos.clone()],
+            auto_scan: AutoScanSetting::Off,
+            ..Default::default()
+        };
+        if attempt < 2 {
+            folders.rebuild_once();
+        }
+        let (core, events) = CoreHandle::start_library(LibraryConfig {
+            paths: EnginePaths::new(paths.data_dir.clone(), paths.cache_dir.clone()),
+            folders,
+        });
+        let _ = grid.borrow_mut().replace_library(core);
+        draw(&window);
+        pump(&events, || pictures() == 5);
+        render(&window, &format!("rebuilt-grid-{attempt}"));
+        if attempt == 0 {
+            let storage = ui.global::<StorageState>();
+            storage.set_phase(StoragePhase::AskClear);
+            render(&window, "cancel-clear");
+            press(&window, Key::Escape);
+            advance(500);
+            assert_eq!(storage.get_phase(), StoragePhase::None);
+            assert_eq!(pictures(), 5);
+            assert!(albumen_core_api::storage::cache_bytes(&paths) > 0);
+            let (empty, _) = library(0);
+            let old = grid.borrow_mut().replace_library(empty).unwrap();
+            old.release();
+            assert_eq!(pictures(), 0);
+            assert!(albumen_core_api::storage::clear_cache(&paths).unwrap() > 0);
+        } else if attempt == 1 {
+            let (empty, _) = library(0);
+            grid.borrow_mut().replace_library(empty).unwrap().release();
+        }
+    }
+    AppShell::close();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// After an update, all thumbnails are made again while somebody looks at them, and at times their
 /// packs are written again.
 #[test]

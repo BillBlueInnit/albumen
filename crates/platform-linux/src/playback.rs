@@ -106,6 +106,8 @@ pub struct Player {
     opened: Option<Instant>,
     /// Movies can only be sought once their first picture is there.
     seek_to: Option<u64>,
+    // A flushing seek may briefly make the position unqueryable during release.
+    last_position: Option<u64>,
     rate: f64,
     looping: bool,
     playing: bool,
@@ -185,6 +187,7 @@ impl Player {
             _file: file,
             opened: Some(Instant::now()),
             seek_to: None,
+            last_position: None,
             rate: 1.,
             looping: false,
             playing: false,
@@ -219,10 +222,14 @@ impl Player {
     }
 
     pub fn set_rate(&mut self, rate: f64) -> bool {
-        let Some(ms) = self.time(self.pipeline.api.query_position) else {
+        let Some(ms) = self
+            .time(self.pipeline.api.query_position)
+            .or(self.last_position)
+        else {
             return false;
         };
         if self.seek_at(ms, rate) {
+            self.last_position = Some(ms);
             self.rate = rate;
             true
         } else {
@@ -276,8 +283,9 @@ impl Player {
             return Err(PlaybackError::Decode);
         }
         let api = self.pipeline.api;
+        self.last_position = self.time(api.query_position).or(self.last_position);
         Ok(Snapshot {
-            position_ms: self.time(api.query_position).unwrap_or_default(),
+            position_ms: self.last_position.unwrap_or_default(),
             duration_ms: self.time(api.query_duration).filter(|&ms| ms > 0),
             playing: self.playing,
             rate_rejected: None,
@@ -788,6 +796,10 @@ mod tests {
             );
 
             player.pause().unwrap();
+            for speed in [0.5, 0.75, 1., 1.25, 1.5, 2., 3., 1.25, 1.] {
+                assert!(player.set_rate(speed), "seekable fixture at {speed}×");
+                assert!(!player.poll().unwrap().playing);
+            }
             player.seek(1500).unwrap();
             wait(&mut player, |state| state.frame.is_some());
             let there = wait(&mut player, |state| state.position_ms >= 1450);

@@ -739,6 +739,117 @@ fn all_local_disks_pause_skips_scan_even_when_discovered_roots_change() {
 }
 
 #[test]
+fn clear_cache_rebuilds_numbered_photos_once_with_auto_scan_off_and_an_offline_root() {
+    use crate::settings::{AppSettings, save_settings};
+    let tmp = TempDir::new().unwrap();
+    let place =
+        crate::paths::AppPaths::resolve(&tmp.path().join("albumen"), Some(tmp.path()), None)
+            .unwrap();
+    place.ensure_dirs().unwrap();
+    let paths = EnginePaths::new(place.data_dir.clone(), place.cache_dir.clone());
+    let photos = tmp.path().join("photos");
+    let disk = tmp.path().join("disk");
+    fs::create_dir(&photos).unwrap();
+    fs::create_dir(&disk).unwrap();
+    let settings = AppSettings {
+        library_roots: vec![photos.clone(), disk.clone()],
+        auto_scan: AutoScanSetting::Off,
+        ..Default::default()
+    };
+    save_settings(&place.config_path(), &settings).unwrap();
+    let config_bytes = fs::read(place.config_path()).unwrap();
+    for n in 0..4 {
+        write_bytes(&photos.join(format!("{n}.jpg")), &make_jpeg(32 + n, 24));
+    }
+    write_bytes(&disk.join("offline.jpg"), &make_jpeg(56, 24));
+    let mut cfg = config(&paths, &[&photos, &disk]);
+    let (mut handle, events) = CoreHandle::start_library(cfg.clone());
+    assert!(!wait_for_scan(&mut handle, &events));
+    let favorite = (0..5)
+        .find(|i| handle.local_path(*i).unwrap().ends_with("2.jpg"))
+        .unwrap();
+    let id = handle.item_by_index(favorite).unwrap().id;
+    apply_edit(
+        &mut handle,
+        &events,
+        LibraryEdit::SetFavorite {
+            items: vec![id],
+            favorite: true,
+        },
+    )
+    .unwrap();
+    let ids = handle.query_item_ids(0, 5);
+    handle.release();
+    let locations = || {
+        let db = albumen_db::open_index_reader(&place.index_db_path()).unwrap();
+        ids.iter()
+            .filter(|id| {
+                db.get_thumb_location(**id, ThumbTier::Grid)
+                    .unwrap()
+                    .is_some()
+            })
+            .count()
+    };
+    assert_eq!(locations(), 5);
+    fs::rename(&disk, tmp.path().join("unplugged")).unwrap();
+    cfg.folders.auto_scan = AutoScanSetting::Off;
+    assert!(crate::storage::clear_cache(&place).unwrap() > 0);
+    assert_eq!(locations(), 0);
+    for mode in [AutoScanSetting::Startup, AutoScanSetting::Live] {
+        let mut opened = folders(&[&photos], mode);
+        opened.rebuild_once();
+        assert_eq!(opened.auto_scan, mode);
+    }
+    for rebuild in [true, false] {
+        let mut opened = cfg.clone();
+        if rebuild {
+            opened.folders.rebuild_once();
+        }
+        let (mut core, events) = CoreHandle::start_library(opened);
+        let incomplete = wait_for_scan(&mut core, &events);
+        assert_eq!(
+            core.item_count(),
+            5,
+            "offline placeholder and four online photos"
+        );
+        assert_eq!(incomplete, rebuild);
+        let mut visible = Vec::new();
+        for i in 0..5 {
+            let row = core.item_by_index(i).unwrap();
+            let path = core.local_path(i);
+            assert_eq!(row.is_offline, path.is_none());
+            assert_eq!(row.is_favorite, path.is_some_and(|p| p.ends_with("2.jpg")));
+            if !row.is_offline {
+                visible.push(row.id);
+            }
+        }
+        assert_eq!(visible.len(), 4);
+        core.send(CoreCommand::RequestThumbnails {
+            generation: 1,
+            tier: ThumbTier::Grid,
+            target_px: 160,
+            visible,
+            prefetch: Vec::new(),
+        });
+        for _ in 0..4 {
+            let CoreEvent::ThumbnailReady(image) = events.recv_timeout(TIMEOUT).unwrap() else {
+                panic!("expected regenerated pixels")
+            };
+            assert!(!image.rgba8.is_empty());
+        }
+        core.release();
+        assert_eq!(locations(), 4);
+        assert_eq!(fs::read(place.config_path()).unwrap(), config_bytes);
+        for n in 0..4 {
+            assert_eq!(
+                fs::read(photos.join(format!("{n}.jpg"))).unwrap(),
+                make_jpeg(32 + n, 24)
+            );
+        }
+    }
+}
+
+#[test]
 fn unplug_pause_and_restart_preserve_offline_record_favorite_and_thumbnail() {
     let tmp = TempDir::new().unwrap();
     let photos = tmp.path().join("photos");

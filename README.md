@@ -40,7 +40,7 @@ On first launch, confirm **Pictures Folder** to scan the system Pictures folder,
 
 Upgrading from an older all-drive library narrows the scope to Pictures once. Custom folders, originals and favorites stay intact. If Pictures is unavailable, choose a folder. Removing the last folder stops scanning. In **Settings**, use **Add Folder** to enter an absolute local path or browse, or **Scan scope** to replace the folder list. Hidden files, hidden folders and folders containing a .nomedia file are skipped by default. Change this under skipped folders. Documents and messaging folders are optional exclusions.
 
-**Clear Cache** keeps your preferences and library data. **Reset App…** removes the active library index, favorites, pairing choices, undo history, settings and cache after confirmation. Albumen closes and asks for permission again on the next launch. Originals and parked libraries stay in place.
+**Clear Cache** keeps preferences, favorites and offline photo records. It rebuilds thumbnails once for available photos even when automatic scanning is off. **Reset App…** removes the active library index, favorites, pairing choices, undo history, settings and cache after confirmation. Albumen closes and asks for permission again on the next launch. Originals and parked libraries stay in place.
 
 Albums map directly to folders on disk. Renaming an album renames its real folder.
 

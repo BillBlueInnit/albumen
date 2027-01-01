@@ -47,6 +47,16 @@ pub struct LibraryConfig {
     pub folders: LibraryFolders,
 }
 
+impl LibraryFolders {
+    /// One explicit rebuild on reopen. Never start a second scan or enable
+    /// watchers for someone who disabled automatic scanning.
+    pub fn rebuild_once(&mut self) {
+        if self.auto_scan == AutoScanSetting::Off {
+            self.auto_scan = AutoScanSetting::Startup;
+        }
+    }
+}
+
 /// The folders of a library and how it follows changes in them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LibraryFolders {

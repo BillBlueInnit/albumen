@@ -581,8 +581,8 @@ msgstr "Populated"
 msgid "Portable mode"
 msgstr "Portable mode"
 
-msgid "Previews and the index, which can be made again"
-msgstr "Previews and the index, which can be made again"
+msgid "Thumbnails and downloaded updates"
+msgstr "Thumbnails and downloaded updates"
 
 msgid "Previous"
 msgstr "Previous"

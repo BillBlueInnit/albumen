@@ -406,6 +406,36 @@ impl IndexDb {
     }
 }
 
+/// Invalidate both tiers in one committed transaction before deleting any packs.
+/// Keep photo identities, poison records and offline rows until their drives return.
+/// This maintenance operation never creates, upgrades or replaces an index.
+pub fn forget_cached_previews(path: &Path) -> Result<(), DbError> {
+    let mut conn =
+        Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE).map_err(map_sqlite)?;
+    conn.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL;")
+        .map_err(map_sqlite)?;
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(map_sqlite)?;
+    let version: u32 = tx
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .map_err(map_sqlite)?;
+    if version != crate::INDEX_SCHEMA_VERSION {
+        return Err(DbError::MissingMigration {
+            from: version,
+            to: crate::INDEX_SCHEMA_VERSION,
+        });
+    }
+    tx.execute_batch(
+        "UPDATE files SET grid_pack_id=NULL, grid_offset=NULL, grid_len=NULL, grid_stale=0,
+                          prev_pack_id=NULL, prev_offset=NULL, prev_len=NULL, video_codec=NULL;
+         DELETE FROM dirs;
+         UPDATE volumes SET scan_rules=NULL;",
+    )
+    .map_err(map_sqlite)?;
+    tx.commit().map_err(map_sqlite)
+}
+
 /// Opens a concurrent read-only connection to `cache/index.db` with a 2 MiB page cache.
 /// Timeline reads stream in rowid order. Avoid retaining a writer-sized cache
 /// alongside the in-memory snapshot on every reader.

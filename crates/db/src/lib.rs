@@ -34,7 +34,7 @@ pub use dedupe::{
 };
 pub use index::{
     FileContents, IndexDb, IndexOpenOutcome, IndexReader, IndexStats, ItemSearchMeta, KnownPicture,
-    PackUse, PendingItem, VideoContents, open_index_reader,
+    PackUse, PendingItem, VideoContents, forget_cached_previews, open_index_reader,
 };
 pub use library::{LibraryDb, probe_library_schema_version};
 pub use live::LiveClip;

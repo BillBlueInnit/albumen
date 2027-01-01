@@ -835,8 +835,8 @@ export component SettingsView inherits Flickable {
             Row {
                 icon: "refresh";
                 title: @tr("Cache");
-                description: StorageState.cache-size == "" ? @tr("Previews and the index, which can be made again")
-                    : StorageState.cache-size + " · " + @tr("Previews and the index, which can be made again");
+                description: StorageState.cache-size == "" ? @tr("Thumbnails and downloaded updates")
+                    : StorageState.cache-size + " · " + @tr("Thumbnails and downloaded updates");
                 Trailing {
                     Button { label: @tr("Clear Cache"); clicked => { StorageState.phase = StoragePhase.ask-clear; } }
                 }

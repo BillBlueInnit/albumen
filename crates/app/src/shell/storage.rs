@@ -54,6 +54,7 @@ impl AppShell {
         self.metadata.borrow_mut().shutdown();
         self.show_changed_library();
         let events = self.library_events.take();
+        let bridge = self.bridge.clone();
         move || {
             if let Some(core) = core {
                 core.release();
@@ -61,6 +62,7 @@ impl AppShell {
             if let Some(events) = events {
                 let _ = events.join();
             }
+            bridge.forget_library();
         }
     }
 
@@ -120,34 +122,62 @@ impl AppShell {
         let Some(paths) = self.paths.clone() else {
             return;
         };
+        if self
+            .ui
+            .upgrade()
+            .is_none_or(|ui| ui.global::<StorageState>().get_phase() != StoragePhase::AskClear)
+        {
+            return;
+        }
         self.show_storage_phase(StoragePhase::Clearing);
         let release = self.release_library();
+        let pending = self.tasks.take();
         self.spawn_task(
             "albumen-clear-cache",
             move || {
                 release();
-                clear_cache(&paths)
+                let mut joined = true;
+                for task in pending {
+                    joined &= task.join().is_ok();
+                }
+                if !joined {
+                    return None;
+                }
+                clear_cache(&paths).ok()
             },
-            |shell, cleared| shell.cache_cleared(cleared.ok()),
+            Self::cache_cleared,
         );
     }
 
     fn cache_cleared(&self, freed: Option<u64>) {
         let Some(freed) = freed else {
-            self.storage_failed(self.locale.get().pick(
-                "Some files are in use and couldn’t be cleared. Your library isn’t affected.",
-                "部分文件正在使用，未能全部清理。图库数据不受影响。",
-            ));
+            self.with_ui(|s, ui| {
+                ui.global::<StorageState>().set_error(
+                    s.locale
+                        .get()
+                        .pick(
+                            "Couldn’t clear all the files. Check the cache folder and try again.",
+                            "未能全部清理。请检查缓存文件夹后重试。",
+                        )
+                        .into(),
+                );
+            });
+            self.show_storage_phase(StoragePhase::Failed);
+            // Removal can fail after the old pack locations were invalidated.
+            self.rebuild_previews();
             return;
         };
         self.show_storage_phase(StoragePhase::None);
         let size = format_bytes_si(freed);
-        self.set_status(match self.locale.get() {
-            UiLocale::ZhCn => format!("已释放 {size}，正在重新读取照片"),
-            UiLocale::En => format!("{size} freed. Your photos are being read again."),
+        let rebuilding = self.has_library_roots();
+        self.set_status(match (self.locale.get(), rebuilding) {
+            (UiLocale::ZhCn, true) => format!("已释放 {size}，正在重新生成缩略图"),
+            (UiLocale::En, true) => format!("{size} freed. Rebuilding thumbnails…"),
+            (UiLocale::ZhCn, false) => format!("已释放 {size}"),
+            (UiLocale::En, false) => format!("{size} freed."),
         });
-        if self.has_library_roots() {
-            self.configure_library();
+        if rebuilding {
+            self.rebuild_previews();
         }
         self.with_ui(Self::sync_storage);
     }

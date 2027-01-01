@@ -344,18 +344,30 @@ $f.Text = 'AlbumenFocusTarget'
 $f.Width = 180
 $f.Height = 110
 $f.Opacity = 0.85
+$f.TopMost = $true
 $f.KeyPreview = $true
-$f.Add_KeyDown({ if ($_.KeyCode -eq [System.Windows.Forms.Keys]::Space) { $f.Text = 'AlbumenSpaceReceived' } })
+$f.Add_KeyDown({
+    param($senderObject, $keyEvent)
+    if ($keyEvent.KeyCode -eq [System.Windows.Forms.Keys]::Space) { $senderObject.Text = 'AlbumenSpaceReceived' }
+})
 $f.StartPosition = 'Manual'
 $f.Location = New-Object System.Drawing.Point(1350, 650)
 $f.Show()
 [System.Windows.Forms.Application]::Run($f)
 '@
                     $encodedForm = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($formScript))
-                    $otherProc = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile', '-STA', '-WindowStyle', 'Hidden', '-EncodedCommand', $encodedForm) -PassThru
+                    # A console host can take the foreground and cover the test tile
+                    # after the form opens. Start only the GUI and verify its identity.
+                    $startInfo = [Diagnostics.ProcessStartInfo]::new('powershell.exe', "-NoProfile -NonInteractive -STA -EncodedCommand $encodedForm")
+                    $startInfo.UseShellExecute = $false
+                    $startInfo.CreateNoWindow = $true
+                    $otherProc = [Diagnostics.Process]::Start($startInfo)
                     $otherDeadline = [DateTime]::UtcNow.AddSeconds(15)
                     while ([DateTime]::UtcNow -lt $otherDeadline -and $otherHwnd -eq [IntPtr]::Zero) {
-                        $otherHwnd = [AlbumenUiWin32]::VisibleWindowForPid([uint32]$otherProc.Id)
+                        $candidate = [AlbumenUiWin32]::VisibleWindowForPid([uint32]$otherProc.Id)
+                        if ($candidate -ne [IntPtr]::Zero -and [AlbumenUiWin32]::WindowTitle($candidate) -eq 'AlbumenFocusTarget') {
+                            $otherHwnd = $candidate
+                        }
                         if ($otherHwnd -eq [IntPtr]::Zero) { Start-Sleep -Milliseconds 100 }
                     }
                     if ($otherHwnd -eq [IntPtr]::Zero) { throw 'Focus target window did not appear within 15s' }
@@ -363,7 +375,6 @@ $f.Show()
                     Start-Sleep -Milliseconds 2000
                     # The foreground window receives the real key. Keep it small enough
                     # to cover just part of the tile, clear of all three sample patches.
-                    Set-WindowInFront $otherHwnd
                     $pt = ConvertTo-ScreenPoint $ci $layout.Tile0X $layout.Tile0Y
                     $park = { [void][AlbumenUiWin32]::MoveWindow($otherHwnd, ($ci.ScreenX + 5), ($ci.ScreenY + 4), 180, 110, $true) }
                     $cover = { [void][AlbumenUiWin32]::MoveWindow($otherHwnd, ($pt.X - 50), ($pt.Y - 40), 180, 110, $true) }
@@ -373,6 +384,8 @@ $f.Show()
                     }
                     $up = { [void][AlbumenUiWin32]::SendKey(0x20, $true) }
                     & $park
+                    Set-WindowInFront $hwnd
+                    Set-WindowInFront $otherHwnd
                     Move-ClientPointer $ci 12.0 140.0
                     Start-Sleep -Milliseconds 100
                     $base = Read-QuickSample $ci $layout
@@ -393,6 +406,7 @@ $f.Show()
                         if ([AlbumenUiWin32]::GetForegroundWindow() -ne $otherHwnd) { throw 'Preview took focus' }
                         & $cover
                         [void](Wait-QuickLookClosed $hwnd $layout $base $failureDir $baselineShot 'partial-overlap')
+                        if ([AlbumenUiWin32]::GetForegroundWindow() -ne $otherHwnd) { throw 'Covered preview stole focus' }
                         & $up
                         Start-Sleep -Milliseconds 100
                         & $down
@@ -400,6 +414,7 @@ $f.Show()
                         if (-not (Test-PhotoSampleClosed (Read-QuickSample $ci $layout) $base)) { throw 'Preview came through another window' }
                         & $up
                         if ([AlbumenUiWin32]::WindowTitle($otherHwnd) -ne 'AlbumenSpaceReceived') { throw 'Foreground form missed Space' }
+                        Write-Host 'Inactive Quick Look verified: held entry, short tap, fresh hold, translucent topmost overlap, foreground Space.'
                     } finally {
                         & $up
                         & $park
