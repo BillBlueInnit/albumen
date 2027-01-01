@@ -12,9 +12,11 @@ use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, Row, params}
 use crate::library::sidecar_path;
 use crate::schema::{
     INDEX_SCHEMA_VERSION, apply_common_pragmas, file_status_from_i64, file_status_to_i64,
-    image_format_from_i64, image_format_to_i64, init_index, media_kind_from_i64, media_kind_to_i64,
-    read_user_version, time_source_from_i64, time_source_to_i64,
+    image_format_from_i64, image_format_to_i64, init_index, is_usable_index, mark_stale_thumbnails,
+    media_kind_from_i64, media_kind_to_i64, read_user_version, time_source_from_i64,
+    time_source_to_i64, upgrade_index,
 };
+use crate::writer::ThumbMove;
 use crate::{DbError, map_sqlite};
 
 pub(crate) const ITEM_SELECT_COLS: &str = "
@@ -49,6 +51,25 @@ pub struct IndexStats {
     pub missing_count: u64,
     pub grid_thumb_count: u64,
     pub preview_thumb_count: u64,
+}
+
+/// What files with the same content can share.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KnownPicture {
+    pub thumb: ThumbLocation,
+    pub dhash: Option<u64>,
+    /// Pixel size before orientation.
+    pub size: (u32, u32),
+}
+
+/// What is in use of a pack file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PackUse {
+    pub id: PackId,
+    /// Bytes of all thumbnails that some file refers to.
+    pub bytes: u64,
+    /// Where the last of them ends.
+    pub end: u64,
 }
 
 /// Result of opening `cache/index.db`.
@@ -122,7 +143,12 @@ impl IndexDb {
         let version = read_user_version(&conn)?;
         if version == 0 {
             init_index(&mut conn)?;
-        } else if version != INDEX_SCHEMA_VERSION {
+        } else if is_usable_index(version) {
+            if version != INDEX_SCHEMA_VERSION {
+                upgrade_index(&mut conn)?;
+            }
+            mark_stale_thumbnails(&mut conn, ThumbTier::RECIPE)?;
+        } else {
             drop(conn);
             remove_db_files(db_path)?;
             let mut recreated = Connection::open_with_flags(
@@ -356,6 +382,18 @@ impl IndexDb {
         Ok(())
     }
 
+    /// Copies everything that was committed from the log to the database and syncs both. Returns
+    /// `false` if some of it has to stay in the log for a reader.
+    pub(crate) fn checkpoint(&self) -> Result<bool, DbError> {
+        let sql = "PRAGMA wal_checkpoint(PASSIVE);";
+        let row = |row: &Row<'_>| Ok((row.get(0)?, row.get(1)?, row.get(2)?));
+        let (busy, logged, copied): (i64, i64, i64) =
+            self.conn.query_row(sql, [], row).map_err(map_sqlite)?;
+        // Without a log, on a file system that cannot have one, both are -1, and every commit has
+        // been synced by itself.
+        Ok(busy == 0 && logged == copied)
+    }
+
     pub(crate) fn begin_immediate(&mut self) -> Result<rusqlite::Transaction<'_>, DbError> {
         self.conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
@@ -366,6 +404,36 @@ impl IndexDb {
     pub(crate) fn conn(&self) -> &Connection {
         &self.conn
     }
+}
+
+/// Invalidate both tiers in one committed transaction before deleting any packs.
+/// Keep photo identities, poison records and offline rows until their drives return.
+/// This maintenance operation never creates, upgrades or replaces an index.
+pub fn forget_cached_previews(path: &Path) -> Result<(), DbError> {
+    let mut conn =
+        Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE).map_err(map_sqlite)?;
+    conn.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL;")
+        .map_err(map_sqlite)?;
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(map_sqlite)?;
+    let version: u32 = tx
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .map_err(map_sqlite)?;
+    if version != crate::INDEX_SCHEMA_VERSION {
+        return Err(DbError::MissingMigration {
+            from: version,
+            to: crate::INDEX_SCHEMA_VERSION,
+        });
+    }
+    tx.execute_batch(
+        "UPDATE files SET grid_pack_id=NULL, grid_offset=NULL, grid_len=NULL, grid_stale=0,
+                          prev_pack_id=NULL, prev_offset=NULL, prev_len=NULL, video_codec=NULL;
+         DELETE FROM dirs;
+         UPDATE volumes SET scan_rules=NULL;",
+    )
+    .map_err(map_sqlite)?;
+    tx.commit().map_err(map_sqlite)
 }
 
 /// Opens a concurrent read-only connection to `cache/index.db` with a 2 MiB page cache.
@@ -552,6 +620,94 @@ impl IndexReader {
     /// Lists all tracked storage volumes.
     pub fn list_volumes(&self) -> Result<Vec<VolumeInfo>, DbError> {
         list_volumes_conn(&self.conn)
+    }
+
+    /// What was made from a photo with this content before, also if that file is gone by now.
+    pub fn picture_of(&self, content: ContentHash) -> Result<Option<KnownPicture>, DbError> {
+        let sql = "SELECT grid_pack_id, grid_offset, grid_len, dhash, width, height FROM files
+             WHERE content_hash = ?1 AND grid_pack_id IS NOT NULL AND grid_stale = 0
+               AND media_kind <> ?2 AND width IS NOT NULL AND height IS NOT NULL
+             LIMIT 1;";
+        let mut stmt = self.conn.prepare_cached(sql).map_err(map_sqlite)?;
+        let video = media_kind_to_i64(MediaKind::Video);
+        let found = stmt
+            .query_row(params![content.0.as_slice(), video], |row| {
+                let picture = read_thumb_loc(row, 0, 1, 2)?.map(|thumb| {
+                    Ok(KnownPicture {
+                        thumb,
+                        dhash: row.get::<_, Option<i64>>(3)?.map(i64::cast_unsigned),
+                        size: (row.get(4)?, row.get(5)?),
+                    })
+                });
+                picture.transpose()
+            })
+            .optional()
+            .map_err(map_sqlite)?;
+        Ok(found.flatten())
+    }
+
+    /// How much of each grid pack is in use.
+    pub fn grid_packs(&self) -> Result<Vec<PackUse>, DbError> {
+        // Files with the same content may share a thumbnail.
+        let sql = "SELECT grid_pack_id, SUM(grid_len + ?1), MAX(grid_offset + grid_len + ?1)
+             FROM (SELECT DISTINCT grid_pack_id, grid_offset, grid_len FROM files
+                   WHERE grid_pack_id IS NOT NULL)
+             GROUP BY grid_pack_id;";
+        let mut stmt = self.conn.prepare_cached(sql).map_err(map_sqlite)?;
+        let rows = stmt
+            .query_map([ThumbLocation::HEADER_LEN as i64], |row| {
+                Ok(PackUse {
+                    id: PackId(u32::try_from(row.get::<_, i64>(0)?).unwrap_or(u32::MAX)),
+                    bytes: u64::try_from(row.get::<_, i64>(1)?).unwrap_or(0),
+                    end: u64::try_from(row.get::<_, i64>(2)?).unwrap_or(0),
+                })
+            })
+            .map_err(map_sqlite)?;
+        rows.collect::<Result<_, _>>().map_err(map_sqlite)
+    }
+
+    /// The newest pack that a file refers to, and where the last of its thumbnails ends.
+    pub fn last_grid_pack(&self) -> Result<Option<(PackId, u64)>, DbError> {
+        let sql = "SELECT grid_pack_id, grid_offset + grid_len + ?1 FROM files
+             WHERE grid_pack_id IS NOT NULL
+             ORDER BY grid_pack_id DESC, grid_offset DESC, grid_len DESC LIMIT 1;";
+        let row = |row: &Row<'_>| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?));
+        let last = self
+            .conn
+            .query_row(sql, [ThumbLocation::HEADER_LEN as i64], row)
+            .optional()
+            .map_err(map_sqlite)?;
+        Ok(last.map(|(pack, end)| {
+            let pack = PackId(u32::try_from(pack).unwrap_or(u32::MAX));
+            (pack, u64::try_from(end).unwrap_or(0))
+        }))
+    }
+
+    /// The files whose grid thumbnail is in `pack`, in the order of the pack.
+    pub fn grid_thumbs_in(&self, pack: PackId) -> Result<Vec<(FileId, ThumbLocation)>, DbError> {
+        let sql = "SELECT grid_pack_id, grid_offset, grid_len, id FROM files
+             WHERE grid_pack_id = ?1 ORDER BY grid_offset, id;";
+        let mut stmt = self.conn.prepare_cached(sql).map_err(map_sqlite)?;
+        let rows = stmt
+            .query_map([i64::from(pack.0)], |row| {
+                let id = FileId(row.get(3)?);
+                Ok(read_thumb_loc(row, 0, 1, 2)?.map(|location| (id, location)))
+            })
+            .map_err(map_sqlite)?;
+        rows.filter_map(Result::transpose)
+            .collect::<Result<_, _>>()
+            .map_err(map_sqlite)
+    }
+
+    /// By which rules all folders of a volume were read, if they ever were.
+    pub fn scan_rules(&self, volume_id: VolumeId) -> Result<Option<String>, DbError> {
+        let sql = "SELECT scan_rules FROM volumes WHERE id = ?1;";
+        let found = self
+            .conn
+            .query_row(sql, [volume_id.0], |row| row.get(0))
+            .optional()
+            .map_err(map_sqlite)?;
+        Ok(found.flatten())
     }
 
     /// Reads the additive searchable metadata columns for `file_id`.
@@ -924,7 +1080,8 @@ pub(crate) fn update_thumb_location_conn(
 ) -> Result<(), DbError> {
     let sql = match tier {
         ThumbTier::Grid => {
-            "UPDATE files SET grid_pack_id = ?1, grid_offset = ?2, grid_len = ?3 WHERE id = ?4;"
+            "UPDATE files SET grid_pack_id = ?1, grid_offset = ?2, grid_len = ?3, grid_stale = 0
+             WHERE id = ?4;"
         }
         ThumbTier::Preview => {
             "UPDATE files SET prev_pack_id = ?1, prev_offset = ?2, prev_len = ?3 WHERE id = ?4;"
@@ -939,6 +1096,56 @@ pub(crate) fn update_thumb_location_conn(
             i64::from(location.len),
             file_id.0,
         ],
+    )
+    .map_err(map_sqlite)?;
+    Ok(())
+}
+
+/// Returns how many files have followed.
+pub(crate) fn move_thumbs_conn(conn: &Connection, moves: &[ThumbMove]) -> Result<usize, DbError> {
+    let mut stmt = conn
+        .prepare_cached(
+            "UPDATE files SET grid_pack_id = ?1, grid_offset = ?2, grid_len = ?3
+             WHERE id = ?4 AND grid_pack_id = ?5 AND grid_offset = ?6;",
+        )
+        .map_err(map_sqlite)?;
+    let offset = |place: &ThumbLocation| i64::try_from(place.offset).unwrap_or(i64::MAX);
+    let mut moved = 0;
+    for ThumbMove { id, from, to } in moves {
+        moved += stmt
+            .execute(params![
+                to.map(|to| i64::from(to.pack_id.0)),
+                to.as_ref().map(offset),
+                to.map(|to| i64::from(to.len)),
+                id.0,
+                i64::from(from.pack_id.0),
+                offset(from),
+            ])
+            .map_err(map_sqlite)?;
+    }
+    Ok(moved)
+}
+
+pub(crate) fn forget_missing_thumbs_conn(conn: &Connection) -> Result<(), DbError> {
+    conn.execute(
+        "UPDATE files SET grid_pack_id = NULL, grid_offset = NULL, grid_len = NULL
+         WHERE status = ?1 AND grid_pack_id IS NOT NULL;",
+        [file_status_to_i64(FileStatus::Missing)],
+    )
+    .map_err(map_sqlite)?;
+    Ok(())
+}
+
+pub(crate) fn forget_thumbs_beyond_conn(
+    conn: &Connection,
+    pack: PackId,
+    size: u64,
+) -> Result<(), DbError> {
+    let size = i64::try_from(size).unwrap_or(i64::MAX);
+    conn.execute(
+        "UPDATE files SET grid_pack_id = NULL, grid_offset = NULL, grid_len = NULL
+         WHERE grid_pack_id = ?1 AND grid_offset + grid_len + ?2 > ?3;",
+        params![i64::from(pack.0), ThumbLocation::HEADER_LEN as i64, size],
     )
     .map_err(map_sqlite)?;
     Ok(())
@@ -1075,7 +1282,7 @@ fn pending_items_conn(
             "SELECT id, rel_path, file_size, mtime_ns, media_kind, format, content_hash
              FROM files
              WHERE volume_id = ?1
-               AND grid_pack_id IS NULL
+               AND (grid_pack_id IS NULL OR grid_stale = 1)
                AND is_cloud_placeholder = 0
                AND status = 0
                AND video_codec IS NULL
@@ -1118,7 +1325,8 @@ pub(crate) fn retry_videos_conn(conn: &Connection) -> Result<(), DbError> {
 fn pending_count_conn(conn: &Connection, volume_id: VolumeId) -> Result<usize, DbError> {
     let count: i64 = conn
         .query_row(
-            "SELECT COUNT(*) FROM files WHERE volume_id = ?1 AND grid_pack_id IS NULL
+            "SELECT COUNT(*) FROM files WHERE volume_id = ?1
+               AND (grid_pack_id IS NULL OR grid_stale = 1)
                AND is_cloud_placeholder = 0 AND status = 0 AND video_codec IS NULL;",
             [volume_id.0],
             |row| row.get(0),
@@ -1171,7 +1379,7 @@ pub(crate) fn store_contents_conn(
                  tz_offset_min = CASE WHEN ?6 IS NULL THEN tz_offset_min ELSE ?8 END,
                  time_source = COALESCE(?9, time_source),
                  dhash = ?10,
-                 grid_pack_id = ?11, grid_offset = ?12, grid_len = ?13,
+                 grid_pack_id = ?11, grid_offset = ?12, grid_len = ?13, grid_stale = 0,
                  camera_make = ?14, camera_model = ?15, lens_model = ?16,
                  keywords = ?17, title = ?18, description = ?19, rating = ?20,
                  duration_ms = ?21, video_codec = ?22, video_created_ms = ?23,
@@ -1464,7 +1672,7 @@ fn is_corruption_error(err: &rusqlite::Error) -> bool {
         .is_some_and(|e| matches!(e.code, ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase))
 }
 
-/// Checks whether an existing `index.db` is healthy and matches `INDEX_SCHEMA_VERSION`.
+/// Checks whether an existing `index.db` is healthy and has a version that can be used.
 /// Returns `Ok(false)` only for corruption or schema mismatch; returns `Err` for
 /// lock contention (`SQLITE_BUSY`/`SQLITE_LOCKED`), permission, or transient open errors
 /// so callers never delete a healthy database under contention.
@@ -1488,7 +1696,7 @@ pub(crate) fn index_is_healthy(db_path: &Path) -> Result<bool, DbError> {
     }
 
     let version = read_user_version(&conn)?;
-    if version != INDEX_SCHEMA_VERSION {
+    if !is_usable_index(version) {
         return Ok(false);
     }
 

@@ -209,15 +209,123 @@ fn a_cache_in_a_place_of_its_own_stays_there() {
 #[test]
 fn clearing_keeps_what_cannot_be_made_again() {
     let place = Place::new();
-    let paths = place.fill(false);
-    write(&paths.cache_dir.join("updates/new.zip"), "update");
+    let paths = place.mode(false);
+    paths.ensure_dirs().unwrap();
+    save_settings(&paths.config_path(), &AppSettings::default()).unwrap();
+    write(&paths.library_db_path(), "albums");
+    write(&paths.logs_dir().join("albumen.log"), "log");
+    drop(albumen_db::IndexDb::open(&paths.index_db_path()).unwrap());
+    let pack = paths.thumbs_dir().join("grid-0001.pack");
+    write(&pack, "ABPKpictures");
+    write(
+        &paths
+            .cache_dir
+            .join("updates/albumen-0.1.0-windows-x64.zip"),
+        "PKupdate",
+    );
+    write(&paths.thumbs_dir().join("my.jpg"), "original");
     write(&paths.poison_journal_path(), "");
-    let size = ("index".len() + "pictures".len() + "update".len()) as u64;
+    let size = ("ABPKpictures".len() + "PKupdate".len()) as u64;
+    let lock = File::options().read(true).write(true).open(&pack).unwrap();
+    lock.lock().unwrap();
+    assert!(clear_cache(&paths).is_err());
+    drop(lock);
+    assert_eq!(read(pack.clone()), "ABPKpictures");
     assert_eq!(cache_bytes(&paths), size);
     assert_eq!(clear_cache(&paths).unwrap(), size);
     assert_eq!(cache_bytes(&paths), 0);
+    assert!(!pack.exists() && paths.thumbs_dir().is_dir());
+    assert_eq!(read(paths.thumbs_dir().join("my.jpg")), "original");
     assert_eq!(clear_cache(&paths).unwrap(), 0, "nothing left to do");
     assert_eq!(read(paths.library_db_path()), "albums");
     assert_eq!(read(paths.logs_dir().join("albumen.log")), "log");
     assert!(paths.config_path().is_file() && paths.poison_journal_path().is_file());
+}
+
+#[test]
+fn reset_only_clears_the_active_library_and_preserves_originals_and_parked_data() {
+    for portable in [true, false] {
+        let place = Place::new();
+        let mut paths = place.mode(portable);
+        let parked = place.fill(!portable);
+        let custom = place.user.join("shared");
+        paths.cache_dir = custom.clone();
+        paths.custom_cache_active = true;
+        paths.unused_data = Some(parked.data_dir.clone());
+        paths.ensure_dirs().unwrap();
+        let media = custom.join("pictures");
+        let original = media.join("original.jpg");
+        write(&original, "unchanged");
+        write(&custom.join("thumbs/other.jpg"), "keep");
+        write(&custom.join("thumbs/grid-1234.pack"), "unrelated");
+        write(&custom.join("thumbs/grid-0001.pack"), "ABPKtest");
+        write(&custom.join("logs/albumen.log"), "log");
+        let settings = AppSettings {
+            library_roots: vec![media],
+            custom_cache_dir: Some(custom.clone()),
+            ..Default::default()
+        };
+        save_settings(&paths.config_path(), &settings).unwrap();
+        drop(albumen_db::LibraryDb::open(&paths.library_db_path(), &paths.backups_dir()).unwrap());
+        drop(albumen_db::IndexDb::open(&paths.index_db_path()).unwrap());
+        let receipt = Receipt {
+            data: parked.data_dir.clone(),
+            cache: None,
+            marker: None,
+            files: Default::default(),
+        };
+        write(
+            &paths.data_dir.join(RECEIPT),
+            &toml::to_string(&receipt).unwrap(),
+        );
+        assert!(was_moved_from(&paths.data_dir, &parked.data_dir));
+        let lock = File::options()
+            .read(true)
+            .write(true)
+            .open(paths.config_path())
+            .unwrap();
+        lock.lock().unwrap();
+        assert!(reset_app(&paths).is_err());
+        assert!(paths.library_db_path().is_file() && paths.index_db_path().is_file());
+        drop(lock);
+        assert!(clear_cache(&paths).unwrap() > 0);
+        assert!(paths.library_db_path().is_file() && paths.config_path().is_file());
+        assert!(original.is_file() && custom.join("thumbs/other.jpg").is_file());
+        drop(albumen_db::IndexDb::open(&paths.index_db_path()).unwrap());
+        write(&custom.join("thumbs/grid-0001.pack"), "ABPKtest");
+        reset_app(&paths).unwrap();
+        assert!(!paths.config_path().exists() && !paths.library_db_path().exists());
+        assert!(!paths.index_db_path().exists() && !custom.join("thumbs/grid-0001.pack").exists());
+        assert_eq!(read(custom.join("thumbs/grid-1234.pack")), "unrelated");
+        assert_eq!(read(custom.join("thumbs/other.jpg")), "keep");
+        assert_eq!(read(original), "unchanged");
+        assert_eq!(read(place.exe_dir.join("albumen.exe")), "program");
+        assert_eq!(read(parked.library_db_path()), "albums");
+        assert!(!paths.data_dir.join(RECEIPT).exists());
+        assert_eq!(place.start().is_portable, portable);
+        assert!(
+            crate::settings::load_settings(&place.start().config_path())
+                .unwrap()
+                .was_missing
+        );
+    }
+}
+
+#[test]
+fn reset_refuses_unrecognized_databases_or_redirected_cache_folders() {
+    let place = Place::new();
+    let paths = place.mode(false);
+    paths.ensure_dirs().unwrap();
+    write(&paths.index_db_path(), "unrelated");
+    assert!(reset_app(&paths).is_err());
+    assert_eq!(read(paths.index_db_path()), "unrelated");
+    #[cfg(unix)]
+    {
+        fs::remove_file(paths.index_db_path()).unwrap();
+        fs::remove_dir(paths.thumbs_dir()).unwrap();
+        std::os::unix::fs::symlink(&place.exe_dir, paths.thumbs_dir()).unwrap();
+        write(&place.exe_dir.join("grid-0001.pack"), "ABPKredirected");
+        assert!(reset_app(&paths).is_err());
+        assert_eq!(read(place.exe_dir.join("grid-0001.pack")), "ABPKredirected");
+    }
 }

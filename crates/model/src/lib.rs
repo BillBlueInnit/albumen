@@ -201,6 +201,13 @@ impl ThumbTier {
     /// cheaper. An eighth of a 12 MP photo has 375 px.
     pub const GRID_DECODE_EDGE: u32 = 352;
     const GRID_LONG_EDGE: u32 = 1536;
+    /// Which way thumbnails of photos are made: decoding, color, size and compression. Count it up
+    /// when they come out differently, and every library makes its old ones again. Version 1 is
+    /// 0.0.1-beta.5. Before, thumbnails were kept although HDR photos had been given another
+    /// brightness, so a photo and its thumbnail did not look alike.
+    ///
+    /// `thumbnails_look_like_their_recipe` in `albumen-thumb` fails if this was forgotten.
+    pub const RECIPE: u32 = 1;
     const PREVIEW_LONG_EDGE: u32 = 1600;
 
     /// Size of the thumbnail for an image of the given size. Never larger than the image.
@@ -243,6 +250,11 @@ pub struct ThumbLocation {
     pub pack_id: PackId,
     pub offset: u64,
     pub len: u32,
+}
+
+impl ThumbLocation {
+    /// Bytes in the pack before the `len` bytes of the picture.
+    pub const HEADER_LEN: usize = 44;
 }
 
 /// EXIF Orientation value clamped to the valid TIFF range `1..=8`.

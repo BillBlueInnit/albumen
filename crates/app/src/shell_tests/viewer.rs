@@ -1002,6 +1002,7 @@ fn the_strip_glides_with_the_arrow_keys_in_the_viewer_and_in_the_settings() {
     settings.set_has_sample(true);
     ui.global::<Library>().invoke_open_view(AppView::Settings);
     frames(&window, 60);
+    super::scroll_settings(&window, 60.);
     let place = mark(&window).expect("the strip in the settings");
     window.dispatch_event(WindowEvent::PointerMoved { position: place });
     frames(&window, 20);
@@ -1074,7 +1075,10 @@ fn the_light_of_a_photo_waits_for_it_and_makes_way() {
         "both bars: {there:?}"
     );
     assert!(covers(962., 350.), "the button for the next photo");
-    assert!(!covers(38., 350.), "there is no photo before this one");
+    assert!(
+        covers(38., 350.),
+        "the other one stays, although there is no photo before this one"
+    );
     assert!(!covers(500., 350.));
 
     // Whatever else happens, it is gone within a frame, and comes back afterwards.
@@ -1106,4 +1110,226 @@ fn the_light_of_a_photo_waits_for_it_and_makes_way() {
     assert!(toast, "a message below leaves a hole: {:?}", holes(&light));
     state.set_open(false);
     is_gone("the viewer closes");
+}
+
+/// A window with motion in it, and nothing but the photo that a test puts there.
+fn moving_window(width: f32, height: f32) -> (Rc<MinimalSoftwareWindow>, AppWindow) {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    platform::set_platform(Box::new(TestPlatform(window.clone()))).expect("software backend");
+    let ui = AppWindow::new().unwrap();
+    chrome::apply_desktop_style(&ui, UiLocale::En);
+    let metrics = ui.global::<Metrics>();
+    metrics.set_reduced_motion(false);
+    metrics.set_software(true);
+    ui.show().unwrap();
+    window.set_size(LogicalSize::new(width, height));
+    frames(&window, 4);
+    (window, ui)
+}
+
+const LEFT_END: Rgb8Pixel = Rgb8Pixel { r: 250, g: 0, b: 0 };
+const RIGHT_END: Rgb8Pixel = Rgb8Pixel { r: 0, g: 0, b: 250 };
+
+/// Three to two, with a tenth of another color at both ends.
+fn photo_with_ends() -> slint::Image {
+    let mut pixels = slint::SharedPixelBuffer::<Rgb8Pixel>::new(300, 200);
+    for (at, pixel) in pixels.make_mut_slice().iter_mut().enumerate() {
+        *pixel = match at % 300 {
+            0..30 => LEFT_END,
+            270.. => RIGHT_END,
+            _ => PHOTO,
+        };
+    }
+    slint::Image::from_rgb8(pixels)
+}
+
+/// Where the left end, the middle and the right end are in a row of the window.
+fn spans(window: &MinimalSoftwareWindow, y: usize, tag: &str) -> [Option<(usize, usize)>; 3] {
+    let frame = draw(window);
+    save(&frame, window.size(), tag);
+    let width = frame.width() as usize;
+    let row = &frame.as_slice()[y * width..(y + 1) * width];
+    [LEFT_END, PHOTO, RIGHT_END].map(|color| {
+        let is_it = |p: &Rgb8Pixel| {
+            p.r.abs_diff(color.r) < 12 && p.g.abs_diff(color.g) < 12 && p.b.abs_diff(color.b) < 12
+        };
+        let first = row.iter().position(is_it)?;
+        Some((first, row.iter().rposition(is_it)? + 1))
+    })
+}
+
+const TILE: (f32, f32, f32) = (300., 500., 120.);
+
+fn look_at_photo(window: &MinimalSoftwareWindow, ui: &AppWindow) {
+    let state = ui.global::<ViewerState>();
+    state.set_image(photo_with_ends());
+    state.set_has_image(true);
+    state.set_source_x(TILE.0);
+    state.set_source_y(TILE.1);
+    state.set_source_w(TILE.2);
+    state.set_source_h(TILE.2);
+    state.set_quick(true);
+    state.set_open(true);
+    frames(window, 40);
+}
+
+#[test]
+fn a_look_shows_the_whole_photo_and_goes_back_into_its_tile() {
+    let (window, ui) = moving_window(1200., 800.);
+    look_at_photo(&window, &ui);
+    let state = ui.global::<ViewerState>();
+    let room = state
+        .invoke_quick_room_w(1200.)
+        .min(state.invoke_quick_room_h(800.) * 1.5);
+    let [Some(left), Some(middle), Some(right)] = spans(&window, 400, "look-open") else {
+        panic!("both ends of the photo are there");
+    };
+    let near = |a: usize, b: f32| (a as f32 - b).abs() <= 3.;
+    assert!(near(right.1 - left.0, room), "{left:?} {right:?} {room}");
+    assert!(
+        near(left.1 - left.0, room / 10.),
+        "nothing is cut off: {left:?}"
+    );
+    assert!(near(right.1 - right.0, room / 10.), "{right:?}");
+    assert!(near(middle.1 - middle.0, room * 0.8), "{middle:?}");
+
+    // Whatever is there in the last frame lies on the tile. A photo is wider than that, so its
+    // ends used to stick out on both sides and vanish all at once.
+    state.set_open(false);
+    let mut widths = Vec::new();
+    let y = (TILE.1 + TILE.2 / 2.) as usize;
+    for step in 0..40 {
+        let seen = spans(&window, y, &format!("look-leaves-{step:02}"));
+        let seen: Vec<_> = seen.into_iter().flatten().collect();
+        let from = seen.iter().map(|span| span.0).min();
+        let to = seen.iter().map(|span| span.1).max();
+        if let Some((from, to)) = from.zip(to) {
+            widths.push((from, to));
+        }
+        advance(8);
+    }
+    let last = widths.last().expect("it was seen on its way");
+    let (from, to) = (TILE.0 as usize, (TILE.0 + TILE.2) as usize);
+    assert!(
+        last.0 + 4 >= from && last.1 <= to + 4,
+        "the last frame is {last:?} and the tile {from}..{to}: {widths:?}"
+    );
+}
+
+#[test]
+fn a_look_grows_into_the_viewer() {
+    let (window, ui) = moving_window(1200., 800.);
+    look_at_photo(&window, &ui);
+    let state = ui.global::<ViewerState>();
+    let width = |tag: &str| {
+        let [left, _, right] = spans(&window, 400, tag);
+        right.expect("right end").1 - left.expect("left end").0
+    };
+    let before = width("expand-before");
+    // What `AppShell::expand_quick_view` does. The photo starts from where the look is.
+    let (w, h) = (before as f32, before as f32 / 1.5);
+    state.set_quick(false);
+    state.set_source_x((1200. - w) / 2.);
+    state.set_source_y((800. - h) / 2.);
+    state.set_source_w(w);
+    state.set_source_h(h);
+    state.set_image_w(1200.);
+    state.set_image_h(800.);
+    let mut widths = Vec::new();
+    for step in 0..60 {
+        widths.push(width(&format!("expand-{step:02}")));
+        advance(16);
+    }
+    assert!(
+        widths[0].abs_diff(before) <= 6,
+        "it starts where the look was: {before}, {widths:?}"
+    );
+    assert!(widths[59] >= 1196, "{widths:?}");
+    let on_the_way = widths.iter().filter(|&&w| w > before + 20 && w < 1180);
+    assert!(on_the_way.count() >= 5, "it does not jump: {widths:?}");
+}
+
+#[test]
+fn clicking_on_after_the_last_photo_does_nothing() {
+    let (window, ui) = moving_window(1000., 700.);
+    let state = ui.global::<ViewerState>();
+    state.set_image(photo_with_ends());
+    state.set_has_image(true);
+    state.set_image_w(1000.);
+    state.set_image_h(667.);
+    state.set_has_prev(true);
+    state.set_has_next(true);
+    state.set_open(true);
+    frames(&window, 50);
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let (calls, weak) = (log.clone(), ui.as_weak());
+    state.on_go(move |by| {
+        calls.borrow_mut().push(format!("go {by}"));
+        // This was the last one.
+        weak.unwrap().global::<ViewerState>().set_has_next(false);
+    });
+    let calls = log.clone();
+    state.on_toggle_zoom(move |_, _| calls.borrow_mut().push("zoom".to_owned()));
+    let calls = log.clone();
+    state.on_pan_by(move |_, _| calls.borrow_mut().push("pan".to_owned()));
+    for _ in 0..5 {
+        click(&window, 1000. - 38., 350.);
+        frames(&window, 6);
+    }
+    assert_eq!(*log.borrow(), ["go 1"]);
+    // The photo next to the button still listens.
+    click(&window, 500., 350.);
+    frames(&window, 6);
+    click(&window, 500., 350.);
+    assert_eq!(*log.borrow(), ["go 1", "zoom"]);
+}
+
+/// The bars, the strip and the information are pieces of the same dark glass, also in front of a
+/// backdrop that is as light as the theme. The editor writes on that backdrop.
+#[test]
+fn glass_above_a_photo_is_dark_on_every_backdrop() {
+    let (window, ui) = moving_window(1200., 800.);
+    let theme = ui.global::<Theme>();
+    theme.set_prefers_dark(false);
+    theme.set_viewer_background(crate::ViewerBackground::FollowTheme);
+    let state = ui.global::<ViewerState>();
+    state.set_image(photo_with_ends());
+    state.set_has_image(true);
+    state.set_image_x(300.);
+    state.set_image_y(300.);
+    state.set_image_w(300.);
+    state.set_image_h(200.);
+    state.set_info_open(true);
+    ui.global::<crate::MetaState>().set_has_target(true);
+    state.set_open(true);
+    let light = |x: usize, y: usize, tag: &str| {
+        let frame = draw(&window);
+        save(&frame, window.size(), tag);
+        let p = frame.as_slice()[y * 1200 + x];
+        (u32::from(p.r) + u32::from(p.g) + u32::from(p.b)) / 3
+    };
+    // Never in light colors first. They would lie on the place of the panel for a while.
+    let mut panel = Vec::new();
+    for step in 0..60 {
+        panel.push(light(1000, 700, &format!("glass-{step:02}")));
+        advance(16);
+    }
+    let arrived = panel.iter().position(|&light| light < 110).expect("panel");
+    let before = &panel[..arrived];
+    let in_between = before.iter().filter(|light| (110..230).contains(*light));
+    assert!(in_between.count() <= 3, "only its shadow: {panel:?}");
+    assert!(
+        panel[arrived..].iter().all(|&light| light < 110),
+        "{panel:?}"
+    );
+    assert!(light(1000, 700, "glass-end") < 110, "the panel");
+    assert!(light(100, 700, "glass-end") > 225, "the backdrop");
+    assert!(theme.get_dark());
+    ui.global::<crate::EditState>().set_open(true);
+    frames(&window, 40);
+    assert!(!theme.get_dark(), "dark words on the light backdrop");
+    assert!(light(20, 400, "glass-editor") > 225);
+    ui.global::<crate::EditState>().set_open(false);
+    frames(&window, 60);
+    assert!(theme.get_dark());
 }

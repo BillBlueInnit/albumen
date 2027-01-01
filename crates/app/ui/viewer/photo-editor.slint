@@ -223,9 +223,9 @@ export component PhotoEditor inherits FocusScope {
                                 height: self.preferred-height + 12px;
                                 wrap: word-wrap;
                                 overflow: clip;
-                                text: EditState.covered ? @tr("What you covered is removed for good, so it can only be saved as a new photo. The original stays unchanged.")
-                                    : ViewerState.is-live ? @tr("A Live Photo keeps its original. The copy is a still photo.")
-                                    : @tr("This format can only be saved as a copy.");
+                                text: EditState.covered ? @tr("What you cover is removed for good. A copy is saved, and the original stays unchanged.")
+                                    : ViewerState.is-live ? @tr("Saves a still photo. The original Live Photo stays unchanged.")
+                                    : @tr("This format can only be saved as a copy");
                             }
                         }
                     }
@@ -263,7 +263,7 @@ export component PhotoEditor inherits FocusScope {
             width: parent.width;
             horizontal-alignment: center;
             font-size: 13px;
-            text: @tr("Drag over what nobody should see. It is removed from the saved photo for good.");
+            text: @tr("Drag to cover an area. What you cover can’t be recovered after saving.");
         }
         if EditState.tool == EditTool.resize : HorizontalLayout {
             alignment: center;
@@ -362,8 +362,8 @@ export component PhotoEditor inherits FocusScope {
     }
     if root.replacing : Dialog {
         title: @tr("Replace the original?");
-        message: EditState.only-turned ? @tr("Only the direction of the photo is changed in its file. Its quality and information stay as they are.")
-            : @tr("The photo in its folder is overwritten and cannot be restored. Some of its information may be lost.");
+        message: EditState.only-turned ? @tr("Changes only the orientation. Quality and information stay the same.")
+            : @tr("The original photo is overwritten and can’t be restored. Some of its information may be lost.");
         confirm: @tr("Replace");
         danger: !EditState.only-turned;
         confirmed => { root.replacing = false; EditState.save(true); }

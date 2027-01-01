@@ -18,6 +18,7 @@ mod cancel;
 mod embedded;
 mod gif;
 pub mod hdr;
+mod header;
 #[cfg(target_os = "linux")]
 mod heif;
 #[cfg(target_os = "macos")]
@@ -38,6 +39,7 @@ use thiserror::Error;
 
 pub use embedded::{EMBEDDED_HEAD_BYTES, GainMap, decode_embedded_thumbnail, jpeg_gain_map};
 pub use gif::GifDecoder;
+pub use header::{ImageHeader, probe_image_header, probe_image_header_bytes};
 #[cfg(target_os = "linux")]
 pub use heif::HeifDecoder;
 #[cfg(target_os = "macos")]

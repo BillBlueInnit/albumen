@@ -11,13 +11,16 @@ use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 
-use albumen_jobs::{PoisonJournal, PoisonKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use crate::paths::{AppPaths, PORTABLE_MARKER_FILE, has_data};
 use crate::settings::{AppSettings, save_settings};
+
+mod reset;
+pub(crate) use reset::keeps_mode;
+pub use reset::reset_app;
 
 /// Says where data was moved from, until the source is deleted.
 const RECEIPT: &str = "moved.toml";
@@ -33,14 +36,6 @@ const USEFUL_CACHE: [&str; 5] = [
 ];
 /// Everything else that Albumen puts into a cache folder.
 const OTHER_CACHE: [&str; 4] = ["logs", "crashes", "updates", "albumen-diagnostics.zip"];
-/// What clearing the cache deletes. Logs and crash reports are there to be found later.
-const REBUILDABLE: [&str; 5] = [
-    "index.db",
-    "index.db-wal",
-    "index.db-shm",
-    "thumbs",
-    "updates",
-];
 const COPY_BLOCK: usize = 1 << 20;
 /// Room that has to be left on the target drive.
 const SPARE_BYTES: u64 = 64 << 20;
@@ -426,55 +421,20 @@ fn remove_any(path: &Path) -> io::Result<()> {
     }
 }
 
-/// Bytes that [`clear_cache`] would free.
+/// Count only files this operation can remove, including in a shared folder.
 pub fn cache_bytes(paths: &AppPaths) -> u64 {
-    let sizes = REBUILDABLE.iter().map(|name| {
-        let path = paths.cache_dir.join(name);
-        match fs::symlink_metadata(&path) {
-            Ok(found) if found.is_dir() => {
-                list(&path).map_or(0, |items| items.iter().map(|item| item.size).sum())
-            }
-            Ok(found) => found.len(),
-            Err(_) => 0,
-        }
-    });
-    sizes.sum()
+    reset::previews(paths)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|path| fs::symlink_metadata(path).ok())
+        .map(|meta| meta.len())
+        .sum()
 }
 
-/// Deletes thumbnails, the index and downloaded updates. Returns how many bytes that freed.
-/// Nobody may use the index meanwhile. Albums, favorites and settings are elsewhere.
+/// Release the library first. Its index keeps file identities, offline records
+/// and poisoned inputs, but no longer references a single deleted preview.
 pub fn clear_cache(paths: &AppPaths) -> io::Result<u64> {
-    let before = cache_bytes(paths);
-    remember_crashes(paths);
-    for name in REBUILDABLE {
-        match remove_any(&paths.cache_dir.join(name)) {
-            Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(err),
-            _ => {}
-        }
-    }
-    Ok(before.saturating_sub(cache_bytes(paths)))
-}
-
-/// Files that crashed a decoder are marked in the index. Without this, each of them would
-/// crash the app once more while the index is made again.
-fn remember_crashes(paths: &AppPaths) {
-    let Ok(index) = albumen_db::open_index_reader(&paths.index_db_path()) else {
-        return;
-    };
-    let mut keys = Vec::new();
-    for volume in index.list_volumes().unwrap_or_default() {
-        let poisoned = index.list_poisoned_tuples(volume.id).unwrap_or_default();
-        keys.extend(poisoned.iter().map(|(path, size, mtime_ns)| {
-            PoisonKey::from_volume_and_path(&volume.volume_key, path, *size, *mtime_ns)
-        }));
-    }
-    if !keys.is_empty()
-        && let Ok(journal) = PoisonJournal::open(paths.poison_journal_path())
-    {
-        for key in keys {
-            let _ = journal.begin(key);
-        }
-    }
+    reset::clear_previews(paths)
 }
 
 #[cfg(test)]

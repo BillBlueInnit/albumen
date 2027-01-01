@@ -2,7 +2,9 @@ use std::fs::File;
 use std::io::Write;
 
 use albumen_db::open_index_reader;
-use albumen_model::{DualTime, ImageFormat, MediaEntry, MediaKind, Orientation, TimeSource};
+use albumen_model::{
+    DualTime, ImageFormat, MediaEntry, MediaKind, Orientation, PackId, ThumbLocation, TimeSource,
+};
 use albumen_scan::VolumeTracker;
 use albumen_thumb::{crc32_ieee, encode_srgb_jpeg};
 use tempfile::TempDir;
@@ -146,6 +148,47 @@ fn end_to_end_restart_pruning_permanent_failure_and_deleted_subdir() {
     let fourth = engine.scan_and_index(&photos, true, true).unwrap();
     assert_eq!(fourth.thumbs_built, 1);
     engine.shutdown().unwrap();
+}
+
+/// Photos and their thumbnails have to look alike after an update as well.
+#[test]
+fn a_new_way_to_make_thumbnails_replaces_the_old_ones() {
+    let tmp = TempDir::new().unwrap();
+    let photos = tmp.path().join("photos");
+    fs::create_dir_all(&photos).unwrap();
+    write_bytes(&photos.join("a.jpg"), &make_jpeg(32, 24));
+    write_bytes(&photos.join("b.jpg"), &make_jpeg(48, 32));
+    let paths = EnginePaths::new(tmp.path().join("data"), tmp.path().join("cache"));
+    let thumbnails = || -> Vec<_> {
+        let reader = open_index_reader(&paths.index_db_path()).unwrap();
+        let items = reader.query_items_page(0, 10).unwrap().into_iter();
+        items.map(|item| item.grid_thumb.unwrap()).collect()
+    };
+    let scan = || {
+        let engine = HeadlessEngine::open(EngineConfig::new(paths.clone())).unwrap();
+        let summary = engine.scan_and_index(&photos, false, true).unwrap();
+        for location in thumbnails() {
+            assert!(engine.grid_reader.read(location).is_ok());
+        }
+        engine.shutdown().unwrap();
+        summary.thumbs_built
+    };
+    assert_eq!(scan(), 2);
+    let before = thumbnails();
+    assert_eq!(scan(), 0, "nothing has changed");
+
+    let index = rusqlite::Connection::open(paths.index_db_path()).unwrap();
+    index
+        .execute_batch("UPDATE thumb_recipe SET version = 0;")
+        .unwrap();
+    drop(index);
+    let engine = HeadlessEngine::open(EngineConfig::new(paths.clone())).unwrap();
+    assert!(!engine.stats().unwrap().index_was_rebuilt);
+    engine.shutdown().unwrap();
+    assert_eq!(thumbnails(), before, "the old ones are shown meanwhile");
+    assert_eq!(scan(), 2, "although no file has changed");
+    assert!(thumbnails().iter().all(|new| !before.contains(new)));
+    assert_eq!(scan(), 0);
 }
 
 #[test]
@@ -343,4 +386,399 @@ fn mark_volume_offline_preserves_rows_and_cloud_flag() {
     let item = &reader.query_items_page(0, 10).unwrap()[0];
     assert_eq!(item.entry.status, FileStatus::Offline);
     assert!(item.entry.is_cloud_placeholder);
+}
+
+/// Photos of different sizes, so that no two thumbnails are alike.
+struct Packs {
+    tmp: TempDir,
+    engine: HeadlessEngine,
+}
+
+impl Packs {
+    fn with(photos: u32) -> Self {
+        let tmp = TempDir::new().unwrap();
+        fs::create_dir_all(tmp.path().join("photos")).unwrap();
+        for i in 0..photos {
+            let photo = make_jpeg(400 + i * 8, 400);
+            write_bytes(&tmp.path().join(format!("photos/{i}.jpg")), &photo);
+        }
+        let paths = EnginePaths::new(tmp.path().join("data"), tmp.path().join("cache"));
+        let engine = HeadlessEngine::open(EngineConfig::new(paths)).unwrap();
+        let packs = Self { tmp, engine };
+        assert_eq!(packs.scan().thumbs_built, photos as usize);
+        packs
+    }
+
+    fn scan(&self) -> ScanSummary {
+        let root = self.tmp.path().join("photos");
+        self.engine.scan_and_index(&root, true, true).unwrap()
+    }
+
+    fn delete(&self, i: u32) {
+        fs::remove_file(self.tmp.path().join(format!("photos/{i}.jpg"))).unwrap();
+    }
+
+    fn compact(&self) -> bool {
+        let never = AtomicBool::new(false);
+        self.engine.compact_packs(1, &never).unwrap()
+    }
+
+    fn sweep(&self) {
+        let first = self.engine.current_pack().unwrap();
+        self.engine.remove_unused_packs(first).unwrap();
+    }
+
+    /// The files that are in the library and their thumbnails.
+    fn thumbs(&self) -> Vec<(String, ThumbLocation, Vec<u8>)> {
+        let volume = self
+            .engine
+            .read_index(|index| index.list_volumes())
+            .unwrap()[0]
+            .id;
+        let items = self.engine.read_index(|index| {
+            let ids = index.pending_items(volume, None, 100)?;
+            assert!(ids.is_empty(), "all have one");
+            index.query_items_page(0, 100)
+        });
+        let mut items = items.unwrap();
+        items.retain(|item| item.entry.status == FileStatus::Online);
+        let items = items.into_iter().filter_map(|item| {
+            let bytes = self.engine.read_thumbnail(item.entry.id, ThumbTier::Grid);
+            Some((item.rel_path, item.grid_thumb?, bytes.unwrap()?))
+        });
+        let mut thumbs: Vec<_> = items.collect();
+        thumbs.sort_by(|a, b| a.0.cmp(&b.0));
+        thumbs
+    }
+
+    fn files(&self) -> Vec<(PackId, u64)> {
+        let dir = self.engine.config.paths.thumbs_dir();
+        albumen_thumb::list_packs(&dir, ThumbTier::Grid).unwrap()
+    }
+}
+
+#[test]
+fn space_of_deleted_photos_is_taken_back() {
+    let packs = Packs::with(9);
+    let before = packs.thumbs();
+    let [(first, size)] = packs.files()[..] else {
+        panic!("one pack");
+    };
+    // Two of nine are too few to copy the others.
+    packs.delete(0);
+    packs.delete(1);
+    packs.scan();
+    assert!(!packs.compact());
+    for i in 2..6 {
+        packs.delete(i);
+    }
+    packs.scan();
+    assert!(packs.compact());
+    // Until everybody knows about the new place, both are there.
+    assert_eq!(packs.files().len(), 2);
+    packs.sweep();
+    let [(second, smaller)] = packs.files()[..] else {
+        panic!("one pack");
+    };
+    assert!(second > first, "a number is never used twice");
+    assert!(smaller * 2 < size, "{smaller} of {size}");
+
+    let after = packs.thumbs();
+    assert_eq!(after.len(), 3);
+    for ((name, place, picture), (old_name, old_place, old_picture)) in
+        after.iter().zip(&before[6..])
+    {
+        assert_eq!((name, picture), (old_name, old_picture));
+        assert_ne!(place, old_place);
+    }
+    assert!(!packs.compact(), "nothing more to do");
+    // The same places after a restart, and nothing is made again.
+    let paths = packs.engine.config.paths.clone();
+    let Packs { tmp, engine } = packs;
+    engine.shutdown().unwrap();
+    let engine = HeadlessEngine::open(EngineConfig::new(paths)).unwrap();
+    let packs = Packs { tmp, engine };
+    assert_eq!(packs.scan().thumbs_built, 0);
+    assert_eq!(packs.thumbs(), after);
+}
+
+#[test]
+fn stopping_a_compaction_loses_nothing() {
+    let packs = Packs::with(6);
+    for i in 0..4 {
+        packs.delete(i);
+    }
+    packs.scan();
+    let before = packs.thumbs();
+    let at_once = AtomicBool::new(true);
+    assert!(!packs.engine.compact_packs(1, &at_once).unwrap());
+    packs.sweep();
+    assert_eq!(packs.thumbs(), before);
+    assert!(packs.compact(), "it goes on later");
+    packs.sweep();
+    let pictures = |thumbs: Vec<(String, ThumbLocation, Vec<u8>)>| -> Vec<_> {
+        thumbs
+            .into_iter()
+            .map(|(name, _, picture)| (name, picture))
+            .collect()
+    };
+    assert_eq!(pictures(packs.thumbs()), pictures(before));
+}
+
+#[test]
+fn files_that_share_a_thumbnail_still_share_it_afterwards() {
+    let packs = Packs::with(6);
+    let shared = packs.thumbs()[4].1;
+    let index = rusqlite::Connection::open(packs.engine.config.paths.index_db_path()).unwrap();
+    index
+        .execute(
+            "UPDATE files SET grid_offset = ?1, grid_len = ?2 WHERE rel_path = '5.jpg';",
+            [i64::try_from(shared.offset).unwrap(), i64::from(shared.len)],
+        )
+        .unwrap();
+    for i in 0..4 {
+        packs.delete(i);
+    }
+    packs.scan();
+    assert!(packs.compact());
+    packs.sweep();
+    let after = packs.thumbs();
+    assert_eq!(after[0].1, after[1].1);
+    assert_ne!(after[0].1, shared);
+    let one = PACK_HEADER + shared.len as usize + ThumbLocation::HEADER_LEN;
+    assert_eq!(packs.files()[0].1, one as u64);
+}
+
+const PACK_HEADER: usize = albumen_thumb::PACK_HEADER_LEN;
+
+#[test]
+fn damaged_and_lost_thumbnails_are_made_again() {
+    let packs = Packs::with(5);
+    for i in 0..3 {
+        packs.delete(i);
+    }
+    packs.scan();
+    let good = packs.thumbs();
+    let [(pack, _)] = packs.files()[..] else {
+        panic!("one pack");
+    };
+    let path = |pack| {
+        let dir = packs.engine.config.paths.thumbs_dir();
+        dir.join(albumen_thumb::pack_filename(ThumbTier::Grid, pack))
+    };
+    // One damaged picture must not keep the whole pack alive.
+    let mut bytes = fs::read(path(pack)).unwrap();
+    let at = usize::try_from(good[0].1.offset).unwrap() + ThumbLocation::HEADER_LEN + 9;
+    bytes[at] ^= 0xFF;
+    write_bytes(&path(pack), &bytes);
+    assert!(packs.compact());
+    packs.sweep();
+    assert_eq!(packs.scan().thumbs_built, 1);
+    let pictures = |thumbs: &[(String, ThumbLocation, Vec<u8>)]| -> Vec<Vec<u8>> {
+        thumbs
+            .iter()
+            .map(|(_, _, picture)| picture.clone())
+            .collect()
+    };
+    assert_eq!(pictures(&packs.thumbs()), pictures(&good));
+
+    // Somebody cut the file off, or a power cut did.
+    let [(pack, _)] = packs.files()[..] else {
+        panic!("one pack");
+    };
+    let file = File::options().write(true).open(path(pack)).unwrap();
+    file.set_len(PACK_HEADER as u64).unwrap();
+    assert!(!packs.compact());
+    assert_eq!(packs.scan().thumbs_built, 2);
+}
+
+// The scan's progress callback can sweep while workers have appended frames
+// whose results have not yet reached Pipeline::commit.
+#[test]
+fn a_pack_that_the_running_scan_has_filled_stays() {
+    let packs = Packs::with(1);
+    let engine = &packs.engine;
+    let item = engine
+        .read_index(|index| index.query_items_page(0, 1))
+        .unwrap()
+        .pop()
+        .unwrap();
+    let bytes = engine
+        .read_thumbnail(item.entry.id, ThumbTier::Grid)
+        .unwrap()
+        .unwrap();
+    let first = engine.current_pack().unwrap();
+    let pending = {
+        let mut writer = engine.grid_writer.lock().unwrap();
+        // Force the boundaries instead of allocating two full 256 MiB packs.
+        writer.rotate().unwrap();
+        let location = writer
+            .append(item.entry.content_hash.unwrap(), &bytes)
+            .unwrap();
+        writer.rotate().unwrap();
+        location
+    };
+    engine.remove_unused_packs(first).unwrap();
+    let writer = engine.writer().unwrap();
+    writer
+        .send(DbWriteCmd::UpdateThumbLocation {
+            file_id: item.entry.id,
+            tier: ThumbTier::Grid,
+            location: pending,
+        })
+        .unwrap();
+    writer.flush().unwrap();
+    let read = engine.read_thumbnail(item.entry.id, ThumbTier::Grid);
+    assert!(
+        matches!(read, Ok(Some(ref picture)) if picture == &bytes),
+        "a committed location in pack {} no longer resolves",
+        pending.pack_id.0
+    );
+}
+
+#[test]
+fn a_lost_pack_does_not_make_a_photo_show_the_picture_of_another() {
+    let packs = Packs::with(1);
+    let (_, old, picture) = packs.thumbs().pop().unwrap();
+    let id = packs
+        .engine
+        .read_index(|r| r.query_items_page(0, 1))
+        .unwrap()[0]
+        .entry
+        .id;
+    let paths = packs.engine.config.paths.clone();
+    let dir = paths.thumbs_dir();
+    let Packs { tmp: _tmp, engine } = packs;
+    engine.shutdown().unwrap();
+    fs::remove_file(dir.join(albumen_thumb::pack_filename(ThumbTier::Grid, old.pack_id))).unwrap();
+
+    // A different frame with a valid CRC and the same length as the missing one.
+    // A scan writes new frames before the first tidy pass.
+    let engine = HeadlessEngine::open(EngineConfig::new(paths)).unwrap();
+    let mut other = make_jpeg(8, 8);
+    assert!(other.len() < picture.len());
+    other.resize(picture.len(), 0);
+    assert_ne!(picture, other);
+    let replacement = {
+        let mut writer = engine.grid_writer.lock().unwrap();
+        let place = writer
+            .append(albumen_model::ContentHash([42; 32]), &other)
+            .unwrap();
+        writer.sync_data().unwrap();
+        place
+    };
+    engine.compact_packs(1, &AtomicBool::new(false)).unwrap();
+    let read = engine.read_thumbnail(id, ThumbTier::Grid);
+    assert!(
+        !matches!(read, Ok(Some(ref picture)) if picture == &other),
+        "a new frame at {replacement:?} was accepted for old location {old:?}"
+    );
+}
+
+#[test]
+fn a_move_that_the_index_refuses_is_an_error() {
+    let packs = Packs::with(3);
+    packs.delete(0);
+    packs.delete(1);
+    packs.scan();
+    let index = rusqlite::Connection::open(packs.engine.config.paths.index_db_path()).unwrap();
+    // Inject a persistent SQL write error on moves only. This tests error
+    // propagation without exhausting the host disk.
+    index
+        .execute_batch(
+            "CREATE TRIGGER refuse_move BEFORE UPDATE OF grid_pack_id ON files
+         WHEN NEW.grid_pack_id IS NOT NULL AND NEW.grid_pack_id <> OLD.grid_pack_id
+         BEGIN SELECT RAISE(ABORT, 'simulated index write failure'); END;",
+        )
+        .unwrap();
+    let before = packs.thumbs();
+    for _ in 0..2 {
+        let result = packs.engine.compact_packs(1, &AtomicBool::new(false));
+        if !matches!(result, Ok(true)) {
+            return;
+        }
+        packs.sweep();
+        assert_eq!(packs.thumbs(), before);
+    }
+    panic!("two successful passes reported moves without moving one thumbnail");
+}
+
+#[test]
+fn a_pack_stays_while_somebody_reads_an_older_index() {
+    let packs = Packs::with(3);
+    packs.delete(0);
+    packs.delete(1);
+    packs.scan();
+    let old = packs.files()[0].0;
+    let reader = rusqlite::Connection::open(packs.engine.config.paths.index_db_path()).unwrap();
+    reader
+        .execute_batch("BEGIN; SELECT grid_pack_id FROM files;")
+        .unwrap();
+    assert!(packs.compact());
+    packs.sweep();
+    assert!(packs.files().iter().any(|&(id, _)| id == old));
+    reader.execute_batch("COMMIT").unwrap();
+    packs.sweep();
+    assert!(packs.files().iter().all(|&(id, _)| id != old));
+}
+
+#[test]
+fn a_deleted_pack_is_closed() {
+    let packs = Packs::with(3);
+    packs.delete(0);
+    packs.delete(1);
+    packs.scan();
+    let old = packs.thumbs()[0].1;
+    assert!(packs.compact());
+    packs.sweep();
+    assert!(packs.files().iter().all(|&(id, _)| id != old.pack_id));
+    assert!(
+        packs.engine.grid_reader.read(old).is_err(),
+        "a deleted pack is still pinned by the compactor, even with no outstanding reads"
+    );
+}
+
+#[test]
+fn identical_photos_share_one_thumbnail_and_a_moved_one_keeps_it() {
+    let packs = Packs::with(3);
+    let photos = packs.tmp.path().join("photos");
+    let size = packs.files()[0].1;
+    fs::create_dir(photos.join("copies")).unwrap();
+    for i in 0..3 {
+        fs::copy(
+            photos.join(format!("{i}.jpg")),
+            photos.join(format!("copies/{i}.jpg")),
+        )
+        .unwrap();
+    }
+    assert_eq!(packs.scan().thumbs_built, 3);
+    assert_eq!(packs.files()[0].1, size, "nothing was written");
+    let thumbs = packs.thumbs();
+    for i in 0..3 {
+        assert_eq!(thumbs[i].1, thumbs[i + 3].1);
+    }
+    let index = rusqlite::Connection::open(packs.engine.config.paths.index_db_path()).unwrap();
+    let known = |name: &str| {
+        let sql = "SELECT width, height, dhash FROM files WHERE rel_path = ?1;";
+        let row = |row: &rusqlite::Row<'_>| {
+            let dhash: Option<i64> = row.get(2)?;
+            Ok((row.get::<_, u32>(0)?, row.get::<_, u32>(1)?, dhash))
+        };
+        index.query_row(sql, [name], row).unwrap()
+    };
+    assert_eq!(known("1.jpg"), known("copies/1.jpg"));
+    assert!(known("1.jpg").2.is_some());
+
+    // To the scan, a photo in another folder is a new file.
+    fs::create_dir(photos.join("2026")).unwrap();
+    fs::rename(photos.join("1.jpg"), photos.join("2026/1.jpg")).unwrap();
+    fs::remove_file(photos.join("copies/1.jpg")).unwrap();
+    assert_eq!(packs.scan().thumbs_built, 1);
+    assert_eq!(packs.files()[0].1, size);
+    let moved = packs.thumbs();
+    let moved = moved
+        .iter()
+        .find(|(name, ..)| name == "2026/1.jpg")
+        .unwrap();
+    assert_eq!((moved.1, &moved.2), (thumbs[1].1, &thumbs[1].2));
 }

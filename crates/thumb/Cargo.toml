@@ -17,4 +17,5 @@ mozjpeg-rs.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+png.workspace = true
 tempfile.workspace = true

@@ -9,6 +9,61 @@
 use std::fmt;
 use std::marker::PhantomData;
 
+/// Called only while an inactive preview target is under the pointer. Return no
+/// sample if another window owns or covers that point, including click-through
+/// overlays that WindowFromPoint alone can miss. Never capture or consume input.
+#[cfg(windows)]
+pub fn inactive_hover_space(handle: isize, x: i32, y: i32) -> Option<bool> {
+    use windows::Win32::Foundation::{HWND, POINT, RECT};
+    use windows::Win32::Graphics::Gdi::ScreenToClient;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_SPACE};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GW_HWNDPREV, GetCursorPos, GetForegroundWindow, GetWindow, GetWindowRect, IsIconic,
+        IsWindowVisible, WindowFromPoint,
+    };
+    let hwnd = HWND(handle as *mut _);
+    let mut point = POINT::default();
+    // SAFETY: the OS validates the window handles. All out parameters point
+    // to live local values. Query only the down bit of the Space key.
+    unsafe {
+        let foreground = GetForegroundWindow();
+        if foreground.0.is_null()
+            || foreground == hwnd
+            || !IsWindowVisible(hwnd).as_bool()
+            || IsIconic(hwnd).as_bool()
+            || GetCursorPos(&mut point).is_err()
+            || WindowFromPoint(point) != hwnd
+        {
+            return None;
+        }
+        let mut above = hwnd;
+        // Walking the stacking order is conservative for transparent and shaped
+        // windows. Fail closed if the order keeps changing.
+        for _ in 0..128 {
+            let Ok(next) = GetWindow(above, GW_HWNDPREV) else {
+                ScreenToClient(hwnd, &raw mut point)
+                    .as_bool()
+                    .then_some(())?;
+                if point.x.abs_diff(x) > 1 || point.y.abs_diff(y) > 1 {
+                    return None;
+                }
+                return Some(GetAsyncKeyState(i32::from(VK_SPACE.0)) < 0);
+            };
+            above = next;
+            if IsWindowVisible(above).as_bool() && !IsIconic(above).as_bool() {
+                let mut rect = RECT::default();
+                GetWindowRect(above, &mut rect).ok()?;
+                if (rect.left..rect.right).contains(&point.x)
+                    && (rect.top..rect.bottom).contains(&point.y)
+                {
+                    return None;
+                }
+            }
+        }
+    }
+    None
+}
+
 /// Win32 subclass ID owned by Albumen (`"ALBW"`), kept distinct from
 /// `slint-borderless`'s `0x534C_4652`.
 pub const THEME_SUBCLASS_ID: usize = 0x414C_4257;
@@ -388,6 +443,14 @@ impl WindowThemeGuard {
             .replace(Some(std::rc::Rc::new(on_focus)));
     }
 
+    /// Observes top-level activation independently of child keyboard focus.
+    #[cfg(windows)]
+    pub fn set_on_activation(&self, notify: impl Fn(bool) + 'static) {
+        self.state
+            .on_activation
+            .replace(Some(std::rc::Rc::new(notify)));
+    }
+
     /// Clears any previously registered monitor-change callback.
     #[cfg(windows)]
     pub fn clear_on_monitor_change(&self) {
@@ -481,6 +544,76 @@ impl Drop for WindowThemeGuard {
     }
 }
 
+/// A snap can arrive as SIZE_RESTORED, just like each step of a border drag.
+/// Keep the size from the start of a title-bar move until we know which it was.
+#[derive(Clone, Copy)]
+enum SizeDrag {
+    Idle,
+    Moving((u32, u32)),
+    Border((u32, u32)),
+}
+
+#[derive(Clone, Copy)]
+enum ResizeEvent {
+    Begin,
+    Border,
+    End,
+    Size(u32, u32),
+    Minimized,
+}
+
+#[derive(Clone, Copy)]
+struct ResizeState {
+    size: (u32, u32),
+    drag: SizeDrag,
+    enabled: bool,
+    busy: bool,
+}
+
+impl ResizeState {
+    fn new(size: (u32, u32), setting: Option<&std::ffi::OsStr>) -> Self {
+        Self {
+            size,
+            drag: SizeDrag::Idle,
+            enabled: setting != Some(std::ffi::OsStr::new("0")),
+            busy: false,
+        }
+    }
+
+    fn should_paint(self, previous: (u32, u32)) -> bool {
+        self.enabled
+            && !self.busy
+            && matches!(self.drag, SizeDrag::Idle)
+            && self.size.0 != 0
+            && self.size.1 != 0
+            && self.size != previous
+    }
+
+    fn request(&mut self, event: ResizeEvent) -> bool {
+        match event {
+            ResizeEvent::Begin => self.drag = SizeDrag::Moving(self.size),
+            ResizeEvent::Border => {
+                if let SizeDrag::Moving(start) = self.drag {
+                    self.drag = SizeDrag::Border(start);
+                }
+            }
+            ResizeEvent::End => {
+                if let SizeDrag::Moving(start) | SizeDrag::Border(start) =
+                    std::mem::replace(&mut self.drag, SizeDrag::Idle)
+                {
+                    return self.should_paint(start);
+                }
+            }
+            ResizeEvent::Size(width, height) => {
+                let previous = std::mem::replace(&mut self.size, (width, height));
+                return self.should_paint(previous);
+            }
+            ResizeEvent::Minimized => self.size = (0, 0),
+        }
+        false
+    }
+}
+
 #[cfg(windows)]
 mod win_subclass {
     use std::cell::{Cell, RefCell};
@@ -492,20 +625,25 @@ mod win_subclass {
 
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
     use windows::Win32::Graphics::Gdi::{
-        MONITOR_DEFAULTTONEAREST, MonitorFromWindow, ScreenToClient,
+        InvalidateRect, MONITOR_DEFAULTTONEAREST, MonitorFromWindow, ScreenToClient, UpdateWindow,
     };
     use windows::Win32::System::Threading::GetCurrentThreadId;
     use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetMessagePos, GetWindowThreadProcessId, HTCLIENT, IsWindow, IsZoomed, SIZE_MAXIMIZED,
-        SIZE_RESTORED, SPI_SETCLIENTAREAANIMATION, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_KEYDOWN,
+        GetMessagePos, GetWindowThreadProcessId, HTCLIENT, IsIconic, IsWindow, IsWindowVisible,
+        IsZoomed, SIZE_MAXIMIZED, SIZE_MINIMIZED, SIZE_RESTORED, SPI_SETCLIENTAREAANIMATION,
+        WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_KEYDOWN,
         WM_LBUTTONDOWN, WM_MBUTTONDBLCLK, WM_MOUSEMOVE, WM_MOVE, WM_NCDESTROY, WM_NCHITTEST,
-        WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOLORCHANGE, WM_XBUTTONDBLCLK,
-        WM_XBUTTONDOWN, WindowFromPoint,
+        WM_PAINT, WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE, WM_SIZING, WM_SYSCOLORCHANGE,
+        WM_XBUTTONDBLCLK, WM_XBUTTONDOWN, WindowFromPoint,
     };
 
-    use super::{OsAppearance, THEME_SUBCLASS_ID, is_theme_setting_param, query_os_appearance};
+    use super::{
+        OsAppearance, ResizeEvent, ResizeState, THEME_SUBCLASS_ID, is_theme_setting_param,
+        query_os_appearance,
+    };
 
+    type Activation = Rc<dyn Fn(bool)>;
     const MAX_SETTING_NAME_UNITS: usize = 128;
     /// Belongs to the common controls, which nothing else here needs.
     const WM_MOUSELEAVE: u32 = 0x02A3;
@@ -523,8 +661,10 @@ mod win_subclass {
         on_maximized: Option<Box<dyn Fn(bool)>>,
         pub(super) on_monitor_change: RefCell<Option<Rc<dyn Fn()>>>,
         pub(super) on_focus: RefCell<Option<Rc<dyn Fn()>>>,
+        pub(super) on_activation: RefCell<Option<Activation>>,
         last_monitor: Cell<isize>,
         pointer_has_left: Cell<bool>,
+        resize: Cell<ResizeState>,
     }
 
     fn current_monitor(hwnd: HWND) -> isize {
@@ -567,8 +707,13 @@ mod win_subclass {
             on_maximized,
             on_monitor_change: RefCell::new(None),
             on_focus: RefCell::new(None),
+            on_activation: RefCell::new(None),
             last_monitor: Cell::new(current_monitor(handle)),
             pointer_has_left: Cell::new(false),
+            resize: Cell::new(ResizeState::new(
+                super::client_size(hwnd).unwrap_or_default(),
+                std::env::var_os("ALBUMEN_SYNC_RESIZE").as_deref(),
+            )),
         });
         let raw_ref = Rc::into_raw(Rc::clone(&state));
         state.raw_self.set(raw_ref);
@@ -624,6 +769,31 @@ mod win_subclass {
             // this reclaims the single strong `Rc` handed to `SetWindowSubclass`.
             unsafe {
                 drop(Rc::from_raw(raw));
+            }
+        }
+    }
+
+    fn repaint_after_resize(hwnd: HWND, state: &SubclassState) {
+        // Forwarding WM_SIZE may have closed the window, detached this guard or
+        // minimized the window. The subclass belongs to this UI thread.
+        if !state.installed.get() || !state.resize.get().enabled {
+            return;
+        }
+        // SAFETY: IsWindow accepts an opaque handle. Only query the same live window.
+        let drawable = unsafe {
+            IsWindow(Some(hwnd)).as_bool()
+                && IsWindowVisible(hwnd).as_bool()
+                && !IsIconic(hwnd).as_bool()
+        };
+        if !drawable || super::client_size(state.hwnd).is_none() {
+            return;
+        }
+        // SAFETY: invalidate only this live window, without erasing its background.
+        // UpdateWindow may deliver WM_PAINT synchronously. No borrow is held across
+        // the call, and the caller keeps the reentrancy guard set until it returns.
+        unsafe {
+            if InvalidateRect(Some(hwnd), None, false).as_bool() {
+                let _ = UpdateWindow(hwnd);
             }
         }
     }
@@ -688,10 +858,39 @@ mod win_subclass {
             }));
         }
 
-        if msg == WM_SIZE
-            && (wparam.0 == SIZE_MAXIMIZED as usize || wparam.0 == SIZE_RESTORED as usize)
-            && let Some(ref cb) = state.on_maximized
-        {
+        let resized = msg == WM_SIZE
+            && (wparam.0 == SIZE_MAXIMIZED as usize || wparam.0 == SIZE_RESTORED as usize);
+        let event = match msg {
+            WM_ENTERSIZEMOVE => Some(ResizeEvent::Begin),
+            WM_SIZING => Some(ResizeEvent::Border),
+            WM_EXITSIZEMOVE => Some(ResizeEvent::End),
+            WM_SIZE if resized => {
+                let size = lparam.0 as u32;
+                Some(ResizeEvent::Size(size & 0xffff, size >> 16))
+            }
+            WM_SIZE if wparam.0 == SIZE_MINIMIZED as usize => Some(ResizeEvent::Minimized),
+            WM_DESTROY | WM_NCDESTROY => {
+                state.resize.update(|s| ResizeState {
+                    enabled: false,
+                    ..s
+                });
+                None
+            }
+            _ => None,
+        };
+        let repaint = event.is_some_and(|event| {
+            let mut resize = state.resize.get();
+            let request = resize.request(event);
+            state.resize.set(resize);
+            request
+        });
+        // Guard the entire dispatch, including callbacks and ordinary paints
+        // which can themselves resize the window.
+        let guard = repaint || (msg == WM_PAINT && !state.resize.get().busy);
+        if guard {
+            state.resize.update(|s| ResizeState { busy: true, ..s });
+        }
+        if resized && let Some(ref cb) = state.on_maximized {
             // SAFETY: `hwnd` is the live window receiving `WM_SIZE`.
             let zoomed = unsafe { IsZoomed(hwnd) }.as_bool();
             let _ = catch_unwind(AssertUnwindSafe(|| {
@@ -701,6 +900,14 @@ mod win_subclass {
 
         // SAFETY: Always delegate message processing down the subclass chain.
         let result = unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
+
+        // Let winit apply the new size before asking it to paint.
+        if repaint {
+            repaint_after_resize(hwnd, &state);
+        }
+        if guard {
+            state.resize.update(|s| ResizeState { busy: false, ..s });
+        }
 
         if matches!(msg, WM_MOVE | WM_DISPLAYCHANGE | WM_DPICHANGED) {
             let monitor = current_monitor(hwnd);
@@ -716,6 +923,14 @@ mod win_subclass {
             }
         }
 
+        if msg == windows::Win32::UI::WindowsAndMessaging::WM_ACTIVATE {
+            let active = wparam.0 & 0xffff != 0;
+            state.pointer_has_left.set(true);
+            let cb = state.on_activation.borrow().clone();
+            if let Some(cb) = cb {
+                let _ = catch_unwind(AssertUnwindSafe(|| cb(active)));
+            }
+        }
         if msg == WM_SETFOCUS {
             let cb = state.on_focus.borrow().clone();
             if let Some(cb) = cb {
@@ -1065,6 +1280,60 @@ pub fn monitor_profile(hwnd: isize) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sync_resize_paints_each_new_size_once() {
+        use ResizeEvent::{Minimized, Size};
+        let mut state = ResizeState::new((800, 600), None);
+        assert!(!state.request(Size(800, 600)));
+        assert!(state.request(Size(1920, 1040))); // Maximize.
+        assert!(!state.request(Size(1920, 1040)));
+        assert!(state.request(Size(800, 600))); // Restore.
+        assert!(state.request(Size(960, 1040))); // Keyboard snap.
+        assert!(!state.request(Minimized));
+        assert!(state.request(Size(960, 1040))); // Restore from the taskbar.
+        assert!(!state.request(Size(0, 700)));
+        assert!(!state.request(Size(900, 0)));
+    }
+
+    #[test]
+    fn sync_resize_coalesces_border_drags_and_snaps_until_release() {
+        use ResizeEvent::{Begin, Border, End, Size};
+        let mut state = ResizeState::new((800, 600), None);
+        for event in [Begin, Border, Size(810, 600), Border, Size(820, 600)] {
+            assert!(!state.request(event));
+        }
+        assert!(state.request(End));
+        assert!(!state.request(End));
+        assert!(!state.request(Size(820, 600)));
+        assert!(!state.request(Begin));
+        assert!(!state.request(End)); // Only moved.
+        assert!(!state.request(Begin));
+        assert!(!state.request(Size(900, 700)));
+        assert!(!state.request(Size(960, 1040)));
+        assert!(state.request(End));
+        assert!(!state.request(End));
+        assert!(!state.request(Size(960, 1040)));
+        assert!(state.request(Size(800, 600)));
+    }
+
+    #[test]
+    fn sync_resize_opt_out_and_reentrant_paint() {
+        use ResizeEvent::{Begin, End, Size};
+        let mut off = ResizeState::new((800, 600), Some(std::ffi::OsStr::new("0")));
+        for event in [Size(1600, 900), Begin, Size(800, 600), End] {
+            assert!(!off.request(event));
+        }
+        let mut state = ResizeState::new((800, 600), Some(std::ffi::OsStr::new("1")));
+        assert!(state.request(Size(1600, 900)));
+        state.busy = true;
+        assert!(!state.request(Size(1400, 900)));
+        state.busy = false;
+        assert!(!state.request(Size(1400, 900)));
+        assert!(state.request(Size(800, 600)));
+        state.enabled = false; // Destruction during a nested call.
+        assert!(!state.request(Size(1600, 900)));
+    }
 
     #[cfg(windows)]
     #[test]

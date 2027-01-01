@@ -26,7 +26,7 @@ pub const PACK_VERSION: u8 = 1;
 /// Byte length of the pack file header.
 pub const PACK_HEADER_LEN: usize = 16;
 /// Byte length of each record frame header (before the payload bytes).
-pub const FRAME_HEADER_LEN: usize = 44;
+pub const FRAME_HEADER_LEN: usize = ThumbLocation::HEADER_LEN;
 /// Default maximum pack file size before rotating (`256 MiB`).
 pub const DEFAULT_MAX_PACK_BYTES: u64 = 256 * 1024 * 1024;
 /// Maximum permitted payload byte length for a single pack record (`16 MiB`).
@@ -141,6 +141,19 @@ pub fn encode_frame_bytes(
     frame.extend_from_slice(&frame_hdr);
     frame.extend_from_slice(payload);
     Ok(frame)
+}
+
+/// The pack files of `tier` in `dir` and their sizes in bytes.
+pub fn list_packs(dir: &Path, tier: ThumbTier) -> io::Result<Vec<(PackId, u64)>> {
+    let mut packs = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        if let Some(id) = parse_pack_id_from_path(&entry.path(), tier) {
+            packs.push((id, entry.metadata()?.len()));
+        }
+    }
+    packs.sort_unstable();
+    Ok(packs)
 }
 
 /// Metadata recovered for a single valid record during [`scan_pack_records`].
@@ -291,11 +304,18 @@ impl PackWriter {
         self.current_offset
     }
 
-    fn rotate(&mut self) -> Result<(), ThumbError> {
+    /// Appends to a new pack file from now on.
+    pub fn rotate(&mut self) -> Result<(), ThumbError> {
+        self.start_after(self.current_pack_id)
+    }
+
+    /// Appends to a new pack file with a higher number than this and all others.
+    pub fn start_after(&mut self, last: PackId) -> Result<(), ThumbError> {
         self.file.flush()?;
         self.file.sync_data()?;
         let next_id = PackId(
             self.current_pack_id
+                .max(last)
                 .0
                 .checked_add(1)
                 .ok_or_else(|| io::Error::other("PackId exhausted"))?,
@@ -350,6 +370,9 @@ fn open_or_init_pack(
             }
             file.flush()?;
             file.sync_data()?;
+            // On Unix, the name of a new file is only safe once its folder is.
+            #[cfg(unix)]
+            File::open(dir)?.sync_all()?;
             return Ok((pack_id, file, PACK_HEADER_LEN as u64));
         }
 
@@ -494,6 +517,13 @@ impl PackReader {
             });
         }
         Ok(&frame[FRAME_HEADER_LEN..])
+    }
+
+    /// Closes pack files that were deleted, which take up space for as long as they are open.
+    pub fn close(&self, deleted: &[PackId]) {
+        if let Ok(mut handles) = self.handles.lock() {
+            handles.retain(|id, _| !deleted.contains(id));
+        }
     }
 
     fn handle_for(&self, pack_id: PackId) -> Result<Arc<File>, ThumbError> {

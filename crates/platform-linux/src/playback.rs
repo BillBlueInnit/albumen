@@ -61,6 +61,7 @@ pub struct Snapshot {
     pub position_ms: u64,
     pub duration_ms: Option<u64>,
     pub playing: bool,
+    pub rate_rejected: Option<f64>,
     pub ended: bool,
     pub frame: Option<Frame>,
 }
@@ -105,6 +106,9 @@ pub struct Player {
     opened: Option<Instant>,
     /// Movies can only be sought once their first picture is there.
     seek_to: Option<u64>,
+    // A flushing seek may briefly make the position unqueryable during release.
+    last_position: Option<u64>,
+    rate: f64,
     looping: bool,
     playing: bool,
     ended: bool,
@@ -183,6 +187,8 @@ impl Player {
             _file: file,
             opened: Some(Instant::now()),
             seek_to: None,
+            last_position: None,
+            rate: 1.,
             looping: false,
             playing: false,
             ended: false,
@@ -215,6 +221,41 @@ impl Player {
         Ok(())
     }
 
+    pub fn set_rate(&mut self, rate: f64) -> bool {
+        let Some(ms) = self
+            .time(self.pipeline.api.query_position)
+            .or(self.last_position)
+        else {
+            return false;
+        };
+        if self.seek_at(ms, rate) {
+            self.last_position = Some(ms);
+            self.rate = rate;
+            true
+        } else {
+            false
+        }
+    }
+
+    // Seek to a time in nanoseconds with SET start and unchanged stop.
+    // Keeping the rate on subsequent seeks also preserves it across loops.
+    fn seek_at(&self, ms: u64, rate: f64) -> bool {
+        let position = i64::try_from(ms.saturating_mul(1_000_000)).unwrap_or(i64::MAX);
+        // SAFETY: a live pipeline and the documented GstSeekType values.
+        unsafe {
+            (self.pipeline.api.seek)(
+                self.pipeline.ptr(),
+                rate,
+                FORMAT_TIME,
+                SEEK_FLUSH_ACCURATE,
+                1,
+                position,
+                0,
+                -1,
+            ) != 0
+        }
+    }
+
     pub fn set_volume(&mut self, volume: f64) -> Result<()> {
         let volume = if volume.is_finite() { volume } else { 0. };
         self.set(c"volume", &format!("{:.3}", volume.clamp(0., 1.)))
@@ -242,10 +283,12 @@ impl Player {
             return Err(PlaybackError::Decode);
         }
         let api = self.pipeline.api;
+        self.last_position = self.time(api.query_position).or(self.last_position);
         Ok(Snapshot {
-            position_ms: self.time(api.query_position).unwrap_or_default(),
+            position_ms: self.last_position.unwrap_or_default(),
             duration_ms: self.time(api.query_duration).filter(|&ms| ms > 0),
             playing: self.playing,
+            rate_rejected: None,
             ended: self.ended,
             frame,
         })
@@ -281,18 +324,11 @@ impl Player {
     fn seek_if_ready(&mut self) {
         let Some(ms) = self.seek_to else { return };
         let api = self.pipeline.api;
-        let position = i64::try_from(ms.saturating_mul(1_000_000)).unwrap_or(i64::MAX);
         // SAFETY: the pipeline is live, null results are allowed, and it does not wait.
         let is_done = unsafe {
             (api.element_get_state)(self.pipeline.ptr(), null_mut(), null_mut(), 0)
                 == STATE_CHANGE_SUCCESS
-                && (api.seek_simple)(
-                    self.pipeline.ptr(),
-                    FORMAT_TIME,
-                    SEEK_FLUSH_ACCURATE,
-                    position,
-                ) != 0
-        };
+        } && self.seek_at(ms, self.rate);
         if is_done {
             self.seek_to = None;
         }
@@ -490,7 +526,7 @@ struct Api {
     element_get_bus: GetObject,
     element_set_state: unsafe extern "C" fn(*mut c_void, c_int) -> c_int,
     element_get_state: unsafe extern "C" fn(*mut c_void, *mut c_int, *mut c_int, u64) -> c_int,
-    seek_simple: unsafe extern "C" fn(*mut c_void, c_int, c_int, i64) -> c_int,
+    seek: unsafe extern "C" fn(*mut c_void, f64, c_int, c_int, c_int, i64, c_int, i64) -> c_int,
     query_position: QueryTime,
     query_duration: QueryTime,
     bus_pop: unsafe extern "C" fn(*mut c_void, c_int) -> *mut Message,
@@ -543,7 +579,7 @@ impl Api {
             element_get_bus: symbol!(core, b"gst_element_get_bus\0"),
             element_set_state: symbol!(core, b"gst_element_set_state\0"),
             element_get_state: symbol!(core, b"gst_element_get_state\0"),
-            seek_simple: symbol!(core, b"gst_element_seek_simple\0"),
+            seek: symbol!(core, b"gst_element_seek\0"),
             query_position: symbol!(core, b"gst_element_query_position\0"),
             query_duration: symbol!(core, b"gst_element_query_duration\0"),
             bus_pop: symbol!(core, b"gst_bus_pop_filtered\0"),
@@ -760,6 +796,10 @@ mod tests {
             );
 
             player.pause().unwrap();
+            for speed in [0.5, 0.75, 1., 1.25, 1.5, 2., 3., 1.25, 1.] {
+                assert!(player.set_rate(speed), "seekable fixture at {speed}×");
+                assert!(!player.poll().unwrap().playing);
+            }
             player.seek(1500).unwrap();
             wait(&mut player, |state| state.frame.is_some());
             let there = wait(&mut player, |state| state.position_ms >= 1450);

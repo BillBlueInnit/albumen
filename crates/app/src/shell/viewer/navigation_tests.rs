@@ -102,7 +102,15 @@ fn numbered_photos_stay_in_order_through_bursts_reversals_and_refresh() {
     check(5);
     advance(600);
     check(5);
-    assert_eq!(trace, [1, 3, 4, 5, 4, 5, 7, 8, 9, 9, 8, 7, 5, 7, 3, 8, 8]);
+    // Photos that fly past faster than the screen shows them, and not past the last one.
+    for (by, at) in [(-3, 2), (9, 6), (2, 6)] {
+        state.invoke_go(by);
+        check(at);
+    }
+    assert_eq!(
+        trace,
+        [1, 3, 4, 5, 4, 5, 7, 8, 9, 9, 8, 7, 5, 7, 3, 8, 8, 4, 9, 9]
+    );
     AppShell::close();
 }
 
@@ -217,6 +225,121 @@ fn a_flick_lets_photos_fly_past_until_they_slow_down_or_are_held() {
     AppShell::close();
 }
 
+/// Edits that were not saved can keep the photo open.
+#[test]
+fn a_strip_that_may_not_go_on_does_not_roll() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let (ui, _) = setup(window, UiLocale::En);
+    let state = ui.global::<ViewerState>();
+    state.set_open(true);
+    state.set_has_strip(true);
+    state.set_strip_first(-60);
+    state.set_strip_last(60);
+    let asked = std::rc::Rc::new(Cell::new(0));
+    let calls = asked.clone();
+    state.on_skim_to(move |_| calls.set(calls.get() + 1));
+    advance(500);
+    state.set_fling(40.);
+    state.set_fling_count(state.get_fling_count() + 1);
+    (0..100).for_each(|_| advance(16));
+    assert_eq!(asked.get(), 1);
+    AppShell::close();
+}
+
+/// The window does not wait for the histogram, and one that comes too late belongs to nothing.
+#[test]
+fn a_histogram_is_drawn_elsewhere_and_only_for_the_photo_that_is_shown() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let (ui, _) = setup(window, UiLocale::En);
+    let state = ui.global::<ViewerState>();
+    let meta = ui.global::<crate::MetaState>();
+    let pixels = |value: u8| {
+        SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
+            &[value, value, value, 255].repeat(16),
+            4,
+            4,
+        )
+    };
+    let show = |pixels: &SharedPixelBuffer<Rgba8Pixel>| {
+        let image = Image::from_rgba8_premultiplied(pixels.clone());
+        with_shell(|shell| {
+            let snapshot = ViewerSnapshot::new(&shell.viewer.borrow());
+            snapshot.push_result(&ui, Ok(image), UiLocale::En);
+        });
+    };
+    let drawn = |pixels: &SharedPixelBuffer<Rgba8Pixel>| {
+        let plot = super::super::editor::plot(histogram(pixels.as_bytes()).as_ref());
+        assert!(plot.has_data);
+        with_shell(|shell| shell.histogram_drawn(pixels, plot.clone()));
+        plot
+    };
+    let (dark, light) = (pixels(20), pixels(230));
+    show(&dark);
+    state.invoke_toggle_info();
+    assert!(state.get_info_open());
+    assert!(
+        !meta.get_plot().has_data,
+        "opening the panel has to wait for it"
+    );
+    let plot = drawn(&dark);
+    assert_eq!(meta.get_plot(), plot);
+    // Going on quickly, the one of the photo before arrives last.
+    show(&light);
+    let plot = drawn(&light);
+    let _ = drawn(&dark);
+    assert_eq!(meta.get_plot(), plot);
+    // With the panel closed, nothing is left for the next time it opens.
+    state.invoke_toggle_info();
+    show(&dark);
+    assert!(!meta.get_plot().has_data);
+    AppShell::close();
+}
+
+/// A screen with 320 pictures per second and one that only gets 30 show the same movement.
+#[test]
+fn a_fling_goes_as_far_and_as_fast_on_every_screen() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let (ui, _) = setup(window.clone(), UiLocale::En);
+    let state = ui.global::<ViewerState>();
+    state.set_open(true);
+    state.set_has_prev(true);
+    state.set_has_next(true);
+    state.set_strip_first(-60);
+    state.set_strip_last(60);
+    let weak = ui.as_weak();
+    state.on_go(move |by| {
+        let ui = weak.unwrap();
+        let state = ui.global::<ViewerState>();
+        state.set_strip_place(state.get_strip_place() + by);
+    });
+    let weak = ui.as_weak();
+    state.on_skim_to(move |at| weak.unwrap().global::<ViewerState>().set_strip_place(at));
+    for has_strip in [true, false] {
+        state.set_has_strip(has_strip);
+        let places = [3, 8, 16, 33].map(|step| {
+            state.set_strip_place(0);
+            advance(500);
+            state.set_fling(40.);
+            state.set_fling_count(state.get_fling_count() + 1);
+            advance(0);
+            let after = |ms: u64| {
+                (0..ms / step).for_each(|_| advance(step));
+                state.get_strip_place()
+            };
+            [after(198), after(297), after(3_000)]
+        });
+        let [_, _, end] = places[0];
+        assert!((16..=19).contains(&end), "{places:?}");
+        for other in places {
+            assert_eq!(other[2], end, "{has_strip}: {places:?}");
+            for (was, is) in places[0].iter().zip(other) {
+                assert!((was - is).abs() <= 1, "{has_strip}: {places:?}");
+            }
+        }
+    }
+    AppShell::close();
+}
+
 /// The next photo pushes the open one out. Both move together, and nothing gets darker.
 #[test]
 fn going_on_pushes_the_open_photo_out() {
@@ -284,7 +407,45 @@ fn going_on_pushes_the_open_photo_out() {
         assert_eq!(arrived[28], 800, "{arrived:?}");
         assert!(!state.get_has_leaving(), "nothing is kept");
     }
-    // Photos that follow each other too quickly change without moving.
+    // No decoded successor yet. Keep the outgoing layer until a frame arrives.
+    state.set_fast_page(true);
+    let leaving = Leaving::of(&ui);
+    super::clear_image(&ui);
+    leaving.push_out(&ui, 1);
+    draw(&window);
+    advance(180);
+    assert_eq!(widths(31).0, 800);
+    show(green);
+    draw(&window);
+    advance(22);
+    let (a, b, _, _) = widths(32);
+    assert!(a > 0 && b > 0 && a + b >= 775, "{a}, {b}");
+    for _ in 0..8 {
+        Leaving::of(&ui).push_out(&ui, 1);
+        assert!(ui.get_page_offset().abs() <= 1.5);
+    }
+    let leaving = Leaving::of(&ui);
+    show(red);
+    leaving.push_out(&ui, -1);
+    for step in 33..47 {
+        advance(16);
+        let (a, b, _, _) = widths(step);
+        assert!(a + b >= 775, "{step}: {a} {b}");
+    }
+    assert_eq!(widths(47).0, 800);
+    // The trailing edge cannot go blank when another page is requested
+    // partway through a transition, in either direction.
+    for (i, by) in [1, 1, 1, -1, -1, 1].into_iter().enumerate() {
+        let leaving = Leaving::of(&ui);
+        show(if i % 2 == 0 { green } else { red });
+        leaving.push_out(&ui, by);
+        for frame in 0..4 {
+            advance(14);
+            let (a, b, _, _) = widths(50 + i * 4 + frame);
+            assert!(a + b >= 774, "turn {i}, frame {frame}: {a} {b}");
+        }
+    }
+    // An explicit zero step still switches immediately.
     let leaving = Leaving::of(&ui);
     show(green);
     leaving.push_out(&ui, 0);

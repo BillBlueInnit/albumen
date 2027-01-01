@@ -15,18 +15,20 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use albumen_db::{DbError, DbWriteCmd, DbWriterHandle, IndexDb, IndexReader, LibraryDb};
 use albumen_decode::DecoderRegistry;
 use albumen_jobs::{JobsError, PoisonJournal, PoisonKey, compact_journal, read_unmatched_begins};
-use albumen_model::{FileId, FileStatus, ThumbTier, VolumeId};
+use albumen_model::{FileId, FileStatus, PackId, ThumbTier, VolumeId};
 use albumen_scan::ScanError;
-use albumen_thumb::{DEFAULT_MAX_PACK_BYTES, PackReader, PackWriter, ThumbError};
+use albumen_thumb::{DEFAULT_MAX_PACK_BYTES, PackReader, PackWriter, ThumbError, pack_filename};
 use thiserror::Error;
 
 mod build;
 mod index;
 mod read;
+pub(crate) mod tidy;
 
-pub(crate) use build::{BuildCounts, Pace};
+pub(crate) use build::{BuildCounts, Pace, step_aside};
 pub use index::ScanScope;
-use read::ReadContext;
+pub(crate) use read::clear_missing_codecs;
+use read::{KnownPictures, ReadContext};
 
 const DEFAULT_MAX_DECODE_PIXELS: u64 = 256_000_000;
 const DB_PAGE_SIZE: usize = 512;
@@ -215,14 +217,20 @@ impl HeadlessEngine {
         let writer = DbWriterHandle::spawn(index_db)?;
 
         let thumbs_dir = config.paths.thumbs_dir();
+        let last_pack = reader.last_grid_pack()?;
+        let mut packs = PackWriter::open(&thumbs_dir, ThumbTier::Grid, DEFAULT_MAX_PACK_BYTES)?;
         if index_was_rebuilt {
-            remove_unreferenced_packs(&thumbs_dir);
+            // Whoever still has an old pack open must not take it for a new one.
+            packs.rotate()?;
+            remove_packs_before(&thumbs_dir, packs.current_pack_id());
+        } else if let Some((last, end)) = last_pack
+            && (last, end) > (packs.current_pack_id(), packs.current_offset())
+        {
+            // The end of the packs is lost. New thumbnails must not take the place of those that
+            // the index still knows, or photos would show the pictures of others.
+            packs.start_after(last)?;
         }
-        let grid_writer = Arc::new(Mutex::new(PackWriter::open(
-            &thumbs_dir,
-            ThumbTier::Grid,
-            DEFAULT_MAX_PACK_BYTES,
-        )?));
+        let grid_writer = Arc::new(Mutex::new(packs));
         let grid_reader = PackReader::new(&thumbs_dir, ThumbTier::Grid);
         let prev_reader = PackReader::new(&thumbs_dir, ThumbTier::Preview);
 
@@ -254,7 +262,9 @@ impl HeadlessEngine {
             full: full_rescan,
             ..ScanScope::default()
         };
-        let indexed = self.index_root(root, &scope, &stop, &albumen_scan::PlatformDirReader)?;
+        let rules = albumen_scan::ScanRules::default();
+        let reader = &albumen_scan::PlatformDirReader;
+        let indexed = self.index_root(root, &scope, &stop, (reader, &rules))?;
         let volume_id = indexed.volume_id;
         let stats = indexed.stats;
         let counts = if build_thumbs {
@@ -311,13 +321,15 @@ impl HeadlessEngine {
         Ok(query(&library)?)
     }
 
-    fn read_context(&self) -> ReadContext {
-        ReadContext {
+    fn read_context(&self) -> Result<ReadContext, EngineError> {
+        let index = albumen_db::open_index_reader(&self.config.paths.index_db_path())?;
+        Ok(ReadContext {
+            known: Arc::new(KnownPictures::new(index)),
             decoders: Arc::clone(&self.decoders),
             journal: Arc::clone(&self.poison_journal),
             packs: Arc::clone(&self.grid_writer),
             max_pixels: self.config.max_decode_pixels,
-        }
+        })
     }
 
     /// Marks an unmounted/unreachable volume offline in `index.db`
@@ -471,11 +483,12 @@ pub(crate) fn valid_rel_path(rel_path: &str) -> bool {
         })
 }
 
-/// A rebuilt index refers to no thumbnail, so the old ones would only take up space.
-fn remove_unreferenced_packs(dir: &Path) {
+/// Without an index, nothing refers to the packs that were there.
+fn remove_packs_before(dir: &Path, first: PackId) {
     for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
         let path = entry.path();
-        if path.extension().is_some_and(|ext| ext == "pack") {
+        let is_first = path.ends_with(pack_filename(ThumbTier::Grid, first));
+        if !is_first && path.extension().is_some_and(|ext| ext == "pack") {
             let _ = fs::remove_file(path);
         }
     }

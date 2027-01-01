@@ -22,6 +22,7 @@ use crate::controllers::grid::image_from_pixels;
 use crate::format::{UiLocale, format_count_number, format_item_count};
 use crate::{
     AppView, AppWindow, CardItem, GridState, Library, LibraryDialog, NavItem, PeriodLevel,
+    SearchState,
 };
 
 /// Covers that stay loaded. More than any page shows at once.
@@ -33,6 +34,8 @@ const MAX_HISTORY: usize = 50;
 /// How long after the last picture arrived, or another page was opened, memory is given
 /// back. Going back and forth within this time is as quick as ever.
 const REST_AFTER: Duration = Duration::from_secs(2);
+/// After this long on another page, the pictures of the last one go too.
+const FORGET_AFTER: Duration = Duration::from_secs(300);
 /// Folders in the row above the photos. No window is wide enough for more.
 const MAX_FOLDER_CHIPS: usize = 30;
 /// Subfolders in the navigation. The page of the folder offers all of them.
@@ -250,8 +253,6 @@ impl AppShell {
     /// Opens the folder `level` steps below the overview of all folders.
     fn open_crumb(&self, level: i32) {
         let Some((root, dir)) = self.browse.folder() else {
-            // The only level above an album.
-            self.open_view(self.browse.view());
             return;
         };
         // The overview is missing from the path if there is only one folder.
@@ -342,6 +343,7 @@ impl AppShell {
             .map_or_else(Vec::new, |(root, dir)| grid.subfolders(*root, dir));
         let photos = grid.item_count();
         let favorites = grid.favorites_count();
+        let highest_rating = grid.highest_rating();
         let view = self.browse.view();
         // Without photos there is nothing to sum up.
         let level = match self.browse.spot.borrow().level {
@@ -382,6 +384,7 @@ impl AppShell {
             favorites,
             title: self.title(&albums, &roots, folder.as_ref()),
             crumbs: self.crumbs(&roots, folder.as_ref()),
+            highest_rating,
         };
         if view == AppView::Folders && self.browse.folder_count.get().is_none() {
             let count = self.count_folders();
@@ -422,8 +425,13 @@ impl AppShell {
             return;
         };
         if let Ok(mut grid) = self.grid.try_borrow_mut() {
-            grid.rest(!ui.global::<Library>().get_shows_grid());
+            grid.rest(false);
         }
+        self.browse
+            .rest
+            .start(TimerMode::SingleShot, FORGET_AFTER, || {
+                with_shell(AppShell::forget_hidden);
+            });
         // The review of duplicates refers to its pictures through the same map.
         if self.browse.view() != AppView::Duplicates {
             self.release_duplicates(&ui);
@@ -432,6 +440,17 @@ impl AppShell {
             covers.retain(|id, _| targets.iter().any(|(_, cover)| *cover == Some(*id)));
         }
         self.strip.rest();
+        return_unused_memory();
+    }
+
+    fn forget_hidden(&self) {
+        let is_shown = |ui: &AppWindow| ui.global::<Library>().get_shows_grid();
+        if self.ui.upgrade().is_none_or(|ui| is_shown(&ui)) {
+            return;
+        }
+        if let Ok(mut grid) = self.grid.try_borrow_mut() {
+            grid.rest(true);
+        }
         return_unused_memory();
     }
 
@@ -463,12 +482,11 @@ impl AppShell {
         }
     }
 
-    /// Names of the folders above the open one, starting with the overview.
+    /// Names of the folders above the open one, starting with the overview. Albums have nothing
+    /// above them but the button that goes back.
     fn crumbs(&self, roots: &[FolderSummary], folder: Option<&(VolumeId, String)>) -> Vec<String> {
         let Some((root, dir)) = folder else {
-            let in_album = self.browse.album().is_some();
-            let albums = self.locale.get().pick("Albums", "相册").to_owned();
-            return in_album.then_some(albums).into_iter().collect();
+            return Vec::new();
         };
         let mut crumbs = Vec::new();
         if roots.len() != 1 {
@@ -521,6 +539,8 @@ impl AppShell {
         library.set_nav_albums(ModelRc::new(VecModel::from(nav_albums)));
         library.set_nav_folders(ModelRc::new(VecModel::from(nav_folders)));
         library.set_favorites_count(count_label(place.favorites).into());
+        ui.global::<SearchState>()
+            .set_highest_rating(place.highest_rating.into());
         library.set_title(place.title.into());
         library.set_crumbs(strings(place.crumbs));
         library.set_count_label(
@@ -541,7 +561,7 @@ impl AppShell {
             .borrow()
             .iter()
             .find(|a| Some(a.id) == selected)
-            .map(|a| a.path.to_string_lossy().into_owned())
+            .map(|a| crate::format::display_path(&a.path))
             .unwrap_or_default();
         library.set_album_path(selected_path.into());
         library.set_is_custom_album(self.browse.album().is_some());
@@ -809,7 +829,8 @@ impl AppShell {
                     .find(|a| a.id == id)
                     .cloned();
                 if let Some(album) = album
-                    && album.path.to_string_lossy() == library.get_rename_path().as_str()
+                    && crate::format::display_path(&album.path)
+                        == library.get_rename_path().as_str()
                 {
                     self.rename_folder_album(album, text.into());
                 }
@@ -827,8 +848,8 @@ impl AppShell {
         };
         if paths.data_dir.starts_with(&album.path) || paths.cache_dir.starts_with(&album.path) {
             self.set_status(self.locale.get().pick(
-                "This folder contains the library database.",
-                "此文件夹包含图库数据库，无法重命名。",
+                "This folder contains your library data and can’t be renamed",
+                "此文件夹包含图库数据，无法重命名",
             ));
             return;
         }
@@ -858,15 +879,15 @@ impl AppShell {
         let locale = self.locale.get();
         self.set_status(match error {
             EditError::InvalidName => {
-                locale.pick("Choose a valid folder name.", "请使用有效的文件夹名称。")
+                locale.pick("Enter a valid folder name", "请输入有效的文件夹名称")
             }
             EditError::NameTaken => locale.pick(
-                "A file or folder already has this name.",
-                "已有同名文件或文件夹。",
+                "A file or folder already has this name",
+                "已有同名文件或文件夹",
             ),
             EditError::Storage => locale.pick(
-                "Could not save. Check the drive and permissions.",
-                "无法保存，请检查驱动器和访问权限。",
+                "Couldn’t save. Check the drive and permissions.",
+                "无法保存，请检查磁盘和权限",
             ),
             EditError::Recovery => locale.pick(
                 "Folder renamed, but settings could not be saved. Add the new folder in Settings.",
@@ -886,10 +907,12 @@ impl AppShell {
                 move || show_in_folder(&path).is_ok(),
                 |shell, shown| {
                     if !shown {
-                        shell.set_status(shell.locale.get().pick(
-                            "The file manager could not be opened.",
-                            "无法打开文件管理器。",
-                        ));
+                        shell.set_status(
+                            shell
+                                .locale
+                                .get()
+                                .pick("Couldn’t open the file manager", "无法打开文件管理器"),
+                        );
                     }
                 },
             );
@@ -915,12 +938,12 @@ impl AppShell {
                 self.evict_recycled(&outcome.recycled);
                 match (zh, outcome.skipped) {
                     (true, 0) => format!("已将 {count}移到回收站"),
-                    (false, 0) => format!("{count} moved to the recycle bin"),
+                    (false, 0) => format!("{count} moved to the Recycle Bin"),
                     (true, skipped) => {
                         format!("已将 {count}移到回收站，另有 {skipped} 项无法移动")
                     }
                     (false, skipped) => {
-                        format!("{count} moved to the recycle bin, {skipped} could not be moved")
+                        format!("{count} moved to the Recycle Bin, {skipped} could not be moved")
                     }
                 }
             }
@@ -938,6 +961,7 @@ struct Place {
     favorites: usize,
     title: String,
     crumbs: Vec<String>,
+    highest_rating: i8,
 }
 
 /// Whether `dir` is `folder` or somewhere below it. The root contains everything.

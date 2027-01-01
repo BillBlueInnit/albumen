@@ -140,6 +140,8 @@ export component IconButton inherits Pressable {
     in property <bool> glass;
     in property <bool> round;
     in property <bool> tip-above;
+    // On glass: there is nothing to do right now, but the button keeps its place.
+    in property <bool> dimmed;
 
     name: root.label;
     accessible-checkable: root.checkable;
@@ -164,6 +166,7 @@ export component IconButton inherits Pressable {
         name: root.icon;
         // Above a photo, buttons are only disabled while they fade out with the viewer.
         ink: !root.is-enabled && !root.glass ? Theme.text-disabled
+            : root.dimmed ? Theme.glass-ink-dimmed
             : root.glass ? (root.hovered && Theme.high-contrast ? Theme.text-on-hover : Theme.glass-ink)
             : root.hovered || root.active ? (Theme.high-contrast ? Theme.text-on-hover : root.tint) : root.tint;
     }

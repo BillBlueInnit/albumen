@@ -20,6 +20,7 @@ use crate::viewer::{VIEWER_POISON_SCOPE, is_video, load_poisoned_keys, poison_ke
 pub enum VideoCommand {
     Playing(bool),
     Seek(u64),
+    Rate(f64),
     Volume(f64),
     Muted(bool),
     Looping(bool),
@@ -29,6 +30,7 @@ pub enum VideoCommand {
 struct Commands {
     playing: Option<bool>,
     seek: Option<u64>,
+    rate: Option<f64>,
     volume: Option<f64>,
     muted: Option<bool>,
     looping: Option<bool>,
@@ -38,6 +40,8 @@ impl Commands {
     fn push(&mut self, command: VideoCommand) {
         match command {
             VideoCommand::Playing(value) => self.playing = Some(value),
+            VideoCommand::Rate(v) if (0.5..=3.).contains(&v) => self.rate = Some(v),
+            VideoCommand::Rate(_) => {}
             VideoCommand::Seek(ms) => self.seek = Some(ms),
             VideoCommand::Volume(v) if v.is_finite() => self.volume = Some(v.clamp(0., 1.)),
             VideoCommand::Volume(_) => {}
@@ -242,6 +246,7 @@ fn run_session(
     let mut player = open_video(path, *part)?;
     let mut settle_until = Instant::now();
     let mut last = None;
+    let mut rate_rejected = None;
     loop {
         let commands = {
             let mut state = shared.lock().expect("video mailbox");
@@ -255,8 +260,16 @@ fn run_session(
         if commands.seek.is_some() || commands.playing.is_some() {
             settle_until = Instant::now() + Duration::from_millis(750);
         }
+        if let Some(rate) = commands.rate {
+            rate_rejected = (!player.set_rate(rate)).then_some(rate);
+            if rate_rejected.is_some() {
+                player.set_rate(1.);
+            }
+            settle_until = Instant::now() + Duration::from_millis(750);
+        }
         commands.apply(player.as_mut())?;
-        let state = player.poll()?;
+        let mut state = player.poll()?;
+        state.rate_rejected = state.rate_rejected.or(rate_rejected);
         if state.frame.is_some()
             && let Some(guard) = guard.take()
         {
@@ -264,7 +277,13 @@ fn run_session(
         }
         let ended = state.ended;
         let active = state.playing && !ended;
-        let stamp = (state.position_ms / 100, state.duration_ms, active, ended);
+        let stamp = (
+            state.position_ms / 100,
+            state.duration_ms,
+            active,
+            ended,
+            state.rate_rejected,
+        );
         if state.frame.is_some() || last != Some(stamp) {
             last = Some(stamp);
             if shared.lock().expect("video mailbox").publish(Ok(state)) {
@@ -378,11 +397,16 @@ mod tests {
         for ms in 0..1000 {
             m.commands.push(VideoCommand::Seek(ms));
         }
+        for rate in [0.5, 0.75, 1., 1.25, 1.5, 2., 3., -1., f64::NAN] {
+            m.commands.push(VideoCommand::Rate(rate));
+        }
+        assert_eq!(m.commands.rate, Some(3.));
         m.commands.push(VideoCommand::Volume(1.5));
         m.commands.push(VideoCommand::Volume(f64::NAN));
         assert_eq!(m.commands.seek, Some(999));
         assert_eq!(m.commands.volume, Some(1.));
         m.replace(None);
+        assert!(m.commands.rate.is_none());
         assert!(m.commands.seek.is_none() && m.commands.volume.is_none());
     }
 }

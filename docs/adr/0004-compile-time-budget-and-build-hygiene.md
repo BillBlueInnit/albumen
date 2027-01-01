@@ -27,7 +27,7 @@ Slow Rust compile times kill solo-project momentum. In desktop media apps, four 
    - `[profile.dev.package."*"]`: `opt-level = 2`, `debug = false` (compile third-party decoders once with SIMD speed so debug builds stay usable without slowing incremental edits to our crates).
    - Keep `lto = "fat"` and `codegen-units = 1` strictly in `[profile.release]` (CI), and provide `[profile.release-fast]` (`lto = false`, `incremental = true`) for local profiling.
    - Use `opt-level = "z"` by default in release builds. Give the thumbnail and decode crates, JPEG codecs and BLAKE3 `opt-level = 3` so the compiler can vectorize their hot loops. The overrides also affect benchmark binaries in those packages. Check the result from a size-optimized caller with `cargo run --release --locked -p albumen-core-api --example gate2_cli -- scan <photos> --thumbs --data <data> --cache <cache>` using a fresh temporary library for each run.
-   - Before expanding the overrides, compare the same inputs and toolchain with `--release`, then check the executable and ZIP against the [release limits](../RELEASE.md). Use `release-fast` for iteration only.
+   - Before expanding the overrides, compare the same inputs and toolchain with `--release`, then check the executable and ZIP against the [recommended sizes](../RELEASE.md). Use `release-fast` for iteration only.
 5. **Macro & Generic Discipline:** No `tokio`, no `sqlx`/`diesel`, minimal `serde` derives at crate boundaries, concrete types (not generics) on `core-api` public functions, and minimal `windows` feature list isolated inside `crates/platform-win`.
 6. **Local Environment Recommendation:** Keep workspace and `target/` on a Windows 11 **Dev Drive (ReFS)** so Microsoft Defender uses asynchronous performance mode.
 

@@ -138,8 +138,8 @@ fn desktop_entry(exe: &Path) -> io::Result<String> {
          Name=Albumen\n\
          GenericName=Photo Library\n\
          GenericName[zh_CN]=照片图库\n\
-         Comment=Browse photos and view images\n\
-         Comment[zh_CN]=浏览照片与查看图片\n\
+         Comment=Browse and view photos\n\
+         Comment[zh_CN]=浏览和查看照片\n\
          Icon={APP_ID}\n\
          TryExec={}\n\
          Exec={} %f\n\

@@ -330,6 +330,12 @@ impl AppChrome {
         };
         keep();
         chrome.set_on_focus(keep);
+        #[cfg(windows)]
+        chrome.set_on_activation(|active| {
+            let _ = slint::invoke_from_event_loop(move || {
+                crate::shell::with_shell(|shell| shell.activation_changed(active));
+            });
+        });
         *self.live_chrome.borrow_mut() = Some(chrome);
         status
     }

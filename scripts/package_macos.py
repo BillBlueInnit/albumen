@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import tempfile
 
+# A guide and not a limit, see "Recommended sizes" in docs/RELEASE.md.
 LIMIT = 30_000_000
 # Only parts of the system itself may be loaded.
 SYSTEM = ("/usr/lib/", "/System/Library/")
@@ -59,7 +60,7 @@ def package(version, binary, out):
         run("ditto", "-c", "-k", "--keepParent", "--norsrc", str(app), str(out / f"{base}.zip"))
     packed = (out / f"{base}.zip").stat().st_size
     if size > LIMIT:
-        print(f"::warning::The macOS program has {size} bytes, more than {LIMIT}.")
+        print(f"::notice::The macOS program has {size} bytes, more than the recommended {LIMIT}.")
     summary = "\n".join([f"### macOS arm64 · {version}", "", "| File | Bytes |", "|---|---:|",
                          f"| albumen | {size:,} |", f"| {base}.zip | {packed:,} |", ""])
     print(summary)

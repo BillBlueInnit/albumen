@@ -10,7 +10,8 @@ import tomllib
 import zipfile
 
 TARGETS = {"x64": ("x86_64", 0x8664), "arm64": ("aarch64", 0xAA64), "x86": ("i686", 0x014C)}
-LIMITS = {"exe": 20_000_000, "zip": 10_000_000}
+# A guide and not a limit, see "Recommended sizes" in docs/RELEASE.md.
+RECOMMENDED = {"exe": 20_000_000, "zip": 10_000_000}
 
 
 def inspect_pe(image, expected):
@@ -84,22 +85,22 @@ def package(arch, version, out, debug):
     # Symbols and measurements are for us, so they stay out of the release.
     archive(debug / f"{base}-pdb.zip", [folder / "albumen.pdb"])
     sizes = {"exe": len(image), "zip": portable.stat().st_size}
-    excess = {k: max(0, v - LIMITS[k]) for k, v in sizes.items()}
+    excess = {k: max(0, v - RECOMMENDED[k]) for k, v in sizes.items()}
     report = dict(arch=arch, version=version, profile="release", bytes=sizes,
-                  targets=LIMITS, excess_bytes=excess, pe_sections=sections, imports=imports,
+                  recommended=RECOMMENDED, excess_bytes=excess, pe_sections=sections, imports=imports,
                   exe_sha256=hashlib.sha256(image).hexdigest(),
                   zip_sha256=hashlib.sha256(portable.read_bytes()).hexdigest())
     (debug / f"{base}-sizes.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-    lines = [f"### Windows {arch} · {version}", "", "| Asset | Bytes | Target (bytes) | Excess (bytes) |",
+    lines = [f"### Windows {arch} · {version}", "", "| Asset | Bytes | Recommended (bytes) | Above (bytes) |",
              "|---|---:|---:|---:|"]
     for key, size in sizes.items():
-        lines.append(f"| {key.upper()} | {size:,} | {LIMITS[key]:,} | {excess[key]:,} |")
+        lines.append(f"| {key.upper()} | {size:,} | {RECOMMENDED[key]:,} | {excess[key]:,} |")
     lines += ["", "Largest PE sections by raw bytes", ""]
     for name, size in sorted(sections.items(), key=lambda x: -x[1])[:3]:
         lines.append(f"- {name}  {size:,}")
     if any(excess.values()):
-        lines += ["", "**Over target.** Investigate the dependency graph and resources before sign-off."]
-        print(f"::warning::Windows {arch} exceeds the size target. EXE {sizes['exe']} bytes, ZIP {sizes['zip']} bytes.")
+        lines += ["", "Above the recommended size, which is fine if there is a reason for it."]
+        print(f"::notice::Windows {arch} is above the recommended size. EXE {sizes['exe']} bytes, ZIP {sizes['zip']} bytes.")
     summary = "\n".join(lines) + "\n"
     print(summary)
     if "GITHUB_STEP_SUMMARY" in os.environ:

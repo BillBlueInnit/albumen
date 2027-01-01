@@ -505,14 +505,81 @@ pub fn detail_source(
 }
 
 fn target_for_size(w: u32, h: u32, short_edge: Option<u32>, upload: bool) -> (u32, u32) {
+    target_for_limit(w, h, short_edge, upload.then(texture_edge))
+}
+
+fn target_for_limit(w: u32, h: u32, short_edge: Option<u32>, max_edge: Option<u32>) -> (u32, u32) {
     let has = w.min(h);
     let edge = short_edge.map_or(has, |edge| edge_to_keep(edge, has));
     let target = cover_size(w, h, edge);
-    if upload {
-        bounded(target, texture_edge())
-    } else {
-        target
+    match max_edge {
+        Some(limit) => bounded(target, limit),
+        None => target,
     }
+}
+
+#[derive(Clone, Copy)]
+struct ViewerResizeSpec {
+    short_edge: Option<u32>,
+    max_edge: Option<u32>,
+}
+
+thread_local! {
+    static VIEWER_RESIZE_SPEC: std::cell::Cell<Option<ViewerResizeSpec>> =
+        const { std::cell::Cell::new(None) };
+}
+
+struct ResizeSpecGuard(Option<ViewerResizeSpec>);
+
+impl ResizeSpecGuard {
+    fn enter(short_edge: Option<u32>, upload: bool) -> Self {
+        let spec = ViewerResizeSpec {
+            short_edge,
+            max_edge: upload.then(texture_edge),
+        };
+        Self(VIEWER_RESIZE_SPEC.with(|cell| cell.replace(Some(spec))))
+    }
+}
+
+impl Drop for ResizeSpecGuard {
+    fn drop(&mut self) {
+        VIEWER_RESIZE_SPEC.with(|cell| cell.set(self.0));
+    }
+}
+
+/// Resizes borrowed native decoder rows (`libheif` HEIF/AVIF) straight into the
+/// viewer target buffer so no extra full-resolution Rust frame is allocated.
+fn viewer_from_rows<'a>(
+    size: (u32, u32),
+    read: &dyn Fn(usize) -> &'a [u8],
+) -> Option<(u32, u32, Vec<u8>)> {
+    let spec = VIEWER_RESIZE_SPEC.with(std::cell::Cell::get)?;
+    if size.0 == 0 || size.1 == 0 {
+        return None;
+    }
+    let target = target_for_limit(size.0, size.1, spec.short_edge, spec.max_edge);
+    if target == size || target.0 > size.0 || target.1 > size.1 {
+        return None;
+    }
+    let len = (target.0 as usize)
+        .checked_mul(target.1 as usize)
+        .and_then(|px| px.checked_mul(4))?;
+    let mut out = vec![0u8; len];
+    let mut scaler = AreaDownscaler::new(size, target).ok()?;
+    for y in 0..size.1 as usize {
+        scaler.push_rgba_row(read(y), false, &mut out);
+    }
+    Some((target.0, target.1, out))
+}
+
+fn decode_with_viewer_resize(
+    registry: &DecoderRegistry,
+    req: &DecodeRequest,
+    short_edge: Option<u32>,
+    upload: bool,
+) -> Result<albumen_decode::DecodedImage, albumen_decode::DecodeError> {
+    let _guard = ResizeSpecGuard::enter(short_edge, upload);
+    registry.decode_with_resize(req, viewer_from_rows)
 }
 
 fn finalize_target<T: RgbaTarget>(
@@ -692,7 +759,8 @@ fn open_pixels_into<T: RgbaTarget>(
         }
         _ => {
             let registry = DecoderRegistry::default_registry();
-            let decoded = registry.decode(&req).map_err(map_err)?;
+            let decoded =
+                decode_with_viewer_resize(&registry, &req, short_edge, true).map_err(map_err)?;
             if cancelled() {
                 return Ok(None);
             }
@@ -904,7 +972,8 @@ fn open_pixels(
     }
 
     let registry = DecoderRegistry::default_registry();
-    let decoded = registry.decode(&req).map_err(map_err)?;
+    let decoded =
+        decode_with_viewer_resize(&registry, &req, short_edge, upload).map_err(map_err)?;
     drop(req);
     let size = (decoded.width, decoded.height);
     let target = target_for_size(size.0, size.1, short_edge, upload);
@@ -1724,5 +1793,95 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn viewer_uses_decode_with_resize_and_matches_downscale_rgba() {
+        use albumen_decode::{DecodeError, DecodedImage, Decoder, RgbaResizer};
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        struct SpyHeif {
+            w: u32,
+            h: u32,
+            pixels: Vec<u8>,
+            used_resize: Arc<AtomicBool>,
+            should_panic: bool,
+        }
+
+        impl Decoder for SpyHeif {
+            fn supports(&self, fmt: ImageFormat) -> bool {
+                matches!(fmt, ImageFormat::Heif | ImageFormat::Avif)
+            }
+
+            fn decode(&self, _req: &DecodeRequest) -> Result<DecodedImage, DecodeError> {
+                panic!("viewer must call decode_with_resize instead of decode");
+            }
+
+            fn decode_with_resize(
+                &self,
+                _req: &DecodeRequest,
+                resize: RgbaResizer,
+            ) -> Result<DecodedImage, DecodeError> {
+                self.used_resize.store(true, Ordering::Release);
+                if self.should_panic {
+                    panic!("simulated decoder panic");
+                }
+                let stride = self.w as usize * 4;
+                let (width, height, rgba) = resize((self.w, self.h), &|y| {
+                    &self.pixels[y * stride..(y + 1) * stride]
+                })
+                .expect("expected viewer resizer to downscale");
+                Ok(DecodedImage {
+                    width,
+                    height,
+                    source_size: (self.w, self.h),
+                    rgba,
+                    orientation: Orientation::IDENTITY,
+                    icc_profile: None,
+                    color_hint: ColorSpaceHint::Srgb,
+                })
+            }
+        }
+
+        let (w, h) = (800u32, 600u32);
+        let pixels: Vec<u8> = (0..w * h)
+            .flat_map(|i| {
+                let a = if (i % w) < 200 { 128 } else { 255 };
+                [(i * 7) as u8, (i * 13) as u8, (i * 29) as u8, a]
+            })
+            .collect();
+        let used = Arc::new(AtomicBool::new(false));
+        let mut reg = DecoderRegistry::new();
+        reg.register(Box::new(SpyHeif {
+            w,
+            h,
+            pixels: pixels.clone(),
+            used_resize: Arc::clone(&used),
+            should_panic: false,
+        }));
+        let req = DecodeRequest::from_bytes(Vec::new(), ImageFormat::Heif, 1_000_000);
+        let decoded = decode_with_viewer_resize(&reg, &req, Some(200), true).unwrap();
+        assert!(used.load(Ordering::Acquire));
+        let expected_size = target_for_size(w, h, Some(200), true);
+        assert_eq!((decoded.width, decoded.height), expected_size);
+        assert_eq!(decoded.source_size, (w, h));
+        let expected_px = downscale_rgba((w, h), &pixels, expected_size).unwrap();
+        assert_eq!(decoded.rgba, expected_px);
+        assert!(VIEWER_RESIZE_SPEC.with(std::cell::Cell::get).is_none());
+
+        // Panic inside decode_with_resize must restore thread-local resize spec.
+        let mut panic_reg = DecoderRegistry::new();
+        panic_reg.register(Box::new(SpyHeif {
+            w,
+            h,
+            pixels,
+            used_resize: Arc::new(AtomicBool::new(false)),
+            should_panic: true,
+        }));
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = decode_with_viewer_resize(&panic_reg, &req, Some(200), false);
+        }));
+        assert!(res.is_err());
+        assert!(VIEWER_RESIZE_SPEC.with(std::cell::Cell::get).is_none());
     }
 }

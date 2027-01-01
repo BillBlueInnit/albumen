@@ -15,11 +15,14 @@ export enum DesktopStyle { windows, gnome, plasma, mac }
 export global Theme {
     // What the desktop or the user wants.
     in-out property <bool> prefers-dark: false;
-    // An open photo covers the window. Like in every app for pictures, all that is above it
-    // is dark, unless its backdrop follows the theme.
+    // An open photo covers the window. Like in every app for pictures, all that is above it is
+    // dark, whatever its backdrop is, so that every piece of glass looks the same.
     in-out property <bool> above-photo: false;
-    out property <bool> dark: root.prefers-dark
-        || (root.above-photo && root.viewer-background != ViewerBackground.follow-theme);
+    // The editor writes on the backdrop itself. There, the colors follow a backdrop that follows
+    // the theme.
+    in-out property <bool> on-backdrop: false;
+    out property <bool> dark: root.prefers-dark || (root.above-photo
+        && !(root.on-backdrop && root.viewer-background == ViewerBackground.follow-theme));
     in-out property <bool> high-contrast: false;
     in-out property <DesktopStyle> style: DesktopStyle.windows;
     private property <bool> gnome: style == DesktopStyle.gnome;
@@ -48,11 +51,14 @@ export global Theme {
     // Surfaces from back to front: window, content, cards on the content, and popovers.
     // Windows: WinUI layer colors on Mica. GNOME: libadwaita. Plasma: Breeze. macOS: the
     // window, sidebar and grouped backgrounds of AppKit.
-    out property <color> window-background: high-contrast ? hc-window
-        : gnome ? (dark ? #2e2e32 : #ebebed)
-        : plasma ? (dark ? #202326 : #eff0f1)
-        : mac ? (dark ? #29292b : #ececee)
-        : dark ? #202020 : #f3f3f3;
+    out property <color> window-background: root.ground(dark);
+    pure function ground(dark: bool) -> color {
+        high-contrast ? hc-window
+            : gnome ? (dark ? #2e2e32 : #ebebed)
+            : plasma ? (dark ? #202326 : #eff0f1)
+            : mac ? (dark ? #29292b : #ececee)
+            : dark ? #202020 : #f3f3f3
+    }
     out property <color> canvas: high-contrast ? hc-window
         : gnome ? (dark ? #222226 : #fafafb)
         : plasma ? (dark ? #141618 : #ffffff)
@@ -146,7 +152,9 @@ export global Theme {
         : dark ? #ffffff : #1a1a1a;
     // Active secondary text maps to hc-window-text in High Contrast; reserve
     // hc-gray-text (COLOR_GRAYTEXT) strictly for disabled controls (`text-disabled`).
+    // On the grey backdrop itself, muted text could hardly be read.
     out property <color> text-secondary: high-contrast ? hc-window-text
+        : root.on-backdrop && root.viewer-background == ViewerBackground.grey ? #ffffff
         : dark ? #c5c5c5 : #5c5c5c;
     out property <color> text-disabled: high-contrast ? hc-gray-text
         : dark ? #787878 : #8a8a8a;
@@ -230,9 +238,8 @@ export global Theme {
     out property <color> glass-border: high-contrast ? hc-window-text : #ffffff29;
     out property <color> glass-ink: high-contrast ? hc-window-text : #ffffff;
     out property <color> glass-ink-muted: high-contrast ? hc-window-text : #ffffffe0;
+    out property <color> glass-ink-dimmed: high-contrast ? hc-gray-text : #ffffff5c;
     out property <color> live-ink: high-contrast ? hc-highlight-text : #ffdc72;
-    // The same glass for a lot of text, in the colors of the theme.
-    out property <color> glass-sheet: high-contrast || dark ? glass : #f6f6f6.with-alpha(glass-opacity);
     // What is drawn on a photo. It ends up in the file, so it is the same in every theme.
     out property <[color]> pens: [#ff3b30, #ffcc00, #34c759, #0a84ff, #ffffff, #000000];
     // Curves of the histogram. Where two channels lie above each other, their light adds up.
@@ -252,7 +259,7 @@ export global Theme {
     out property <color> viewer: high-contrast ? hc-window
         : viewer-background == ViewerBackground.black ? #000000
         : viewer-background == ViewerBackground.grey ? #808080
-        : viewer-background == ViewerBackground.follow-theme ? window-background
+        : viewer-background == ViewerBackground.follow-theme ? root.ground(prefers-dark)
         : #111111;
 }
 

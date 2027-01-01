@@ -37,7 +37,7 @@ pub use orient::{apply_orientation_rgba, apply_orientation_rgba_owned};
 pub use pack::{
     DEFAULT_MAX_PACK_BYTES, FRAME_HEADER_LEN, MAX_PACK_PAYLOAD_BYTES, PACK_HEADER_LEN, PACK_MAGIC,
     PACK_VERSION, PackReader, PackRecordIter, PackRecordMeta, PackWriter, crc32_ieee,
-    encode_frame_bytes, pack_filename, scan_pack_records,
+    encode_frame_bytes, list_packs, pack_filename, scan_pack_records,
 };
 pub use phash::{compute_dhash_rgba, compute_phash_rgba, hamming_distance};
 pub use resize::{cover_size, downscale_rgba};
@@ -324,6 +324,118 @@ mod tests {
             err,
             ThumbError::Decode(d) if d.kind() == albumen_model::DecodeErrorKind::CloudPlaceholderBlocked
         ));
+    }
+
+    /// A PNG in PQ with one gray, 203 cd/m² and brighter from left to right.
+    fn hdr_png() -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let mut encoder = png::Encoder::new(&mut bytes, 800, 600);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder.set_depth(png::BitDepth::Sixteen);
+        let mut writer = encoder.write_header().unwrap();
+        writer
+            .write_chunk(png::chunk::ChunkType(*b"cICP"), &[9, 16, 0, 1])
+            .unwrap();
+        let row: Vec<u8> = (0..800_u32)
+            .flat_map(|x| ((38_055 + x * 20) as u16).to_be_bytes().repeat(3))
+            .collect();
+        writer.write_image_data(&row.repeat(600)).unwrap();
+        drop(writer);
+        bytes
+    }
+
+    /// The colors of a thumbnail as they are seen, in four parts.
+    fn looks(thumb: &BuiltThumbnail) -> [[u8; 3]; 4] {
+        let request = DecodeRequest::from_bytes(
+            thumb.jpeg_bytes.clone(),
+            albumen_model::ImageFormat::Jpeg,
+            4_000_000,
+        );
+        let mut image = DecoderRegistry::default_registry()
+            .decode(&request)
+            .expect("thumbnail");
+        to_srgb_rgba(
+            &mut image.rgba,
+            image.icc_profile.as_deref(),
+            image.color_hint,
+        );
+        let (w, h) = (image.width as usize, image.height as usize);
+        [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(right, low)| {
+            let mut sum = [0_usize; 3];
+            for y in 0..h / 2 {
+                for x in 0..w / 2 {
+                    let at = ((y + low * h / 2) * w + x + right * w / 2) * 4;
+                    for (sum, value) in sum.iter_mut().zip(&image.rgba[at..]) {
+                        *sum += usize::from(*value);
+                    }
+                }
+            }
+            sum.map(|sum| (sum / (w / 2 * (h / 2))) as u8)
+        })
+    }
+
+    /// Libraries keep their thumbnails until [`ThumbTier::RECIPE`] changes. If this fails because
+    /// photos are meant to look different from now on, count it up and note the new values here.
+    #[test]
+    fn thumbnails_look_like_their_recipe() {
+        const PLAIN: [[u8; 3]; 4] = [
+            [200, 49, 49],
+            [200, 49, 149],
+            [199, 149, 49],
+            [199, 149, 149],
+        ];
+        const TURNED: [[u8; 3]; 4] = [
+            [199, 149, 49],
+            [200, 49, 49],
+            [199, 149, 149],
+            [200, 49, 149],
+        ];
+        const WIDE: [[u8; 3]; 4] = [
+            [217, 31, 39],
+            [217, 31, 152],
+            [208, 146, 26],
+            [208, 146, 147],
+        ];
+        const HDR: [[u8; 3]; 4] = [
+            [242, 242, 242],
+            [251, 251, 251],
+            [242, 242, 242],
+            [251, 251, 251],
+        ];
+        let photo = |hint, icc: Option<&[u8]>, exif| {
+            let pixel = |x: u32, y: u32| [200, (y / 3) as u8, (x / 4) as u8, 255];
+            let rgba = (0..600).flat_map(|y| (0..800).flat_map(move |x| pixel(x, y)));
+            let orientation = Orientation::from_exif(exif);
+            let rgba = rgba.collect();
+            build_thumbnail_from_rgba(800, 600, rgba, icc, hint, orientation, ThumbTier::Grid)
+                .expect("thumbnail")
+        };
+        let p3 = moxcms::ColorProfile::new_display_p3().encode().unwrap();
+        let mut request =
+            DecodeRequest::from_bytes(hdr_png(), albumen_model::ImageFormat::Png, 4_000_000);
+        request.short_edge = Some(ThumbTier::GRID_DECODE_EDGE);
+        let registry = DecoderRegistry::default_registry();
+        let hdr = decode_and_build_thumbnail(&registry, &request, ThumbTier::Grid).unwrap();
+        let expected = [
+            ("plain", photo(ColorSpaceHint::Srgb, None, 1), PLAIN),
+            ("turned", photo(ColorSpaceHint::Srgb, None, 6), TURNED),
+            ("wide", photo(ColorSpaceHint::DisplayP3, None, 1), WIDE),
+            (
+                "profile",
+                photo(ColorSpaceHint::IccEmbedded, Some(&p3), 1),
+                WIDE,
+            ),
+            ("hdr", hdr, HDR),
+        ];
+        for (name, thumb, wanted) in expected {
+            let found = looks(&thumb);
+            let is_same = found
+                .iter()
+                .flatten()
+                .zip(wanted.iter().flatten())
+                .all(|(found, wanted)| found.abs_diff(*wanted) <= 2);
+            assert!(is_same, "{name}: {found:?} instead of {wanted:?}");
+        }
     }
 
     #[test]

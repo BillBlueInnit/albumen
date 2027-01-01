@@ -40,6 +40,9 @@ slint = { workspace = true, features = ["raw-window-handle-06"] }
 [target.'cfg(windows)'.dependencies]
 slint-borderless.workspace = true
 
+[dev-dependencies]
+rusqlite.workspace = true
+
 [build-dependencies]
 slint-build.workspace = true
 winresource.workspace = true

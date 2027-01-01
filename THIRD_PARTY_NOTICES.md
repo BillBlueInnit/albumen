@@ -61,7 +61,7 @@ Versions below correspond to `[workspace.dependencies]` in [Cargo.toml](Cargo.to
 | `wayland-client` / `wayland-protocols` | `0.31.15` / `0.32.13` | `MIT` | <https://github.com/smithay/wayland-rs> |
 | `windows` / `windows-core` | `0.101.0` | `MIT OR Apache-2.0` | <https://github.com/microsoft/windows-rs> |
 | `winresource` | `0.1.34` | `MIT` | <https://github.com/BenjaminRi/winresource> |
-| `zbus` | `6.10.0` | `MIT` | <https://github.com/z-galaxy/zbus> |
+| `zbus` | `6.12.0` | `MIT` | <https://github.com/z-galaxy/zbus> |
 | `zip` | `9.10.1` | `MIT` | <https://github.com/zip-rs/zip2> |
 | `zune-jpeg` | `0.5.19` | `MIT OR Apache-2.0 OR Zlib` | <https://github.com/etemesi254/zune-image> |
 

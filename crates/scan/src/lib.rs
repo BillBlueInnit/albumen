@@ -21,6 +21,7 @@ mod cloud;
 mod hash;
 #[cfg(any(target_os = "macos", test))]
 mod poll;
+mod rules;
 mod suppress;
 mod volume;
 mod walk;
@@ -34,11 +35,14 @@ pub use hash::{
     FULL_HASH_THRESHOLD, SAMPLE_CHUNK_BYTES, compute_content_hash, compute_content_hash_with_buf,
     hash_bytes, open_local, read_local_file,
 };
+pub use rules::{NO_MEDIA, RuledReader, ScanRules};
 pub use suppress::SelfWriteSuppressor;
 pub use volume::{
     ResolvedRoot, VolumeTracker, mark_volume_items_offline, resolve_path_lexical,
     resolve_user_root, strip_verbatim_prefix,
 };
+#[cfg(not(windows))]
+pub use walk::is_dot_name;
 pub use walk::{
     DirDeletionSet, DirReader, PlatformDirReader, RawDirEntry, ScanBatch, ScanOptions, ScanStats,
     scan_root, scan_root_default, scan_root_with_stop,
@@ -339,6 +343,7 @@ mod tests {
                     is_dir: false,
                     is_symlink_or_junction: false,
                     is_cloud_placeholder: true,
+                    is_hidden: false,
                     file_size: 9999,
                     mtime_ns: 1_000_000_000,
                 },
@@ -347,6 +352,7 @@ mod tests {
                     is_dir: false,
                     is_symlink_or_junction: false,
                     is_cloud_placeholder: false,
+                    is_hidden: false,
                     file_size: 10,
                     mtime_ns: 1_000_000_000,
                 },
@@ -355,6 +361,7 @@ mod tests {
                     is_dir: true,
                     is_symlink_or_junction: true,
                     is_cloud_placeholder: false,
+                    is_hidden: false,
                     file_size: 0,
                     mtime_ns: 0,
                 },
@@ -363,6 +370,7 @@ mod tests {
                     is_dir: true,
                     is_symlink_or_junction: false,
                     is_cloud_placeholder: false,
+                    is_hidden: false,
                     file_size: 0,
                     mtime_ns: 0,
                 },
@@ -413,6 +421,7 @@ mod tests {
                     is_dir: false,
                     is_symlink_or_junction: true,
                     is_cloud_placeholder: false,
+                    is_hidden: false,
                     file_size: 4096,
                     mtime_ns: 1_000_000_000,
                 },
@@ -421,6 +430,7 @@ mod tests {
                     is_dir: true,
                     is_symlink_or_junction: false,
                     is_cloud_placeholder: true,
+                    is_hidden: false,
                     file_size: 0,
                     mtime_ns: 2_000_000_000,
                 },
@@ -429,6 +439,7 @@ mod tests {
                     is_dir: true,
                     is_symlink_or_junction: true,
                     is_cloud_placeholder: false,
+                    is_hidden: false,
                     file_size: 0,
                     mtime_ns: 3_000_000_000,
                 },
@@ -437,6 +448,7 @@ mod tests {
                     is_dir: true,
                     is_symlink_or_junction: false,
                     is_cloud_placeholder: false,
+                    is_hidden: false,
                     file_size: 0,
                     mtime_ns: 4_000_000_000,
                 },
@@ -445,6 +457,7 @@ mod tests {
                     is_dir: true,
                     is_symlink_or_junction: false,
                     is_cloud_placeholder: false,
+                    is_hidden: false,
                     file_size: 0,
                     mtime_ns: 0,
                 },
@@ -454,6 +467,7 @@ mod tests {
                     is_dir: true,
                     is_symlink_or_junction: false,
                     is_cloud_placeholder: false,
+                    is_hidden: false,
                     file_size: 0,
                     mtime_ns: 5_000_000_000,
                 },
@@ -462,6 +476,7 @@ mod tests {
                     is_dir: false,
                     is_symlink_or_junction: false,
                     is_cloud_placeholder: false,
+                    is_hidden: false,
                     file_size: 100,
                     mtime_ns: 5_000_000_000,
                 },
@@ -470,6 +485,7 @@ mod tests {
                     is_dir: false,
                     is_symlink_or_junction: false,
                     is_cloud_placeholder: false,
+                    is_hidden: false,
                     file_size: 100,
                     mtime_ns: 5_000_000_000,
                 },
@@ -478,6 +494,7 @@ mod tests {
                     is_dir: false,
                     is_symlink_or_junction: false,
                     is_cloud_placeholder: false,
+                    is_hidden: false,
                     file_size: 100,
                     mtime_ns: -1,
                 },

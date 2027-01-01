@@ -103,8 +103,8 @@ impl AppShell {
                     self.locale
                         .get()
                         .pick(
-                            "This photo is still being read. Try again in a moment.",
-                            "照片还在读取中，请稍后再试。",
+                            "This photo is still being read. Try again shortly.",
+                            "正在读取照片，请稍后再试",
                         )
                         .to_owned(),
                 );
@@ -124,7 +124,7 @@ impl AppShell {
             let message = self
                 .locale
                 .get()
-                .pick("Library database is unavailable.", "图库数据库不可用。");
+                .pick("The library is unavailable", "图库不可用");
             self.time_shift_finished(false, |b| b.finish_apply(Err(message.to_owned())));
             return;
         };

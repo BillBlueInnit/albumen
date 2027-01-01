@@ -7,6 +7,15 @@ use crate::{
     DecodeError, DecodeRequest, DecodedImage, Decoder, cap_icc_profile, derive_color_hint,
 };
 
+/// The system's codecs scale by themselves, each in its own way, and what they do with HDR on the
+/// way depends on the size. So a small picture is made from as many pixels as the viewer asks for.
+/// It looks like the open photo then, whatever the codec does.
+const LEAST_EDGE: u32 = 1080;
+
+fn edge_to_ask_for(short_edge: Option<u32>) -> Option<u32> {
+    short_edge.map(|edge| edge.max(LEAST_EDGE))
+}
+
 /// Windows WIC backend delegating HEIF and AVIF decoding to OS codecs.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct WicDecoder;
@@ -25,7 +34,8 @@ impl Decoder for WicDecoder {
             )
         })?;
 
-        let img = decode_file_wic(path, req.short_edge, req.max_pixels).map_err(map_wic_error)?;
+        let short_edge = edge_to_ask_for(req.short_edge);
+        let img = decode_file_wic(path, short_edge, req.max_pixels).map_err(map_wic_error)?;
         let icc_profile = cap_icc_profile(img.icc_profile);
         let color_hint = derive_color_hint(icc_profile.as_deref(), false);
         Ok(DecodedImage {
@@ -59,6 +69,14 @@ fn map_wic_error(err: WicError) -> DecodeError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_small_picture_comes_from_the_pixels_of_the_viewer() {
+        let grid = albumen_model::ThumbTier::GRID_DECODE_EDGE;
+        assert_eq!(edge_to_ask_for(Some(grid)), Some(LEAST_EDGE));
+        assert_eq!(edge_to_ask_for(Some(1440)), Some(1440));
+        assert_eq!(edge_to_ask_for(None), None);
+    }
 
     #[test]
     fn maps_win32_io_hresults_to_io_error_kind() {

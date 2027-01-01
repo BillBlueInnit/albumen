@@ -54,6 +54,7 @@ impl AppShell {
         self.metadata.borrow_mut().shutdown();
         self.show_changed_library();
         let events = self.library_events.take();
+        let bridge = self.bridge.clone();
         move || {
             if let Some(core) = core {
                 core.release();
@@ -61,6 +62,7 @@ impl AppShell {
             if let Some(events) = events {
                 let _ = events.join();
             }
+            bridge.forget_library();
         }
     }
 
@@ -76,38 +78,106 @@ impl AppShell {
         }
     }
 
+    fn reset_app(&self) {
+        let Some(paths) = self.paths.clone() else {
+            return;
+        };
+        let Some(ui) = self.ui.upgrade() else { return };
+        let state = ui.global::<StorageState>();
+        if state.get_phase() != StoragePhase::AskReset
+            || self
+                .settings
+                .borrow()
+                .as_ref()
+                .is_none_or(|s| s.is_read_only())
+        {
+            return;
+        }
+        self.show_storage_phase(StoragePhase::Resetting);
+        self.skim.stop();
+        self.viewer.borrow_mut().shutdown();
+        self.video.shutdown();
+        let release = self.release_library();
+        let pending = self.tasks.take();
+        self.spawn_task("albumen-reset", move || {
+            release();
+            for task in pending {
+                if task.join().is_err() { return false; }
+            }
+            albumen_core_api::storage::reset_app(&paths).is_ok()
+        }, |shell, reset| {
+            if reset {
+                shell.restart_after_exit.set(false);
+                let _ = slint::quit_event_loop();
+            } else {
+                shell.viewer.borrow_mut().attach_worker(super::viewer::decode_done());
+                shell.storage_failed(shell.locale.get().pick(
+                    "Reset couldn’t finish. Check that the app’s files are writable and aren’t in use, then try again.",
+                    "未能完成重置。请确认应用数据可写且未被占用，然后重试。"));
+            }
+        });
+    }
+
     fn clear_cache(&self) {
         let Some(paths) = self.paths.clone() else {
             return;
         };
+        if self
+            .ui
+            .upgrade()
+            .is_none_or(|ui| ui.global::<StorageState>().get_phase() != StoragePhase::AskClear)
+        {
+            return;
+        }
         self.show_storage_phase(StoragePhase::Clearing);
         let release = self.release_library();
+        let pending = self.tasks.take();
         self.spawn_task(
             "albumen-clear-cache",
             move || {
                 release();
-                clear_cache(&paths)
+                let mut joined = true;
+                for task in pending {
+                    joined &= task.join().is_ok();
+                }
+                if !joined {
+                    return None;
+                }
+                clear_cache(&paths).ok()
             },
-            |shell, cleared| shell.cache_cleared(cleared.ok()),
+            Self::cache_cleared,
         );
     }
 
     fn cache_cleared(&self, freed: Option<u64>) {
         let Some(freed) = freed else {
-            self.storage_failed(self.locale.get().pick(
-                "Some files are in use. Nothing that matters was changed.",
-                "有些文件正在使用，没有清理干净。重要的数据都没有动。",
-            ));
+            self.with_ui(|s, ui| {
+                ui.global::<StorageState>().set_error(
+                    s.locale
+                        .get()
+                        .pick(
+                            "Couldn’t clear all the files. Check the cache folder and try again.",
+                            "未能全部清理。请检查缓存文件夹后重试。",
+                        )
+                        .into(),
+                );
+            });
+            self.show_storage_phase(StoragePhase::Failed);
+            // Removal can fail after the old pack locations were invalidated.
+            self.rebuild_previews();
             return;
         };
         self.show_storage_phase(StoragePhase::None);
         let size = format_bytes_si(freed);
-        self.set_status(match self.locale.get() {
-            UiLocale::ZhCn => format!("已释放 {size}，正在重新读取照片"),
-            UiLocale::En => format!("{size} freed. Your photos are being read again."),
+        let rebuilding = self.has_library_roots();
+        self.set_status(match (self.locale.get(), rebuilding) {
+            (UiLocale::ZhCn, true) => format!("已释放 {size}，正在重新生成缩略图"),
+            (UiLocale::En, true) => format!("{size} freed. Rebuilding thumbnails…"),
+            (UiLocale::ZhCn, false) => format!("已释放 {size}"),
+            (UiLocale::En, false) => format!("{size} freed."),
         });
-        if self.has_library_roots() {
-            self.configure_library();
+        if rebuilding {
+            self.rebuild_previews();
         }
         self.with_ui(Self::sync_storage);
     }
@@ -180,9 +250,9 @@ impl AppShell {
             move || finish_move(&paths, paths.other_mode().as_ref()),
             |shell, left| {
                 if let Leftovers::Changed(dir) = left {
-                    let dir = dir.display();
+                    let dir = crate::format::display_path(&dir);
                     shell.set_status(match shell.locale.get() {
-                        UiLocale::ZhCn => format!("旧位置的数据后来有改动，没有删除：{dir}"),
+                        UiLocale::ZhCn => format!("旧位置的数据已更改，未删除：{dir}"),
                         UiLocale::En => format!("The old data has changed and was kept: {dir}"),
                     });
                 }
@@ -197,10 +267,11 @@ impl AppShell {
             false => Some(paths.data_dir.clone()),
         });
         if dir.is_none_or(|dir| open_folder(&dir).is_err()) {
-            self.set_status(self.locale.get().pick(
-                "The file manager could not be opened.",
-                "无法打开文件管理器。",
-            ));
+            self.set_status(
+                self.locale
+                    .get()
+                    .pick("Couldn’t open the file manager", "无法打开文件管理器"),
+            );
         }
     }
 
@@ -218,35 +289,35 @@ impl AppShell {
 }
 
 fn shown(path: &std::path::Path) -> slint::SharedString {
-    path.to_string_lossy().as_ref().into()
+    crate::format::display_path(path).into()
 }
 
 fn storage_error(locale: UiLocale, error: &StorageError) -> String {
     match error {
         StorageError::NotWritable => locale
-            .pick(
-                "The folder of the program is read-only.",
-                "目标文件夹不能写入。",
-            )
+            .pick("The target folder is read-only", "目标文件夹为只读")
             .to_owned(),
         StorageError::Occupied(dir) => match locale {
-            UiLocale::ZhCn => format!("那里已经有其他文件，请先移开：\n{}", dir.display()),
+            UiLocale::ZhCn => format!(
+                "那里已经有其他文件，请先移开：\n{}",
+                crate::format::display_path(dir)
+            ),
             UiLocale::En => format!(
                 "There are other files already. Move them away first:\n{}",
-                dir.display()
+                crate::format::display_path(dir)
             ),
         },
         StorageError::NoSpace { needed, available } => {
             let (needed, available) = (format_bytes_si(*needed), format_bytes_si(*available));
             match locale {
-                UiLocale::ZhCn => format!("空间不够：需要 {needed}，还剩 {available}。"),
+                UiLocale::ZhCn => format!("存储空间不足：需要 {needed}，可用 {available}"),
                 UiLocale::En => format!("Not enough space: {needed} needed, {available} free."),
             }
         }
         StorageError::Damaged | StorageError::Io(_) => locale
             .pick(
-                "Copying failed. Check the drive and try again.",
-                "复制没有完成，请检查磁盘后再试。",
+                "Couldn’t finish copying. Check the drive and try again.",
+                "复制未完成，请检查磁盘后重试",
             )
             .to_owned(),
     }
@@ -255,6 +326,7 @@ fn storage_error(locale: UiLocale, error: &StorageError) -> String {
 pub(super) fn wire(ui: &AppWindow) {
     let state = ui.global::<StorageState>();
     state.set_project_page(REPOSITORY.trim_start_matches("https://").into());
+    state.on_reset_app(|| with_shell(AppShell::reset_app));
     state.on_clear_cache(|| with_shell(AppShell::clear_cache));
     state.on_switch_mode(|| with_shell(AppShell::switch_storage));
     state.on_open_place(|unused| with_shell(|shell| shell.open_storage(unused)));

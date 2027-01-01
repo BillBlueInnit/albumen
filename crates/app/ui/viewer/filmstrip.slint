@@ -4,6 +4,7 @@ import { Motion } from "../motion.slint";
 import { Pointer } from "../pointer.slint";
 import { Theme, Metrics } from "../theme.slint";
 import { Glyph } from "../widgets/glyph.slint";
+import { SoftShadow } from "../widgets/surface.slint";
 
 export struct StripItem {
     valid: bool,
@@ -13,6 +14,34 @@ export struct StripItem {
     image: image,
     is-video: bool,
     label: string,
+}
+
+// One of them with round corners, which are cut out of a texture as large as `side`. That stays the
+// same while the picture grows, because only what is drawn is scaled.
+component StripPicture inherits Rectangle {
+    in property <bool> shown: true;
+    in property <image> picture;
+    in property <float> bright;
+    in property <length> side;
+    in property <length> size;
+    Rectangle {
+        visible: root.shown;
+        // Slint 1.19 paints a hidden texture too if it begins to the left of its parent.
+        x: root.shown ? (root.width - self.width) / 2 : 0px;
+        y: root.shown ? (root.height - self.height) / 2 : 0px;
+        width: root.side;
+        height: root.side;
+        transform-scale: root.shown ? root.size / max(1px, root.side) : 1;
+        border-radius: Metrics.radius-tile * (root.side / max(1px, root.size));
+        clip: true;
+        Image {
+            width: root.side;
+            height: root.side;
+            source: root.picture;
+            image-fit: cover;
+            opacity: root.bright;
+        }
+    }
 }
 
 // A frame stands in the middle, and the photos pass below it. The one inside is open. Pulling the
@@ -216,19 +245,21 @@ export component Filmstrip inherits TouchArea {
             if abs(root.held - root.current) < 0.01 && abs(root.resting - root.current) < 0.01 { root.homing = false; }
             return;
         }
-        root.pull-to(root.held + root.speed * (time / 1s));
-        root.speed = abs(root.speed) < 2 || root.held < root.first || root.held > root.last
-            ? 0 : root.speed * pow(0.966, time / 16ms);
+        let slowed = Motion.slowed(root.speed, time);
+        let by = Motion.rolled(root.speed, slowed);
+        root.speed = abs(slowed) < 2 ? 0 : slowed;
+        // Comes last, because it stops the strip if going on is refused.
+        root.pull-to(root.held + by);
+        if root.held < root.first || root.held > root.last { root.speed = 0; }
     }
 
+    // Next to a panel that opens, it gives way and changes its width.
+    SoftShadow {}
     Rectangle {
         border-radius: Metrics.radius-overlay;
         background: Theme.glass;
         border-width: 1px;
         border-color: Theme.glass-border;
-        drop-shadow-blur: 12px;
-        drop-shadow-offset-y: 3px;
-        drop-shadow-color: Theme.shadow;
     }
     Rectangle {
         x: 8px;
@@ -245,24 +276,37 @@ export component Filmstrip inherits TouchArea {
             width: self.size;
             height: self.size;
             border-radius: Metrics.radius-tile;
-            clip: true;
             background: Theme.glass-active;
             accessible-role: list-item;
             accessible-label: item.label;
             accessible-item-selectable: true;
             accessible-item-selected: item.at == root.current;
             accessible-action-default => { root.chosen(item.at); }
-            Image {
-                width: parent.width;
-                height: parent.height;
-                source: item.image;
-                image-fit: cover;
-                private property <float> lit: item.at == root.pointed ? 1 : 0;
-                animate lit { duration: Motion.effects-fast; easing: Motion.effects-curve; }
-                private property <float> there: item.has-image ? 1 : 0;
-                animate there { duration: Motion.effects-fast; easing: Motion.effects-curve; }
-                // The brightness goes with the place and not with the time, like the size.
-                opacity: self.there * (0.65 + 0.35 * max(self.lit, parent.near));
+            private property <float> lit: item.at == root.pointed ? 1 : 0;
+            animate lit { duration: Motion.effects-fast; easing: Motion.effects-curve; }
+            private property <float> there: item.has-image ? 1 : 0;
+            animate there { duration: Motion.effects-fast; easing: Motion.effects-curve; }
+            // The brightness goes with the place and not with the time, like the size. Most pictures
+            // are not in the middle, and nothing that they are painted with may depend on the place.
+            // Otherwise all of them would be painted again for each frame.
+            private property <float> dimmed: self.there * (0.65 + 0.35 * self.lit);
+            private property <float> bright: self.there * (0.65 + 0.35 * max(self.lit, self.near));
+            // Most have the size that they keep. Those around the middle grow and shrink, and come
+            // from the largest size, so the one that is open is sharp.
+            private property <bool> grows: self.near > 0 && !Metrics.software;
+            StripPicture {
+                shown: !parent.grows;
+                bright: Metrics.software ? parent.bright : parent.dimmed;
+                picture: item.image;
+                side: Metrics.software ? parent.size : root.others;
+                size: self.side;
+            }
+            StripPicture {
+                shown: parent.grows;
+                bright: parent.bright;
+                picture: item.image;
+                side: root.picture;
+                size: parent.size;
             }
             if item.is-video : Glyph { width: 14px; height: 14px; name: "play"; ink: Theme.glass-ink; }
         }

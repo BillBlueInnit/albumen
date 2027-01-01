@@ -8,8 +8,8 @@ use std::sync::mpsc::Receiver;
 use albumen_core_api::appearance::ThemeMode;
 use albumen_core_api::settings::AutoScanSetting;
 use albumen_core_api::{
-    CoreEvent, CoreHandle, EnginePaths, LibraryConfig, LibraryFolders, STRIP_GENERATION,
-    SyntheticConfig, ThumbnailErrorKind,
+    CoreCommand, CoreEvent, CoreHandle, EnginePaths, LibraryConfig, LibraryFolders,
+    STRIP_GENERATION, ScanScope, SyntheticConfig, ThumbnailErrorKind,
 };
 use slint::Model;
 use slint::platform::Key;
@@ -293,6 +293,15 @@ fn a_held_space_follows_the_pointer_and_the_arrow_keys() {
     press(&look.window, Key::LeftArrow);
     press(&look.window, Key::LeftArrow);
     assert_eq!(look.shown(), look.name(4));
+    // Moving onto the panel must not choose the photo underneath.
+    advance(300);
+    draw(&look.window);
+    let center = LogicalPosition::new(580., 950.);
+    assert_ne!(look.below(center), Some(4));
+    look.point(center);
+    advance(90);
+    assert!(look.ui.global::<crate::Peek>().get_over_panel());
+    assert_eq!(look.shown(), look.name(4));
     // These photos have no file, so there is nothing that a click could open.
     let place = look.tile(5);
     super::click(&look.window, place.x, place.y);
@@ -376,6 +385,235 @@ fn a_click_or_enter_while_looking_opens_the_photo() {
         let tile = look.tile(2);
         assert!((state.get_source_x() + state.get_source_w() / 2. - tile.x).abs() < 1.);
     }
+    AppShell::close();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Memory is given back soon after a page was left, but not that of the pictures one comes back to.
+#[test]
+fn the_timeline_is_complete_at_once_when_somebody_comes_back() {
+    let dir = std::env::temp_dir().join(format!("albumen-return-{}", std::process::id()));
+    let photos = dir.join("photos");
+    let picture = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/albumen-256.png");
+    for index in 0..6 {
+        let album = photos.join(format!("album{}", index % 2));
+        std::fs::create_dir_all(&album).expect("folder");
+        std::fs::copy(picture, album.join(format!("{index}.png"))).expect("photo");
+    }
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let (ui, grid) = setup(window.clone(), UiLocale::En);
+    let (core, events) = CoreHandle::start_library(LibraryConfig {
+        paths: EnginePaths::new(dir.join("data"), dir.join("cache")),
+        folders: LibraryFolders {
+            roots: vec![photos],
+            auto_scan: AutoScanSetting::Startup,
+            ..Default::default()
+        },
+    });
+    let _ = grid.borrow_mut().replace_library(core);
+    let library = ui.global::<Library>();
+    library.invoke_open_view(AppView::Timeline);
+    draw(&window);
+    let pictures = || {
+        let tiles = ui.global::<crate::GridState>().get_tiles();
+        let shown = tiles.iter().filter(|tile| tile.valid && tile.has_image);
+        shown.count()
+    };
+    let wait = || {
+        for _ in 0..40 {
+            advance(100);
+            draw(&window);
+        }
+    };
+    pump(&events, || pictures() == 6);
+    library.invoke_open_view(AppView::Settings);
+    wait();
+    library.invoke_open_view(AppView::Timeline);
+    assert_eq!(pictures(), 6, "from the settings");
+
+    library.invoke_open_view(AppView::Albums);
+    draw(&window);
+    library.invoke_open_card(0);
+    pump(&events, || {
+        grid.borrow().item_count() == 3 && pictures() == 3
+    });
+    wait();
+    library.invoke_open_view(AppView::Timeline);
+    assert_eq!(
+        (grid.borrow().item_count(), pictures()),
+        (6, 6),
+        "from an album"
+    );
+
+    // After a long time, they go after all.
+    library.invoke_open_view(AppView::Settings);
+    advance(3_000);
+    advance(301_000);
+    library.invoke_open_view(AppView::Timeline);
+    assert_eq!(pictures(), 0);
+    // The tiles stay out of sight until their pictures are there, and then come in as one.
+    let state = ui.global::<crate::GridState>();
+    assert!(state.get_loading());
+    let blue = || {
+        let frame = draw(&window);
+        let is_blue = |p: &&Rgb8Pixel| p.b > 150 && p.r < 120;
+        frame.as_slice().iter().filter(is_blue).count()
+    };
+    for _ in 0..12 {
+        advance(16);
+        assert!(blue() < 2_000, "an empty tile is seen");
+    }
+    pump(&events, || pictures() == 6);
+    assert!(!state.get_loading());
+    for _ in 0..30 {
+        advance(16);
+        draw(&window);
+    }
+    assert!(blue() > 10_000, "{}", blue());
+    AppShell::close();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn cache_cancel_keeps_pixels_and_reopen_populates_the_same_grid() {
+    use crate::{StoragePhase, StorageState};
+    let dir = std::env::temp_dir().join(format!(
+        "albumen-rebuild-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir(&dir).unwrap();
+    let photos = dir.join("photos");
+    std::fs::create_dir(&photos).unwrap();
+    let paths =
+        albumen_core_api::paths::AppPaths::resolve(&dir.join("albumen"), Some(&dir), None).unwrap();
+    paths.ensure_dirs().unwrap();
+    for n in 0..5 {
+        std::fs::copy(
+            concat!(env!("CARGO_MANIFEST_DIR"), "/assets/albumen-256.png"),
+            photos.join(format!("{n}.png")),
+        )
+        .unwrap();
+    }
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let (ui, grid) = setup(window.clone(), UiLocale::En);
+    ui.global::<Library>().invoke_open_view(AppView::Timeline);
+    let pictures = || {
+        ui.global::<crate::GridState>()
+            .get_tiles()
+            .iter()
+            .filter(|tile| tile.valid && tile.has_image)
+            .count()
+    };
+    for attempt in 0..3 {
+        let mut folders = LibraryFolders {
+            roots: vec![photos.clone()],
+            auto_scan: AutoScanSetting::Off,
+            ..Default::default()
+        };
+        if attempt < 2 {
+            folders.rebuild_once();
+        }
+        let (core, events) = CoreHandle::start_library(LibraryConfig {
+            paths: EnginePaths::new(paths.data_dir.clone(), paths.cache_dir.clone()),
+            folders,
+        });
+        let _ = grid.borrow_mut().replace_library(core);
+        draw(&window);
+        pump(&events, || pictures() == 5);
+        render(&window, &format!("rebuilt-grid-{attempt}"));
+        if attempt == 0 {
+            let storage = ui.global::<StorageState>();
+            storage.set_phase(StoragePhase::AskClear);
+            render(&window, "cancel-clear");
+            press(&window, Key::Escape);
+            advance(500);
+            assert_eq!(storage.get_phase(), StoragePhase::None);
+            assert_eq!(pictures(), 5);
+            assert!(albumen_core_api::storage::cache_bytes(&paths) > 0);
+            let (empty, _) = library(0);
+            let old = grid.borrow_mut().replace_library(empty).unwrap();
+            old.release();
+            assert_eq!(pictures(), 0);
+            assert!(albumen_core_api::storage::clear_cache(&paths).unwrap() > 0);
+        } else if attempt == 1 {
+            let (empty, _) = library(0);
+            grid.borrow_mut().replace_library(empty).unwrap().release();
+        }
+    }
+    AppShell::close();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// After an update, all thumbnails are made again while somebody looks at them, and at times their
+/// packs are written again.
+#[test]
+fn a_tile_keeps_its_picture_until_there_is_a_new_one() {
+    let dir = std::env::temp_dir().join(format!("albumen-renew-{}", std::process::id()));
+    let photos = dir.join("photos");
+    std::fs::create_dir_all(&photos).expect("folder");
+    let picture = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/albumen-256.png");
+    for index in 0..5 {
+        std::fs::copy(picture, photos.join(format!("{index}.png"))).expect("photo");
+    }
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let (ui, grid) = setup(window.clone(), UiLocale::En);
+    let paths = EnginePaths::new(dir.join("data"), dir.join("cache"));
+    let (core, events) = CoreHandle::start_library(LibraryConfig {
+        paths: paths.clone(),
+        folders: LibraryFolders {
+            roots: vec![photos],
+            auto_scan: AutoScanSetting::Startup,
+            ..Default::default()
+        },
+    });
+    let _ = grid.borrow_mut().replace_library(core);
+    ui.global::<Library>().invoke_open_view(AppView::Timeline);
+    draw(&window);
+    let pictures = || {
+        let tiles = ui.global::<crate::GridState>().get_tiles();
+        tiles
+            .iter()
+            .filter(|tile| tile.valid && tile.has_image)
+            .count()
+    };
+    let index = std::cell::OnceCell::new();
+    let places = || -> Vec<(i64, i64)> {
+        let index =
+            index.get_or_init(|| rusqlite::Connection::open(paths.index_db_path()).unwrap());
+        let mut query = index
+            .prepare("SELECT grid_offset, grid_stale FROM files ORDER BY id;")
+            .unwrap();
+        let rows = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)));
+        rows.unwrap().map(Result::unwrap).collect()
+    };
+    pump(&events, || pictures() == 5);
+    let before = places();
+    index
+        .get()
+        .unwrap()
+        .execute_batch("UPDATE files SET grid_stale = 1;")
+        .unwrap();
+    grid.borrow()
+        .send(CoreCommand::Rescan(ScanScope::default()));
+    let mut renewed = 0;
+    while renewed < 5 {
+        let event = events.recv_timeout(Duration::from_secs(10)).expect("event");
+        renewed += usize::from(matches!(event, CoreEvent::ThumbnailReady(_)));
+        with_shell(|shell| shell.apply_core_events(vec![event]));
+        assert_eq!(pictures(), 5, "no tile is ever empty");
+    }
+    let after = places();
+    assert!(
+        before
+            .iter()
+            .zip(&after)
+            .all(|(old, new)| old.0 != new.0 && new.1 == 0)
+    );
+    drop(index);
     AppShell::close();
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -600,6 +838,7 @@ fn populated_home() {
             all_local_disks: false,
             roots: vec![base.join("photos")],
             auto_scan: AutoScanSetting::Startup,
+            ..Default::default()
         },
     };
     let (mut core, events) = CoreHandle::start_library(config);
@@ -681,6 +920,14 @@ fn first_run_requires_confirmation_even_after_reopening_the_guide() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     let (ui, _grid) = setup_with_settings(window.clone(), UiLocale::ZhCn, Some(load()));
     let state = ui.global::<Library>();
+    with_shell(|s| s.start_library(true));
+    assert!(state.get_setup_open());
+    assert!(!state.get_setup_drives() && !state.get_setup_hidden());
+    with_shell(|s| s.pictures_found(None));
+    state.invoke_finish_setup(true);
+    assert!(state.get_setup_open());
+    assert!(!paths.config_path().exists());
+    state.invoke_finish_setup(false);
     assert!(!state.get_setup_open());
     assert!(!state.get_scan_active());
     assert!(!load().settings().all_local_disks_authorized);
@@ -711,9 +958,52 @@ fn first_run_requires_confirmation_even_after_reopening_the_guide() {
         assert!(!load().settings().all_local_disks_authorized);
         assert!(!paths.config_path().exists());
     }
+    // Interrupt expansion, then open it fully. Check both desktop themes
+    // with a resolved destination and an uncommitted privacy switch.
+    ui.global::<Metrics>().set_reduced_motion(false);
+    for dark in [false, true] {
+        ui.global::<crate::Theme>().set_prefers_dark(dark);
+        state.invoke_index_photos();
+        with_shell(|s| s.pictures_found(Some(photos.clone())));
+        render(&window, &format!("scope-pictures-{dark}"));
+        state.set_setup_drives(true);
+        draw(&window);
+        advance(55);
+        draw(&window);
+        state.set_setup_drives(false);
+        advance(30);
+        draw(&window);
+        state.set_setup_drives(true);
+        render(&window, &format!("scope-drives-{dark}"));
+        assert!(!state.get_setup_hidden());
+        state.set_setup_hidden(true);
+        state.invoke_finish_setup(false);
+        assert!(!paths.config_path().exists());
+    }
+    let settings = ui.global::<crate::SettingsState>();
+    settings.invoke_exclude_folder();
+    assert!(settings.get_path_open() && settings.get_path_excludes());
+    settings.set_path_input("relative".into());
+    settings.invoke_dismiss_path();
+    assert!(!settings.get_path_open() && !paths.config_path().exists());
     // No real disk access in this test. The synthetic shell has no engine paths.
     state.invoke_index_photos();
+    with_shell(|s| s.pictures_found(Some(photos.clone())));
     state.invoke_finish_setup(true);
+    assert_eq!(load().settings().library_roots, [photos]);
+    assert!(load().settings().skip_hidden);
+    assert!(!load().settings().scans_all_drives());
+    ui.global::<crate::SettingsState>().invoke_remove_folder(0);
+    assert!(load().settings().library_roots.is_empty());
+    assert!(!state.get_setup_open());
+    with_shell(|s| s.start_library(true));
+    assert!(!state.get_setup_open());
+    state.invoke_index_photos();
+    state.set_setup_drives(true);
+    state.set_setup_hidden(true);
+    state.invoke_finish_setup(true);
+    assert!(load().settings().scans_all_drives());
+    assert!(!load().settings().skip_hidden);
     assert!(load().settings().all_local_disks_authorized);
     assert!(load().settings().library_roots.is_empty());
     assert!(!state.get_setup_open());

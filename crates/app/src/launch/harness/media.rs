@@ -10,6 +10,7 @@ pub(super) fn exercise(ui: &AppWindow, video: bool, passed: Rc<Cell<bool>>) -> T
     let start = Instant::now();
     let timer = Timer::default();
     let mut stage = 0;
+    let mut selected_rate = 2;
     let mut since = start;
     timer.start(TimerMode::Repeated, Duration::from_millis(80), move || {
         let Some(ui) = weak.upgrade() else {
@@ -68,6 +69,29 @@ pub(super) fn exercise(ui: &AppWindow, video: bool, passed: Rc<Cell<bool>>) -> T
                 && state.get_looping()
                 && (state.get_volume() - 0.35).abs() < 0.01 =>
             {
+                state.invoke_set_speed(3); // 1.25× or the backend's explicit fallback
+                since = Instant::now();
+                stage = 5;
+            }
+            5 if since.elapsed() >= Duration::from_millis(320) && !state.get_playing() => {
+                selected_rate = state.get_speed_index();
+                if selected_rate != 3 && !(selected_rate == 2 && state.get_speed_unavailable()) {
+                    return quit();
+                }
+                state.invoke_boost(true);
+                since = Instant::now();
+                stage = 6;
+            }
+            6 if since.elapsed() >= Duration::from_millis(240) && state.get_playing() => {
+                state.invoke_boost(false);
+                since = Instant::now();
+                stage = 7;
+            }
+            7 if since.elapsed() >= Duration::from_millis(320) && !state.get_playing() => {
+                if state.get_speed_index() != selected_rate {
+                    return quit();
+                }
+                state.invoke_set_speed(2);
                 state.invoke_seek(0.6);
                 stage = 2;
             }

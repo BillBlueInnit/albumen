@@ -502,6 +502,11 @@ impl LibraryChange {
     pub fn changes_picture(&self, id: model::FileId) -> bool {
         self.before.thumb_source(id) != self.after.thumb_source(id)
     }
+
+    /// Whether there is one now, so that an outdated one is about to be replaced.
+    pub fn has_picture(&self, id: model::FileId) -> bool {
+        self.after.thumb_source(id).is_some()
+    }
 }
 
 /// Handle to a timeline and the threads that fill it.
@@ -627,6 +632,7 @@ impl CoreHandle {
                 discover: Box::new(discover),
                 requests: requests.clone(),
                 away: Arc::default(),
+                made_since_tidy: std::cell::Cell::new(usize::MAX),
             };
             match thread::Builder::new()
                 .name("albumen-library".into())
@@ -705,6 +711,11 @@ impl CoreHandle {
     /// Number of favorites and the newest one.
     pub fn favorites(&self) -> (usize, Option<model::FileId>) {
         self.snapshot().map_or((0, None), Snapshot::favorites)
+    }
+
+    /// The most stars that a photo of the library has, 0 if none was ever rated.
+    pub fn highest_rating(&self) -> i8 {
+        self.snapshot().map_or(0, |library| library.highest_rating)
     }
 
     /// The configured folders.
@@ -1197,7 +1208,15 @@ fn worker_loop(shared: Arc<SharedState>, grid_only: bool) {
             let picture = files.load(library, job.item_id, u32::from(job.target_px));
             loaded(picture.and_then(|picture| fit_to_job(picture, job)))
         } else if let Some(thumbs) = &shared.thumbs {
-            let picture = thumbs.load(&shared.newest(), job, &mut buffers, &shared);
+            let library = shared.newest();
+            let mut picture = thumbs.load(&library, job, &mut buffers, &shared);
+            if picture.is_none() {
+                // Its pack may have been replaced in the meantime.
+                let newer = shared.newest();
+                if !Arc::ptr_eq(&newer, &library) {
+                    picture = thumbs.load(&newer, job, &mut buffers, &shared);
+                }
+            }
             // A damaged pack or a panorama must not permanently grow each worker.
             if buffers.frame.capacity() > 512 * 1024 || buffers.pixels.capacity() > 1024 * 1024 {
                 buffers = TileBuffers::default();

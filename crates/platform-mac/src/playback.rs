@@ -30,6 +30,7 @@ pub struct Snapshot {
     pub position_ms: u64,
     pub duration_ms: Option<u64>,
     pub playing: bool,
+    pub rate_rejected: Option<f64>,
     pub ended: bool,
     pub frame: Option<Frame>,
 }
@@ -37,6 +38,7 @@ pub struct Snapshot {
 struct Controls {
     playing: Option<bool>,
     seek: Option<u64>,
+    rate: Option<f32>,
     volume: Option<f32>,
     muted: Option<bool>,
     looping: Option<bool>,
@@ -101,6 +103,11 @@ impl Player {
         self.controls.seek = Some(ms);
         Ok(())
     }
+    pub fn set_rate(&mut self, rate: f64) -> bool {
+        self.controls.rate = Some(rate as f32);
+        true
+    }
+
     pub fn set_volume(&mut self, v: f64) -> io::Result<()> {
         if !v.is_finite() {
             return Err(invalid());
@@ -183,6 +190,8 @@ struct Movie {
     output: Retained<AVPlayerItemVideoOutput>,
     _loader: Option<Retained<clip::Loader>>,
     playing: bool,
+    rate: f32,
+    rate_rejected: Option<f64>,
     looping: bool,
     ended: bool,
     started: Instant,
@@ -229,6 +238,8 @@ impl Movie {
             output,
             _loader: loader,
             playing: false,
+            rate: 1.,
+            rate_rejected: None,
             looping: false,
             ended: false,
             started: Instant::now(),
@@ -267,13 +278,26 @@ impl Movie {
             if let Some(ms) = c.seek {
                 self.seek(ms);
             }
+            if let Some(rate) = c.rate {
+                self.rate_rejected = ((rate > 2. && !self.item.canPlayFastForward())
+                    || (rate < 1. && !self.item.canPlaySlowForward()))
+                .then_some(f64::from(rate));
+                self.rate = if self.rate_rejected.is_some() {
+                    1.
+                } else {
+                    rate
+                };
+                if self.playing && c.playing.is_none() {
+                    self.player.setRate(self.rate);
+                }
+            }
             if let Some(play) = c.playing {
                 self.playing = play;
                 if play {
                     if self.ended {
                         self.seek(0);
                     }
-                    self.player.play();
+                    self.player.setRate(self.rate);
                 } else {
                     self.player.pause();
                 }
@@ -311,7 +335,7 @@ impl Movie {
                 }
                 if self.looping {
                     self.seek(0);
-                    self.player.play();
+                    self.player.setRate(self.rate);
                 } else {
                     self.playing = false;
                     self.ended = true;
@@ -321,6 +345,7 @@ impl Movie {
                 position_ms,
                 duration_ms,
                 playing: self.playing,
+                rate_rejected: self.rate_rejected,
                 ended: self.ended,
                 frame,
             })

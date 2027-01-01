@@ -144,7 +144,17 @@ fn protected(root: &Path, path: &Path) -> bool {
     if rel.len() >= 3 && rel[0] == "home" && rel[2] == "snap" {
         return true;
     }
-    rel.iter().any(|&name| {
+    // Programs keep their data in hidden folders at the top of a home folder or a disk. A user who
+    // has photos in one can add it by name. Other hidden folders belong to the user.
+    let is_programs = |depth: usize, name: &str| {
+        let in_home = || {
+            let above = path.ancestors().nth(rel.len() - depth);
+            depth == 2 && (rel[0] == "home" || rel[0].eq_ignore_ascii_case("Users"))
+                || std::env::home_dir().is_some_and(|home| above == Some(&*home))
+        };
+        name.starts_with('.') && name != albumen_scan::NO_MEDIA && (depth == 0 || in_home())
+    };
+    rel.iter().enumerate().any(|(depth, &name)| {
         [
             "$Recycle.Bin",
             "$WinREAgent",
@@ -158,9 +168,7 @@ fn protected(root: &Path, path: &Path) -> bool {
         ]
         .iter()
         .any(|s| s.eq_ignore_ascii_case(name))
-            // Programs keep their data in hidden folders. A user who has photos in one can
-            // add it by name.
-            || name.starts_with('.')
+            || is_programs(depth, name)
             || (cfg!(target_os = "macos") && name == "Library")
             || (cfg!(windows)
                 && [
@@ -299,12 +307,13 @@ impl DiskReader<'_> {
                     })
                     .unwrap_or(0);
                 items.push(RawDirEntry {
-                    name,
                     is_dir,
                     is_symlink_or_junction: false,
                     is_cloud_placeholder: false,
+                    is_hidden: albumen_scan::is_dot_name(&name),
                     file_size: if is_dir { 0 } else { meta.len() },
                     mtime_ns,
+                    name,
                 });
             }
             Ok(items)
@@ -345,6 +354,30 @@ mod tests {
         }
         assert!(reader.allowed(&root.join("Pictures")));
         assert!(!reader.allowed(&paths.cache_dir.join("cover.jpg")));
+    }
+
+    #[test]
+    fn hidden_folders_of_programs_are_never_read_and_those_of_the_user_are_up_to_the_rules() {
+        let root = PathBuf::from(if cfg!(windows) { r"D:\" } else { "/" });
+        for path in [
+            ".Trash-1000/a.jpg",
+            "home/me/.cache/a.jpg",
+            "Users/me/.vscode",
+        ] {
+            assert!(protected(&root, &root.join(path)), "{path}");
+        }
+        for path in [
+            "home/me/Photos/.old/a.jpg",
+            "Photos/.old",
+            "home/me/.nomedia",
+        ] {
+            assert!(!protected(&root, &root.join(path)), "{path}");
+        }
+        // The home folder may be on a disk of its own.
+        if let Some(home) = std::env::home_dir().filter(|home| home.parent().is_some()) {
+            let disk = home.parent().unwrap();
+            assert!(protected(disk, &home.join(".cache/a.jpg")));
+        }
     }
 
     #[test]

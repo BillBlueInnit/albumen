@@ -10,6 +10,7 @@ import { Filmstrip } from "filmstrip.slint";
 import { ViewerState, PhotoLight, PhotoPlace } from "viewer-state.slint";
 import { EditStage } from "edit-stage.slint";
 import { Glass, GlassText, CornerBar } from "glass.slint";
+import { SoftShadow } from "../widgets/surface.slint";
 
 // The thumb stays under the pointer while the video goes on. Volume follows at once,
 // dragging the playhead seeks only when it is let go.
@@ -215,9 +216,17 @@ export component PhotoViewer inherits FocusScope {
 
     // Photos lie side by side like in the strip, and going on moves both. The spring keeps its
     // speed if another photo is asked for on the way.
-    private property <float> paged: ViewerState.page;
-    animate paged { duration: ViewerState.page-moves ? Motion.spatial : 0ms; easing: Motion.effects-curve; }
-    changed paged => { if self.paged == ViewerState.page { ViewerState.page-turned(); } }
+    // Hold the outgoing layer until the next media has pixels. That layer
+    // never acquires the identity or actions of the newly selected file.
+    private property <bool> waiting: ViewerState.has-leaving && !ViewerState.failed
+        && !ViewerState.has-preview && !ViewerState.has-image && root.is-open;
+    private property <float> paged: root.waiting ? ViewerState.page - ViewerState.page-way : ViewerState.page;
+    animate paged {
+        duration: !ViewerState.page-moves || root.waiting ? 0ms : ViewerState.fast-page ? Motion.effects-fast : Motion.spatial;
+        easing: Motion.effects-curve;
+    }
+    out property <float> page-offset: ViewerState.page - root.paged;
+    changed paged => { if !root.waiting && self.paged == ViewerState.page { ViewerState.page-turned(); } }
     private property <length> page-width: root.width + 24px;
     private property <length> slide: (ViewerState.page - root.paged) * root.page-width;
 
@@ -262,9 +271,9 @@ export component PhotoViewer inherits FocusScope {
         holes: [
             { x: left-bar.x, y: left-bar.y, width: left-bar.width, height: left-bar.height, radius: left-bar.border-radius, opacity: root.controls-opacity },
             { x: right-bar.x, y: right-bar.y, width: right-bar.width, height: right-bar.height, radius: right-bar.border-radius, opacity: root.controls-opacity },
-            { x: 16px, y: (root.height - 44px) / 2, width: 44px, height: 44px, radius: 22px, opacity: ViewerState.has-prev && !root.tiny ? root.controls-opacity : 0 },
-            { x: root.width - 60px - root.info-room, y: (root.height - 44px) / 2, width: 44px, height: 44px, radius: 22px, opacity: ViewerState.has-next && !root.tiny ? root.controls-opacity : 0 },
-            { x: strip.x, y: strip.y, width: strip.width, height: strip.height, radius: Metrics.radius-overlay, opacity: root.has-strip ? root.controls-opacity : 0 },
+            { x: 16px, y: (root.height - 44px) / 2, width: 44px, height: 44px, radius: 22px, opacity: root.has-others ? root.controls-opacity : 0 },
+            { x: root.width - 60px - root.info-room, y: (root.height - 44px) / 2, width: 44px, height: 44px, radius: 22px, opacity: root.has-others ? root.controls-opacity : 0 },
+            { x: strip-place.x + strip.x, y: strip-place.y + strip.y, width: strip.width, height: strip.height, radius: Metrics.radius-overlay, opacity: root.has-strip ? root.controls-opacity : 0 },
             { x: root.width - (root.info-width + root.info-margin) * root.info-out, y: right-bar.y + right-bar.height + 8px, width: root.info-width,
                 height: max(0px, root.height - right-bar.y - right-bar.height - 8px - root.info-margin), radius: Metrics.radius-overlay, opacity: root.info-out > 0.001 ? 1 : 0 },
             { x: root.width - root.room-right, y: 0px, width: root.room-right, height: Metrics.toolbar-height, radius: 0px, opacity: root.buttons-opacity },
@@ -332,19 +341,25 @@ export component PhotoViewer inherits FocusScope {
             root.coast = ViewerState.fling;
         }
     }
-    Timer {
-        interval: 16ms;
-        running: root.coast != 0;
-        triggered => {
-            root.coasted += root.coast * 0.016;
-            root.coast = abs(root.coast) < 2 || (root.coast > 0 ? !ViewerState.has-next : !ViewerState.has-prev)
-                ? 0 : root.coast * 0.966;
-            if abs(root.coasted) >= 1 {
-                let by = root.coasted > 0 ? 1 : -1;
-                root.coasted -= by;
-                root.wake();
-                ViewerState.go(by);
-            }
+    // Once for every picture on the screen, like the strip, and by the time that has passed.
+    private property <duration> frame: root.coast != 0 ? animation-tick() : 0ms;
+    private property <duration> last-frame;
+    changed frame => {
+        if root.coast == 0 {
+            root.last-frame = 0ms;
+            return;
+        }
+        let time = root.last-frame == 0ms ? 16ms : clamp(root.frame - root.last-frame, 0ms, 50ms);
+        root.last-frame = root.frame;
+        let slowed = Motion.slowed(root.coast, time);
+        root.coasted += Motion.rolled(root.coast, slowed);
+        root.coast = abs(slowed) < 2 || (slowed > 0 ? !ViewerState.has-next : !ViewerState.has-prev) ? 0 : slowed;
+        // Several at once if they fly past faster than pictures are shown.
+        let by = root.coasted > 0 ? floor(root.coasted) : ceil(root.coasted);
+        if by != 0 {
+            root.coasted -= by;
+            root.wake();
+            ViewerState.go(by);
         }
     }
     function stop-navigation() {
@@ -364,7 +379,63 @@ export component PhotoViewer inherits FocusScope {
         if root.space-held && ViewerState.live-playing { ViewerState.toggle-live(); }
         root.space-held = false;
     }
-    changed has-focus => { if !self.has-focus { self.stop-navigation(); self.release-live(); } }
+    // Keep the tap and the temporary speed change mutually exclusive.
+    private property <bool> video-space;
+    private property <bool> boosted;
+    Timer {
+        interval: 300ms;
+        running: root.video-space && !root.boosted;
+        triggered => {
+            if root.video-space {
+                root.boosted = true;
+                ViewerState.boost(true);
+            }
+        }
+    }
+    function finish-video-space(tap: bool) {
+        if root.boosted { ViewerState.boost(false); }
+        else if tap && root.video-space { ViewerState.toggle-play(); }
+        root.video-space = false;
+        root.boosted = false;
+    }
+    changed has-focus => {
+        if !self.has-focus {
+            self.stop-navigation();
+            self.release-live();
+            self.finish-video-space(false);
+        }
+    }
+    changed enabled => { if !self.enabled { self.finish-video-space(false); } }
+    private property <string> current-file: ViewerState.filename;
+    changed current-file => { root.finish-video-space(false); }
+    // A focused slider must not turn a horizontal navigation key into a seek.
+    capture-key-pressed(event) => {
+        if !root.enabled || !root.is-open || !ViewerState.is-video {
+            return EventResult.reject;
+        }
+        if event.text == Key.LeftArrow || event.text == Key.RightArrow {
+            root.finish-video-space(false);
+            root.arrow-step(event.text == Key.LeftArrow ? -1 : 1, event.repeat);
+            return EventResult.accept;
+        }
+        if event.text == Key.Space && !ViewerState.clip-alone && !ViewerState.failed
+            && !event.modifiers.alt && !event.modifiers.control && !event.modifiers.meta {
+            if !event.repeat && !root.video-space {
+                root.focus();
+                root.wake();
+                root.video-space = true;
+            }
+            return EventResult.accept;
+        }
+        EventResult.reject
+    }
+    capture-key-released(event) => {
+        if event.text == Key.Space && root.video-space {
+            root.finish-video-space(true);
+            return EventResult.accept;
+        }
+        EventResult.reject
+    }
     key-released(event) => {
         if event.text == Key.Space && root.space-held {
             root.release-live();
@@ -396,6 +467,9 @@ export component PhotoViewer inherits FocusScope {
 
     private property <bool> narrow: root.width < 640px;
     private property <bool> tiny: root.width < 460px;
+    // At the first and the last photo, the button that leads nowhere stays and keeps the clicks. If
+    // it went away, whoever clicks on quickly would hit the photo, and twice means to zoom in.
+    private property <bool> has-others: (ViewerState.has-prev || ViewerState.has-next) && !root.tiny;
     private property <bool> has-strip: ViewerState.has-strip && ViewerState.strip-size > 0 && !root.tiny && root.height >= 380px;
     private property <length> strip-height: root.has-strip ? strip.height + 4px : 0px;
     // What the controls at the bottom take, so that messages stay above them.
@@ -411,13 +485,18 @@ export component PhotoViewer inherits FocusScope {
     private property <length> info-width: root.info-wide(root.info-grown);
     // What the panel takes from the controls next to it.
     // They give way as the panel comes in.
-    private property <float> info-out: ViewerState.info-open && !ViewerState.is-video ? 1 : 0;
+    // It waits until everything above the photo is dark, or it would change its color on the way.
+    private property <float> info-out: ViewerState.info-open && !ViewerState.is-video && Theme.dark ? 1 : 0;
     animate info-out { duration: Motion.spatial; easing: Motion.effects-curve; }
     private property <length> info-room: (root.info-width + root.info-margin) * root.info-out;
+    // The editor may write with dark ink, and that would show on the dark glass. So the panel is
+    // gone before the controls of the editor can be read.
+    private property <float> info-seen: root.info-out > 0.001 ? clamp(1 - root.editing * 4, 0, 1) : 0;
+    out property <bool> info-gone: root.info-seen <= 0.001;
 
-    // Both are read while closed. An animated property that was never read would start
-    // at its target when the viewer opens for the first time.
-    visible: !ViewerState.quick && (root.is-open || root.opened > 0.005 || root.shown > 0.01);
+    // Both are read while closed, and during a quick look too, so `quick` comes last. An animated
+    // property that nobody has read would start at its target when the viewer opens.
+    visible: (root.is-open || root.opened > 0.005 || root.shown > 0.01) && !ViewerState.quick;
 
     accessible-role: region;
     accessible-label: ViewerState.filename != "" ? ViewerState.filename : @tr("Photo viewer");
@@ -435,7 +514,7 @@ export component PhotoViewer inherits FocusScope {
     private property <bool> is-video: ViewerState.is-video;
     // Going to the next item can remove the focused button from the item tree.
     // The information about a photo is hidden for a video, and must not keep the keyboard.
-    changed is-video => { if self.is-open && (self.is-video || !ViewerState.info-open) { self.focus(); } }
+    changed is-video => { root.finish-video-space(false); if self.is-open && (self.is-video || !ViewerState.info-open) { self.focus(); } }
     private property <bool> info-open: ViewerState.info-open;
     changed info-open => { root.focus-info(); }
     changed width => { ViewerState.resized(self.width, self.height); }
@@ -554,6 +633,23 @@ export component PhotoViewer inherits FocusScope {
             double-clicked => { if !ViewerState.is-video { ViewerState.toggle-zoom(self.mouse-x, self.mouse-y); } }
         }
 
+        // Reuse the visible edge of the prior outgoing image until it is
+        // completely outside the viewport. No capture or texture copy.
+        if ViewerState.has-leaving && root.page-offset * ViewerState.page-way > 1 : Rectangle {
+            x: root.slide + root.swipe - 2 * ViewerState.page-way * root.page-width;
+            width: root.width;
+            height: root.height;
+            clip: true;
+            opacity: root.shown;
+            Image {
+                x: ViewerState.trailing-place.x;
+                y: ViewerState.trailing-place.y;
+                width: ViewerState.trailing-place.width;
+                height: ViewerState.trailing-place.height;
+                source: ViewerState.trailing-page;
+                image-fit: cover;
+            }
+        }
         // Clipped to its page, because it may be zoomed in and much larger.
         if ViewerState.has-leaving : Rectangle {
             x: root.slide + root.swipe + root.page-x - ViewerState.page-way * root.page-width * root.page-scale-x;
@@ -642,7 +738,7 @@ export component PhotoViewer inherits FocusScope {
             label: @tr("Open with another app");
             clicked => { ViewerState.open-elsewhere(); }
         }
-        if ViewerState.status != "" || (ViewerState.is-video && ViewerState.failed) : Glass {
+        if ViewerState.status != "" || (ViewerState.is-video && (ViewerState.failed || ViewerState.speed-unavailable)) : Glass {
             interactive: ViewerState.open;
             y: (parent.height - self.height) / 2;
             width: min(status.preferred-width + 40px, parent.width - 32px);
@@ -653,7 +749,8 @@ export component PhotoViewer inherits FocusScope {
                 width: parent.width - 40px;
                 horizontal-alignment: center;
                 font-size: Metrics.font-size-body;
-                text: ViewerState.is-video && ViewerState.failed ? (ViewerState.no-video-backend ? @tr("Video and Live Photo playback are unavailable on this system.") : @tr("Unable to play this video.")) : ViewerState.status;
+                text: ViewerState.is-video && ViewerState.failed ? (ViewerState.no-video-backend ? @tr("Videos and Live Photos can’t be played on this system") : @tr("This video can’t be played"))
+                    : ViewerState.is-video && ViewerState.speed-unavailable ? @tr("This speed isn’t available for this video.") : ViewerState.status;
                 accessible-live-region: polite;
             }
         }
@@ -662,7 +759,7 @@ export component PhotoViewer inherits FocusScope {
         for by in [-1, 1] : Glass {
             interactive: ViewerState.open;
             private property <bool> possible: by < 0 ? ViewerState.has-prev : ViewerState.has-next;
-            visible: self.possible && !root.tiny && self.opacity > 0.01;
+            visible: root.has-others && self.opacity > 0.01;
             opacity: root.controls-opacity;
             x: by < 0 ? 16px : parent.width - self.width - 16px - root.info-room;
             y: (parent.height - self.height) / 2;
@@ -684,6 +781,7 @@ export component PhotoViewer inherits FocusScope {
                 round: true;
                 glass: true;
                 is-enabled: ViewerState.open && parent.possible;
+                dimmed: !parent.possible;
                 icon: by < 0 ? "left" : "right";
                 label: by < 0 ? @tr("Previous") : @tr("Next");
                 // Letting go after that is not another click.
@@ -700,7 +798,8 @@ export component PhotoViewer inherits FocusScope {
         // Always request a single relative step, even when the strip is hidden.
         Timer {
             interval: 50ms;
-            running: root.hurry != 0;
+            // The button may still be down at the last photo.
+            running: root.hurry != 0 && (root.hurry < 0 ? ViewerState.has-prev : ViewerState.has-next);
             triggered => {
                 root.wake();
                 root.pace = min(18, root.pace + 0.35);
@@ -886,30 +985,40 @@ export component PhotoViewer inherits FocusScope {
             }
         }
 
-        strip := Filmstrip {
-            private property <length> room: parent.width - root.info-room;
-            // A pointer can enter while opacity is still fading out, before
-            // the underlying surface would receive the move.
-            changed mouse-x => { if self.has-hover { root.pointed(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); } }
-            changed mouse-y => { if self.has-hover { root.pointed(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); } }
+        // It fades as a whole, in a texture of one size. That has room for the shadow all around, so
+        // the edge of the window does not cut into it while the strip rises, and the strip can give
+        // way to the panel in it. One without any color would be left out by the compiler.
+        strip-place := Rectangle {
+            private property <length> room: root.width - root.info-room;
             visible: root.has-strip && self.opacity > 0.01;
-            enabled: ViewerState.open;
             opacity: root.controls-opacity;
-            width: min(self.room - 24px, 1040px);
+            width: min(root.width - 24px, 1040px) + 48px;
+            height: strip.height + 48px;
             x: (self.room - self.width) / 2;
-            y: parent.height - self.height - 12px + (1 - root.controls) * Motion.rise;
-            items: ViewerState.strip;
-            size-step: ViewerState.strip-size;
-            current: ViewerState.strip-place;
-            first: ViewerState.strip-first;
-            last: ViewerState.strip-last;
-            glides: ViewerState.strip-glides;
-            grabbed => { root.wake(); root.hurry = 0; root.arrow = 0; ViewerState.reset-gestures(); }
-            pulled(at) => { root.wake(); ViewerState.skim-to(at); }
-            chosen(at) => { root.wake(); ViewerState.open-from-strip(at); }
-            scroll(dx, dy, ctrl) => {
-                let by = ViewerState.scroll-photo(dx, dy, ctrl, 0px, 0px, true);
-                if by != 0 { root.navigate(by); }
+            y: root.height - self.height + 12px + (1 - root.controls) * Motion.rise;
+            Rectangle { background: Theme.glass.transparentize(1); }
+            strip := Filmstrip {
+                // A pointer can enter while opacity is still fading out, before
+                // the underlying surface would receive the move.
+                changed mouse-x => { if self.has-hover { root.pointed(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); } }
+                changed mouse-y => { if self.has-hover { root.pointed(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); } }
+                enabled: ViewerState.open;
+                width: min(strip-place.room - 24px, 1040px);
+                x: (parent.width - self.width) / 2;
+                y: 24px;
+                items: ViewerState.strip;
+                size-step: ViewerState.strip-size;
+                current: ViewerState.strip-place;
+                first: ViewerState.strip-first;
+                last: ViewerState.strip-last;
+                glides: ViewerState.strip-glides;
+                grabbed => { root.wake(); root.hurry = 0; root.arrow = 0; ViewerState.reset-gestures(); }
+                pulled(at) => { root.wake(); ViewerState.skim-to(at); }
+                chosen(at) => { root.wake(); ViewerState.open-from-strip(at); }
+                scroll(dx, dy, ctrl) => {
+                    let by = ViewerState.scroll-photo(dx, dy, ctrl, 0px, 0px, true);
+                    if by != 0 { root.navigate(by); }
+                }
             }
         }
         bottom-hover := TouchArea {
@@ -939,6 +1048,7 @@ export component PhotoViewer inherits FocusScope {
                     tip-above: true;
                     icon: ViewerState.playing ? "pause" : "play";
                     label: ViewerState.playing ? @tr("Pause") : @tr("Play");
+                    keys: ViewerState.clip-alone ? "" : @tr("Hold Space for 3×");
                     clicked => { ViewerState.toggle-play(); }
                 }
                 Slider {
@@ -948,7 +1058,42 @@ export component PhotoViewer inherits FocusScope {
                     value: ViewerState.progress;
                     adjust(to) => { ViewerState.seek(to); }
                 }
-                GlassText { text: ViewerState.time; }
+                if !root.tiny : GlassText { text: ViewerState.time; }
+                if !ViewerState.clip-alone : speed-button := Pressable {
+                    width: 52px;
+                    height: 32px;
+                    is-enabled: ViewerState.playback-started && !root.boosted;
+                    name: @tr("Playback Speed");
+                    clicked => { speeds.show(); }
+                    private property <[string]> rates: ["0.5×", "0.75×", "1×", "1.25×", "1.5×", "2×"];
+                    private property <bool> has-menu: speeds.is-open;
+                    changed has-menu => { root.has-menu = self.has-menu; }
+                    Rectangle {
+                        border-radius: Metrics.radius-control;
+                        background: parent.pressed ? Theme.glass-active : parent.hovered ? Theme.glass-hover : transparent;
+                    }
+                    GlassText { text: root.boosted && !ViewerState.speed-unavailable ? "3×" : parent.rates[ViewerState.speed-index]; font-weight: 600; }
+                    speeds := PopupWindow {
+                        close-policy: PopupClosePolicy.close-on-click-outside;
+                        x: parent.width - self.width;
+                        y: -self.height - 6px;
+                        width: 112px;
+                        height: 224px;
+                        MenuPanel {
+                            width: speeds.width;
+                            height: speeds.height;
+                            for rate[index] in speed-button.rates : MenuEntry {
+                                x: 4px;
+                                y: 4px + index * 36px;
+                                width: parent.width - 8px;
+                                label: rate;
+                                icon: index == ViewerState.speed-index ? "check" : "";
+                                indented: true;
+                                clicked => { ViewerState.set-speed(index); speeds.close(); }
+                            }
+                        }
+                    }
+                }
                 IconButton {
                     glass: true;
                     tip-above: true;
@@ -981,22 +1126,23 @@ export component PhotoViewer inherits FocusScope {
             y: right-bar.y + right-bar.height + 8px;
             width: root.info-width;
             height: max(0px, parent.height - self.y - root.info-margin);
-            visible: ViewerState.open && self.out > 0.001;
-            opacity: root.shown;
-            border-radius: Metrics.radius-overlay;
-            background: Theme.glass-sheet;
-            border-width: 1px;
-            border-color: Theme.dark ? Theme.glass-border : Theme.subtle-border;
-            drop-shadow-blur: 12px;
-            drop-shadow-offset-y: 3px;
-            drop-shadow-color: Theme.shadow;
+            visible: ViewerState.open && root.info-seen > 0.001;
+            opacity: root.shown * root.info-seen;
+            // The panel changes its width, so its shadow is a picture. See `surface.slint`.
+            SoftShadow {}
+            Rectangle {
+                border-radius: Metrics.radius-overlay;
+                background: Theme.glass;
+                border-width: 1px;
+                border-color: Theme.glass-border;
+            }
             TouchArea { scroll-event(event) => { EventResult.accept } }
             info := MetadataEditor {
                 show-graph: ViewerState.has-image && !ViewerState.is-video;
                 final-width: root.info-wide(MetaState.expanded ? 1 : 0);
                 enabled: ViewerState.open && ViewerState.info-open;
                 backdrop: transparent;
-                corner-radius: parent.border-radius;
+                on-glass: true;
                 close-requested => { ViewerState.toggle-info(); }
             }
         }

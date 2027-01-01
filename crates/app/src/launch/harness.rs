@@ -39,6 +39,8 @@ struct FrameLog {
     scroll: RefCell<Vec<Instant>>,
     settle: Cell<u64>,
     idle: Cell<u64>,
+    /// What the benchmark does after each frame, for as long as it moves anything.
+    script: RefCell<Option<Rc<dyn Fn()>>>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -61,6 +63,10 @@ impl FrameLog {
             BenchPhase::Scrolling => self.scroll.borrow_mut().push(now),
             BenchPhase::Settling => self.settle.set(self.settle.get() + 1),
             BenchPhase::Idle => self.idle.set(self.idle.get() + 1),
+        }
+        // Not right here, because the window is still being drawn.
+        if let Some(script) = self.script.borrow().clone() {
+            Timer::single_shot(Duration::ZERO, move || script());
         }
     }
 }
@@ -157,7 +163,7 @@ impl Harness {
         };
         let bench = opts
             .bench_grid
-            .then(|| BenchDriver::start(grid.clone(), frames.clone()));
+            .then(|| BenchDriver::start(ui, grid.clone(), frames.clone(), notifier_supported));
         Self {
             started,
             frames,
@@ -281,7 +287,7 @@ fn start_resize_check(ui: &AppWindow, passed: Rc<Cell<bool>>) -> Timer {
             ),
             1 => (800., 500.),
             2 => (480., 340.),
-            3 => (ui.get_layout_width(), ui.get_layout_height()),
+            3 | 5 | 7 => (ui.get_layout_width(), ui.get_layout_height()),
             _ => (480., 340.),
         };
         let pane = if width >= 1008. {
@@ -291,7 +297,7 @@ fn start_resize_check(ui: &AppWindow, passed: Rc<Cell<bool>>) -> Timer {
         } else {
             0.
         };
-        let ready = window.is_maximized() == (stage == 3)
+        let ready = window.is_maximized() == matches!(stage, 3 | 5 | 7)
             && (ui.get_layout_width() - width).abs() <= 1.
             && (ui.get_layout_height() - height).abs() <= 1.
             && ui.get_sidebar_width() == pane;
@@ -316,8 +322,8 @@ fn start_resize_check(ui: &AppWindow, passed: Rc<Cell<bool>>) -> Timer {
         match stage {
             1 => window.set_size(LogicalSize::new(800., 500.)),
             2 => window.set_size(LogicalSize::new(480., 340.)),
-            3 => window.set_maximized(true),
-            4 => window.set_maximized(false),
+            3 | 5 | 7 => window.set_maximized(true),
+            4 | 6 | 8 => window.set_maximized(false),
             _ => {
                 passed.set(true);
                 quit();
@@ -327,47 +333,89 @@ fn start_resize_check(ui: &AppWindow, passed: Rc<Cell<bool>>) -> Timer {
     timer
 }
 
-/// Scrolls, scrubs, lets the grid settle, then counts frames while idle.
+/// Scrolls, scrubs, lets the grid settle, then counts frames while idle. Each step follows the
+/// frame before it, so the display sets the pace and not a timer.
 struct BenchDriver {
     _script: Rc<Timer>,
     _phase_timer: Rc<Timer>,
 }
 
 impl BenchDriver {
-    const SCROLL_STEPS: usize = 200;
+    /// Pixels per second. A display with more frames shows the same movement in smaller steps.
+    const SCROLL_SPEED: f64 = 5_625.0;
+    const SCROLLS_FOR: Duration = Duration::from_millis(3_200);
     const SCRUB_TARGETS: [f64; 16] = [
         0.0, 0.25, 0.5, 0.75, 1.0, 0.15, 0.85, 0.35, 0.65, 0.05, 0.95, 0.4, 0.6, 0.2, 0.8, 0.0,
     ];
+    /// Without a frame for this long, it goes on anyway. The window may be covered.
+    const PATIENCE: Duration = Duration::from_millis(100);
+    /// The software renderer does not report its frames.
+    const UNTOLD: Duration = Duration::from_millis(16);
 
-    fn start(grid: Grid, frames: Rc<FrameLog>) -> Self {
+    fn start(ui: &AppWindow, grid: Grid, frames: Rc<FrameLog>, is_told: bool) -> Self {
         let script = Rc::new(Timer::default());
         let script_handle = Rc::downgrade(&script);
         let phase_timer = Rc::new(Timer::default());
         let settle_timer = phase_timer.clone();
-        let mut step = 0;
-        script.start(TimerMode::Repeated, Duration::from_millis(16), move || {
-            let current = step;
-            step += 1;
+        let window = ui.as_weak();
+        let log = frames.clone();
+        let last = Cell::new(None::<Instant>);
+        let scrolled = Cell::new(Duration::ZERO);
+        let scrubbed = Cell::new(None::<usize>);
+        let step = Rc::new(move || {
+            let Some(script) = script_handle.upgrade().filter(|script| script.running()) else {
+                return;
+            };
             let Ok(mut ctrl) = grid.try_borrow_mut() else {
                 return;
             };
-            if current < Self::SCROLL_STEPS {
-                frames.phase.set(BenchPhase::Scrolling);
-                ctrl.on_scroll_by(90.0);
-            } else if current == Self::SCROLL_STEPS {
-                frames.phase.set(BenchPhase::Waiting);
+            if is_told {
+                script.restart();
+            }
+            // Also if nothing changed, because the next step waits for a frame.
+            if let Some(ui) = window.upgrade() {
+                ui.window().request_redraw();
+            }
+            let now = Instant::now();
+            let time = last.replace(Some(now)).map_or(Self::UNTOLD, |last| {
+                now.duration_since(last).min(Duration::from_millis(50))
+            });
+            if scrolled.get() < Self::SCROLLS_FOR {
+                scrolled.set(scrolled.get() + time);
+                log.phase.set(BenchPhase::Scrolling);
+                ctrl.on_scroll_by(Self::SCROLL_SPEED * time.as_secs_f64());
+                return;
+            }
+            let Some(target) = scrubbed.get() else {
+                scrubbed.set(Some(0));
+                log.phase.set(BenchPhase::Waiting);
                 ctrl.on_scrub_state_changed(true);
-            } else if let Some(&ratio) = Self::SCRUB_TARGETS.get(current - Self::SCROLL_STEPS - 1) {
+                return;
+            };
+            scrubbed.set(Some(target + 1));
+            if let Some(&ratio) = Self::SCRUB_TARGETS.get(target) {
                 ctrl.on_scrub_to(ratio, &grid);
             } else {
                 // Stop first, or this timer would show up in the idle measurement.
-                if let Some(script) = script_handle.upgrade() {
-                    script.stop();
-                }
+                script.stop();
+                log.script.take();
                 ctrl.on_scrub_state_changed(false);
-                measure_idle(&settle_timer, frames.clone());
+                measure_idle(&settle_timer, log.clone());
             }
         });
+        let on_time = step.clone();
+        script.start(
+            TimerMode::Repeated,
+            if is_told {
+                Self::PATIENCE
+            } else {
+                Self::UNTOLD
+            },
+            move || on_time(),
+        );
+        if is_told {
+            frames.script.replace(Some(step));
+        }
         Self {
             _script: script,
             _phase_timer: phase_timer,

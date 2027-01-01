@@ -194,6 +194,18 @@ pub fn search_items(reader: &IndexReader, filter: &SearchFilter) -> Result<Vec<F
     rows.collect::<Result<Vec<_>, _>>().map_err(map_sqlite)
 }
 
+/// The most stars that a photo has, or 0 if nobody has rated any.
+pub fn highest_rating(reader: &IndexReader) -> Result<i8, DbError> {
+    reader
+        .conn()
+        .query_row(
+            "SELECT COALESCE(MAX(rating), 0) FROM files WHERE rating IS NOT NULL AND status <> ?1;",
+            [file_status_to_i64(FileStatus::Missing)],
+            |row| row.get(0),
+        )
+        .map_err(map_sqlite)
+}
+
 fn escape_like(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for ch in raw.chars() {
@@ -428,6 +440,20 @@ mod tests {
         }
         assert!(find(&reader, &text("ghost")).is_empty(), "deleted file");
         assert_eq!(find(&reader, &text("  ")).len(), 5);
+    }
+
+    #[test]
+    fn stars_are_offered_as_far_as_photos_have_them() {
+        let (_tmp, db, _, _) = setup_db();
+        let highest = || highest_rating(&db.open_reader().unwrap()).unwrap();
+        assert_eq!(highest(), 5);
+        let rate = |sql: &str| db.conn().execute_batch(sql).unwrap();
+        rate("UPDATE files SET rating = 2;");
+        assert_eq!(highest(), 2);
+        rate("UPDATE files SET rating = 0;");
+        assert_eq!(highest(), 0);
+        rate("UPDATE files SET rating = NULL;");
+        assert_eq!(highest(), 0);
     }
 
     #[test]

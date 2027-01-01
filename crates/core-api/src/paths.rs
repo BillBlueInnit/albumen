@@ -85,7 +85,12 @@ impl AppPaths {
             .as_ref()
             .is_some_and(|(data, _)| was_moved_from(data, &local));
         let is_local = exe_dir.join(PORTABLE_MARKER_FILE).is_file() || has_data(&local);
-        let is_portable = is_local && !moved_away;
+        // Resetting the active library must not select a parked library on restart.
+        let keep_standard = standard
+            .as_ref()
+            .is_some_and(|(dir, _)| crate::storage::keeps_mode(dir, false));
+        let is_portable =
+            !moved_away && !keep_standard && (is_local || crate::storage::keeps_mode(&local, true));
         let Some(mut paths) = Self::at(is_portable, exe_dir, standard.clone(), custom_cache_dir)
         else {
             return Ok(None);
@@ -221,8 +226,51 @@ fn standard_dirs() -> Option<StandardDirs> {
     ))
 }
 
+/// The user's Documents folder where chat apps fill it with pictures, which is only on Windows.
+/// It may be on a server that does not answer, so nothing here looks at the folder itself.
+pub fn cluttered_documents_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    return albumen_platform_win::fs::documents_folder();
+    #[cfg(not(windows))]
+    None
+}
+
 /// The folder in which the desktop keeps the user's pictures.
 pub fn pictures_dir() -> Option<PathBuf> {
+    checked_pictures(&desktop_pictures()?, &std::env::home_dir()?)
+}
+
+fn checked_pictures(path: &Path, home: &Path) -> Option<PathBuf> {
+    let folder = local_folder(path)?;
+    let home = albumen_scan::resolve_user_root(home).ok()?;
+    // A disabled or misdirected desktop entry must not grant a home or drive.
+    if home.starts_with(&folder) || folder.parent().is_none() {
+        return None;
+    }
+    if is_drive(&folder) {
+        return None;
+    }
+    Some(folder)
+}
+
+/// A folder selected by name can itself be a disk or mount point.
+pub(crate) fn is_drive(path: &Path) -> bool {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if path.parent().is_none() {
+        return true;
+    }
+    #[cfg(target_os = "linux")]
+    return albumen_platform_linux::mounts::is_mount_point(path);
+    #[cfg(target_os = "macos")]
+    return albumen_platform_mac::mounts::local_drives()
+        .1
+        .iter()
+        .any(|mount| mount == path);
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    path.parent().is_none()
+}
+
+fn desktop_pictures() -> Option<PathBuf> {
     #[cfg(windows)]
     return albumen_platform_win::fs::pictures_dir();
     #[cfg(target_os = "linux")]
@@ -231,6 +279,49 @@ pub fn pictures_dir() -> Option<PathBuf> {
     return std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Pictures"));
     #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     None
+}
+
+/// Resolve one explicitly chosen local folder. Run this on a worker, not in a UI callback.
+pub fn local_folder(path: &Path) -> Option<PathBuf> {
+    let input = albumen_scan::strip_verbatim_prefix(path.to_owned());
+    if !input.is_absolute() || !local_location(&input) {
+        return None;
+    }
+    let folder = crate::shell_integration::normalize_picked_folder_with(
+        input,
+        albumen_scan::resolve_user_root,
+    )
+    .ok()?;
+    if !local_location(&folder) || !crate::albums::safe_ancestors(&folder.join("entry")) {
+        return None;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        let meta = fs::symlink_metadata(&folder).ok()?;
+        if albumen_platform_win::fs::is_cloud_or_offline_attr(meta.file_attributes()) {
+            return None;
+        }
+    }
+    Some(folder)
+}
+
+pub(crate) fn local_location(path: &Path) -> bool {
+    #[cfg(windows)]
+    return albumen_platform_win::fs::on_local_drive(path);
+    #[cfg(target_os = "linux")]
+    return albumen_platform_linux::mounts::locate(path).is_some_and(|v| !v.is_network);
+    #[cfg(target_os = "macos")]
+    {
+        let (local, boundaries) = albumen_platform_mac::mounts::local_drives();
+        return boundaries
+            .iter()
+            .filter(|mount| path.starts_with(mount))
+            .max_by_key(|mount| mount.components().count())
+            .is_some_and(|mount| local.contains(mount));
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    false
 }
 
 /// Where a folder really is, if it was reached through a link. As it is, if it is not there.
@@ -243,6 +334,27 @@ mod tests {
     use std::fs::File;
 
     use super::*;
+
+    #[test]
+    fn pictures_must_be_a_real_folder_and_never_home_or_a_disk() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let photos = home.join("图片");
+        assert!(checked_pictures(&photos, home).is_none());
+        assert!(checked_pictures(home, home).is_none());
+        assert!(checked_pictures(home.ancestors().last().unwrap(), home).is_none());
+        assert!(local_folder(Path::new("Photos")).is_none());
+        fs::create_dir(&photos).unwrap();
+        assert_eq!(checked_pictures(&photos, home), Some(real_folder(photos)));
+        #[cfg(unix)]
+        {
+            let alias = home.join("redirect");
+            std::os::unix::fs::symlink(home, &alias).unwrap();
+            assert!(checked_pictures(&alias, home).is_none());
+        }
+        #[cfg(windows)]
+        assert!(local_folder(Path::new(r"\\server\share\photos")).is_none());
+    }
 
     #[test]
     fn resolves_standard_mode_and_custom_cache_override() {

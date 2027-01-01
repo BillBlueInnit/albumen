@@ -25,10 +25,12 @@ impl AppShell {
                 return;
             }
             if !shell.video.update(ui) {
-                shell.set_status(shell.locale.get().pick(
-                    "The moving part of this photo could not be played.",
-                    "无法播放这张照片的动态部分。",
-                ));
+                shell.set_status(
+                    shell
+                        .locale
+                        .get()
+                        .pick("This Live Photo can’t be played", "无法播放此实况照片"),
+                );
             }
         });
     }
@@ -131,7 +133,7 @@ impl AppShell {
                         shell
                             .locale
                             .get()
-                            .pick("Could not change the pairing.", "无法修改配对。"),
+                            .pick("Couldn’t change the pairing", "无法修改配对"),
                     );
                     return;
                 }
@@ -223,6 +225,8 @@ pub(super) fn wire(ui: &AppWindow) {
             video.send(VideoCommand::Playing(play));
         });
     });
+    state.on_set_speed(|index| with_video(|video, ui| video.set_speed(ui, index)));
+    state.on_boost(|held| with_video(|video, ui| video.boost(ui, held)));
     state.on_seek(|fraction| with_video(|video, _| video.seek(fraction)));
     state.on_toggle_mute(|| {
         with_video(|video, ui| {

@@ -5,6 +5,7 @@
 //! it the index is closed.
 #![forbid(unsafe_code)]
 
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -13,11 +14,14 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use albumen_model::{self as model, VolumeId};
-use albumen_scan::{DirectoryWatcher, DirtyNotification, SelfWriteSuppressor, VolumeTracker};
+use albumen_scan::{
+    DirReader, DirectoryWatcher, DirtyNotification, ScanRules, SelfWriteSuppressor, VolumeTracker,
+};
 
 use super::snapshot::reachable_volumes;
 use super::{CoreEvent, SharedState};
-use crate::engine::{BuildCounts, Pace, ScanScope};
+use crate::engine::tidy::LEAST_WASTE;
+use crate::engine::{BuildCounts, Pace, ScanScope, clear_missing_codecs, step_aside};
 use crate::settings::AutoScanSetting;
 use crate::{EngineConfig, EngineError, EnginePaths, HeadlessEngine};
 
@@ -30,6 +34,11 @@ const UPDATE_INTERVAL: Duration = Duration::from_millis(1500);
 const RETURN_CHECK: Duration = Duration::from_secs(3);
 /// A few new files are read quietly. For more, somebody is likely waiting.
 const QUIET_FILES: usize = 64;
+/// New thumbnails after which the packs are looked through for old ones.
+const TIDY_AFTER: usize = 1000;
+/// After an update, all thumbnails are made again. Every so many, about 130 MB, the packs that
+/// are not needed any more go away, so that a large library does not take up twice the space.
+const SWEEP_AFTER: usize = 4000;
 
 /// Where a library is stored and which folders it shows.
 #[derive(Debug, Clone)]
@@ -38,12 +47,24 @@ pub struct LibraryConfig {
     pub folders: LibraryFolders,
 }
 
+impl LibraryFolders {
+    /// One explicit rebuild on reopen. Never start a second scan or enable
+    /// watchers for someone who disabled automatic scanning.
+    pub fn rebuild_once(&mut self) {
+        if self.auto_scan == AutoScanSetting::Off {
+            self.auto_scan = AutoScanSetting::Startup;
+        }
+    }
+}
+
 /// The folders of a library and how it follows changes in them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LibraryFolders {
     /// Explicit consent is required independently of an empty roots list.
     pub all_local_disks: bool,
     pub roots: Vec<PathBuf>,
+    /// What to leave out in them.
+    pub rules: ScanRules,
     pub auto_scan: AutoScanSetting,
 }
 
@@ -67,6 +88,9 @@ pub(super) struct Service {
     pub(super) requests: Sender<Request>,
     /// Folders that should be watched but are gone.
     pub(super) away: Arc<Mutex<HashSet<PathBuf>>>,
+    /// Thumbnails that were made since the packs were last looked through. More than any limit at
+    /// the start, as nobody counted the files that were deleted before.
+    pub(super) made_since_tidy: Cell<usize>,
 }
 
 /// Requests that arrived together and are answered by one scan.
@@ -113,6 +137,7 @@ pub(super) fn should_skip_reconfigure(
 ) -> bool {
     !asked
         && next.auto_scan == AutoScanSetting::Off
+        && previous.rules == next.rules
         && ((previous.roots == next.roots && previous.all_local_disks == next.all_local_disks)
             || (previous.all_local_disks && next.all_local_disks))
 }
@@ -228,16 +253,21 @@ impl Service {
                 self.away().insert(root.clone());
                 return None;
             };
-            if !watched.insert(real_root.clone()) {
+            if crate::paths::is_drive(&real_root) || !watched.insert(real_root.clone()) {
                 return None;
             }
             let requests = self.requests.clone();
             let (root_path, away) = (root.clone(), self.away.clone());
             let suppressor = Arc::new(SelfWriteSuppressor::new());
+            let (rules, watched_root) = (self.folders.rules.clone(), real_root.clone());
             DirectoryWatcher::start(&real_root, suppressor, WATCH_DEBOUNCE, move |change| {
                 let mut scope = ScanScope::default();
                 match change {
-                    DirtyNotification::Paths(paths) => {
+                    DirtyNotification::Paths(mut paths) => {
+                        paths.retain(|path| !rules.leaves_out(&watched_root, path));
+                        if paths.is_empty() {
+                            return;
+                        }
                         for path in paths {
                             scope.changed.extend(path.parent().map(PathBuf::from));
                             scope.changed.insert(path);
@@ -281,6 +311,9 @@ impl Service {
             let volumes = engine.read_index(|index| index.list_volumes())?;
             folders.extend(volumes.iter().filter(|v| is_away(v)).map(mount_of));
             return Ok(folders);
+        }
+        if self.folders.roots.is_empty() {
+            return Ok(HashSet::new());
         }
         let mut folders: HashSet<PathBuf> = self
             .folders
@@ -343,6 +376,36 @@ impl Service {
         Ok(())
     }
 
+    /// Takes back the space of thumbnails that are not needed any more. Whether that succeeds
+    /// makes no difference to anybody, and the next time will do.
+    fn tidy(&self) -> Result<(), EngineError> {
+        let _guard = step_aside();
+        let engine = self.open_engine()?;
+        let mut moves = true;
+        while moves && !self.stopping() {
+            moves = engine.compact_packs(LEAST_WASTE, &self.shared.interrupt)?;
+            if moves {
+                let configured = self.configured(&engine)?;
+                let online = engine.read_index(|index| reachable_volumes(index, &configured))?;
+                self.publish(&engine, &online)?;
+            }
+            self.remove_unused_packs(&engine, engine.current_pack()?)?;
+        }
+        engine.shutdown()
+    }
+
+    fn remove_unused_packs(
+        &self,
+        engine: &HeadlessEngine,
+        first: model::PackId,
+    ) -> Result<(), EngineError> {
+        let removed = engine.remove_unused_packs(first)?;
+        if let Some(thumbs) = &self.shared.thumbs {
+            thumbs.packs.close(&removed);
+        }
+        Ok(())
+    }
+
     fn scan(&self, scope: &ScanScope, asked: bool) {
         if self.stopping() {
             return;
@@ -350,7 +413,16 @@ impl Service {
         self.emit(CoreEvent::ScanProgress { done: 0, total: 0 });
         match self.try_scan(scope, asked) {
             Ok(_) | Err(_) if self.stopping() => {}
-            Ok(incomplete) => self.emit(CoreEvent::ScanFinished { incomplete }),
+            Ok(incomplete) => {
+                self.emit(CoreEvent::ScanFinished { incomplete });
+                if self.made_since_tidy.get() >= TIDY_AFTER {
+                    let _ = self.tidy();
+                    // If it failed, as on a full disk, trying again at once would not help.
+                    if !self.stopping() {
+                        self.made_since_tidy.set(0);
+                    }
+                }
+            }
             Err(_) => self.emit(CoreEvent::LibraryFailed),
         }
     }
@@ -358,7 +430,15 @@ impl Service {
     /// Returns whether some folders could not be read.
     fn try_scan(&self, scope: &ScanScope, asked: bool) -> Result<bool, EngineError> {
         if !self.folders.all_local_disks && self.folders.roots.is_empty() {
+            // Publish the empty selection without retiring offline volumes or favorites.
+            let engine = self.open_engine()?;
+            self.publish(&engine, &HashSet::new())?;
+            engine.shutdown()?;
             return Ok(false);
+        }
+        if asked {
+            // A codec may have been installed since the last scan.
+            clear_missing_codecs();
         }
         let engine = self.open_engine()?;
         let stop = &self.shared.interrupt;
@@ -383,7 +463,8 @@ impl Service {
                 let usable = root.is_absolute()
                     && root.is_dir()
                     && crate::albums::safe_ancestors(&root.join("entry"));
-                match usable.then(|| engine.index_root(root, scope, stop, &reader)) {
+                let reader = (&reader as &dyn DirReader, &self.folders.rules);
+                match usable.then(|| engine.index_root(root, scope, stop, reader)) {
                     Some(Ok(indexed)) => {
                         incomplete |= indexed.stats.dirs_errored != 0;
                         roots.push(indexed);
@@ -399,9 +480,23 @@ impl Service {
                     continue;
                 }
                 let usable = crate::albums::safe_ancestors(&real_root.join("entry"));
-                match usable.then(|| {
-                    engine.index_root(&real_root, scope, stop, &albumen_scan::PlatformDirReader)
-                }) {
+                // Selecting a drive explicitly still has the same protected
+                // directories and mount boundaries as selecting all drives.
+                let local;
+                let disk;
+                let reader: &dyn DirReader = if crate::paths::is_drive(&real_root) {
+                    local = (self.discover)();
+                    if !local.roots.contains(&real_root) {
+                        incomplete = true;
+                        continue;
+                    }
+                    disk = local.reader(&real_root, &self.paths);
+                    &disk
+                } else {
+                    &albumen_scan::PlatformDirReader
+                };
+                let reader = (reader, &self.folders.rules);
+                match usable.then(|| engine.index_root(&real_root, scope, stop, reader)) {
                     Some(Ok(indexed)) => {
                         incomplete |= indexed.stats.dirs_errored != 0;
                         online_paths.insert(spelled(&real_root));
@@ -465,18 +560,26 @@ impl Service {
             Pace::Quiet
         };
         let mut next_update = Instant::now() + FIRST_UPDATE;
-        engine.build_pending(&roots, pace, stop, &mut |counts: &BuildCounts| {
+        let mut next_sweep = SWEEP_AFTER;
+        let first_new = engine.current_pack()?;
+        let counts = engine.build_pending(&roots, pace, stop, &mut |counts: &BuildCounts| {
             self.emit(CoreEvent::ScanProgress {
                 done: counts.done(),
                 total: counts.total,
             });
             let started = Instant::now();
             if !self.stopping() && started >= next_update && counts.done() < counts.total {
-                let _ = pair().and_then(|()| self.publish(&engine, &online));
+                let published = pair().and_then(|()| self.publish(&engine, &online));
+                if published.is_ok() && counts.built >= next_sweep {
+                    let _ = self.remove_unused_packs(&engine, first_new);
+                    next_sweep = counts.built + SWEEP_AFTER;
+                }
                 // Stay well below the cost of the scan, however large the library is.
                 next_update = Instant::now() + UPDATE_INTERVAL.max(started.elapsed() * 8);
             }
         })?;
+        let made = self.made_since_tidy.get().saturating_add(counts.built);
+        self.made_since_tidy.set(made);
         if self.stopping() {
             return engine.shutdown().map(|()| incomplete);
         }
@@ -582,6 +685,7 @@ mod tests {
                     all_local_disks: false,
                     roots: roots.iter().map(|p| p.to_path_buf()).collect(),
                     auto_scan,
+                    ..Default::default()
                 },
             }
         }

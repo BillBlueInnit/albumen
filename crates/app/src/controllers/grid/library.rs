@@ -114,15 +114,17 @@ impl GridController {
         before
     }
 
-    /// Lets go of pictures that nobody has looked at for a while: those that were scrolled
-    /// past or, while another page is shown, all of them.
-    pub(crate) fn rest(&mut self, hidden: bool) {
-        if !hidden {
-            let (visible, ahead) = (&self.visible_ids, &self.prefetch_ids);
+    /// Lets go of pictures that nobody has looked at for a while. Those in view stay, also while
+    /// another page is shown, and so do those of the timeline while an album is open. Coming back
+    /// would show an empty page for a moment otherwise. Only `all` drops them too.
+    pub(crate) fn rest(&mut self, all: bool) {
+        if !all {
+            let known = [&self.visible_ids, &self.prefetch_ids, &self.timeline_ids];
             self.thumb_cache
-                .retain(|id| visible.contains(&id) || ahead.contains(&id));
+                .retain(|id, _| known.iter().any(|ids| ids.contains(&id)));
             return;
         }
+        self.timeline_ids.clear();
         self.is_resting = true;
         self.cancel_pending();
         self.thumb_cache.clear();
@@ -139,7 +141,9 @@ impl GridController {
     /// Fills the grid again before it is shown.
     pub(crate) fn wake(&mut self) {
         if std::mem::take(&mut self.is_resting) {
+            self.arrive();
             self.sync_viewport(true);
+            self.tell_loading();
         }
     }
 
@@ -155,6 +159,9 @@ impl GridController {
         }
         if was_timeline {
             self.timeline_scroll = self.scroll_y;
+            self.timeline_ids = std::mem::take(&mut self.visible_ids);
+        } else if to_timeline {
+            self.timeline_ids.clear();
         }
         self.start_over(if to_timeline {
             self.timeline_scroll
@@ -172,13 +179,27 @@ impl GridController {
         self.scroll_y = 0.0;
         self.origin_y = 0.0;
         self.reflow_anchor = None;
+        self.arrive();
+        self.show_sections();
+        if scroll_y > 0.0 {
+            self.on_scroll_by(scroll_y);
+        }
+        self.tell_loading();
+    }
+
+    /// Other photos come in together, once most of their pictures are there.
+    fn arrive(&self) {
         if let Some(ui) = self.ui.upgrade() {
             let state = ui.global::<GridState>();
             state.set_place(state.get_place().wrapping_add(1));
         }
-        self.show_sections();
-        if scroll_y > 0.0 {
-            self.on_scroll_by(scroll_y);
+    }
+
+    pub(super) fn tell_loading(&self) {
+        let mut visible = self.visible_ids.iter();
+        let is_loading = visible.any(|id| self.in_flight.contains_key(id));
+        if let Some(ui) = self.ui.upgrade() {
+            ui.global::<GridState>().set_loading(is_loading);
         }
     }
 
@@ -188,6 +209,10 @@ impl GridController {
 
     pub(crate) fn favorites_count(&self) -> usize {
         self.core.as_ref().map_or(0, |core| core.favorites().0)
+    }
+
+    pub(crate) fn highest_rating(&self) -> i8 {
+        self.core.as_ref().map_or(0, CoreHandle::highest_rating)
     }
 
     pub(crate) fn root_folders(&self) -> Vec<FolderSummary> {
@@ -305,7 +330,13 @@ impl GridController {
             .into_iter()
             .filter_map(|id| core.index_of(id))
             .collect();
-        self.thumb_cache.retain(|id| !change.changes_picture(id));
+        self.thumb_cache.retain(|id, picture| {
+            if change.changes_picture(id) {
+                // It stays until the new one arrives, like a picture of another size.
+                picture.target_px = 0;
+            }
+            change.has_picture(id)
+        });
 
         self.page_cache.clear();
         // Pictures that were missing before may exist now.

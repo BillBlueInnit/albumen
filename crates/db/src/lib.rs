@@ -33,14 +33,30 @@ pub use dedupe::{
     DhashCandidate, DuplicateGroup, DuplicateMember, find_exact_duplicates, list_dhash_candidates,
 };
 pub use index::{
-    FileContents, IndexDb, IndexOpenOutcome, IndexReader, IndexStats, ItemSearchMeta, PendingItem,
-    VideoContents, open_index_reader,
+    FileContents, IndexDb, IndexOpenOutcome, IndexReader, IndexStats, ItemSearchMeta, KnownPicture,
+    PackUse, PendingItem, VideoContents, forget_cached_previews, open_index_reader,
 };
 pub use library::{LibraryDb, probe_library_schema_version};
 pub use live::LiveClip;
 pub use schema::{INDEX_SCHEMA_VERSION, LIBRARY_SCHEMA_VERSION};
-pub use search::{SearchFilter, search_items};
-pub use writer::{DbWriteCmd, DbWriterHandle};
+pub use search::{SearchFilter, highest_rating, search_items};
+pub use writer::{DbWriteCmd, DbWriterHandle, ThumbMove};
+
+/// Identify our databases before a user-requested reset. Never open an arbitrary
+/// database through the normal writer, which can migrate or rebuild it.
+pub fn is_albumen_database(path: &std::path::Path, library: bool) -> bool {
+    let Ok(db) =
+        rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+    else {
+        return false;
+    };
+    let check = if library {
+        "SELECT favorites.content_hash, roots.rel_root, user_overrides.local_wall_ms FROM favorites, roots, user_overrides LIMIT 0"
+    } else {
+        "SELECT volumes.volume_key, dirs.rel_dir, files.grid_pack_id, files.is_cloud_placeholder FROM volumes, dirs, files LIMIT 0"
+    };
+    db.prepare(check).is_ok()
+}
 
 /// Error returned by database operations (no `rusqlite` types leak publicly,
 /// and no raw user filesystem paths appear in `Display` output per ADR 0020).
@@ -432,6 +448,211 @@ mod tests {
             db.get_item_by_id(bad_id).unwrap().unwrap().entry.status,
             FileStatus::Online
         );
+    }
+
+    /// Turns an index into one that 0.0.1-beta.4 has left behind.
+    fn like_version_7(db_path: &std::path::Path) {
+        let conn = rusqlite::Connection::open(db_path).unwrap();
+        conn.execute_batch(
+            "DROP INDEX idx_files_no_grid;
+             ALTER TABLE files DROP COLUMN grid_stale;
+             ALTER TABLE volumes DROP COLUMN scan_rules;
+             DROP TABLE thumb_recipe;
+             CREATE INDEX idx_files_missing_grid ON files(volume_id, id)
+                 WHERE grid_pack_id IS NULL AND is_cloud_placeholder = 0;
+             PRAGMA user_version = 7;",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn concurrent_initializers_leave_just_one_recipe() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("index.db");
+        let open = || {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            crate::schema::apply_common_pragmas(&conn).unwrap();
+            // Both openers have chosen the version-zero branch in IndexDb::open.
+            assert_eq!(crate::schema::read_user_version(&conn).unwrap(), 0);
+            conn
+        };
+        let (mut first, mut second) = (open(), open());
+        crate::schema::init_index(&mut first).unwrap();
+        crate::schema::init_index(&mut second).unwrap();
+        let count: i64 = first
+            .query_row("SELECT COUNT(*) FROM thumb_recipe", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn a_waiting_opener_does_not_invalidate_a_fresh_thumbnail() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("index.db");
+        let mut db = IndexDb::open(&path).unwrap().db;
+        let volume = db.upsert_volume("test", "D:\\", None, 1, true).unwrap();
+        let mut item = sample_item(volume, "sample.png", 10, 1);
+        item.grid_thumb = Some(ThumbLocation {
+            pack_id: PackId(1),
+            offset: 16,
+            len: 100,
+        });
+        let id = db.upsert_items(&[item]).unwrap()[0];
+        drop(db);
+        like_version_7(&path);
+
+        let mut first = rusqlite::Connection::open(&path).unwrap();
+        crate::schema::apply_common_pragmas(&first).unwrap();
+        crate::schema::upgrade_index(&mut first).unwrap();
+        let mut second = rusqlite::Connection::open(&path).unwrap();
+        crate::schema::apply_common_pragmas(&second).unwrap();
+        // Two WAL connections and a busy handler force the exact order without sleeps.
+        // A holds the write lock while B checks the recipe. Before B acquires it,
+        // A finishes the upgrade and replaces the thumbnail.
+        first.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let fresh = ThumbLocation {
+            pack_id: PackId(2),
+            offset: 16,
+            len: 100,
+        };
+        second
+            .busy_handler(Some(move |attempt| {
+                if attempt != 0 {
+                    return false;
+                }
+                first.execute_batch("ROLLBACK").unwrap();
+                crate::schema::mark_stale_thumbnails(&mut first, ThumbTier::RECIPE).unwrap();
+                crate::index::update_thumb_location_conn(&first, id, ThumbTier::Grid, fresh)
+                    .unwrap();
+                true
+            }))
+            .unwrap();
+        crate::schema::mark_stale_thumbnails(&mut second, ThumbTier::RECIPE).unwrap();
+        let reader = open_index_reader(&path).unwrap();
+        assert_eq!(
+            reader.get_item_by_id(id).unwrap().unwrap().grid_thumb,
+            Some(fresh)
+        );
+        assert_eq!(reader.pending_count(volume).unwrap(), 0);
+    }
+
+    #[test]
+    fn reopening_after_schema_commit_finishes_marking_old_thumbnails() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("index.db");
+        let mut db = IndexDb::open(&path).unwrap().db;
+        let volume = db.upsert_volume("test", "D:\\", None, 1, true).unwrap();
+        let mut item = sample_item(volume, "sample.png", 10, 1);
+        item.grid_thumb = Some(ThumbLocation {
+            pack_id: PackId(1),
+            offset: 16,
+            len: 100,
+        });
+        db.upsert_items(&[item]).unwrap();
+        drop(db);
+        like_version_7(&path);
+        let mut conn = rusqlite::Connection::open(&path).unwrap();
+        crate::schema::upgrade_index(&mut conn).unwrap();
+        drop(conn); // Exit between the two transactions.
+        let reopened = IndexDb::open(&path).unwrap();
+        assert!(!reopened.was_rebuilt);
+        assert_eq!(
+            reopened
+                .db
+                .open_reader()
+                .unwrap()
+                .pending_count(volume)
+                .unwrap(),
+            1
+        );
+    }
+
+    #[test]
+    fn an_update_keeps_the_library_and_makes_old_thumbnails_again() {
+        let tmp = TempDir::new().unwrap();
+        let db_path = tmp.path().join("cache/index.db");
+        let mut db = IndexDb::open(&db_path).unwrap().db;
+        let vol = db.upsert_volume("v", "D:\\", None, 1, true).unwrap();
+        let old = ThumbLocation {
+            pack_id: PackId(1),
+            offset: 16,
+            len: 500,
+        };
+        let mut photo = sample_item(vol, "hdr.png", 3000, 1);
+        photo.grid_thumb = Some(old);
+        let mut film = sample_item(vol, "film.mp4", 2000, 2);
+        film.entry.kind = MediaKind::Video;
+        film.grid_thumb = Some(old);
+        let new = sample_item(vol, "new.jpg", 1000, 3);
+        let ids = db.upsert_items(&[photo, film, new]).unwrap();
+        assert_eq!(db.open_reader().unwrap().pending_count(vol).unwrap(), 1);
+        drop(db);
+        like_version_7(&db_path);
+
+        let outcome = IndexDb::open(&db_path).unwrap();
+        assert!(!outcome.was_rebuilt, "the timeline must not become empty");
+        let mut db = outcome.db;
+        let shown = db.get_item_by_id(ids[0]).unwrap().unwrap();
+        assert_eq!(shown.grid_thumb, Some(old), "shown until there is another");
+        let reader = db.open_reader().unwrap();
+        let pending = || -> Vec<_> {
+            let items = reader.pending_items(vol, None, 10).unwrap();
+            assert_eq!(items.len(), reader.pending_count(vol).unwrap());
+            items.iter().map(|item| item.id).collect()
+        };
+        let mut found = pending();
+        found.sort_unstable();
+        // The system makes the pictures of videos.
+        assert_eq!(found, [ids[0], ids[2]]);
+
+        // A rescan does not forget about it, and the new thumbnail settles it.
+        let mut seen = sample_item(vol, "hdr.png", 3000, 1);
+        seen.entry.content_hash = None;
+        db.upsert_items(&[seen]).unwrap();
+        assert!(pending().contains(&ids[0]));
+        let renewed = ThumbLocation {
+            pack_id: PackId(2),
+            ..old
+        };
+        db.update_thumb_location(ids[0], ThumbTier::Grid, renewed)
+            .unwrap();
+        assert_eq!(pending(), [ids[2]]);
+        drop((reader, db));
+
+        // It happens once for each recipe.
+        let db = IndexDb::open(&db_path).unwrap().db;
+        assert_eq!(db.open_reader().unwrap().pending_count(vol).unwrap(), 1);
+        drop(db);
+        let mut conn = rusqlite::Connection::open(&db_path).unwrap();
+        crate::schema::mark_stale_thumbnails(&mut conn, ThumbTier::RECIPE + 1).unwrap();
+        let stale: i64 = conn
+            .query_row("SELECT SUM(grid_stale) FROM files;", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(stale, 1);
+    }
+
+    /// Asked at every scan, also in a library that has nothing new.
+    #[test]
+    fn looking_for_thumbnails_to_make_reads_no_other_rows() {
+        let tmp = TempDir::new().unwrap();
+        let db_path = tmp.path().join("cache/index.db");
+        drop(IndexDb::open(&db_path).unwrap());
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        let plan = |sql: &str| -> String {
+            let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+            let rows = stmt.query_map([], |row| row.get::<_, String>(3)).unwrap();
+            rows.map(Result::unwrap).collect::<Vec<_>>().join("; ")
+        };
+        let wanted = "volume_id = 1 AND (grid_pack_id IS NULL OR grid_stale = 1)
+            AND is_cloud_placeholder = 0 AND status = 0 AND video_codec IS NULL";
+        let count = plan(&format!("SELECT COUNT(*) FROM files WHERE {wanted}"));
+        assert!(count.contains("idx_files_no_grid"), "{count}");
+        let page = plan(&format!(
+            "SELECT id FROM files WHERE {wanted} AND (mtime_ns, id) < (9, 9)
+             ORDER BY mtime_ns DESC, id DESC LIMIT 5"
+        ));
+        assert!(page.contains("idx_files_no_grid"), "{page}");
+        assert!(!page.contains("TEMP B-TREE"), "{page}");
     }
 
     #[test]

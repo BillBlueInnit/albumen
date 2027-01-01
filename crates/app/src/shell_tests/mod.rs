@@ -15,6 +15,7 @@ use crate::format::UiLocale;
 use crate::{AppView, AppWindow, Library, LibraryDialog, Metrics, SearchState, Theme};
 
 pub(crate) mod library;
+mod moments;
 mod paging;
 mod peek;
 mod viewer;
@@ -428,6 +429,7 @@ fn library_shell_across_sizes() {
         render(&window, "settings");
         if width == 1160. {
             settings_choices(&window, &ui);
+            scroll_settings(&window, -57.);
         }
         press(&window, slint::platform::Key::Escape);
         assert_eq!(library.get_view(), AppView::Timeline, "{size}");
@@ -643,8 +645,75 @@ fn timeline_levels(window: &MinimalSoftwareWindow, ui: &AppWindow) {
     ui.global::<GridState>().set_item_count(0);
 }
 
+/// Moves the settings page up by `by` pixels.
+pub(crate) fn scroll_settings(window: &MinimalSoftwareWindow, by: f32) {
+    window.dispatch_event(WindowEvent::PointerScrolled {
+        position: LogicalPosition::new(700., 330.),
+        delta_x: 0.,
+        delta_y: -by,
+    });
+    for _ in 0..30 {
+        advance(16);
+        draw(window);
+    }
+}
+
+/// What scans leave out can be changed row by row.
+fn skipped_places(window: &MinimalSoftwareWindow, ui: &AppWindow) {
+    let settings = ui.global::<crate::SettingsState>();
+    let done = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let calls = done.clone();
+    settings.on_toggle_skip_documents(move || calls.borrow_mut().push("documents".into()));
+    let calls = done.clone();
+    settings.on_toggle_skip_app_folders(move || calls.borrow_mut().push("apps".into()));
+    let calls = done.clone();
+    settings.on_toggle_skip_hidden(move || calls.borrow_mut().push("hidden".into()));
+    let calls = done.clone();
+    settings.on_include_folder(move |n| calls.borrow_mut().push(format!("include {n}")));
+    let calls = done.clone();
+    settings.on_exclude_folder(move || calls.borrow_mut().push("exclude".into()));
+    let folder = |name: &str| crate::RootItem {
+        name: name.into(),
+        path: format!("D:\\{name}").into(),
+    };
+    let folders = [folder("Scans"), folder("Wallpapers")];
+    settings.set_has_documents(true);
+    settings.set_skipped("文档、聊天应用、隐藏文件夹、Scans、Wallpapers".into());
+    settings.set_excluded(slint::ModelRc::new(slint::VecModel::from_iter(folders)));
+    // One row says it all, and below it the others are where they were.
+    render(window, "settings-skipped-closed");
+    let rows = |window| {
+        for row in 0..6 {
+            click(window, 1108., 283. + row as f32 * 60.);
+        }
+    };
+    click(window, 600., 223.);
+    draw(window);
+    advance(80);
+    render(window, "settings-skipped");
+    rows(window);
+    let expected = [
+        "documents",
+        "apps",
+        "hidden",
+        "include 0",
+        "include 1",
+        "exclude",
+    ];
+    assert_eq!(*done.borrow(), expected);
+    done.borrow_mut().clear();
+    click(window, 600., 223.);
+    draw(window);
+    advance(600);
+    draw(window);
+    settings.set_has_documents(false);
+    settings.set_excluded(slint::ModelRc::default());
+    draw(window);
+}
+
 /// Exercise the real popup delegates, including selecting above the current row.
 fn settings_choices(window: &MinimalSoftwareWindow, ui: &AppWindow) {
+    skipped_places(window, ui);
     let settings = ui.global::<crate::SettingsState>();
     let selected = Rc::new(Cell::new(None));
     let calls = selected.clone();
@@ -662,13 +731,17 @@ fn settings_choices(window: &MinimalSoftwareWindow, ui: &AppWindow) {
     // Row centers in the wide, one-line layout. The popup aligns the current
     // entry with the control, and the entries are 36 logical pixels apart.
     for (label, y, current, target) in [
-        ("scan", 226., 0, 1),
+        ("scan", 346., 0, 1),
         ("language", 398., 0, 2),
         ("theme", 458., 0, 2),
         ("animations", 518., 0, 1),
         ("backdrop", 578., 0, 2),
         ("strip", 638., 1, 0),
     ] {
+        if label == "language" {
+            // There is room for all of the next rows and their menus.
+            scroll_settings(window, 117.);
+        }
         click(window, 1020., y);
         draw(window);
         advance(250);

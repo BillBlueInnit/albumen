@@ -18,7 +18,9 @@ use albumen_core_api::pointer::scroll_source;
 use albumen_core_api::shell_integration::open_with_another_app;
 use albumen_core_api::viewer::{ViewerError, is_video};
 use albumen_core_api::{LibraryEdit, ScanScope};
-use slint::{ComponentHandle, Image, SharedString, Timer, TimerMode};
+use slint::{
+    ComponentHandle, Image, Rgba8Pixel, SharedPixelBuffer, SharedString, Timer, TimerMode,
+};
 
 use super::{AppShell, on_ui, with_shell};
 use crate::controllers::metadata::PendingMetaAction;
@@ -127,16 +129,16 @@ impl ViewerSnapshot {
         let state = ui.global::<ViewerState>();
         match result {
             Ok(image) => {
-                if state.get_info_open()
-                    && !state.get_quick()
-                    && let Some(bytes) = image.to_rgba8()
-                {
-                    ui.global::<crate::MetaState>()
-                        .set_plot(super::editor::plot(histogram(bytes.as_bytes()).as_ref()));
-                }
                 state.set_image(image);
                 state.set_has_image(true);
                 state.set_status(SharedString::default());
+                if state.get_info_open() && !state.get_quick() {
+                    draw_histogram(ui);
+                } else {
+                    // The one of another photo must not be there when the panel opens.
+                    ui.global::<crate::MetaState>()
+                        .set_plot(crate::Plot::default());
+                }
             }
             Err(err) => {
                 clear_image(ui);
@@ -145,6 +147,28 @@ impl ViewerSnapshot {
         }
         state.set_open(true);
     }
+}
+
+/// Works out how bright the open photo is. Looking at its pixels takes longer than a frame, so a
+/// thread of its own does that. Until it is done, what is shown stays.
+fn draw_histogram(ui: &AppWindow) {
+    let state = ui.global::<ViewerState>();
+    if !state.get_has_image() || state.get_is_video() {
+        return;
+    }
+    // The decoder writes this kind of pixels, so they are shared and not copied.
+    let Some(pixels) = state.get_image().to_rgba8_premultiplied() else {
+        return;
+    };
+    let look = move || {
+        let plot = super::editor::plot(histogram(pixels.as_bytes()).as_ref());
+        (pixels, plot)
+    };
+    drop(super::start_task(
+        "albumen-histogram",
+        look,
+        |shell, (pixels, plot)| shell.histogram_drawn(&pixels, plot),
+    ));
 }
 
 pub(super) fn push_source_rect(ui: &AppWindow, rect: SourceRect) {
@@ -214,6 +238,20 @@ impl Leaving {
         }
         let state = ui.global::<ViewerState>();
         let way = if by > 0 { 1. } else { -1. };
+        // Bound a burst to one moving pair. Keep the dominant outgoing layer
+        // and retarget the incoming edge instead of queuing another screen.
+        if state.get_has_leaving() && (self.0.is_none() || ui.get_page_offset() * way > 0.5) {
+            return;
+        }
+        if state.get_has_leaving() && ui.get_page_offset() * way > 0. {
+            state.set_trailing_page(state.get_leaving());
+            state.set_trailing_place(crate::PhotoPlace {
+                x: state.get_leaving_x(),
+                y: state.get_leaving_y(),
+                width: state.get_leaving_w(),
+                height: state.get_leaving_h(),
+            });
+        }
         state.set_has_leaving(self.0.is_some());
         if let Some((image, rect)) = self.0 {
             state.set_leaving(image);
@@ -244,6 +282,7 @@ fn forget_leaving(ui: &AppWindow) {
     if state.get_has_leaving() {
         state.set_has_leaving(false);
         state.set_leaving(Image::default());
+        state.set_trailing_page(Image::default());
     }
 }
 
@@ -392,11 +431,20 @@ impl AppShell {
         snapshot.push(&ui);
         self.sync_client_areas(&ui);
         self.settle_on(&ui, &path);
-        if let Some(bytes) = state.get_info_open().then(|| state.get_image().to_rgba8()) {
-            let plot = bytes.and_then(|bytes| histogram(bytes.as_bytes()));
-            ui.global::<crate::MetaState>()
-                .set_plot(super::editor::plot(plot.as_ref()));
+        if state.get_info_open() {
+            draw_histogram(&ui);
         }
+    }
+
+    /// The user may have gone on to another photo meanwhile, which has one of its own.
+    fn histogram_drawn(&self, pixels: &SharedPixelBuffer<Rgba8Pixel>, plot: crate::Plot) {
+        self.with_ui(|_, ui| {
+            let shown = ui.global::<ViewerState>().get_image();
+            let shown = shown.to_rgba8_premultiplied();
+            if shown.is_some_and(|shown| shown.as_bytes().as_ptr() == pixels.as_bytes().as_ptr()) {
+                ui.global::<crate::MetaState>().set_plot(plot);
+            }
+        });
     }
 
     /// Space was let go. Anything else that is open stays. Edits in the panel next to the library
@@ -442,8 +490,8 @@ impl AppShell {
         };
         drop(grid);
         let unavailable = self.locale.get().pick(
-            "This item is unavailable locally.",
-            "该项目当前无法在本地打开。",
+            "This item isn’t available on this computer",
+            "当前无法在本地打开",
         );
         if indexed {
             if let Some(path) = path {
@@ -474,8 +522,8 @@ impl AppShell {
         state.set_in_library(false);
         set_preview(&ui, hint.preview.filter(|_| indexed));
         let synthetic = self.locale.get().pick(
-            "Synthetic preview item (no file on disk)",
-            "合成预览项目（无本地文件）",
+            "Synthetic preview (no file on disk)",
+            "合成预览（无本地文件）",
         );
         state.set_status(if indexed { unavailable } else { synthetic }.into());
         state.set_open(true);
@@ -489,6 +537,9 @@ impl AppShell {
         // Finder may deliver an Open event after the first window appeared.
         self.with_ui(|s, ui| {
             let library = ui.global::<crate::Library>();
+            if ui.global::<crate::SettingsState>().get_path_open() {
+                ui.global::<crate::SettingsState>().invoke_dismiss_path();
+            }
             if library.get_setup_open() {
                 library.set_setup_open(false);
                 s.index_candidate.take();
@@ -713,6 +764,19 @@ impl AppShell {
         }
     }
 
+    fn has_sibling(&self, by: i32) -> bool {
+        let viewer = self.viewer.try_borrow();
+        viewer.is_ok_and(|viewer| viewer.sibling(by as isize).is_some())
+    }
+
+    /// Several at once while photos fly past faster than the screen shows them.
+    fn go(&self, by: i32) {
+        let reached = (1..=by.abs()).rev().map(|steps| steps * by.signum());
+        if let Some(by) = reached.into_iter().find(|&by| self.has_sibling(by)) {
+            self.navigate_viewer(by as isize);
+        }
+    }
+
     pub(super) fn navigate_viewer(&self, delta: isize) {
         if !self
             .viewer
@@ -774,15 +838,15 @@ impl AppShell {
         if skims {
             self.update_metadata(|m| m.clear_target(""));
         }
-        let slide_by = if skims { 0 } else { delta };
+        state.set_fast_page(skims);
         match action {
             NavigateAction::NoChange => return,
             NavigateAction::Ready(image) => {
-                leaving.push_out(&ui, slide_by);
+                leaving.push_out(&ui, delta);
                 snapshot.push_result(&ui, Ok(image), self.locale.get());
             }
             NavigateAction::Loading => {
-                leaving.push_out(&ui, slide_by);
+                leaving.push_out(&ui, delta);
                 let is_known = preview.is_some();
                 // Never pair the new title and selection with pixels from another file.
                 clear_image(&ui);
@@ -988,10 +1052,12 @@ impl AppShell {
                 move || open_with_another_app(&path).is_ok(),
                 |shell, opened| {
                     if !opened {
-                        shell.set_status(shell.locale.get().pick(
-                            "No other app could be opened.",
-                            "没有找到可以打开它的应用。",
-                        ));
+                        shell.set_status(
+                            shell
+                                .locale
+                                .get()
+                                .pick("No other app can open it", "没有可打开它的其他应用"),
+                        );
                     }
                 },
             );
@@ -1050,10 +1116,11 @@ impl AppShell {
         });
         if inspecting {
             self.update_metadata(|m| {
-                m.clear_target(self.locale.get().pick(
-                    "This photo was moved to the Recycle Bin.",
-                    "该照片已移至回收站。",
-                ));
+                m.clear_target(
+                    self.locale
+                        .get()
+                        .pick("Moved to the Recycle Bin", "此照片已移到回收站"),
+                );
             });
         }
     }
@@ -1100,10 +1167,17 @@ impl AppShell {
         strip: bool,
     ) -> i32 {
         let source = scroll_source();
-        let input = self
+        let mut input = self
             .gestures
             .borrow_mut()
             .input(dx, dy, control, source, Instant::now());
+        if let Input::Page(by) = input
+            && !strip
+            && !self.has_sibling(by)
+        {
+            self.gestures.borrow_mut().refused(by);
+            input = Input::Ignore;
+        }
         self.follow_swipe();
         match input {
             Input::Page(by) => by,
@@ -1184,9 +1258,7 @@ pub(super) fn wire(ui: &AppWindow) {
             forget_leaving(&ui);
         }
     });
-    state.on_go(|delta| {
-        with_shell(|shell| shell.navigate_viewer(if delta < 0 { -1 } else { 1 }));
-    });
+    state.on_go(|by| with_shell(|shell| shell.go(by)));
     state.on_toggle_fullscreen(|| {
         with_shell(|shell| {
             shell.with_ui(|shell, ui| {
@@ -1201,14 +1273,9 @@ pub(super) fn wire(ui: &AppWindow) {
             let open = shell.viewer.try_borrow_mut().map(|mut v| v.toggle_info());
             if let Ok(open) = open {
                 shell.with_ui(|_, ui| {
-                    let state = ui.global::<ViewerState>();
-                    state.set_info_open(open);
-                    if open
-                        && state.get_has_image()
-                        && let Some(bytes) = state.get_image().to_rgba8()
-                    {
-                        ui.global::<crate::MetaState>()
-                            .set_plot(super::editor::plot(histogram(bytes.as_bytes()).as_ref()));
+                    ui.global::<ViewerState>().set_info_open(open);
+                    if open {
+                        draw_histogram(ui);
                     }
                 });
             }

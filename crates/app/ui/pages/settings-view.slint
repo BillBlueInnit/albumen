@@ -1,5 +1,6 @@
-// Settings as one page of cards. Everything is visible at once, so nothing has to be
-// searched for behind a heading.
+// Settings as one page of cards. Every setting is visible at once and says how it is set, so
+// nothing has to be searched for behind a heading. Only details that few people need open below
+// the row that sums them up.
 import { Peek, PeekKind, PeekTarget } from "../peek.slint";
 import { ViewerState } from "../viewer/viewer-state.slint";
 import { Filmstrip, StripItem } from "../viewer/filmstrip.slint";
@@ -7,7 +8,7 @@ import { Motion } from "../motion.slint";
 import { Theme, Metrics, FocusRing } from "../theme.slint";
 import { Glyph } from "../widgets/glyph.slint";
 import {
-    Button, ButtonKind, IconButton, Choice, Switch, Card, Hairline, Label, Caption, ProgressLine, Badge,
+    Button, ButtonKind, IconButton, Choice, Switch, Pressable, Card, Hairline, Label, Caption, ProgressLine, Badge,
 } from "../widgets/controls.slint";
 import { Library } from "library.slint";
 import { StorageState, StoragePhase } from "storage.slint";
@@ -34,6 +35,28 @@ export global SettingsState {
     in property <[StripItem]> strip;
     in property <int> strip-reach: 20;
     in property <[RootItem]> roots;
+    // What scans leave out: folders, and kinds of places that most people do not want.
+    in property <[RootItem]> excluded;
+    in property <string> skipped;
+    // Only where other apps fill it with pictures.
+    in property <bool> has-documents;
+    in property <bool> skip-documents;
+    in property <bool> skip-app-folders;
+    in property <bool> all-drives;
+    in property <bool> path-open;
+    in property <bool> path-excludes;
+    in property <bool> path-busy;
+    in-out property <string> path-input;
+    in-out property <string> path-error;
+    callback submit-path();
+    callback browse-path();
+    callback dismiss-path();
+    in property <bool> skip-hidden: true;
+    callback exclude-folder();
+    callback include-folder(int);
+    callback toggle-skip-documents();
+    callback toggle-skip-app-folders();
+    callback toggle-skip-hidden();
 
     in property <bool> integration-supported: true;
     // A package of the system has registered the app already.
@@ -97,10 +120,13 @@ component Row inherits Rectangle {
     in property <color> tone: Theme.text-secondary;
     in property <bool> first;
     in property <bool> elide-start;
+    // Belongs to the row above, which opened it.
+    in property <bool> inset;
+    private property <length> start: root.inset ? 52px : 16px;
     min-height: 60px;
-    if !root.first : Hairline { x: 1px; y: 0px; width: parent.width - 2px; }
+    if !root.first : Hairline { x: root.inset ? root.start : 1px; y: 0px; width: parent.width - self.x - 1px; }
     HorizontalLayout {
-        padding-left: 16px;
+        padding-left: root.start;
         padding-right: 16px;
         padding-top: 10px;
         padding-bottom: 10px;
@@ -131,6 +157,116 @@ component Row inherits Rectangle {
             }
         }
         @children
+    }
+}
+
+// Centers a control in a row without stretching it.
+component Trailing inherits VerticalLayout { alignment: center; @children }
+
+// Says in one line what is skipped. Who wants to change it finds everything below.
+component SkippedFolders inherits VerticalLayout {
+    private property <bool> is-open;
+    private property <float> shown: root.is-open ? 1 : 0;
+    animate shown { duration: Motion.spatial; easing: Motion.effects-curve; }
+    private property <bool> usable: root.is-open && !SettingsState.read-only;
+    head := Pressable {
+        name: @tr("Excluded folders");
+        accessible-description: SettingsState.skipped;
+        accessible-expandable: true;
+        accessible-expanded: root.is-open;
+        height: summary.min-height;
+        clicked => { root.is-open = !root.is-open; }
+        Rectangle {
+            background: head.pressed ? Theme.nav-selected : head.hovered ? Theme.surface-hover : transparent;
+            animate background { duration: Motion.effects-fast; easing: Motion.effects-curve; }
+        }
+        summary := Row {
+            width: parent.width;
+            icon: "skip";
+            title: head.name;
+            description: SettingsState.skipped;
+            Trailing {
+                Glyph {
+                    width: 14px;
+                    height: 14px;
+                    name: root.is-open ? "up" : "down";
+                    ink: Theme.text-secondary;
+                }
+            }
+        }
+    }
+    Rectangle {
+        height: rows.preferred-height * root.shown;
+        clip: root.shown < 1;
+        visible: root.shown > 0.001;
+        rows := VerticalLayout {
+            y: 0px;
+            height: self.preferred-height;
+            if SettingsState.has-documents : Row {
+                inset: true;
+                title: @tr("Documents");
+                description: @tr("Pictures that other apps store here aren’t scanned");
+                Trailing {
+                    Switch {
+                        name: @tr("Exclude {}", @tr("Documents"));
+                        is-enabled: root.usable;
+                        checked: SettingsState.skip-documents;
+                        clicked => { SettingsState.toggle-skip-documents(); }
+                    }
+                }
+            }
+            Row {
+                inset: true;
+                title: @tr("Chat apps");
+                description: @tr("Pictures saved automatically from chats aren’t scanned");
+                Trailing {
+                    Switch {
+                        name: @tr("Exclude {}", @tr("Chat apps"));
+                        is-enabled: root.usable;
+                        checked: SettingsState.skip-app-folders;
+                        clicked => { SettingsState.toggle-skip-app-folders(); }
+                    }
+                }
+            }
+            Row {
+                inset: true;
+                title: @tr("Hidden items");
+                description: @tr("Hidden files, hidden folders, and folders with a .nomedia file");
+                Trailing {
+                    Switch {
+                        name: @tr("Exclude {}", @tr("Hidden items"));
+                        is-enabled: root.usable;
+                        checked: SettingsState.skip-hidden;
+                        clicked => { SettingsState.toggle-skip-hidden(); }
+                    }
+                }
+            }
+            for folder[index] in SettingsState.excluded : Row {
+                inset: true;
+                title: folder.name;
+                description: folder.path;
+                Trailing {
+                    IconButton {
+                        icon: "close";
+                        icon-size: 13px;
+                        is-enabled: root.usable;
+                        label: @tr("Stop excluding {}", folder.name);
+                        clicked => { SettingsState.include-folder(index); }
+                    }
+                }
+            }
+            Row {
+                inset: true;
+                title: @tr("Exclude another folder");
+                Trailing {
+                    Button {
+                        label: @tr("Choose Folder");
+                        is-enabled: root.usable;
+                        clicked => { SettingsState.exclude-folder(); }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -302,9 +438,6 @@ component QuickPreview inherits FocusScope {
     }
 }
 
-// Centers a control in a row without stretching it.
-component Trailing inherits VerticalLayout { alignment: center; @children }
-
 export component SettingsView inherits Flickable {
     callback clicked-empty();
     private property <length> pad: root.width < 520px ? 12px : 20px;
@@ -359,8 +492,8 @@ export component SettingsView inherits Flickable {
             Row {
                 first: SettingsState.roots.length == 0;
                 icon: "add-folder";
-                title: SettingsState.roots.length == 0 ? @tr("All local drives") : @tr("Add more photos");
-                description: SettingsState.roots.length == 0 ? @tr("Add folders to restrict indexing to those locations.") : @tr("Photos stay where they are. Nothing is copied or moved.");
+                title: SettingsState.all-drives ? @tr("All local drives") : Library.has-folders ? @tr("Add more photos") : @tr("No folders selected");
+                description: SettingsState.all-drives ? @tr("Add a folder to show only photos from the folders you choose") : @tr("Photos stay where they are and are never copied or moved");
                 Trailing {
                     Button {
                         label: @tr("Add Folder");
@@ -370,16 +503,29 @@ export component SettingsView inherits Flickable {
                     }
                 }
             }
+            SkippedFolders {}
+            Row {
+                icon: "folder";
+                title: @tr("Scan scope");
+                description: @tr("Choose Pictures or all local drives");
+                Trailing {
+                    Button {
+                        label: @tr("Choose…");
+                        is-enabled: !SettingsState.read-only;
+                        clicked => { Library.choose-scope(); }
+                    }
+                }
+            }
             Row {
                 icon: "clock";
-                title: @tr("Look for new photos automatically");
+                title: @tr("Scan automatically");
                 description: SettingsState.auto-scan == 0 ? @tr("At startup and as soon as something changes in your folders")
                     : SettingsState.auto-scan == 1 ? @tr("Each time Albumen starts")
                     : @tr("Only when you ask for it");
                 Trailing {
                     Choice {
                         width: root.choice-width;
-                        label: @tr("Look for new photos automatically");
+                        label: @tr("Scan automatically");
                         is-enabled: !SettingsState.read-only;
                         options: [@tr("Always"), @tr("At startup"), @tr("Never")];
                         current: SettingsState.auto-scan;
@@ -440,7 +586,7 @@ export component SettingsView inherits Flickable {
                 icon: "play";
                 title: @tr("Animations");
                 description: SettingsState.animations == 0 && Metrics.reduced-motion
-                    ? @tr("Turned off in the system settings") : "";
+                    ? @tr("Turned off in system settings") : "";
                 Trailing {
                     Choice {
                         width: root.choice-width;
@@ -487,7 +633,7 @@ export component SettingsView inherits Flickable {
             Row {
                 icon: "fullscreen";
                 title: @tr("Quick Look");
-                description: @tr("Point at a photo and hold Space to see it large. Move on for others, click to open it.");
+                description: @tr("Point to a photo and hold Space to preview it. Click to open it.");
                 Trailing {
                     Choice {
                         width: root.choice-width;
@@ -508,7 +654,7 @@ export component SettingsView inherits Flickable {
             Row {
                 icon: "light";
                 title: @tr("HDR photos");
-                description: @tr("Shows their highlights brighter than the rest, if the screen has HDR turned on.");
+                description: @tr("Shows brighter highlights. HDR must be turned on in the system.");
                 Trailing {
                     Switch {
                         name: @tr("HDR photos");
@@ -521,7 +667,7 @@ export component SettingsView inherits Flickable {
             Row {
                 icon: "general";
                 title: @tr("High contrast");
-                description: @tr("Until Albumen is closed. The system setting is followed as well.");
+                description: @tr("Applies until Albumen closes. The system setting is also followed.");
                 Trailing {
                     Switch {
                         name: @tr("High contrast");
@@ -547,16 +693,16 @@ export component SettingsView inherits Flickable {
             if !SettingsState.integration-from-package : Row {
                 first: true;
                 icon: "system";
-                title: @tr("Open photos with Albumen");
+                title: @tr("Add to “Open with”");
                 description: SettingsState.is-portable
-                    ? @tr("Portable mode: file associations are off, so no stale entries are left behind.")
+                    ? @tr("Not available in portable mode")
                     : SettingsState.stale-exe-warning != "" ? SettingsState.stale-exe-warning
-                    : SettingsState.integration-enabled ? @tr("Albumen is offered in “Open with”.")
-                    : @tr("Offers Albumen in “Open with” for photos and videos.");
+                    : SettingsState.integration-enabled ? @tr("Albumen appears in “Open with”")
+                    : @tr("Shows Albumen in “Open with” for photos and videos");
                 tone: SettingsState.stale-exe-warning != "" && !SettingsState.is-portable ? Theme.status-warning : Theme.text-secondary;
                 Trailing {
                     Switch {
-                        name: @tr("Open photos with Albumen");
+                        name: @tr("Add to “Open with”");
                         checked: SettingsState.integration-enabled && !SettingsState.is-portable;
                         is-enabled: !SettingsState.is-portable && !SettingsState.read-only;
                         clicked => {
@@ -569,8 +715,8 @@ export component SettingsView inherits Flickable {
             Row {
                 first: SettingsState.integration-from-package;
                 icon: "check";
-                title: @tr("Default photo viewer");
-                description: @tr("Opens photos in Albumen when you double-click them.");
+                title: @tr("Default photo app");
+                description: @tr("Opens photos in Albumen when you double-click them");
                 Trailing {
                     Button {
                         label: @tr("Set Default");
@@ -587,12 +733,12 @@ export component SettingsView inherits Flickable {
                 first: true;
                 icon: "refresh";
                 title: @tr("Updates come from where you installed Albumen");
-                description: @tr("This build does not update itself. Install a newer version to update.");
+                description: @tr("This version doesn’t update automatically. Install new versions manually.");
             }
             if SettingsState.updates-supported : Row {
                 first: true;
                 icon: "refresh";
-                title: SettingsState.update-available ? @tr("Albumen {} is available", SettingsState.update-version) : @tr("Check for updates");
+                title: SettingsState.update-available ? @tr("Albumen {} is available", SettingsState.update-version) : @tr("Software update");
                 description: SettingsState.update-status;
                 Trailing {
                     Button {
@@ -611,14 +757,14 @@ export component SettingsView inherits Flickable {
             if SettingsState.updates-supported && SettingsState.update-available && SettingsState.update-notes != "" : Row {
                 title: @tr("What is new");
                 description: SettingsState.update-notes;
-                Trailing { Button { kind: ButtonKind.subtle; label: @tr("Later"); clicked => { SettingsState.dismiss-update(); } } }
+                Trailing { Button { kind: ButtonKind.subtle; label: @tr("Not now"); clicked => { SettingsState.dismiss-update(); } } }
             }
             if SettingsState.updates-supported : Row {
                 icon: "clock";
-                title: @tr("Check at startup");
+                title: @tr("Check for updates at startup");
                 Trailing {
                     Switch {
-                        name: @tr("Check at startup");
+                        name: @tr("Check for updates at startup");
                         checked: SettingsState.check-on-startup;
                         is-enabled: !SettingsState.read-only;
                         clicked => { SettingsState.toggle-check-on-startup(); }
@@ -667,9 +813,9 @@ export component SettingsView inherits Flickable {
             Row {
                 icon: "system";
                 title: @tr("Portable mode");
-                description: (StorageState.is-portable ? @tr("Albums and settings are next to the program and move with it.")
-                    : StorageState.can-switch ? @tr("Albums and settings are in your user folder.")
-                    : @tr("The folder of the program is read-only, so everything stays in your user folder."))
+                description: (StorageState.is-portable ? @tr("Albums and settings are stored next to the app and move with it")
+                    : StorageState.can-switch ? @tr("Albums and settings are stored in your user folder")
+                    : @tr("The app’s folder is read-only. Data is stored in your user folder."))
                     + "\n" + StorageState.place;
                 Trailing {
                     Switch {
@@ -682,17 +828,29 @@ export component SettingsView inherits Flickable {
             }
             if StorageState.unused-place != "" : Row {
                 icon: "warning";
-                title: @tr("There is a second library that is not used");
+                title: @tr("Another library isn’t in use");
                 description: StorageState.unused-place;
-                Trailing { Button { label: @tr("Show"); clicked => { StorageState.open-place(true); } } }
+                Trailing { Button { label: @tr("Open folder"); clicked => { StorageState.open-place(true); } } }
             }
             Row {
                 icon: "refresh";
                 title: @tr("Cache");
-                description: StorageState.cache-size == "" ? @tr("Previews and the index, which can be made again")
-                    : StorageState.cache-size + " · " + @tr("Previews and the index, which can be made again");
+                description: StorageState.cache-size == "" ? @tr("Thumbnails and downloaded updates")
+                    : StorageState.cache-size + " · " + @tr("Thumbnails and downloaded updates");
                 Trailing {
                     Button { label: @tr("Clear Cache"); clicked => { StorageState.phase = StoragePhase.ask-clear; } }
+                }
+            }
+            Row {
+                icon: "warning";
+                title: @tr("Reset Albumen");
+                description: @tr("Remove this library, favorites, and settings");
+                Trailing {
+                    Button {
+                        label: @tr("Reset App…");
+                        is-enabled: !SettingsState.read-only && StorageState.place != "" && !SettingsState.update-checking;
+                        clicked => { StorageState.phase = StoragePhase.ask-reset; }
+                    }
                 }
             }
             Row {

@@ -430,13 +430,13 @@ fn run_recycle_job(
             let failed = DedupeService::mark_missing(p, &safe_ids).is_err();
             let status_message = match (locale, failed) {
                 (UiLocale::ZhCn, false) => format!(
-                    "已移入回收站 {count} 项，跳过 {skipped} 项。可从回收站恢复。"
+                    "已将 {count} 项移到回收站，跳过 {skipped} 项"
                 ),
                 (UiLocale::En, false) => format!(
                     "Moved {count}, skipped {skipped}. Restore from the Recycle Bin."
                 ),
                 (UiLocale::ZhCn, true) => format!(
-                    "已移入回收站 {count} 项，跳过 {skipped} 项。索引更新失败，请重新扫描。"
+                    "已将 {count} 项移到回收站，跳过 {skipped} 项。索引未能更新，请重新扫描。"
                 ),
                 (UiLocale::En, true) => format!(
                     "Moved {count}, skipped {skipped}. Index update failed. Rescan the library."
@@ -452,7 +452,7 @@ fn run_recycle_job(
         Err(_) => DedupeWorkerOutcome::Recycled {
             recycled_paths: Vec::new(),
             status_message: match locale {
-                UiLocale::ZhCn => "移至回收站失败，未执行永久删除。".to_owned(),
+                UiLocale::ZhCn => "无法移到回收站，没有永久删除任何文件。部分文件可能已在回收站中。".to_owned(),
                 UiLocale::En => {
                     "Failed to move files to the Recycle Bin; check the Recycle Bin for partial moves.".to_owned()
                 }
@@ -598,8 +598,8 @@ impl DedupeController {
         self.preserve_status_once = false;
         self.status_is_error = false;
         self.status_message = match self.locale {
-            UiLocale::ZhCn => "正在扫描图库…".to_owned(),
-            UiLocale::En => "Scanning library…".to_owned(),
+            UiLocale::ZhCn => "正在查找重复照片…".to_owned(),
+            UiLocale::En => "Looking for duplicates…".to_owned(),
         };
         let job = match self.mode {
             DedupeTabMode::Exact => DedupeJob::ScanExact {
@@ -633,8 +633,8 @@ impl DedupeController {
         {
             self.status_is_error = true;
             self.status_message = match self.locale {
-                UiLocale::ZhCn => "请保留一份本地可用的副本。",
-                UiLocale::En => "Keep an available local copy.",
+                UiLocale::ZhCn => "请至少保留一份本地副本",
+                UiLocale::En => "Keep at least one local copy",
             }
             .to_owned();
             return;
@@ -664,8 +664,10 @@ impl DedupeController {
             self.status_is_error = true;
             self.status_message = if member.is_kept {
                 match self.locale {
-                    UiLocale::ZhCn => "不能将标记为“保留”的副本移至回收站。".to_owned(),
-                    UiLocale::En => "Cannot recycle the copy marked Keep.".to_owned(),
+                    UiLocale::ZhCn => "标记为“保留”的照片不能移到回收站".to_owned(),
+                    UiLocale::En => {
+                        "Photos marked Keep can’t be moved to the Recycle Bin".to_owned()
+                    }
                 }
             } else if member.is_cloud {
                 cloud_blocked_msg(self.locale).to_owned()
@@ -1050,61 +1052,59 @@ pub(crate) fn format_bytes_si(bytes: u64) -> String {
 
 const fn index_unavailable_msg(locale: UiLocale) -> &'static str {
     match locale {
-        UiLocale::ZhCn => "图库索引不可用。",
-        UiLocale::En => "Library index is unavailable.",
+        UiLocale::ZhCn => "图库不可用",
+        UiLocale::En => "The library is unavailable",
     }
 }
 
 const fn index_missing_msg(locale: UiLocale) -> &'static str {
     match locale {
-        UiLocale::ZhCn => "尚未建立图库索引，请先扫描图库文件夹。",
-        UiLocale::En => "Library index has not been created yet; scan folders first.",
+        UiLocale::ZhCn => "请先扫描图库",
+        UiLocale::En => "Scan the library first",
     }
 }
 
 const fn scan_failed_msg(locale: UiLocale) -> &'static str {
     match locale {
-        UiLocale::ZhCn => "重复文件扫描失败，请检查图库索引后重试。",
-        UiLocale::En => "Duplicate scan failed; check the library index and try again.",
+        UiLocale::ZhCn => "无法查找重复照片，请重试",
+        UiLocale::En => "Couldn’t look for duplicates. Try again.",
     }
 }
 
 const fn resolve_failed_msg(locale: UiLocale) -> &'static str {
     match locale {
-        UiLocale::ZhCn => "无法解析所选文件的本地路径。",
-        UiLocale::En => "Could not resolve the local path for the selected item.",
+        UiLocale::ZhCn => "找不到所选文件",
+        UiLocale::En => "Couldn’t find the selected file",
     }
 }
 
 const fn nothing_selected_msg(locale: UiLocale) -> &'static str {
     match locale {
-        UiLocale::ZhCn => "请先勾选要移至回收站的重复副本。",
-        UiLocale::En => "Select at least one duplicate copy to move to the Recycle Bin.",
+        UiLocale::ZhCn => "请先选择要移到回收站的照片",
+        UiLocale::En => "Select the photos to move to the Recycle Bin first",
     }
 }
 
 const fn no_recyclable_msg(locale: UiLocale) -> &'static str {
     match locale {
-        UiLocale::ZhCn => "所选项均无法安全移至回收站（云端、离线或不存在）。",
+        UiLocale::ZhCn => "所选文件仅在云端、已离线或不存在，无法移到回收站",
         UiLocale::En => {
-            "No selected items are eligible for Recycle Bin (cloud, offline, or missing)."
+            "The selected files are cloud-only, offline, or missing and can’t be moved to the Recycle Bin"
         }
     }
 }
 
 const fn cloud_blocked_msg(locale: UiLocale) -> &'static str {
     match locale {
-        UiLocale::ZhCn => "云端占位文件受保护，不会自动下载或回收。",
-        UiLocale::En => {
-            "Cloud placeholder files are protected and cannot be auto-downloaded or recycled."
-        }
+        UiLocale::ZhCn => "仅云端文件不会下载或移到回收站",
+        UiLocale::En => "Cloud-only files aren’t downloaded or moved to the Recycle Bin",
     }
 }
 
 const fn offline_blocked_msg(locale: UiLocale) -> &'static str {
     match locale {
-        UiLocale::ZhCn => "离线驱动器上的文件当前无法操作。",
-        UiLocale::En => "Files on offline drives cannot be modified right now.",
+        UiLocale::ZhCn => "离线磁盘上的文件暂时无法更改",
+        UiLocale::En => "Files on offline drives can’t be changed right now",
     }
 }
 

@@ -3,6 +3,7 @@
 
 use std::time::Duration;
 
+use albumen_core_api::paths::cluttered_documents_dir;
 use albumen_core_api::{
     COVER_GENERATION, CoreCommand, CoreEvent, CoreHandle, EnginePaths, LibraryConfig,
     LibraryFolders, PREVIEW_GENERATION, STRIP_GENERATION, ScanScope, local_time_of_day,
@@ -43,8 +44,8 @@ impl ScanReport {
             let done = format_count_number(self.done as u64);
             let total = format_count_number(self.total as u64);
             return match locale {
-                UiLocale::ZhCn => format!("正在读取照片 {done} / {total}"),
-                UiLocale::En => format!("Reading photos {done} of {total}"),
+                UiLocale::ZhCn => format!("正在扫描照片 {done} / {total}"),
+                UiLocale::En => format!("Scanning photos {done} of {total}"),
             };
         }
         match (&self.finished_at, locale) {
@@ -73,18 +74,30 @@ impl AppShell {
         let settings = self.settings.borrow();
         let settings = settings.as_ref()?.settings();
         Some(LibraryFolders {
-            all_local_disks: settings.library_roots.is_empty()
-                && settings.all_local_disks_authorized,
+            all_local_disks: settings.scans_all_drives(),
             roots: settings.library_roots.clone(),
+            rules: settings.scan_rules(cluttered_documents_dir()),
             auto_scan: settings.auto_scan,
         })
     }
 
     /// Opens the library, or applies changed folder settings to the open one.
     pub(crate) fn configure_library(&self) {
-        let Some(folders) = self.library_folders() else {
-            return;
-        };
+        if let Some(folders) = self.library_folders() {
+            self.open_library(folders);
+        }
+    }
+
+    pub(super) fn rebuild_previews(&self) {
+        if let Some(mut folders) = self.library_folders()
+            && (folders.all_local_disks || !folders.roots.is_empty())
+        {
+            folders.rebuild_once();
+            self.open_library(folders);
+        }
+    }
+
+    fn open_library(&self, folders: LibraryFolders) {
         let has_folders = folders.all_local_disks || !folders.roots.is_empty();
         self.with_ui(|_, ui| {
             ui.global::<Library>().set_has_folders(has_folders);
@@ -163,7 +176,7 @@ impl AppShell {
         };
         let now = self.photo_total();
         let message = match (self.locale.get(), now.checked_sub(before)) {
-            (UiLocale::ZhCn, None) => format!("已移除 {} 张不存在的照片", before - now),
+            (UiLocale::ZhCn, None) => format!("已从图库移除 {} 张找不到的照片", before - now),
             (UiLocale::En, None) => format!("{} missing photos removed", before - now),
             (UiLocale::ZhCn, Some(0)) => "没有发现新照片".to_owned(),
             (UiLocale::En, Some(0)) => "No new photos".to_owned(),
@@ -198,8 +211,8 @@ impl AppShell {
                     self.scan_finished(!incomplete);
                     if incomplete {
                         self.set_status(self.locale.get().pick(
-                            "Some library folders could not be read.",
-                            "部分图库文件夹无法读取。",
+                            "Some library folders couldn’t be read",
+                            "部分图库文件夹无法读取",
                         ));
                     }
                     finished = true;
@@ -207,8 +220,8 @@ impl AppShell {
                 CoreEvent::LibraryFailed => {
                     self.scan_finished(false);
                     self.set_status(self.locale.get().pick(
-                        "The library could not be read. Check the cache folder.",
-                        "图库读取失败，请检查缓存目录。",
+                        "Couldn’t read the library. Check the cache folder.",
+                        "无法读取图库，请检查缓存文件夹",
                     ));
                 }
                 CoreEvent::EditFinished(report) => reports.push(report.clone()),

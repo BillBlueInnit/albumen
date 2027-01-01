@@ -21,6 +21,8 @@ export global SearchState {
     in-out property <int> time-trust; // any, from the camera, with time zone
     in-out property <bool> include-offline: true;
 
+    // The most stars of any photo. Nobody is asked about stars in a library without any.
+    in property <int> highest-rating;
     in property <int> filter-count;
     in property <bool> searching;
     // There is something to search for.
@@ -46,7 +48,8 @@ component FilterPanel inherits Card {
     private property <length> line: 66px;
     function place-x(index: int) -> length { 16px + mod(index, root.columns) * (root.cell + 12px) }
     function place-y(index: int) -> length { 12px + floor(index / root.columns) * root.line }
-    height: 12px + ceil(8 / root.columns) * root.line + 52px;
+    private property <bool> rated: SearchState.highest-rating > 0 || SearchState.min-rating > 0;
+    height: 12px + ceil((root.rated ? 8 : 7) / root.columns) * root.line + 52px;
 
     Field {
         x: root.place-x(0); y: root.place-y(0); width: root.cell; height: 54px;
@@ -84,8 +87,8 @@ component FilterPanel inherits Card {
         caption: @tr("Folder");
         TextField { name: @tr("Folder"); text <=> SearchState.folder; edited => { SearchState.filters-changed(); } }
     }
-    Field {
-        x: root.place-x(6); y: root.place-y(6); width: root.cell; height: 54px;
+    if root.rated : Field {
+        x: root.place-x(7); y: root.place-y(7); width: root.cell; height: 54px;
         caption: @tr("Rating");
         HorizontalLayout {
             spacing: 0px;
@@ -104,7 +107,7 @@ component FilterPanel inherits Card {
         }
     }
     Field {
-        x: root.place-x(7); y: root.place-y(7); width: root.cell; height: 54px;
+        x: root.place-x(6); y: root.place-y(6); width: root.cell; height: 54px;
         caption: @tr("Capture time");
         Choice {
             width: parent.width;
@@ -177,7 +180,7 @@ export component SearchBar inherits Rectangle {
                     active: SearchState.media-kind == 2;
                     clicked => { SearchState.media-kind = SearchState.media-kind == 2 ? 0 : 2; SearchState.filters-changed(); }
                 }
-                Chip {
+                if SearchState.highest-rating >= 4 || SearchState.min-rating == 4 : Chip {
                     label: @tr("4 or more stars");
                     active: SearchState.min-rating == 4;
                     clicked => { SearchState.min-rating = SearchState.min-rating == 4 ? 0 : 4; SearchState.filters-changed(); }
@@ -196,9 +199,9 @@ export component SearchBar inherits Rectangle {
 export component SearchHint inherits EmptyState {
     icon: "search";
     title: SearchState.error != "" ? SearchState.error
-        : !SearchState.active ? @tr("Find a photo")
+        : !SearchState.active ? @tr("Search photos")
         : SearchState.searching ? @tr("Searching…") : @tr("No photos match");
     message: SearchState.error != "" ? ""
-        : !SearchState.active ? @tr("Search for names, folders, cameras, lenses, titles and keywords.")
-        : SearchState.searching ? "" : @tr("Try fewer or other words, or reset the filters.");
+        : !SearchState.active ? @tr("Search by name, folder, camera, lens, title, or keyword")
+        : SearchState.searching ? "" : @tr("Try other keywords or reset the filters");
 }

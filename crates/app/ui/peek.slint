@@ -10,6 +10,11 @@ export enum PeekKind { card, navigation, sample, duplicate }
 export global Peek {
     // Space is down, and whatever the pointer comes to is shown.
     in-out property <bool> held;
+    in property <bool> inactive;
+    in-out property <bool> over-panel;
+    callback cancel-switch();
+    callback hover();
+    callback hover-album(bool, bool, int, length, length, length, length);
     // The pointer was used last, and not the keys that move the focus.
     in-out property <bool> by-pointer;
     in-out property <bool> on-sample;
@@ -55,7 +60,14 @@ export component PeekTarget inherits Rectangle {
             && Pointer.y < min(root.below, root.absolute-position.y + root.height)
     }
     // Without Space, nothing here follows the pointer.
-    private property <bool> pointed: Peek.held && Peek.by-pointer && root.visible && root.is-below-pointer();
+    private property <bool> hover-album: Peek.inactive && root.visible
+        && (root.kind == PeekKind.navigation || root.kind == PeekKind.card) && root.is-below-pointer();
+    changed hover-album => {
+        Peek.hover-album(self.hover-album, root.kind == PeekKind.navigation, root.index,
+            root.absolute-position.x, root.absolute-position.y, root.width, root.height);
+    }
+    private property <bool> pointed: Peek.held && !Peek.inactive && !Peek.over-panel
+        && Peek.by-pointer && root.visible && root.is-below-pointer();
     changed pointed => { if self.pointed { root.show(); } }
     function show() {
         Peek.target(root.kind, root.group, root.index, root.absolute-position.x, root.absolute-position.y, root.width, root.height);

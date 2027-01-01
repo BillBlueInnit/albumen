@@ -20,14 +20,20 @@ A release has few files, and each of them is for somebody. Everything that only 
 - The updater looks for the names of the Windows archives, so they must not change.
 - Linux builds run on Ubuntu 22.04, so they start on every system with glibc 2.35 or newer. HEIF needs `libheif`, which the packages recommend.
 
-## Size targets
+## Beta 5 checks
 
-| Artifact | Target |
+Verify the first-launch prompt with an isolated user profile, a redirected Pictures folder, missing Pictures, cancellation and an explicit all-drive grant. Reopen after migration, removing the last folder and resetting. Check originals, favorites where retained, unrelated files and alternate data locations. Verify Windows inactive Space with partial overlap, a translucent topmost window, focus changes, rapid paging, repeated edge resize, maximize, restore and snap on both renderers. Inspect consecutive frames. Check video rate support, Space tap and hold, focus loss and mixed media. Report hardware, codec and refresh-rate gaps separately.
+
+## Recommended sizes
+
+| Artifact | Recommended |
 | --- | ---: |
-| `albumen.exe` | ≤ 20,000,000 bytes |
-| Windows ZIP | ≤ 10,000,000 bytes |
+| `albumen.exe` | up to about 20,000,000 bytes |
+| Windows ZIP | up to about 10,000,000 bytes |
 
-MB is decimal. Judge official MSVC builds only: local builds for `windows-gnu` are smaller. Only `albumen.exe` for x64 misses its target, by 4 %:
+These are a guide and not a limit. A larger program is fine if that is what it takes to show photos correctly, to support HDR and more formats, to stay fluid or to keep the code easy to maintain. Do not leave out features or make things worse for people to stay below. They are here so that growth without a reason gets noticed.
+
+MB is decimal. Judge official MSVC builds only: local builds for `windows-gnu` are smaller. In 0.0.1-beta.4, only `albumen.exe` for x64 is above, by 4 %:
 
 | Bytes | x64 | ARM64 | x86 |
 | --- | ---: | ---: | ---: |
@@ -61,12 +67,12 @@ A version with a suffix such as `0.2.0-beta.1` becomes a pre-release. To publish
 - [ ] Extract the ZIP into a clean directory. Check launch without developer tools or the Visual C++ redistributable on clean supported Windows systems. Exercise hardware rendering, forced software rendering, automatic fallback, high DPI and high contrast. Check JPEG, PNG, GIF, WebP, WIC formats with available OS codecs and a mixed photo/video folder.
 - [ ] Install one Linux package, open a photo with it from the file manager and remove it again.
 - [ ] Record renderer, first viewport, average FPS, p95, memory and idle redraws for the 100k grid. Compare like-for-like with the previous official build on the same hardware. Review any regression, especially below 60 FPS, above 200 MB working set or nonzero idle redraws.
-- [ ] Read the sizes in the summary of the CI run. For every miss, identify the code or dependency with evidence and document the next step.
+- [ ] Read the sizes in the summary of the CI run. If one grew noticeably, find out why and write it down. Being above the recommended size does not stop a release.
 - [ ] Keep hardware acceleration, software fallback, image decoding, accessibility and OS compatibility. No executable packers.
 
 ### Beta 3 hardware and data gates
 
-- Launch with no roots. Expect an empty timeline and no scan. Click Start indexing, cancel, verify no configuration write, restart and try again. Use only isolated, synthetic volumes for the all-disk check. Check custom scope, last-folder confirmation, pause, cancel, remount and direct file open.
+- Launch with no roots. Expect an empty timeline and no scan. Click Start scanning, cancel, verify no configuration write, restart and try again. Use only isolated, synthetic volumes for the all-disk check. Check custom scope, last-folder confirmation, pause, cancel, remount and direct file open.
 - Hover a different photo while several are selected. Hold Space and let go, after a moment and at once. End it with Escape, with a click outside and by switching to another window while Space is held. Verify no close button, unchanged selection and scroll position, playback on entry for videos and Live Photos and silence on exit. Check the first and subsequent hide delays, rapid direction changes, key release, trackpad, pinch, drag and reduced motion.
 - Check crop handles, dragging the angle ruler both ways, quarter turns, real output dimensions, drawing and the mosaic. Save must offer a copy first. Confirm that cancel preserves the original, replacement asks again and redaction cannot replace. Inspect the RGB and luminance plot below the details in both themes and verify that the editor has no plot.
 - Test real folder renames, collisions, disconnection and favorites. Reopen the last metadata batch in a new process, replace a file and check conflict handling. Run the independent ABI tests.

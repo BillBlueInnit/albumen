@@ -74,8 +74,12 @@ export global ViewerState {
     in property <float> page;
     in property <float> page-way: 1;
     in property <bool> page-moves;
+    in property <bool> fast-page;
     in property <bool> has-leaving;
     in property <image> leaving;
+    // A sliver of the previous outgoing page may remain during a second turn.
+    in property <image> trailing-page;
+    in property <PhotoPlace> trailing-place;
     in property <length> leaving-x;
     in property <length> leaving-y;
     in property <length> leaving-w;
@@ -121,7 +125,8 @@ export global ViewerState {
     callback show-clip(bool);
 
     callback close();
-    callback go(int /* -1 or 1 */);
+    // -1 or 1, or more while photos fly past.
+    callback go(int);
     callback toggle-fullscreen();
     callback toggle-info();
     callback toggle-favorite();
@@ -165,6 +170,11 @@ export global ViewerState {
     callback skim-to(int);
     callback toggle-play();
     callback seek(float);
+    in property <bool> playback-started;
+    in property <int> speed-index: 2;
+    in property <bool> speed-unavailable;
+    callback set-speed(int);
+    callback boost(bool);
     callback toggle-mute();
     callback set-volume(float);
     callback toggle-loop();

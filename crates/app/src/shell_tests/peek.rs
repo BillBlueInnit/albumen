@@ -459,6 +459,26 @@ fn the_sample_is_forgotten_with_the_settings() {
     );
 }
 
+/// Albums have no levels, so there is no way to show above them.
+#[test]
+fn an_open_album_shows_its_name_and_a_way_back() {
+    let audit = Audit::real_with_albums(&[("Lake", 3), ("Town", 2)], 1200., 800.);
+    let library = audit.ui.global::<Library>();
+    library.invoke_open_view(AppView::Albums);
+    library.invoke_open_album(0);
+    draw(&audit.window);
+    assert_eq!(library.get_title(), "Lake");
+    assert!(library.get_is_open());
+    assert!(library.get_count_label().contains('3'));
+    assert_eq!(slint::Model::row_count(&library.get_crumbs()), 0);
+    library.invoke_go_back();
+    assert_eq!(library.get_view(), AppView::Albums);
+    assert!(!library.get_is_open());
+    // Nobody has rated any of them, so the search does not offer stars.
+    let search = audit.ui.global::<crate::SearchState>();
+    assert_eq!(search.get_highest_rating(), 0);
+}
+
 #[test]
 fn a_look_ends_with_its_page() {
     let audit = Audit::synthetic(12, 1400., 1400.);

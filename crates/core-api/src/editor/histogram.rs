@@ -13,7 +13,8 @@ pub struct Histogram {
     pub luminance: Vec<f32>,
 }
 
-/// Counts straight RGBA pixels. Transparent ones are left out.
+/// Counts premultiplied RGBA pixels, which is what the decoders write. Transparent ones are left
+/// out, and translucent ones count with the color that they have.
 pub fn histogram(bytes: &[u8]) -> Option<Histogram> {
     let mut bins = [[0u32; 256]; 4];
     let pixels = bytes.as_chunks::<4>().0;
@@ -21,7 +22,8 @@ pub fn histogram(bytes: &[u8]) -> Option<Histogram> {
         if a == 0 {
             continue;
         }
-        let [r, g, b] = [r, g, b].map(usize::from);
+        let a = usize::from(a);
+        let [r, g, b] = [r, g, b].map(|v| ((usize::from(v) * 255 + a / 2) / a).min(255));
         let light = (54 * r + 183 * g + 19 * b + 128) / 256;
         for (channel, value) in bins.iter_mut().zip([r, g, b, light]) {
             channel[value] += 1;
@@ -70,17 +72,20 @@ mod tests {
     fn transparent_pixels_do_not_count_and_every_channel_peaks_at_its_value() {
         assert_eq!(histogram(&[255, 0, 0, 0]), None);
         assert_eq!(histogram(&[]), None);
-        let chart = histogram(&[30, 100, 210, 255].repeat(64)).unwrap();
-        for (curve, value) in [(&chart.red, 30.), (&chart.green, 100.), (&chart.blue, 210.)] {
-            assert_eq!(curve.len(), POINTS);
-            let peak = curve
-                .iter()
-                .enumerate()
-                .max_by(|a, b| a.1.total_cmp(b.1))
-                .unwrap()
-                .0;
-            assert!((peak as f32 * 255. / 127. - value).abs() <= 3., "{peak}");
-            assert!(curve.iter().all(|v| (0. ..=1.).contains(v)));
+        // The second one is the same color, half transparent.
+        for pixel in [[30, 100, 210, 255], [15, 50, 105, 128]] {
+            let chart = histogram(&pixel.repeat(64)).unwrap();
+            for (curve, value) in [(&chart.red, 30.), (&chart.green, 100.), (&chart.blue, 210.)] {
+                assert_eq!(curve.len(), POINTS);
+                let peak = curve
+                    .iter()
+                    .enumerate()
+                    .max_by(|a, b| a.1.total_cmp(b.1))
+                    .unwrap()
+                    .0;
+                assert!((peak as f32 * 255. / 127. - value).abs() <= 3., "{peak}");
+                assert!(curve.iter().all(|v| (0. ..=1.).contains(v)));
+            }
         }
     }
 

@@ -4,6 +4,8 @@
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 
+const SPEEDS: [f64; 6] = [0.5, 0.75, 1., 1.25, 1.5, 2.];
+
 use albumen_core_api::playback::{Movie, Playback, VideoCommand, VideoSnapshot};
 use slint::{ComponentHandle, Image, Rgba8Pixel, SharedPixelBuffer};
 
@@ -14,6 +16,8 @@ pub(crate) struct VideoController {
     wake: fn(),
     player: RefCell<Option<Playback>>,
     duration: Cell<u64>,
+    /// Play/pause state to restore after a temporary hold.
+    before_boost: Cell<Option<bool>>,
     /// The moving part of a photo is playing, not a video.
     live: Cell<bool>,
 }
@@ -25,6 +29,7 @@ impl VideoController {
             wake,
             player: RefCell::default(),
             duration: Cell::default(),
+            before_boost: Cell::default(),
             live: Cell::default(),
         }
     }
@@ -65,6 +70,11 @@ impl VideoController {
     /// Shows the controls of a video that will be opened when the fingers rest.
     pub(crate) fn announce(&self, ui: &AppWindow) {
         self.duration.set(0);
+        self.before_boost.take();
+        let state = ui.global::<ViewerState>();
+        state.set_playback_started(false);
+        state.set_speed_index(2);
+        state.set_speed_unavailable(false);
         ui.global::<ViewerState>().set_is_video(true);
         ui.global::<ViewerState>()
             .set_no_video_backend(!albumen_core_api::playback::playback_supported());
@@ -103,6 +113,8 @@ impl VideoController {
 
     pub(crate) fn close(&self, ui: &AppWindow) {
         self.drop_live(ui);
+        self.before_boost.take();
+        ui.global::<ViewerState>().set_playback_started(false);
         if ui.global::<ViewerState>().get_is_video() {
             if let Some(player) = self.player.borrow().as_ref() {
                 player.close();
@@ -153,9 +165,26 @@ impl VideoController {
         let Some(state) = snapshot else {
             ui.global::<ViewerState>().set_failed(true);
             ui.global::<ViewerState>().set_playing(false);
+            self.before_boost.take();
             ui.global::<ViewerState>().set_status(Default::default());
             return;
         };
+        let viewer = ui.global::<ViewerState>();
+        if state.frame.is_some() || state.duration_ms.is_some() {
+            viewer.set_playback_started(true);
+        }
+        // A delayed rejection of the temporary rate must not undo a newer selection.
+        let requested = if self.before_boost.get().is_some() {
+            Some(3.)
+        } else {
+            SPEEDS.get(viewer.get_speed_index() as usize).copied()
+        };
+        if state.rate_rejected.is_some() && state.rate_rejected == requested {
+            if self.before_boost.get().is_none() {
+                viewer.set_speed_index(2);
+            }
+            viewer.set_speed_unavailable(true);
+        }
         let playing = state.playing && !state.ended;
         ui.global::<ViewerState>().set_playing(playing);
         if playing && ui.window().is_minimized() {
@@ -190,6 +219,43 @@ impl VideoController {
         if duration != 0 && fraction.is_finite() {
             let ms = (f64::from(fraction.clamp(0., 1.)) * duration as f64).round() as u64;
             self.send(VideoCommand::Seek(ms));
+        }
+    }
+
+    pub(crate) fn set_speed(&self, ui: &AppWindow, index: i32) {
+        let viewer = ui.global::<ViewerState>();
+        if let Some(&rate) = SPEEDS.get(index as usize)
+            && viewer.get_playback_started()
+            && !viewer.get_quick()
+            && !viewer.get_clip_alone()
+        {
+            viewer.set_speed_unavailable(false);
+            viewer.set_speed_index(index);
+            self.send(VideoCommand::Rate(rate));
+        }
+    }
+
+    pub(crate) fn boost(&self, ui: &AppWindow, held: bool) {
+        let state = ui.global::<ViewerState>();
+        if held {
+            if self.before_boost.get().is_some()
+                || !state.get_playback_started()
+                || state.get_failed()
+                || state.get_quick()
+                || state.get_clip_alone()
+            {
+                return;
+            }
+            self.before_boost.set(Some(state.get_playing()));
+            state.set_speed_unavailable(false);
+            self.send(VideoCommand::Rate(3.));
+            self.send(VideoCommand::Playing(true));
+        } else if let Some(playing) = self.before_boost.take() {
+            let index = state.get_speed_index();
+            self.set_speed(ui, index);
+            self.send(VideoCommand::Playing(
+                playing && !ui.window().is_minimized() && state.get_progress() < 1.,
+            ));
         }
     }
 

@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use albumen_scan::ScanRules;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -127,6 +128,21 @@ pub struct AppSettings {
     pub library_roots: Vec<PathBuf>,
     #[serde(default)]
     pub all_local_disks_authorized: bool,
+    /// Pre-beta.5 all-drive grants have no version and cannot start disk discovery.
+    #[serde(default)]
+    pub scan_scope_version: u32,
+    /// Left out in every scan, with everything inside of them.
+    #[serde(default)]
+    pub excluded_folders: Vec<PathBuf>,
+    /// On Windows, chat apps and many others keep their pictures below Documents.
+    #[serde(default)]
+    pub skip_documents: bool,
+    /// Folders of chat apps, by their names.
+    #[serde(default)]
+    pub skip_app_folders: bool,
+    /// What the system does not show, and folders with a `.nomedia` file.
+    #[serde(default = "default_true")]
+    pub skip_hidden: bool,
     #[serde(default)]
     pub auto_scan: AutoScanSetting,
     #[serde(default)]
@@ -154,11 +170,41 @@ impl Default for AppSettings {
             locale: None,
             library_roots: Vec::new(),
             all_local_disks_authorized: false,
+            scan_scope_version: 0,
+            excluded_folders: Vec::new(),
+            skip_documents: false,
+            skip_app_folders: false,
+            skip_hidden: true,
             auto_scan: AutoScanSetting::default(),
             custom_cache_dir: None,
             check_updates_on_startup: true,
             shell_integration_enabled: false,
             extra: toml::Table::new(),
+        }
+    }
+}
+
+impl AppSettings {
+    pub const SCAN_SCOPE_VERSION: u32 = 1;
+
+    pub fn scans_all_drives(&self) -> bool {
+        self.scan_scope_version == Self::SCAN_SCOPE_VERSION
+            && self.library_roots.is_empty()
+            && self.all_local_disks_authorized
+    }
+
+    /// What scans leave out, with the folder that the system uses for documents.
+    pub fn scan_rules(&self, documents: Option<PathBuf>) -> ScanRules {
+        let documents = documents.filter(|_| self.skip_documents);
+        ScanRules {
+            folders: self
+                .excluded_folders
+                .iter()
+                .cloned()
+                .chain(documents)
+                .collect(),
+            skip_app_folders: self.skip_app_folders,
+            skip_hidden: self.skip_hidden,
         }
     }
 }
@@ -224,7 +270,8 @@ pub fn load_settings(path: &Path) -> Result<SettingsLoadOutcome, SettingsError> 
 }
 
 fn strip_verbatim_paths(settings: &mut AppSettings) {
-    for root in &mut settings.library_roots {
+    let folders = settings.library_roots.iter_mut();
+    for root in folders.chain(&mut settings.excluded_folders) {
         let taken = std::mem::take(root);
         *root = albumen_scan::strip_verbatim_prefix(taken);
     }

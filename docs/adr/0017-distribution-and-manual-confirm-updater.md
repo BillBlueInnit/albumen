@@ -11,7 +11,7 @@
    - GitHub API now exposes `digest` (`sha256:...`) on release assets, which should be verified before extracting and swapping executables.
 
 ## Decision
-See the [release checklist](../RELEASE.md) for mandatory per-architecture measurements, portable runtime checks and size targets. The Windows release profile uses static CRT linkage, size optimization and full LTO. Keep PDB archives separate from user downloads.
+See the [release checklist](../RELEASE.md) for mandatory per-architecture measurements, portable runtime checks and recommended sizes. The Windows release profile uses static CRT linkage, size optimization and full LTO. Keep PDB archives separate from user downloads.
 
 1. **Release Artifacts:** Publish `albumen-<version>-windows-{x64,arm64,x86}.zip` and the Linux packages listed in [RELEASE.md](../RELEASE.md) via GitHub Actions on `v*` tag push. The files are the ones that `ci.yml` built and tested for that exact commit. Symbols and size reports are not part of a release (ADR 0020). *(Changed for 0.1: before, only x64 and ARM64 were built, and symbols were release assets.)*
 2. **Manual-Confirm Updater Workflow:**

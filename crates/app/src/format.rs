@@ -6,6 +6,16 @@
 
 use albumen_core_api::model::MediaKind;
 
+/// Show paths with the desktop's native separators, without changing their stored identity.
+pub(crate) fn display_path(path: &std::path::Path) -> String {
+    let text = path.to_string_lossy();
+    if cfg!(windows) {
+        text.replace('/', "\\")
+    } else {
+        text.into_owned()
+    }
+}
+
 /// Supported UI locales for M0 formatting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum UiLocale {
@@ -346,6 +356,17 @@ pub(crate) fn format_tile_accessible_label(locale: UiLocale, input: TileLabelInp
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn path_display_uses_native_separators() {
+        let path = std::path::Path::new(r"D:\workspace/picture");
+        let expected = if cfg!(windows) {
+            r"D:\workspace\picture"
+        } else {
+            r"D:\workspace/picture"
+        };
+        assert_eq!(display_path(path), expected);
+    }
 
     #[test]
     fn locale_tag_parsing() {

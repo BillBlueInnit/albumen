@@ -49,6 +49,8 @@ pub(super) struct Snapshot {
     pub(super) albums: Vec<Album>,
     by_id: RowIndex,
     pub(super) favorite_rows: Vec<u32>,
+    /// The most stars of any photo, 0 without ratings.
+    pub(super) highest_rating: i8,
     clips: HashMap<FileId, LiveClip>,
 }
 
@@ -221,6 +223,7 @@ impl Snapshot {
         // A scan can commit between pages. Keep the roots, durations and all
         // item pages on the same snapshot, then release it before sorting.
         index.with_snapshot(|index| {
+            snapshot.highest_rating = albumen_db::highest_rating(index)?;
             for volume in index.list_volumes()? {
                 let path = PathBuf::from(volume.mount_point);
                 let is_online = online.contains(&volume.id);

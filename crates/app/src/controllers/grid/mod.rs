@@ -275,6 +275,8 @@ pub(crate) struct GridController {
     // Byte-bounded thumbnail LRU (32 MiB CPU ≈ ~64 MiB combined CPU+GPU in FemtoVG).
     thumb_cache: ByteLruCache<CachedThumb>,
     visible_ids: HashSet<FileId>,
+    /// What the timeline showed when an album or a search took its place.
+    timeline_ids: HashSet<FileId>,
     prefetch_ids: HashSet<FileId>,
     in_flight: HashMap<FileId, u16>,
     last_target_px: u16,
@@ -374,6 +376,7 @@ impl GridController {
             page_cache: Vec::new(),
             thumb_cache: ByteLruCache::new(DEFAULT_THUMB_CACHE_BYTES),
             visible_ids: HashSet::new(),
+            timeline_ids: HashSet::new(),
             prefetch_ids: HashSet::new(),
             in_flight: HashMap::new(),
             last_target_px: 160,
@@ -976,6 +979,7 @@ impl GridController {
                 }
             }
         }
+        self.tell_loading();
         if uploaded_in_batch > self.max_upload_batch {
             self.max_upload_batch = uploaded_in_batch;
         }

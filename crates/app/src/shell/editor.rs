@@ -186,8 +186,8 @@ impl AppShell {
                         shell.show_edit(Way::Follow);
                     }
                     Err(_) => shell.edit_failed(
-                        "This photo cannot be edited. It may be damaged or too large.",
-                        "无法编辑这张照片，文件可能已损坏或尺寸过大。",
+                        "This photo can’t be edited. It may be damaged or too large.",
+                        "无法编辑此照片，文件可能已损坏或尺寸过大",
                     ),
                 }
             },
@@ -389,8 +389,8 @@ impl AppShell {
             )
         {
             self.edit_failed(
-                "Choose a size of up to 80 megapixels.",
-                "请输入有效的尺寸，最大 8000 万像素。",
+                "The maximum size is 80 megapixels",
+                "尺寸上限为 8000 万像素",
             );
         }
     }
@@ -428,7 +428,7 @@ impl AppShell {
         self.draw_marks();
         self.edit_failed(
             "The photo could not be saved. It may have changed, or its folder is read-only.",
-            "无法保存。原图可能已被修改，或文件夹不可写。",
+            "无法保存，原图可能已更改，或文件夹不可写",
         );
     }
 

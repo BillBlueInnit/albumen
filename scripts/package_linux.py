@@ -12,6 +12,7 @@ import tempfile
 
 # The newest glibc symbol that the program may need. Older systems would not start it.
 GLIBC = (2, 35)
+# A guide and not a limit, see "Recommended sizes" in docs/RELEASE.md.
 LIMIT = 30_000_000
 FORMATS = {"deb": "deb", "rpm": "rpm", "archlinux": "pkg.tar.zst"}
 
@@ -74,7 +75,7 @@ def package(version, binary, out):
     lines = [f"### Linux x64 · {version}", "", "| File | Bytes |", "|---|---:|", f"| albumen | {size:,} |"]
     lines += [f"| {file.name} | {file.stat().st_size:,} |" for file in sorted(out.glob(f"{base}.*"))]
     if size > LIMIT:
-        print(f"::warning::The Linux program has {size} bytes, more than {LIMIT}.")
+        print(f"::notice::The Linux program has {size} bytes, more than the recommended {LIMIT}.")
     summary = "\n".join(lines) + "\n"
     print(summary)
     if "GITHUB_STEP_SUMMARY" in os.environ:

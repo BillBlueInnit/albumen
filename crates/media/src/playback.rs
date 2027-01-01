@@ -29,6 +29,8 @@ pub struct VideoSnapshot {
     pub position_ms: u64,
     pub duration_ms: Option<u64>,
     pub playing: bool,
+    /// A requested speed was unavailable. Normal playback can continue.
+    pub rate_rejected: Option<f64>,
     pub ended: bool,
     /// None means the last displayed frame remains current.
     pub frame: Option<VideoFrame>,
@@ -39,6 +41,7 @@ pub trait VideoBackend {
     fn play(&mut self) -> Result<(), PlaybackError>;
     fn pause(&mut self) -> Result<(), PlaybackError>;
     fn seek(&mut self, ms: u64) -> Result<(), PlaybackError>;
+    fn set_rate(&mut self, rate: f64) -> bool;
     fn set_volume(&mut self, volume: f64) -> Result<(), PlaybackError>;
     fn set_muted(&mut self, muted: bool) -> Result<(), PlaybackError>;
     fn set_looping(&mut self, looping: bool) -> Result<(), PlaybackError>;
@@ -87,6 +90,9 @@ impl VideoBackend for Player {
     fn seek(&mut self, ms: u64) -> Result<(), PlaybackError> {
         Player::seek(self, ms).map_err(|_| PlaybackError)
     }
+    fn set_rate(&mut self, rate: f64) -> bool {
+        (0.5..=3.).contains(&rate) && Player::set_rate(self, rate)
+    }
     fn set_volume(&mut self, volume: f64) -> Result<(), PlaybackError> {
         Player::set_volume(self, volume).map_err(|_| PlaybackError)
     }
@@ -102,6 +108,7 @@ impl VideoBackend for Player {
             position_ms: state.position_ms,
             duration_ms: state.duration_ms,
             playing: state.playing,
+            rate_rejected: state.rate_rejected,
             ended: state.ended,
             frame: state.frame.map(|f| VideoFrame {
                 width: f.width,

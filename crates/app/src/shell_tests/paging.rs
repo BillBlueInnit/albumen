@@ -338,6 +338,7 @@ fn an_arrow_key_that_was_let_go_does_not_repeat_in_the_sample() {
         .global::<Library>()
         .invoke_open_view(AppView::Settings);
     rig.frames(40);
+    super::scroll_settings(&rig.window, 60.);
 
     let pos = rig.centroid(|p| p.g > 150 && p.r < 80 && p.b < 80);
     rig.window
@@ -364,7 +365,8 @@ fn an_arrow_key_that_was_let_go_does_not_repeat_in_the_sample() {
 fn the_photo_stays_below_fingers_that_turn_back() {
     let rig = Rig::new(800., 540., false);
     let state = rig.ui.global::<ViewerState>();
-    rig.open_item("p02.png");
+    let middle = rig.grid.borrow().item_filename(1).unwrap();
+    rig.open_item(&middle);
     assert!(state.get_has_prev() && state.get_has_next());
     rig.frames(20);
     let (cx, cy) = (
@@ -400,7 +402,10 @@ fn a_photo_without_a_next_one_hardly_follows_a_swipe() {
         state.invoke_reset_gestures();
         swipe
     };
-    rig.open_item("p02.png");
+    // Timestamp ties can put any particular filename last on coarse clocks.
+    let middle = rig.grid.borrow().item_filename(1).unwrap();
+    rig.open_item(&middle);
+    assert!(state.get_has_next());
     let free = follows(-40.);
     while state.get_has_next() {
         rig.press_key(Key::RightArrow);
