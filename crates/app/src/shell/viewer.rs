@@ -238,6 +238,20 @@ impl Leaving {
         }
         let state = ui.global::<ViewerState>();
         let way = if by > 0 { 1. } else { -1. };
+        // Bound a burst to one moving pair. Keep the dominant outgoing layer
+        // and retarget the incoming edge instead of queuing another screen.
+        if state.get_has_leaving() && (self.0.is_none() || ui.get_page_offset() * way > 0.5) {
+            return;
+        }
+        if state.get_has_leaving() && ui.get_page_offset() * way > 0. {
+            state.set_trailing_page(state.get_leaving());
+            state.set_trailing_place(crate::PhotoPlace {
+                x: state.get_leaving_x(),
+                y: state.get_leaving_y(),
+                width: state.get_leaving_w(),
+                height: state.get_leaving_h(),
+            });
+        }
         state.set_has_leaving(self.0.is_some());
         if let Some((image, rect)) = self.0 {
             state.set_leaving(image);
@@ -268,6 +282,7 @@ fn forget_leaving(ui: &AppWindow) {
     if state.get_has_leaving() {
         state.set_has_leaving(false);
         state.set_leaving(Image::default());
+        state.set_trailing_page(Image::default());
     }
 }
 
@@ -522,6 +537,9 @@ impl AppShell {
         // Finder may deliver an Open event after the first window appeared.
         self.with_ui(|s, ui| {
             let library = ui.global::<crate::Library>();
+            if ui.global::<crate::SettingsState>().get_path_open() {
+                ui.global::<crate::SettingsState>().invoke_dismiss_path();
+            }
             if library.get_setup_open() {
                 library.set_setup_open(false);
                 s.index_candidate.take();
@@ -820,15 +838,15 @@ impl AppShell {
         if skims {
             self.update_metadata(|m| m.clear_target(""));
         }
-        let slide_by = if skims { 0 } else { delta };
+        state.set_fast_page(skims);
         match action {
             NavigateAction::NoChange => return,
             NavigateAction::Ready(image) => {
-                leaving.push_out(&ui, slide_by);
+                leaving.push_out(&ui, delta);
                 snapshot.push_result(&ui, Ok(image), self.locale.get());
             }
             NavigateAction::Loading => {
-                leaving.push_out(&ui, slide_by);
+                leaving.push_out(&ui, delta);
                 let is_known = preview.is_some();
                 // Never pair the new title and selection with pixels from another file.
                 clear_image(&ui);

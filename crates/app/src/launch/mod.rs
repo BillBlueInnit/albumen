@@ -249,7 +249,13 @@ fn run_window(
     let ipc = opts.is_normal_launch().then(start_ipc).flatten();
     if opts.is_normal_launch() {
         // Nothing may keep the process longer, not even what still belongs to the window.
-        ui.window().on_close_requested(|| {
+        let weak = ui.as_weak();
+        ui.window().on_close_requested(move || {
+            if weak.upgrade().is_some_and(|ui| {
+                ui.global::<crate::StorageState>().get_phase() == crate::StoragePhase::Resetting
+            }) {
+                return CloseRequestResponse::KeepWindowShown;
+            }
             closing::exit_within(CLOSES_WITHIN);
             closing::step("window");
             CloseRequestResponse::HideWindow
@@ -319,8 +325,8 @@ fn start_content(opts: &CliOptions, shell: &AppShell) {
         }
         None => {}
     }
-    if opts.uses_library() && shell.has_library_roots() {
-        shell.configure_library();
+    if opts.uses_library() {
+        shell.start_library(opts.is_normal_launch() && opts.open_file.is_none());
     }
     if opts.is_normal_launch() {
         shell.finish_storage_move();

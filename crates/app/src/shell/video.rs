@@ -225,6 +225,8 @@ pub(super) fn wire(ui: &AppWindow) {
             video.send(VideoCommand::Playing(play));
         });
     });
+    state.on_set_speed(|index| with_video(|video, ui| video.set_speed(ui, index)));
+    state.on_boost(|held| with_video(|video, ui| video.boost(ui, held)));
     state.on_seek(|fraction| with_video(|video, _| video.seek(fraction)));
     state.on_toggle_mute(|| {
         with_video(|video, ui| {

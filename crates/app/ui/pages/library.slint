@@ -56,7 +56,11 @@ export global Library {
     in property <bool> can-add-folder;
     // The empty scope needs a separate grant for disk discovery.
     in property <bool> setup-open;
-    in property <bool> expanding-scope;
+    in property <string> setup-destination;
+    in property <bool> setup-loading;
+    in-out property <bool> setup-drives;
+    in-out property <bool> setup-hidden;
+    callback choose-scope();
     in property <string> setup-error;
     in property <bool> scan-paused;
     callback finish-setup(bool);

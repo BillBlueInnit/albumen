@@ -216,9 +216,17 @@ export component PhotoViewer inherits FocusScope {
 
     // Photos lie side by side like in the strip, and going on moves both. The spring keeps its
     // speed if another photo is asked for on the way.
-    private property <float> paged: ViewerState.page;
-    animate paged { duration: ViewerState.page-moves ? Motion.spatial : 0ms; easing: Motion.effects-curve; }
-    changed paged => { if self.paged == ViewerState.page { ViewerState.page-turned(); } }
+    // Hold the outgoing layer until the next media has pixels. That layer
+    // never acquires the identity or actions of the newly selected file.
+    private property <bool> waiting: ViewerState.has-leaving && !ViewerState.failed
+        && !ViewerState.has-preview && !ViewerState.has-image && root.is-open;
+    private property <float> paged: root.waiting ? ViewerState.page - ViewerState.page-way : ViewerState.page;
+    animate paged {
+        duration: !ViewerState.page-moves || root.waiting ? 0ms : ViewerState.fast-page ? Motion.effects-fast : Motion.spatial;
+        easing: Motion.effects-curve;
+    }
+    out property <float> page-offset: ViewerState.page - root.paged;
+    changed paged => { if !root.waiting && self.paged == ViewerState.page { ViewerState.page-turned(); } }
     private property <length> page-width: root.width + 24px;
     private property <length> slide: (ViewerState.page - root.paged) * root.page-width;
 
@@ -371,7 +379,63 @@ export component PhotoViewer inherits FocusScope {
         if root.space-held && ViewerState.live-playing { ViewerState.toggle-live(); }
         root.space-held = false;
     }
-    changed has-focus => { if !self.has-focus { self.stop-navigation(); self.release-live(); } }
+    // Keep the tap and the temporary speed change mutually exclusive.
+    private property <bool> video-space;
+    private property <bool> boosted;
+    Timer {
+        interval: 300ms;
+        running: root.video-space && !root.boosted;
+        triggered => {
+            if root.video-space {
+                root.boosted = true;
+                ViewerState.boost(true);
+            }
+        }
+    }
+    function finish-video-space(tap: bool) {
+        if root.boosted { ViewerState.boost(false); }
+        else if tap && root.video-space { ViewerState.toggle-play(); }
+        root.video-space = false;
+        root.boosted = false;
+    }
+    changed has-focus => {
+        if !self.has-focus {
+            self.stop-navigation();
+            self.release-live();
+            self.finish-video-space(false);
+        }
+    }
+    changed enabled => { if !self.enabled { self.finish-video-space(false); } }
+    private property <string> current-file: ViewerState.filename;
+    changed current-file => { root.finish-video-space(false); }
+    // A focused slider must not turn a horizontal navigation key into a seek.
+    capture-key-pressed(event) => {
+        if !root.enabled || !root.is-open || !ViewerState.is-video {
+            return EventResult.reject;
+        }
+        if event.text == Key.LeftArrow || event.text == Key.RightArrow {
+            root.finish-video-space(false);
+            root.arrow-step(event.text == Key.LeftArrow ? -1 : 1, event.repeat);
+            return EventResult.accept;
+        }
+        if event.text == Key.Space && !ViewerState.clip-alone && !ViewerState.failed
+            && !event.modifiers.alt && !event.modifiers.control && !event.modifiers.meta {
+            if !event.repeat && !root.video-space {
+                root.focus();
+                root.wake();
+                root.video-space = true;
+            }
+            return EventResult.accept;
+        }
+        EventResult.reject
+    }
+    capture-key-released(event) => {
+        if event.text == Key.Space && root.video-space {
+            root.finish-video-space(true);
+            return EventResult.accept;
+        }
+        EventResult.reject
+    }
     key-released(event) => {
         if event.text == Key.Space && root.space-held {
             root.release-live();
@@ -450,7 +514,7 @@ export component PhotoViewer inherits FocusScope {
     private property <bool> is-video: ViewerState.is-video;
     // Going to the next item can remove the focused button from the item tree.
     // The information about a photo is hidden for a video, and must not keep the keyboard.
-    changed is-video => { if self.is-open && (self.is-video || !ViewerState.info-open) { self.focus(); } }
+    changed is-video => { root.finish-video-space(false); if self.is-open && (self.is-video || !ViewerState.info-open) { self.focus(); } }
     private property <bool> info-open: ViewerState.info-open;
     changed info-open => { root.focus-info(); }
     changed width => { ViewerState.resized(self.width, self.height); }
@@ -569,6 +633,23 @@ export component PhotoViewer inherits FocusScope {
             double-clicked => { if !ViewerState.is-video { ViewerState.toggle-zoom(self.mouse-x, self.mouse-y); } }
         }
 
+        // Reuse the visible edge of the prior outgoing image until it is
+        // completely outside the viewport. No capture or texture copy.
+        if ViewerState.has-leaving && root.page-offset * ViewerState.page-way > 1 : Rectangle {
+            x: root.slide + root.swipe - 2 * ViewerState.page-way * root.page-width;
+            width: root.width;
+            height: root.height;
+            clip: true;
+            opacity: root.shown;
+            Image {
+                x: ViewerState.trailing-place.x;
+                y: ViewerState.trailing-place.y;
+                width: ViewerState.trailing-place.width;
+                height: ViewerState.trailing-place.height;
+                source: ViewerState.trailing-page;
+                image-fit: cover;
+            }
+        }
         // Clipped to its page, because it may be zoomed in and much larger.
         if ViewerState.has-leaving : Rectangle {
             x: root.slide + root.swipe + root.page-x - ViewerState.page-way * root.page-width * root.page-scale-x;
@@ -657,7 +738,7 @@ export component PhotoViewer inherits FocusScope {
             label: @tr("Open with another app");
             clicked => { ViewerState.open-elsewhere(); }
         }
-        if ViewerState.status != "" || (ViewerState.is-video && ViewerState.failed) : Glass {
+        if ViewerState.status != "" || (ViewerState.is-video && (ViewerState.failed || ViewerState.speed-unavailable)) : Glass {
             interactive: ViewerState.open;
             y: (parent.height - self.height) / 2;
             width: min(status.preferred-width + 40px, parent.width - 32px);
@@ -668,7 +749,8 @@ export component PhotoViewer inherits FocusScope {
                 width: parent.width - 40px;
                 horizontal-alignment: center;
                 font-size: Metrics.font-size-body;
-                text: ViewerState.is-video && ViewerState.failed ? (ViewerState.no-video-backend ? @tr("Videos and Live Photos can’t be played on this system") : @tr("This video can’t be played")) : ViewerState.status;
+                text: ViewerState.is-video && ViewerState.failed ? (ViewerState.no-video-backend ? @tr("Videos and Live Photos can’t be played on this system") : @tr("This video can’t be played"))
+                    : ViewerState.is-video && ViewerState.speed-unavailable ? @tr("This speed isn’t available for this video.") : ViewerState.status;
                 accessible-live-region: polite;
             }
         }
@@ -966,6 +1048,7 @@ export component PhotoViewer inherits FocusScope {
                     tip-above: true;
                     icon: ViewerState.playing ? "pause" : "play";
                     label: ViewerState.playing ? @tr("Pause") : @tr("Play");
+                    keys: ViewerState.clip-alone ? "" : @tr("Hold Space for 3×");
                     clicked => { ViewerState.toggle-play(); }
                 }
                 Slider {
@@ -975,7 +1058,42 @@ export component PhotoViewer inherits FocusScope {
                     value: ViewerState.progress;
                     adjust(to) => { ViewerState.seek(to); }
                 }
-                GlassText { text: ViewerState.time; }
+                if !root.tiny : GlassText { text: ViewerState.time; }
+                if !ViewerState.clip-alone : speed-button := Pressable {
+                    width: 52px;
+                    height: 32px;
+                    is-enabled: ViewerState.playback-started && !root.boosted;
+                    name: @tr("Playback Speed");
+                    clicked => { speeds.show(); }
+                    private property <[string]> rates: ["0.5×", "0.75×", "1×", "1.25×", "1.5×", "2×"];
+                    private property <bool> has-menu: speeds.is-open;
+                    changed has-menu => { root.has-menu = self.has-menu; }
+                    Rectangle {
+                        border-radius: Metrics.radius-control;
+                        background: parent.pressed ? Theme.glass-active : parent.hovered ? Theme.glass-hover : transparent;
+                    }
+                    GlassText { text: root.boosted && !ViewerState.speed-unavailable ? "3×" : parent.rates[ViewerState.speed-index]; font-weight: 600; }
+                    speeds := PopupWindow {
+                        close-policy: PopupClosePolicy.close-on-click-outside;
+                        x: parent.width - self.width;
+                        y: -self.height - 6px;
+                        width: 112px;
+                        height: 224px;
+                        MenuPanel {
+                            width: speeds.width;
+                            height: speeds.height;
+                            for rate[index] in speed-button.rates : MenuEntry {
+                                x: 4px;
+                                y: 4px + index * 36px;
+                                width: parent.width - 8px;
+                                label: rate;
+                                icon: index == ViewerState.speed-index ? "check" : "";
+                                indented: true;
+                                clicked => { ViewerState.set-speed(index); speeds.close(); }
+                            }
+                        }
+                    }
+                }
                 IconButton {
                     glass: true;
                     tip-above: true;

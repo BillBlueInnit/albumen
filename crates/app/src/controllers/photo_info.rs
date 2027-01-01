@@ -155,7 +155,7 @@ pub(crate) fn describe(
             &mut lines,
             "folder",
             name.to_string_lossy().into_owned(),
-            folder.display().to_string(),
+            crate::format::display_path(folder),
         );
     }
     lines

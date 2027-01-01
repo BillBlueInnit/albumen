@@ -293,6 +293,15 @@ fn a_held_space_follows_the_pointer_and_the_arrow_keys() {
     press(&look.window, Key::LeftArrow);
     press(&look.window, Key::LeftArrow);
     assert_eq!(look.shown(), look.name(4));
+    // Moving onto the panel must not choose the photo underneath.
+    advance(300);
+    draw(&look.window);
+    let center = LogicalPosition::new(580., 950.);
+    assert_ne!(look.below(center), Some(4));
+    look.point(center);
+    advance(90);
+    assert!(look.ui.global::<crate::Peek>().get_over_panel());
+    assert_eq!(look.shown(), look.name(4));
     // These photos have no file, so there is nothing that a click could open.
     let place = look.tile(5);
     super::click(&look.window, place.x, place.y);
@@ -837,6 +846,14 @@ fn first_run_requires_confirmation_even_after_reopening_the_guide() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     let (ui, _grid) = setup_with_settings(window.clone(), UiLocale::ZhCn, Some(load()));
     let state = ui.global::<Library>();
+    with_shell(|s| s.start_library(true));
+    assert!(state.get_setup_open());
+    assert!(!state.get_setup_drives() && !state.get_setup_hidden());
+    with_shell(|s| s.pictures_found(None));
+    state.invoke_finish_setup(true);
+    assert!(state.get_setup_open());
+    assert!(!paths.config_path().exists());
+    state.invoke_finish_setup(false);
     assert!(!state.get_setup_open());
     assert!(!state.get_scan_active());
     assert!(!load().settings().all_local_disks_authorized);
@@ -867,9 +884,52 @@ fn first_run_requires_confirmation_even_after_reopening_the_guide() {
         assert!(!load().settings().all_local_disks_authorized);
         assert!(!paths.config_path().exists());
     }
+    // Interrupt expansion, then open it fully. Check both desktop themes
+    // with a resolved destination and an uncommitted privacy switch.
+    ui.global::<Metrics>().set_reduced_motion(false);
+    for dark in [false, true] {
+        ui.global::<crate::Theme>().set_prefers_dark(dark);
+        state.invoke_index_photos();
+        with_shell(|s| s.pictures_found(Some(photos.clone())));
+        render(&window, &format!("scope-pictures-{dark}"));
+        state.set_setup_drives(true);
+        draw(&window);
+        advance(55);
+        draw(&window);
+        state.set_setup_drives(false);
+        advance(30);
+        draw(&window);
+        state.set_setup_drives(true);
+        render(&window, &format!("scope-drives-{dark}"));
+        assert!(!state.get_setup_hidden());
+        state.set_setup_hidden(true);
+        state.invoke_finish_setup(false);
+        assert!(!paths.config_path().exists());
+    }
+    let settings = ui.global::<crate::SettingsState>();
+    settings.invoke_exclude_folder();
+    assert!(settings.get_path_open() && settings.get_path_excludes());
+    settings.set_path_input("relative".into());
+    settings.invoke_dismiss_path();
+    assert!(!settings.get_path_open() && !paths.config_path().exists());
     // No real disk access in this test. The synthetic shell has no engine paths.
     state.invoke_index_photos();
+    with_shell(|s| s.pictures_found(Some(photos.clone())));
     state.invoke_finish_setup(true);
+    assert_eq!(load().settings().library_roots, [photos]);
+    assert!(load().settings().skip_hidden);
+    assert!(!load().settings().scans_all_drives());
+    ui.global::<crate::SettingsState>().invoke_remove_folder(0);
+    assert!(load().settings().library_roots.is_empty());
+    assert!(!state.get_setup_open());
+    with_shell(|s| s.start_library(true));
+    assert!(!state.get_setup_open());
+    state.invoke_index_photos();
+    state.set_setup_drives(true);
+    state.set_setup_hidden(true);
+    state.invoke_finish_setup(true);
+    assert!(load().settings().scans_all_drives());
+    assert!(!load().settings().skip_hidden);
     assert!(load().settings().all_local_disks_authorized);
     assert!(load().settings().library_roots.is_empty());
     assert!(!state.get_setup_open());

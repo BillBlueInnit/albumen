@@ -731,7 +731,7 @@ fn settings_choices(window: &MinimalSoftwareWindow, ui: &AppWindow) {
     // Row centers in the wide, one-line layout. The popup aligns the current
     // entry with the control, and the entries are 36 logical pixels apart.
     for (label, y, current, target) in [
-        ("scan", 286., 0, 1),
+        ("scan", 346., 0, 1),
         ("language", 398., 0, 2),
         ("theme", 458., 0, 2),
         ("animations", 518., 0, 1),
@@ -740,7 +740,7 @@ fn settings_choices(window: &MinimalSoftwareWindow, ui: &AppWindow) {
     ] {
         if label == "language" {
             // There is room for all of the next rows and their menus.
-            scroll_settings(window, 57.);
+            scroll_settings(window, 117.);
         }
         click(window, 1020., y);
         draw(window);

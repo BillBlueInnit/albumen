@@ -6,6 +6,9 @@ use std::cell::Cell;
 use std::path::PathBuf;
 use std::time::Duration;
 
+#[cfg(any(windows, test))]
+mod inactive;
+
 use albumen_core_api::model::FileId;
 use slint::platform::WindowEvent;
 use slint::{ComponentHandle, Timer, TimerMode};
@@ -34,6 +37,8 @@ pub(super) struct Peek {
     /// Where a quick look goes back to.
     tile: Cell<Option<SourceRect>>,
     rest: Timer,
+    #[cfg(windows)]
+    inactive: inactive::Hover,
 }
 
 impl Peek {
@@ -120,6 +125,7 @@ impl AppShell {
     }
 
     fn step_peek(&self, dx: i32, dy: i32) {
+        self.peek.stop();
         let Some(Target::Photo(index)) = self.peek.shown.get() else {
             return;
         };
@@ -204,6 +210,9 @@ pub(super) fn wire(ui: &AppWindow) {
             ui.window().dispatch_event_with_result(key).is_ok()
         })
     });
+    state.on_cancel_switch(|| with_shell(|s| s.peek.stop()));
+    #[cfg(windows)]
+    inactive::wire(ui);
     state.on_begin(|| with_shell(AppShell::begin_peek));
     state.on_end(|| with_shell(AppShell::end_peek));
     state.on_photo(|index| {

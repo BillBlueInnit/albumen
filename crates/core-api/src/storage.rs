@@ -19,6 +19,10 @@ use thiserror::Error;
 use crate::paths::{AppPaths, PORTABLE_MARKER_FILE, has_data};
 use crate::settings::{AppSettings, save_settings};
 
+mod reset;
+pub(crate) use reset::keeps_mode;
+pub use reset::reset_app;
+
 /// Says where data was moved from, until the source is deleted.
 const RECEIPT: &str = "moved.toml";
 /// Ends the names of folders that are still being filled.
@@ -444,8 +448,11 @@ pub fn cache_bytes(paths: &AppPaths) -> u64 {
 /// Deletes thumbnails, the index and downloaded updates. Returns how many bytes that freed.
 /// Nobody may use the index meanwhile. Albums, favorites and settings are elsewhere.
 pub fn clear_cache(paths: &AppPaths) -> io::Result<u64> {
-    let before = cache_bytes(paths);
     remember_crashes(paths);
+    if paths.custom_cache_active {
+        return reset::clear_shared_cache(paths);
+    }
+    let before = cache_bytes(paths);
     for name in REBUILDABLE {
         match remove_any(&paths.cache_dir.join(name)) {
             Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(err),

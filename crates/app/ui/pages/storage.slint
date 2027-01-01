@@ -3,7 +3,7 @@
 import { Theme, Metrics } from "../theme.slint";
 import { Dialog, ProgressLine, Label } from "../widgets/controls.slint";
 
-export enum StoragePhase { none, ask-clear, clearing, ask-switch, moving, failed }
+export enum StoragePhase { none, ask-clear, clearing, ask-reset, resetting, ask-switch, moving, failed }
 
 export global StorageState {
     in property <bool> is-portable;
@@ -18,6 +18,7 @@ export global StorageState {
     in property <float> progress: -1;
     in property <string> error;
     callback clear-cache();
+    callback reset-app();
     callback switch-mode();
     callback open-place(bool /* the one that is not used */);
     callback open-project-page();
@@ -30,6 +31,19 @@ export component StorageDialogs inherits Rectangle {
         confirm: @tr("Clear Cache");
         confirmed => { StorageState.clear-cache(); }
         dismissed => { StorageState.phase = StoragePhase.none; }
+    }
+    if StorageState.phase == StoragePhase.ask-reset : Dialog {
+        title: @tr("Reset Albumen?");
+        message: @tr("Albumen will close and remove this library’s index, favorites, pairing choices, undo history, settings, and cache. Your original photos and videos won’t change.");
+        confirm: @tr("Reset App");
+        danger: true;
+        confirmed => { StorageState.reset-app(); }
+        dismissed => { StorageState.phase = StoragePhase.none; }
+    }
+    if StorageState.phase == StoragePhase.resetting : Dialog {
+        busy: true;
+        title: @tr("Resetting…");
+        ProgressLine { ratio: -1; }
     }
     if StorageState.phase == StoragePhase.ask-switch : Dialog {
         title: StorageState.is-portable ? @tr("Leave portable mode?") : @tr("Switch to portable mode?");

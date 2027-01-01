@@ -16,6 +16,7 @@ export struct LookPicture {
 
 export global AlbumLook {
     in property <bool> open;
+    in property <bool> in-navigation;
     in property <string> title;
     in property <string> count;
     // What does not fit, such as "+52". It takes the place of the last picture.
@@ -41,6 +42,9 @@ export component AlbumPeek inherits Rectangle {
     accessible-role: region;
     accessible-label: AlbumLook.title + ", " + AlbumLook.count;
 
+    public pure function contains-point(px: length, py: length) -> bool {
+        look.contains-point(px, py)
+    }
     look := PeekPanel {
         open: AlbumLook.open;
         source-x: AlbumLook.source-x;
@@ -50,64 +54,77 @@ export component AlbumPeek inherits Rectangle {
         panel-w: root.target-w;
         panel-h: root.target-h;
         expand => { Peek.expand(0px, 0px, 0px, 0px); }
-        Rectangle { background: Theme.surface; border-radius: Metrics.radius-overlay; }
-        title := Text {
-            x: 16px * look.drawn;
-            height: 48px * look.drawn;
-            y: 0px;
-            width: min(self.preferred-width, max(0px, look.content-w - count.preferred-width - 42px * look.drawn));
-            text: AlbumLook.title;
-            color: Theme.text-primary;
-            font-family: Metrics.font-family;
-            font-size: 16px * look.drawn;
-            font-weight: 600;
-            vertical-alignment: center;
-            overflow: elide;
+        Rectangle {
+            background: Theme.surface;
+            border-radius: Metrics.radius-overlay;
+            opacity: AlbumLook.in-navigation && !Metrics.reduced-motion ? clamp(look.opened * 1.7, 0, 1) : 1;
         }
-        count := Text {
-            x: title.x + title.width + 10px * look.drawn;
-            y: 0px;
-            height: 48px * look.drawn;
-            text: AlbumLook.count;
-            color: Theme.text-secondary;
-            font-family: Metrics.font-family;
-            font-size: Metrics.font-size-caption * look.drawn;
-            vertical-alignment: center;
-        }
-        for picture[index] in AlbumLook.pictures : Rectangle {
-            private property <bool> stands-for-more: AlbumLook.more != "" && index == AlbumLook.pictures.length - 1;
-            x: (root.gap + mod(index, root.columns) * (root.cell + root.gap)) * look.drawn;
-            y: (48px + floor(index / root.columns) * (root.cell + root.gap)) * look.drawn;
-            width: root.cell * look.drawn;
-            height: root.cell * look.drawn;
-            Rectangle {
-                clip: true;
-                background: Theme.placeholder;
-                Image {
-                    width: parent.width;
-                    height: parent.height;
-                    source: picture.image;
-                    image-fit: cover;
-                    opacity: picture.has-image ? 1 : 0;
-                    animate opacity { duration: Motion.effects-fast; easing: Motion.effects-curve; }
-                }
-                if parent.stands-for-more : Rectangle { background: Theme.scrim; }
-            }
-            RoundCorners { ground: Theme.surface; }
-            if picture.is-video && !self.stands-for-more : Glyph {
-                x: parent.width - self.width - 8px * look.drawn;
-                y: 8px * look.drawn;
-                width: 14px * look.drawn;
-                height: 14px * look.drawn;
-                name: "play";
-                ink: Theme.badge-foreground;
-            }
-            if self.stands-for-more : Text {
-                text: AlbumLook.more;
-                color: Theme.badge-foreground;
+        // A sidebar row has no cover to match. Let the panel complete the trip
+        // alone once it is too shallow to show a grid. Keep the cells square.
+        Rectangle {
+            width: look.content-w;
+            height: look.content-h;
+            opacity: AlbumLook.in-navigation && !Metrics.reduced-motion
+                ? clamp((look.opened - 0.62) / 0.34, 0, 1) : 1;
+            visible: self.opacity > 0.001;
+            title := Text {
+                x: 16px * look.drawn;
+                height: 48px * look.drawn;
+                y: 0px;
+                width: min(self.preferred-width, max(0px, look.content-w - count.preferred-width - 42px * look.drawn));
+                text: AlbumLook.title;
+                color: Theme.text-primary;
                 font-family: Metrics.font-family;
-                font-size: 18px * look.drawn;
+                font-size: 16px * look.drawn;
                 font-weight: 600;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            count := Text {
+                x: title.x + title.width + 10px * look.drawn;
+                y: 0px;
+                height: 48px * look.drawn;
+                text: AlbumLook.count;
+                color: Theme.text-secondary;
+                font-family: Metrics.font-family;
+                font-size: Metrics.font-size-caption * look.drawn;
+                vertical-alignment: center;
+            }
+            for picture[index] in AlbumLook.pictures : Rectangle {
+                private property <bool> stands-for-more: AlbumLook.more != "" && index == AlbumLook.pictures.length - 1;
+                x: (root.gap + mod(index, root.columns) * (root.cell + root.gap)) * look.drawn;
+                y: (48px + floor(index / root.columns) * (root.cell + root.gap)) * look.drawn;
+                width: root.cell * look.drawn;
+                height: root.cell * look.drawn;
+                Rectangle {
+                    clip: true;
+                    background: Theme.placeholder;
+                    Image {
+                        width: parent.width;
+                        height: parent.height;
+                        source: picture.image;
+                        image-fit: cover;
+                        opacity: picture.has-image ? 1 : 0;
+                        animate opacity { duration: Motion.effects-fast; easing: Motion.effects-curve; }
+                    }
+                    if parent.stands-for-more : Rectangle { background: Theme.scrim; }
+                }
+                RoundCorners { ground: Theme.surface; }
+                if picture.is-video && !self.stands-for-more : Glyph {
+                    x: parent.width - self.width - 8px * look.drawn;
+                    y: 8px * look.drawn;
+                    width: 14px * look.drawn;
+                    height: 14px * look.drawn;
+                    name: "play";
+                    ink: Theme.badge-foreground;
+                }
+                if self.stands-for-more : Text {
+                    text: AlbumLook.more;
+                    color: Theme.badge-foreground;
+                    font-family: Metrics.font-family;
+                    font-size: 18px * look.drawn;
+                    font-weight: 600;
+                }
             }
         }
     }

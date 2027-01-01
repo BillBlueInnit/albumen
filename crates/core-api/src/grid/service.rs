@@ -243,7 +243,7 @@ impl Service {
                 self.away().insert(root.clone());
                 return None;
             };
-            if !watched.insert(real_root.clone()) {
+            if crate::paths::is_drive(&real_root) || !watched.insert(real_root.clone()) {
                 return None;
             }
             let requests = self.requests.clone();
@@ -301,6 +301,9 @@ impl Service {
             let volumes = engine.read_index(|index| index.list_volumes())?;
             folders.extend(volumes.iter().filter(|v| is_away(v)).map(mount_of));
             return Ok(folders);
+        }
+        if self.folders.roots.is_empty() {
+            return Ok(HashSet::new());
         }
         let mut folders: HashSet<PathBuf> = self
             .folders
@@ -417,6 +420,10 @@ impl Service {
     /// Returns whether some folders could not be read.
     fn try_scan(&self, scope: &ScanScope, asked: bool) -> Result<bool, EngineError> {
         if !self.folders.all_local_disks && self.folders.roots.is_empty() {
+            // Publish the empty selection without retiring offline volumes or favorites.
+            let engine = self.open_engine()?;
+            self.publish(&engine, &HashSet::new())?;
+            engine.shutdown()?;
             return Ok(false);
         }
         if asked {
@@ -463,7 +470,21 @@ impl Service {
                     continue;
                 }
                 let usable = crate::albums::safe_ancestors(&real_root.join("entry"));
-                let reader: &dyn DirReader = &albumen_scan::PlatformDirReader;
+                // Selecting a drive explicitly still has the same protected
+                // directories and mount boundaries as selecting all drives.
+                let local;
+                let disk;
+                let reader: &dyn DirReader = if crate::paths::is_drive(&real_root) {
+                    local = (self.discover)();
+                    if !local.roots.contains(&real_root) {
+                        incomplete = true;
+                        continue;
+                    }
+                    disk = local.reader(&real_root, &self.paths);
+                    &disk
+                } else {
+                    &albumen_scan::PlatformDirReader
+                };
                 let reader = (reader, &self.folders.rules);
                 match usable.then(|| engine.index_root(&real_root, scope, stop, reader)) {
                     Some(Ok(indexed)) => {

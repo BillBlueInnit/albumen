@@ -621,3 +621,186 @@ fn closing_a_group_does_not_move_the_fields_although_columns_just_did() {
         );
     });
 }
+
+#[test]
+fn consecutive_resizes_keep_the_photo_inside_the_content_clip() {
+    use crate::{AppView, GridState, Library, TileData};
+    with_app(1080., 680., |window, ui| {
+        ui.global::<Library>().invoke_open_view(AppView::Timeline);
+        let grid = ui.global::<GridState>();
+        grid.set_tile_size(120.);
+        grid.set_item_count(1);
+        grid.set_tiles(ModelRc::new(VecModel::from(vec![TileData {
+            valid: true,
+            item_index: 0,
+            x: 52.,
+            y: 120.,
+            image: solid_image(120, 120, RED),
+            has_image: true,
+            ..Default::default()
+        }])));
+        frames(&window, 28);
+        for (i, (width, height)) in [
+            (1080, 680),
+            (1240, 800),
+            (1080, 680),
+            (1010, 680),
+            (1000, 670),
+            (800, 590),
+            (640, 480),
+            (624, 480),
+            (740, 590),
+            (1030, 640),
+            (1270, 840),
+            (1080, 680),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            window.set_size(LogicalSize::new(width as f32, height as f32));
+            advance(16);
+            let f = draw(&window);
+            super::save(&f, window.size(), &format!("resize-clip-{i}"));
+            let top = ui.get_content_top().floor() as usize;
+            let side = ui.get_sidebar_width().floor() as usize;
+            let red = |r| count_color_in_rect(&f, RED, 12, r);
+            assert_eq!(red((0, 0, width, top)), 0, "header at frame {i}");
+            assert_eq!(red((0, top, side, height)), 0, "navigation at frame {i}");
+            assert_eq!(
+                red((width - 16, top, width, height)),
+                0,
+                "right margin at frame {i}"
+            );
+            assert_eq!(
+                red((0, height - 24, width, height)),
+                0,
+                "bottom at frame {i}"
+            );
+            assert!(
+                red((side, top, width, height)) > 8_000,
+                "photo at frame {i}"
+            );
+        }
+    });
+}
+
+#[test]
+fn sidebar_mosaic_fades_before_the_panel_returns_and_can_reverse() {
+    with_app(1000., 650., |window, ui| {
+        let look = ui.global::<AlbumLook>();
+        look.set_columns(2);
+        look.set_pictures(ModelRc::new(VecModel::from(
+            [RED, GREEN, BLUE, YELLOW]
+                .map(|c| LookPicture {
+                    has_image: true,
+                    image: solid_image(60, 60, c),
+                    is_video: false,
+                })
+                .to_vec(),
+        )));
+        look.set_source_x(12.);
+        look.set_source_y(220.);
+        look.set_source_w(216.);
+        look.set_source_h(33.);
+        let pixels = |tag: &str| {
+            let f = draw(&window);
+            super::save(&f, window.size(), tag);
+            count_color_in_rect(&f, RED, 20, (0, 0, 1000, 650))
+        };
+        for dark in [false, true] {
+            ui.global::<Theme>().set_prefers_dark(dark);
+            look.set_in_navigation(true);
+            look.set_open(true);
+            assert_eq!(pixels("sidebar-enter"), 0);
+            frames(&window, 26);
+            assert!(pixels("sidebar-expanded") > 1000);
+            look.set_open(false);
+            let mut counts = Vec::new();
+            for i in 0..9 {
+                counts.push(pixels(&format!("sidebar-return-{dark}-{i}")));
+                advance(12);
+            }
+            assert!(
+                counts[0] > 1000 && counts[6..].iter().all(|n| *n == 0),
+                "{counts:?}"
+            );
+            look.set_open(true);
+            frames(&window, 24);
+            assert!(pixels("sidebar-reopened") > 1000);
+            look.set_open(false);
+            frames(&window, 28);
+        }
+        ui.global::<Metrics>().set_reduced_motion(true);
+        look.set_open(true);
+        frames(&window, 20);
+        assert!(pixels("sidebar-reduced") > 1000);
+    });
+}
+
+#[test]
+fn video_shortcuts_separate_taps_holds_focus_loss_and_navigation() {
+    use slint::platform::Key;
+    with_app(960., 540., |window, ui| {
+        window.dispatch_event(WindowEvent::WindowActiveChanged(true));
+        let state = ui.global::<ViewerState>();
+        state.set_open(true);
+        state.set_is_video(true);
+        state.set_has_next(true);
+        state.set_has_prev(true);
+        state.set_seekable(true);
+        state.set_playback_started(true);
+        let events = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let record = events.clone();
+        state.on_go(move |n| record.borrow_mut().push(("go", n)));
+        let record = events.clone();
+        state.on_boost(move |held| record.borrow_mut().push(("boost", i32::from(held))));
+        let record = events.clone();
+        state.on_toggle_play(move || record.borrow_mut().push(("tap", 1)));
+        state.set_speed_index(3);
+        state.set_playing(false);
+        frames(&window, 8);
+        let down = |key: Key| window.dispatch_event(WindowEvent::KeyPressed { text: key.into() });
+        let up = |key: Key| window.dispatch_event(WindowEvent::KeyReleased { text: key.into() });
+        let tap = |key: Key| {
+            down(key);
+            up(key);
+        };
+        tap(Key::RightArrow);
+        down(Key::Shift);
+        down(Key::LeftArrow);
+        window.dispatch_event(WindowEvent::KeyPressRepeated {
+            text: Key::LeftArrow.into(),
+        });
+        up(Key::LeftArrow);
+        up(Key::Shift);
+        tap(Key::Space);
+        assert_eq!(
+            events.take(),
+            [("go", 1), ("go", -1), ("go", -1), ("tap", 1)]
+        );
+        down(Key::Space);
+        frames(&window, 21);
+        window.dispatch_event(WindowEvent::KeyPressRepeated {
+            text: Key::Space.into(),
+        });
+        up(Key::Space);
+        assert_eq!(events.take(), [("boost", 1), ("boost", 0)]);
+        assert_eq!(state.get_speed_index(), 3);
+        down(Key::Space);
+        frames(&window, 22);
+        window.dispatch_event(WindowEvent::WindowActiveChanged(false));
+        frames(&window, 2);
+        assert_eq!(events.take(), [("boost", 1), ("boost", 0)]);
+        window.dispatch_event(WindowEvent::WindowActiveChanged(true));
+        up(Key::Space);
+        down(Key::Space);
+        tap(Key::RightArrow);
+        up(Key::Space);
+        assert_eq!(events.take(), [("go", 1)]);
+        state.set_is_video(false);
+        state.set_is_live(true);
+        frames(&window, 2);
+        tap(Key::LeftArrow);
+        assert_eq!(events.take(), [("go", -1)]);
+    });
+}

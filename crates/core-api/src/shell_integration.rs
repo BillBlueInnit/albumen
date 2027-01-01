@@ -42,19 +42,13 @@ pub enum ShellIntegrationError {
 /// without a message loop, so there it belongs on a background thread.
 pub const FOLDER_DIALOG_NEEDS_UI_THREAD: bool = !cfg!(target_os = "linux");
 
-#[cfg(any(windows, target_os = "linux", target_os = "macos", test))]
-fn normalize_picked_folder_with(
+pub(crate) fn normalize_picked_folder_with(
     picked: PathBuf,
     resolve: impl FnOnce(&Path) -> io::Result<PathBuf>,
 ) -> io::Result<PathBuf> {
     let input = albumen_scan::strip_verbatim_prefix(picked);
     let canonical = resolve(&input)?;
     Ok(albumen_scan::strip_verbatim_prefix(canonical))
-}
-
-#[cfg(any(windows, target_os = "linux", target_os = "macos", test))]
-fn normalize_picked_folder(picked: PathBuf) -> io::Result<PathBuf> {
-    normalize_picked_folder_with(picked, albumen_scan::resolve_user_root)
 }
 
 /// Return a selected directory, or None if the dialog was dismissed.
@@ -76,7 +70,8 @@ pub fn pick_library_folder(owner: isize) -> Result<Option<PathBuf>, ShellIntegra
 
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     {
-        Ok(picked.map(normalize_picked_folder).transpose()?)
+        // The caller validates and resolves the selected path off the UI thread.
+        Ok(picked)
     }
 
     #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
@@ -425,8 +420,8 @@ mod tests {
         let file = real.join("photo.jpg");
         std::fs::File::create(&file).expect("create file");
 
-        let resolved = normalize_picked_folder(link).expect("resolve symlinked folder");
+        let resolved = crate::paths::local_folder(&link).expect("resolve symlinked folder");
         assert_eq!(resolved, std::fs::canonicalize(&real).expect("canonical"));
-        assert!(normalize_picked_folder(file).is_err());
+        assert!(crate::paths::local_folder(&file).is_none());
     }
 }

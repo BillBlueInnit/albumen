@@ -40,6 +40,16 @@ impl Clip {
         );
         p.pause().expect("pause");
         wait(p, |s| !s.playing);
+        // Exercise the system rate API without requiring support for a particular codec.
+        // A rejected rate must leave the paused session usable.
+        for speed in [0.5, 0.75, 1., 1.25, 1.5, 2., 3., 1.] {
+            let accepted = p.set_rate(speed);
+            let snapshot = p.poll().expect("changing the rate must not fail playback");
+            eprintln!(
+                "Requested {speed}x, accepted by backend {accepted}, rejected by player {}",
+                snapshot.rate_rejected.is_some()
+            );
+        }
         p.seek(550).expect("seek");
         p.seek(1250).expect("scrub");
         wait(p, |s| {

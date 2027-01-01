@@ -407,7 +407,45 @@ fn going_on_pushes_the_open_photo_out() {
         assert_eq!(arrived[28], 800, "{arrived:?}");
         assert!(!state.get_has_leaving(), "nothing is kept");
     }
-    // Photos that follow each other too quickly change without moving.
+    // No decoded successor yet. Keep the outgoing layer until a frame arrives.
+    state.set_fast_page(true);
+    let leaving = Leaving::of(&ui);
+    super::clear_image(&ui);
+    leaving.push_out(&ui, 1);
+    draw(&window);
+    advance(180);
+    assert_eq!(widths(31).0, 800);
+    show(green);
+    draw(&window);
+    advance(22);
+    let (a, b, _, _) = widths(32);
+    assert!(a > 0 && b > 0 && a + b >= 775, "{a}, {b}");
+    for _ in 0..8 {
+        Leaving::of(&ui).push_out(&ui, 1);
+        assert!(ui.get_page_offset().abs() <= 1.5);
+    }
+    let leaving = Leaving::of(&ui);
+    show(red);
+    leaving.push_out(&ui, -1);
+    for step in 33..47 {
+        advance(16);
+        let (a, b, _, _) = widths(step);
+        assert!(a + b >= 775, "{step}: {a} {b}");
+    }
+    assert_eq!(widths(47).0, 800);
+    // The trailing edge cannot go blank when another page is requested
+    // partway through a transition, in either direction.
+    for (i, by) in [1, 1, 1, -1, -1, 1].into_iter().enumerate() {
+        let leaving = Leaving::of(&ui);
+        show(if i % 2 == 0 { green } else { red });
+        leaving.push_out(&ui, by);
+        for frame in 0..4 {
+            advance(14);
+            let (a, b, _, _) = widths(50 + i * 4 + frame);
+            assert!(a + b >= 774, "turn {i}, frame {frame}: {a} {b}");
+        }
+    }
+    // An explicit zero step still switches immediately.
     let leaving = Leaving::of(&ui);
     show(green);
     leaving.push_out(&ui, 0);

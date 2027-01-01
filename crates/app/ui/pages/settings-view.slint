@@ -40,8 +40,17 @@ export global SettingsState {
     in property <string> skipped;
     // Only where other apps fill it with pictures.
     in property <bool> has-documents;
-    in property <bool> skip-documents: true;
-    in property <bool> skip-app-folders: true;
+    in property <bool> skip-documents;
+    in property <bool> skip-app-folders;
+    in property <bool> all-drives;
+    in property <bool> path-open;
+    in property <bool> path-excludes;
+    in property <bool> path-busy;
+    in-out property <string> path-input;
+    in-out property <string> path-error;
+    callback submit-path();
+    callback browse-path();
+    callback dismiss-path();
     in property <bool> skip-hidden: true;
     callback exclude-folder();
     callback include-folder(int);
@@ -221,11 +230,11 @@ component SkippedFolders inherits VerticalLayout {
             }
             Row {
                 inset: true;
-                title: @tr("Hidden folders");
-                description: @tr("Includes folders that contain a .nomedia file");
+                title: @tr("Hidden items");
+                description: @tr("Hidden files, hidden folders, and folders with a .nomedia file");
                 Trailing {
                     Switch {
-                        name: @tr("Exclude {}", @tr("Hidden folders"));
+                        name: @tr("Exclude {}", @tr("Hidden items"));
                         is-enabled: root.usable;
                         checked: SettingsState.skip-hidden;
                         clicked => { SettingsState.toggle-skip-hidden(); }
@@ -483,8 +492,8 @@ export component SettingsView inherits Flickable {
             Row {
                 first: SettingsState.roots.length == 0;
                 icon: "add-folder";
-                title: SettingsState.roots.length == 0 ? @tr("All local drives") : @tr("Add more photos");
-                description: SettingsState.roots.length == 0 ? @tr("Add a folder to show only photos from the folders you choose") : @tr("Photos stay where they are and are never copied or moved");
+                title: SettingsState.all-drives ? @tr("All local drives") : Library.has-folders ? @tr("Add more photos") : @tr("No folders selected");
+                description: SettingsState.all-drives ? @tr("Add a folder to show only photos from the folders you choose") : @tr("Photos stay where they are and are never copied or moved");
                 Trailing {
                     Button {
                         label: @tr("Add Folder");
@@ -495,6 +504,18 @@ export component SettingsView inherits Flickable {
                 }
             }
             SkippedFolders {}
+            Row {
+                icon: "folder";
+                title: @tr("Scan scope");
+                description: @tr("Choose Pictures or all local drives");
+                Trailing {
+                    Button {
+                        label: @tr("Choose…");
+                        is-enabled: !SettingsState.read-only;
+                        clicked => { Library.choose-scope(); }
+                    }
+                }
+            }
             Row {
                 icon: "clock";
                 title: @tr("Scan automatically");
@@ -818,6 +839,18 @@ export component SettingsView inherits Flickable {
                     : StorageState.cache-size + " · " + @tr("Previews and the index, which can be made again");
                 Trailing {
                     Button { label: @tr("Clear Cache"); clicked => { StorageState.phase = StoragePhase.ask-clear; } }
+                }
+            }
+            Row {
+                icon: "warning";
+                title: @tr("Reset Albumen");
+                description: @tr("Remove this library, favorites, and settings");
+                Trailing {
+                    Button {
+                        label: @tr("Reset App…");
+                        is-enabled: !SettingsState.read-only && StorageState.place != "" && !SettingsState.update-checking;
+                        clicked => { StorageState.phase = StoragePhase.ask-reset; }
+                    }
                 }
             }
             Row {

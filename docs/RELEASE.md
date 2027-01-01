@@ -20,6 +20,10 @@ A release has few files, and each of them is for somebody. Everything that only 
 - The updater looks for the names of the Windows archives, so they must not change.
 - Linux builds run on Ubuntu 22.04, so they start on every system with glibc 2.35 or newer. HEIF needs `libheif`, which the packages recommend.
 
+## Beta 5 checks
+
+Verify the first-launch prompt with an isolated user profile, a redirected Pictures folder, missing Pictures, cancellation and an explicit all-drive grant. Reopen after migration, removing the last folder and resetting. Check originals, favorites where retained, unrelated files and alternate data locations. Verify Windows inactive Space with partial overlap, a translucent topmost window, focus changes, rapid paging, repeated edge resize, maximize, restore and snap on both renderers. Inspect consecutive frames. Check video rate support, Space tap and hold, focus loss and mixed media. Report hardware, codec and refresh-rate gaps separately.
+
 ## Recommended sizes
 
 | Artifact | Recommended |

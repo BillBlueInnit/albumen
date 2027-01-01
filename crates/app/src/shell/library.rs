@@ -74,8 +74,7 @@ impl AppShell {
         let settings = self.settings.borrow();
         let settings = settings.as_ref()?.settings();
         Some(LibraryFolders {
-            all_local_disks: settings.library_roots.is_empty()
-                && settings.all_local_disks_authorized,
+            all_local_disks: settings.scans_all_drives(),
             roots: settings.library_roots.clone(),
             rules: settings.scan_rules(cluttered_documents_dir()),
             auto_scan: settings.auto_scan,

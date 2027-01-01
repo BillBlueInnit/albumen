@@ -561,7 +561,7 @@ impl AppShell {
             .borrow()
             .iter()
             .find(|a| Some(a.id) == selected)
-            .map(|a| a.path.to_string_lossy().into_owned())
+            .map(|a| crate::format::display_path(&a.path))
             .unwrap_or_default();
         library.set_album_path(selected_path.into());
         library.set_is_custom_album(self.browse.album().is_some());
@@ -829,7 +829,8 @@ impl AppShell {
                     .find(|a| a.id == id)
                     .cloned();
                 if let Some(album) = album
-                    && album.path.to_string_lossy() == library.get_rename_path().as_str()
+                    && crate::format::display_path(&album.path)
+                        == library.get_rename_path().as_str()
                 {
                     self.rename_folder_album(album, text.into());
                 }

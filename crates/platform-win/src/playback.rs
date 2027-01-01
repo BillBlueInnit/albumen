@@ -30,6 +30,7 @@ pub struct Snapshot {
     pub position_ms: u64,
     pub duration_ms: Option<u64>,
     pub playing: bool,
+    pub rate_rejected: Option<f64>,
     pub ended: bool,
     pub frame: Option<Frame>,
 }
@@ -212,6 +213,14 @@ impl Player {
         Ok(())
     }
 
+    pub fn set_rate(&mut self, rate: f64) -> bool {
+        // SAFETY: the worker owns the live media engine and its MTA.
+        unsafe {
+            self.engine.SetPlaybackRate(rate).is_ok()
+                && (self.engine.GetPlaybackRate() - rate).abs() < 0.001
+        }
+    }
+
     pub fn set_volume(&mut self, volume: f64) -> Result<()> {
         let volume = if volume.is_finite() {
             volume.clamp(0., 1.)
@@ -267,6 +276,7 @@ impl Player {
                 position_ms: milliseconds(self.engine.GetCurrentTime()).unwrap_or_default(),
                 duration_ms: milliseconds(self.engine.GetDuration()),
                 playing: self.playing,
+                rate_rejected: None,
                 ended,
                 frame,
             })

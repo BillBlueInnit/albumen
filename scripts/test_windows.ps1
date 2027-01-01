@@ -341,8 +341,11 @@ Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 $f = New-Object System.Windows.Forms.Form
 $f.Text = 'AlbumenFocusTarget'
-$f.Width = 520
-$f.Height = 420
+$f.Width = 180
+$f.Height = 110
+$f.Opacity = 0.85
+$f.KeyPreview = $true
+$f.Add_KeyDown({ if ($_.KeyCode -eq [System.Windows.Forms.Keys]::Space) { $f.Text = 'AlbumenSpaceReceived' } })
 $f.StartPosition = 'Manual'
 $f.Location = New-Object System.Drawing.Point(1350, 650)
 $f.Show()
@@ -358,6 +361,49 @@ $f.Show()
                     if ($otherHwnd -eq [IntPtr]::Zero) { throw 'Focus target window did not appear within 15s' }
                     # It takes the keyboard by itself once more when it has started.
                     Start-Sleep -Milliseconds 2000
+                    # The foreground window receives the real key. Keep it small enough
+                    # to cover just part of the tile, clear of all three sample patches.
+                    Set-WindowInFront $otherHwnd
+                    $pt = ConvertTo-ScreenPoint $ci $layout.Tile0X $layout.Tile0Y
+                    $park = { [void][AlbumenUiWin32]::MoveWindow($otherHwnd, ($ci.ScreenX + 5), ($ci.ScreenY + 4), 180, 110, $true) }
+                    $cover = { [void][AlbumenUiWin32]::MoveWindow($otherHwnd, ($pt.X - 50), ($pt.Y - 40), 180, 110, $true) }
+                    $down = {
+                        if ([AlbumenUiWin32]::GetForegroundWindow() -ne $otherHwnd) { throw 'Space test lost the foreground form' }
+                        if (-not [AlbumenUiWin32]::SendKey(0x20, $false)) { throw 'SendInput failed' }
+                    }
+                    $up = { [void][AlbumenUiWin32]::SendKey(0x20, $true) }
+                    & $park
+                    Move-ClientPointer $ci 12.0 140.0
+                    Start-Sleep -Milliseconds 100
+                    $base = Read-QuickSample $ci $layout
+                    try {
+                        & $down
+                        Move-ClientPointer $ci $layout.Tile0X $layout.Tile0Y
+                        Start-Sleep -Milliseconds 480
+                        if (-not (Test-PhotoSampleClosed (Read-QuickSample $ci $layout) $base)) { throw 'Space was already held on entry' }
+                        & $up
+                        Start-Sleep -Milliseconds 100
+                        & $down
+                        Start-Sleep -Milliseconds 45
+                        & $up
+                        Start-Sleep -Milliseconds 300
+                        if (-not (Test-PhotoSampleClosed (Read-QuickSample $ci $layout) $base)) { throw 'Short tap opened inactive preview' }
+                        & $down
+                        [void](Wait-QuickLookOpen $hwnd $layout $base $expected0 $failureDir $baselineShot 'inactive-hold')
+                        if ([AlbumenUiWin32]::GetForegroundWindow() -ne $otherHwnd) { throw 'Preview took focus' }
+                        & $cover
+                        [void](Wait-QuickLookClosed $hwnd $layout $base $failureDir $baselineShot 'partial-overlap')
+                        & $up
+                        Start-Sleep -Milliseconds 100
+                        & $down
+                        Start-Sleep -Milliseconds 450
+                        if (-not (Test-PhotoSampleClosed (Read-QuickSample $ci $layout) $base)) { throw 'Preview came through another window' }
+                        & $up
+                        if ([AlbumenUiWin32]::WindowTitle($otherHwnd) -ne 'AlbumenSpaceReceived') { throw 'Foreground form missed Space' }
+                    } finally {
+                        & $up
+                        & $park
+                    }
                 }
 
                 for ($iter = 1; $iter -le 10; $iter++) {
@@ -400,8 +446,15 @@ $f.Show()
                                 if (-not [AlbumenUiWin32]::SendKey(0x20, $false)) { throw 'SendInput Space down failed' }
                                 $spaceDown = $true
                                 $openMs = [Math]::Max($openMs, (Wait-QuickLookOpen $hwnd $layout $base $expected0 $failureDir $baselineShot $context))
-                                Move-ClientPointer $ci $layout.Tile1X $layout.Tile0Y
-                                $switchMs = [Math]::Max($switchMs, (Wait-QuickLookOpen $hwnd $layout $base $expected1 $failureDir $baselineShot $context))
+                                # A tile behind the panel is not a new hover target.
+                                Move-ClientPointer $ci ($ci.LogicalW / 2) ($ci.LogicalH / 2)
+                                Start-Sleep -Milliseconds 220
+                                if (-not (Test-PhotoSampleOpen (Read-QuickSample $ci $layout) $base $expected0)) { throw 'Panel retargeted the hidden photo' }
+                                # Point at the exposed outer edge of the last tile in this row.
+                                $last = $layout.Columns - 1
+                                $expectedEdge = [double[]]@($palette[$last, 0], $palette[$last, 1], $palette[$last, 2])
+                                Move-ClientPointer $ci ($ci.LogicalW - 36) $layout.Tile0Y
+                                $switchMs = [Math]::Max($switchMs, (Wait-QuickLookOpen $hwnd $layout $base $expectedEdge $failureDir $baselineShot $context))
                                 [void][AlbumenUiWin32]::SendKey(0x20, $true); $spaceDown = $false
                                 $closeMs = [Math]::Max($closeMs, (Wait-QuickLookClosed $hwnd $layout $base $failureDir $baselineShot $context))
                             }
@@ -501,6 +554,10 @@ $f.Show()
 }
 
 if (Set-RoomForWindow) {
+    Invoke-Check 'repeated maximize and restore' {
+        Invoke-AlbumenCheck -Options '--smoke-resize', '--items', '100000' -ExpectedOutput 'smoke test: ok'
+        Invoke-AlbumenCheck -Options '--smoke-resize', '--items', '100000', '--renderer', 'software' -ExpectedOutput 'smoke test: ok .*renderer=software'
+    }
     Invoke-Check 'Quick Look' { Test-AlbumenSpaceQuickLook -SourceExe $exe }
 } else {
     Write-Output 'SKIPPED Quick Look: the window does not fit on this screen.'

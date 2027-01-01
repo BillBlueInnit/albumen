@@ -1,3 +1,13 @@
+## Beta 5
+
+首次启动时选择扫描范围，默认只扫描系统图片文件夹。旧版全盘图库升级后也会收窄至该文件夹，保留自选目录、收藏和原片。可在「设置」中添加文件夹、重新授权全盘或更改隐藏项和 .nomedia 规则。移除最后一个目录会停止扫描。
+
+新增独立的「重置应用…」、视频空格长按临时 3 倍速和播放速度菜单。Windows 后台速览需在未遮挡的项目上重新按住空格，前台应用仍会收到按键。系统解码器、显卡和显示器可能影响播放及动效。
+
+Choose a scan scope on first launch. Old all-drive libraries narrow to the system Pictures folder on upgrade. Custom folders, favorites and originals are kept. Use Settings to add folders, authorize all drives or change hidden and .nomedia handling. Removing the last folder stops scanning.
+
+Reset App is separate from Clear Cache. Hold Space in a video for temporary 3× playback. The speed menu offers 0.5× to 2×. Windows inactive Quick Look requires a new Space hold over an uncovered item. The foreground app still receives Space. Playback and motion depend on system codecs, graphics and display hardware.
+
 
 ## 下载 · Downloads
 

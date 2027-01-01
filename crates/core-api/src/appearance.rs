@@ -14,6 +14,9 @@ pub use desktop::{on_change as on_desktop_change, query_os_appearance};
 use crate::HighContrastPalette;
 use crate::PlatformAppearance;
 
+#[cfg(windows)]
+pub use albumen_platform_win::window::inactive_hover_space;
+
 /// User-selected application theme mode (ADR 0015).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ThemeMode {
@@ -262,6 +265,14 @@ impl WindowChrome {
         }
         #[cfg(not(windows))]
         let _ = on_focus;
+    }
+
+    /// Top-level activation changes, independent of child control focus.
+    #[cfg(windows)]
+    pub fn set_on_activation(&self, notify: impl Fn(bool) + 'static) {
+        if let Some(guard) = &self.guard {
+            guard.set_on_activation(notify);
+        }
     }
 
     /// Detaches the live listener before drop.

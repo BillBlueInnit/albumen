@@ -25,6 +25,12 @@ export component PeekPanel inherits Rectangle {
     out property <float> opened: root.open ? 1 : 0;
     animate opened { duration: root.open ? Motion.look : Motion.look-away; easing: Motion.effects-curve; }
     callback expand();
+    // Hit test the animated, clipped panel, not its final bounding box.
+    public pure function contains-point(px: length, py: length) -> bool {
+        let scale = Metrics.software ? 1 : root.grown;
+        root.open && abs(px - panel.x - panel.width / 2) <= panel.width * scale / 2
+            && abs(py - panel.y - panel.height / 2) <= panel.height * scale / 2
+    }
     // For what is on the panel. Its `parent` is all of this, which is as large as the window.
     out property <length> content-w: (root.scales ? root.panel-w : root.shown-w) * root.drawn;
     out property <length> content-h: (root.scales ? root.panel-h : root.shown-h) * root.drawn;
@@ -138,6 +144,9 @@ export component QuickView inherits Rectangle {
     accessible-role: region;
     accessible-label: @tr("Quick Look") + " — " + ViewerState.filename;
 
+    public pure function contains-point(px: length, py: length) -> bool {
+        look.contains-point(px, py)
+    }
     look := PeekPanel {
         open: ViewerState.open && ViewerState.quick;
         source-x: ViewerState.source-x;

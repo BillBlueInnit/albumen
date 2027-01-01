@@ -79,6 +79,14 @@ impl SettingsController {
     /// Initializes settings state from disk, locking read-only on ANY load failure
     /// (newer schema, corrupt TOML, or I/O error) so user files are never destroyed.
     pub(crate) fn load(exe_path: PathBuf, paths: AppPaths) -> Self {
+        Self::load_with_pictures(exe_path, paths, albumen_core_api::paths::pictures_dir)
+    }
+
+    fn load_with_pictures(
+        exe_path: PathBuf,
+        paths: AppPaths,
+        pictures: impl FnOnce() -> Option<PathBuf>,
+    ) -> Self {
         let mut status_message = None;
         let mut read_only_reason = None;
 
@@ -102,7 +110,7 @@ impl SettingsController {
 
         let shell_status = query_status(&exe_path, paths.is_portable);
 
-        Self {
+        let mut controller = Self {
             exe_path,
             paths,
             settings,
@@ -111,7 +119,20 @@ impl SettingsController {
             pending_release: None,
             status_message,
             read_only_reason,
+        };
+        // Never reinstate the legacy grant, even when an upgrade cannot be saved.
+        let settings = &mut controller.settings;
+        if settings.all_local_disks_authorized && !settings.scans_all_drives() {
+            settings.all_local_disks_authorized = false;
+            if settings.library_roots.is_empty() {
+                settings.library_roots.extend(pictures());
+            }
+            if !settings.library_roots.is_empty() {
+                settings.scan_scope_version = AppSettings::SCAN_SCOPE_VERSION;
+            }
+            let _ = controller.persist();
         }
+        controller
     }
 
     pub(crate) fn settings(&self) -> &AppSettings {
@@ -218,26 +239,26 @@ impl SettingsController {
         self.set_option(|settings| &mut settings.check_updates_on_startup, value)
     }
 
-    /// The only transition to disk-wide access. Removing the last custom
-    /// root and recording consent are a single atomic settings write.
-    pub(crate) fn authorize_local_disks(&mut self) -> Result<(), SettingsError> {
+    /// Scope and privacy preferences change together, only on confirmation.
+    pub(crate) fn confirm_scope(
+        &mut self,
+        pictures: Option<PathBuf>,
+        skip_hidden: bool,
+    ) -> Result<(), SettingsError> {
         self.ensure_writable()?;
-        let previous = std::mem::take(&mut self.settings.library_roots);
-        let before = std::mem::replace(&mut self.settings.all_local_disks_authorized, true);
-        if let Err(error) = self.persist() {
-            self.settings.library_roots = previous;
-            self.settings.all_local_disks_authorized = before;
-            return Err(error);
-        }
-        Ok(())
+        let previous = self.settings.clone();
+        self.settings.scan_scope_version = AppSettings::SCAN_SCOPE_VERSION;
+        self.settings.all_local_disks_authorized = pictures.is_none();
+        self.settings.library_roots = pictures.into_iter().collect();
+        self.settings.skip_hidden = skip_hidden;
+        self.persist().inspect_err(|_| self.settings = previous)
     }
 
     /// Adds a folder. One that lies inside another would show its photos twice, so an
     /// outer folder replaces those inside it, and an inner one is not added.
     pub(crate) fn add_library_root(&mut self, root: PathBuf) -> Result<AddedRoot, SettingsError> {
         self.ensure_writable()?;
-        // Through a link, the same folder has another name.
-        let root = albumen_core_api::paths::real_folder(root);
+        // Both the native picker and path entry supply resolved paths.
         let roots = &mut self.settings.library_roots;
         if let Some(outer) = roots.iter().find(|known| root.starts_with(known)) {
             return Ok(AddedRoot::PartOf(outer.clone()));
@@ -246,7 +267,12 @@ impl SettingsController {
         roots.retain(|known| !known.starts_with(&root));
         roots.push(root);
         let seen = std::mem::replace(&mut self.settings.all_local_disks_authorized, false);
+        let version = std::mem::replace(
+            &mut self.settings.scan_scope_version,
+            AppSettings::SCAN_SCOPE_VERSION,
+        );
         if let Err(err) = self.persist() {
+            self.settings.scan_scope_version = version;
             self.settings.all_local_disks_authorized = seen;
             self.settings.library_roots = previous;
             return Err(err);
@@ -257,7 +283,6 @@ impl SettingsController {
     /// Leaves a folder out of every scan. One that lies in another excluded one adds nothing.
     pub(crate) fn exclude_folder(&mut self, folder: PathBuf) -> Result<Excluded, SettingsError> {
         self.ensure_writable()?;
-        let folder = albumen_core_api::paths::real_folder(folder);
         if self.settings.library_roots.contains(&folder) {
             return Ok(Excluded::IsAdded);
         }
@@ -303,17 +328,11 @@ impl SettingsController {
 
     pub(crate) fn remove_library_root(&mut self, root: &Path) -> Result<(), SettingsError> {
         self.ensure_writable()?;
-        // Dropping the last root needs separate, explicit disk-wide consent.
-        if self.settings.library_roots.len() <= 1 {
-            return Ok(());
-        }
-        let prev = self.settings.library_roots.clone();
+        let previous = self.settings.clone();
         self.settings.library_roots.retain(|r| r != root);
-        if let Err(err) = self.persist() {
-            self.settings.library_roots = prev;
-            return Err(err);
-        }
-        Ok(())
+        self.settings.all_local_disks_authorized = false;
+        self.settings.scan_scope_version = AppSettings::SCAN_SCOPE_VERSION;
+        self.persist().inspect_err(|_| self.settings = previous)
     }
 
     pub(crate) fn enable_shell_integration(
@@ -489,7 +508,10 @@ mod tests {
         let paths = paths.expect("paths");
         let load = || SettingsController::load(tmp.0.join("bin/albumen"), paths.clone());
         let mut ctrl = load();
-        assert!(ctrl.settings().skip_documents && ctrl.settings().skip_app_folders);
+        assert!(!ctrl.settings().skip_documents && !ctrl.settings().skip_app_folders);
+        ctrl.set_skip_app_folders(true).unwrap();
+        ctrl.set_skip_documents(true).unwrap();
+        assert!(load().settings().skip_documents && load().settings().skip_app_folders);
         ctrl.add_library_root(dir("photos")).expect("root");
         assert_eq!(
             ctrl.exclude_folder(dir("photos")).unwrap(),
@@ -545,16 +567,62 @@ mod tests {
         let mut ctrl = load();
         assert!(!ctrl.settings().all_local_disks_authorized);
         assert!(ctrl.settings().library_roots.is_empty());
-        ctrl.authorize_local_disks().unwrap();
+        ctrl.confirm_scope(None, false).unwrap();
         assert!(load().settings().all_local_disks_authorized);
         let photos = dir.0.join("Photos");
         ctrl.add_library_root(photos.clone()).unwrap();
         assert!(!load().settings().all_local_disks_authorized);
         ctrl.remove_library_root(&photos).unwrap();
-        assert_eq!(load().settings().library_roots, vec![photos]);
-        ctrl.authorize_local_disks().unwrap();
+        assert!(load().settings().library_roots.is_empty());
+        assert!(!load().settings().scans_all_drives());
+        assert!(!load().settings().skip_hidden);
+        ctrl.confirm_scope(None, false).unwrap();
         assert!(load().settings().library_roots.is_empty());
         assert!(load().settings().all_local_disks_authorized);
+    }
+
+    #[test]
+    fn old_disk_grants_narrow_once_and_custom_folders_win() {
+        let dir = TempDir::new("migration");
+        let paths = test_paths(&dir.0);
+        let pictures = dir.0.join("图片");
+        let load = |candidate| {
+            SettingsController::load_with_pictures(dir.0.join("albumen"), paths.clone(), || {
+                candidate
+            })
+        };
+        let legacy = "all_local_disks_authorized = true\nfuture = 42\n";
+        write_file(&paths.config_path(), legacy);
+        let ctrl = load(Some(pictures.clone()));
+        assert_eq!(
+            ctrl.settings().library_roots,
+            std::slice::from_ref(&pictures)
+        );
+        assert!(!ctrl.settings().all_local_disks_authorized);
+        assert!(ctrl.settings().skip_hidden);
+        assert!(!ctrl.settings().skip_documents && !ctrl.settings().skip_app_folders);
+        assert_eq!(load(None).settings(), ctrl.settings());
+        assert_eq!(ctrl.settings().extra["future"].as_integer(), Some(42));
+
+        write_file(&paths.config_path(), legacy);
+        let mut ctrl = load(None);
+        assert!(ctrl.settings().library_roots.is_empty());
+        assert!(!load(Some(pictures.clone())).settings().scans_all_drives());
+        ctrl.confirm_scope(None, false).unwrap();
+        assert!(load(Some(pictures.clone())).settings().scans_all_drives());
+        assert!(!load(None).settings().skip_hidden);
+
+        let other = dir.0.join("Other");
+        let mut settings = ctrl.settings().clone();
+        settings.library_roots = vec![other.clone()];
+        settings.scan_scope_version = 0;
+        save_settings(&paths.config_path(), &settings).unwrap();
+        let mut ctrl = load(Some(pictures.clone()));
+        assert_eq!(ctrl.settings().library_roots, [other]);
+        assert!(!ctrl.settings().all_local_disks_authorized);
+        ctrl.confirm_scope(Some(pictures.clone()), true).unwrap();
+        assert_eq!(load(None).settings().library_roots, [pictures]);
+        assert!(!load(None).settings().scans_all_drives());
     }
 
     #[test]
@@ -566,6 +634,9 @@ mod tests {
 
         // A file in place of the data directory makes writes fail even as root.
         write_file(&paths.data_dir, "blocked");
+        assert!(ctrl.confirm_scope(None, false).is_err());
+        assert!(!ctrl.settings().scans_all_drives());
+        assert!(ctrl.settings().skip_hidden);
         assert!(ctrl.set_filmstrip(FilmstripSetting::Large).is_err());
         assert_eq!(ctrl.settings().filmstrip, FilmstripSetting::Small);
         assert!(ctrl.status_message().is_some());

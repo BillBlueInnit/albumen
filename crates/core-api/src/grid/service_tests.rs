@@ -670,6 +670,18 @@ fn empty_scope_without_consent_never_scans_or_retires_existing_volumes() {
         .changed,
         1
     );
+    first.send(CoreCommand::Configure(LibraryFolders {
+        all_local_disks: false,
+        roots: Vec::new(),
+        auto_scan: AutoScanSetting::Live,
+        ..Default::default()
+    }));
+    assert!(!wait_for_scan(&mut first, &events));
+    assert_eq!(
+        first.item_count(),
+        0,
+        "removing the last root hides its items"
+    );
     first.shutdown();
 
     let empty = LibraryConfig {

@@ -87,6 +87,8 @@ impl AppShell {
             } else {
                 SharedString::default()
             });
+            // Keep the origin with this model until the panel finishes closing.
+            state.set_in_navigation(in_navigation);
             state.set_source_x(from.x);
             state.set_source_y(from.y);
             state.set_source_w(from.width);

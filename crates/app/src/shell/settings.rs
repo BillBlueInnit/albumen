@@ -36,7 +36,7 @@ fn skipped_summary(settings: &AppSettings, has_documents: bool, locale: UiLocale
             "文档",
         ),
         (settings.skip_app_folders, "chat apps", "聊天应用"),
-        (settings.skip_hidden, "hidden folders", "隐藏文件夹"),
+        (settings.skip_hidden, "hidden items", "隐藏项"),
     ];
     let kinds = kinds.into_iter().filter(|(is_skipped, ..)| *is_skipped);
     let mut parts: Vec<String> = kinds
@@ -252,7 +252,7 @@ impl AppShell {
         };
         let item = |folder: &PathBuf| RootItem {
             name: folder_name(folder).into(),
-            path: folder.to_string_lossy().as_ref().into(),
+            path: crate::format::display_path(folder).into(),
         };
         let roots: Vec<RootItem> = settings.library_roots.iter().map(item).collect();
         let excluded: Vec<RootItem> = settings.excluded_folders.iter().map(item).collect();
@@ -294,7 +294,8 @@ impl AppShell {
         state.set_update_version(update.version.into());
         state.set_update_notes(update.notes.into());
         let library = ui.global::<Library>();
-        library.set_has_folders(!roots.is_empty() || settings.all_local_disks_authorized);
+        library.set_has_folders(!roots.is_empty() || settings.scans_all_drives());
+        state.set_all_drives(settings.scans_all_drives());
         library.set_can_add_folder(!read_only);
         state.set_roots(ModelRc::new(VecModel::from(roots)));
         state.set_excluded(ModelRc::new(VecModel::from(excluded)));
@@ -340,31 +341,67 @@ impl AppShell {
         }
     }
 
+    pub(crate) fn start_library(&self, offer_setup: bool) {
+        if self.has_library_roots() {
+            self.configure_library();
+        } else if offer_setup
+            && self
+                .settings
+                .borrow()
+                .as_ref()
+                .is_some_and(|s| s.settings().scan_scope_version == 0)
+        {
+            self.choose_scope();
+        }
+    }
+
     pub(super) fn open_index_setup(&self) {
         if self.has_library_roots() {
             self.scan_now();
-            return;
+        } else {
+            self.choose_scope();
         }
-        self.request_disk_access(None);
     }
 
-    fn request_disk_access(&self, previous: Option<PathBuf>) {
+    fn choose_scope(&self) {
         self.with_ui(|s, ui| {
             let library = ui.global::<Library>();
             if !library.get_can_add_folder() || s.picking_folder.get() || library.get_setup_open() {
                 return;
             }
+            let state = ui.global::<SettingsState>();
             library.set_setup_error(Default::default());
-            library.set_expanding_scope(previous.is_some());
-            s.index_candidate.replace(previous);
+            library.set_setup_drives(state.get_all_drives());
+            library.set_setup_hidden(!state.get_skip_hidden());
+            library.set_setup_destination(Default::default());
+            library.set_setup_loading(true);
+            s.index_candidate.take();
             library.set_setup_open(true);
+            s.look_up(
+                "albumen-pictures",
+                albumen_core_api::paths::pictures_dir,
+                Self::pictures_found,
+            );
+        });
+    }
+
+    pub(crate) fn pictures_found(&self, pictures: Option<PathBuf>) {
+        self.with_ui(|s, ui| {
+            let library = ui.global::<Library>();
+            if library.get_setup_open() {
+                let display = pictures
+                    .as_deref()
+                    .map(crate::format::display_path)
+                    .unwrap_or_default();
+                s.index_candidate.replace(pictures);
+                library.set_setup_destination(display.into());
+                library.set_setup_loading(false);
+            }
         });
     }
 
     fn finish_index_setup(&self, confirm: bool) {
-        let Some(ui) = self.ui.upgrade() else {
-            return;
-        };
+        let Some(ui) = self.ui.upgrade() else { return };
         let library = ui.global::<Library>();
         if !library.get_setup_open() {
             return;
@@ -374,21 +411,27 @@ impl AppShell {
             library.set_setup_open(false);
             return;
         }
+        let all = library.get_setup_drives();
+        let pictures = if all {
+            None
+        } else {
+            let Some(folder) = self.index_candidate.borrow().clone() else {
+                return;
+            };
+            Some(folder)
+        };
+        let skip_hidden = if all {
+            !library.get_setup_hidden()
+        } else {
+            ui.global::<SettingsState>().get_skip_hidden()
+        };
         let mut saved = false;
-        let previous = self.index_candidate.borrow().clone();
-        self.update_settings(|s| {
-            if s.settings().library_roots.as_slice() == previous.as_slice() {
-                saved = s.authorize_local_disks().is_ok();
-            }
-        });
+        self.update_settings(|s| saved = s.confirm_scope(pictures, skip_hidden).is_ok());
         if !saved {
             library.set_setup_error(
                 self.locale
                     .get()
-                    .pick(
-                        "Unable to save the scan scope. Please check Settings.",
-                        "无法保存扫描范围，请检查设置。",
-                    )
+                    .pick("Couldn’t save your changes", "无法保存更改")
                     .into(),
             );
             return;
@@ -406,21 +449,85 @@ impl AppShell {
         }
     }
 
-    fn pick_folder(&self, excludes: bool) {
-        let Some(ui) = self.ui.upgrade() else {
-            return;
-        };
-        if self.picking_folder.replace(true) {
+    fn open_folder_path(&self, excludes: bool) {
+        self.with_ui(|s, ui| {
+            let state = ui.global::<SettingsState>();
+            if state.get_read_only() || state.get_path_open() || s.picking_folder.get() {
+                return;
+            }
+            state.set_path_excludes(excludes);
+            state.set_path_input(Default::default());
+            state.set_path_error(Default::default());
+            state.set_path_busy(false);
+            state.set_path_open(true);
+        });
+    }
+
+    fn dismiss_path(&self) {
+        self.folder_request
+            .set(self.folder_request.get().wrapping_add(1));
+        self.with_ui(|_, ui| ui.global::<SettingsState>().set_path_open(false));
+    }
+
+    fn submit_folder_path(&self) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let state = ui.global::<SettingsState>();
+        if state.get_path_open() && !state.get_path_busy() {
+            let text = state.get_path_input();
+            self.validate_folder(PathBuf::from(text.trim().trim_matches('"')));
+        }
+    }
+
+    fn validate_folder(&self, path: PathBuf) {
+        let request = self.folder_request.get();
+        self.with_ui(|_, ui| ui.global::<SettingsState>().set_path_busy(true));
+        self.look_up(
+            "albumen-check-folder",
+            move || albumen_core_api::paths::local_folder(&path),
+            move |s, resolved| s.folder_checked(request, resolved),
+        );
+    }
+
+    fn folder_checked(&self, request: u64, resolved: Option<PathBuf>) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let state = ui.global::<SettingsState>();
+        if self.folder_request.get() != request || !state.get_path_open() {
             return;
         }
-        self.picks_excluded.set(excludes);
+        state.set_path_busy(false);
+        let Some(folder) = resolved else {
+            state.set_path_error(
+                self.locale
+                    .get()
+                    .pick(
+                        "Enter the full path to an existing local folder.",
+                        "请输入本地文件夹的完整路径。",
+                    )
+                    .into(),
+            );
+            return;
+        };
+        self.dismiss_path();
+        if state.get_path_excludes() {
+            self.exclude_folder(folder);
+        } else {
+            self.add_root(folder);
+        }
+    }
+
+    fn pick_folder(&self) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let state = ui.global::<SettingsState>();
+        if !state.get_path_open() || state.get_path_busy() || self.picking_folder.replace(true) {
+            return;
+        }
+        state.set_path_busy(true);
         let owner = extract_win32_hwnd(ui.window()).unwrap_or_default();
         if FOLDER_DIALOG_NEEDS_UI_THREAD {
-            // The dialog runs its own message loop, so nothing may be borrowed here.
+            // The native dialog runs its own message loop. Borrow nothing across Show.
             self.folder_picked(pick_library_folder(owner));
             return;
         }
-        // Not a tracked task: closing the app must not wait for an open dialog.
         let started = thread::Builder::new()
             .name("albumen-folder-dialog".to_owned())
             .spawn(move || on_ui(Self::folder_picked)(pick_library_folder(owner)));
@@ -430,18 +537,24 @@ impl AppShell {
     }
 
     fn folder_picked(&self, picked: Result<Option<PathBuf>, ShellIntegrationError>) {
-        if !self.picking_folder.get() {
+        self.picking_folder.set(false);
+        let Some(ui) = self.ui.upgrade() else { return };
+        let state = ui.global::<SettingsState>();
+        if !state.get_path_open() {
             return;
         }
-        self.picking_folder.set(false);
+        state.set_path_busy(false);
         match picked {
             Ok(None) => {}
-            Ok(Some(folder)) if self.picks_excluded.get() => self.exclude_folder(folder),
-            Ok(Some(root)) => self.add_root(root),
-            Err(_) => self.set_status(
+            Ok(Some(folder)) => self.validate_folder(folder),
+            Err(_) => state.set_path_error(
                 self.locale
                     .get()
-                    .pick("Couldn’t open the folder dialog", "无法打开文件夹选择窗口"),
+                    .pick(
+                        "Couldn’t open the folder dialog. Enter a path instead.",
+                        "无法打开文件夹选择窗口，请直接输入路径。",
+                    )
+                    .into(),
             ),
         }
     }
@@ -499,16 +612,6 @@ impl AppShell {
     }
 
     fn remove_folder(&self, index: i32) {
-        let last = self.settings.borrow().as_ref().and_then(|s| {
-            match s.settings().library_roots.as_slice() {
-                [root] if index == 0 => Some(root.clone()),
-                _ => None,
-            }
-        });
-        if let Some(root) = last {
-            self.request_disk_access(Some(root));
-            return;
-        }
         let mut removed = None;
         self.update_settings(|s| {
             let root = usize::try_from(index)
@@ -607,7 +710,8 @@ pub(super) fn wire(ui: &AppWindow) {
     let library = ui.global::<Library>();
     library.on_finish_setup(|confirm| with_shell(|s| s.finish_index_setup(confirm)));
     library.on_pause_scan(|| with_shell(AppShell::pause_scan));
-    library.on_add_folder(|| with_shell(|shell| shell.pick_folder(false)));
+    library.on_add_folder(|| with_shell(|shell| shell.open_folder_path(false)));
+    library.on_choose_scope(|| with_shell(AppShell::choose_scope));
     library.on_index_photos(|| with_shell(AppShell::open_index_setup));
     library.on_scan_now(|| with_shell(AppShell::scan_now));
 
@@ -651,7 +755,10 @@ pub(super) fn wire(ui: &AppWindow) {
         });
     });
     state.on_remove_folder(|index| with_shell(|shell| shell.remove_folder(index)));
-    state.on_exclude_folder(|| with_shell(|shell| shell.pick_folder(true)));
+    state.on_exclude_folder(|| with_shell(|shell| shell.open_folder_path(true)));
+    state.on_submit_path(|| with_shell(AppShell::submit_folder_path));
+    state.on_dismiss_path(|| with_shell(AppShell::dismiss_path));
+    state.on_browse_path(|| with_shell(AppShell::pick_folder));
     state.on_include_folder(|index| {
         with_shell(|shell| {
             shell.change_rules(|s| {
@@ -750,19 +857,22 @@ mod tests {
             skipped_summary(settings, documents, locale)
         };
         let (zh, en) = (UiLocale::ZhCn, UiLocale::En);
-        assert_eq!(summary(&settings, true, zh), "文档、聊天应用、隐藏文件夹");
+        assert_eq!(summary(&settings, true, zh), "隐藏项");
+        settings.skip_documents = true;
+        settings.skip_app_folders = true;
+        assert_eq!(summary(&settings, true, zh), "文档、聊天应用、隐藏项");
         assert_eq!(
             summary(&settings, true, en),
-            "Documents, chat apps, hidden folders"
+            "Documents, chat apps, hidden items"
         );
-        assert_eq!(summary(&settings, false, en), "Chat apps, hidden folders");
+        assert_eq!(summary(&settings, false, en), "Chat apps, hidden items");
         settings.skip_app_folders = false;
         settings.excluded_folders = vec!["/data/Scans".into(), "/data/scratch".into()];
-        assert_eq!(summary(&settings, false, zh), "隐藏文件夹、Scans、scratch");
+        assert_eq!(summary(&settings, false, zh), "隐藏项、Scans、scratch");
         settings.excluded_folders.push("/data/Old".into());
         assert_eq!(
             summary(&settings, false, en),
-            "Hidden folders, 3 other folders"
+            "Hidden items, 3 other folders"
         );
         settings.excluded_folders.clear();
         settings.skip_hidden = false;

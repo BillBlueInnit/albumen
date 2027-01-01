@@ -5,7 +5,7 @@
 // moves while nothing happens (ADR 0021).
 import { Motion, Page, Entrance, Arrival } from "motion.slint";
 import { Theme, Metrics, ViewerBackground, DesktopStyle } from "theme.slint";
-import { Dialog, Paragraph, Button, ButtonKind, Tip, IconButton, TextField, EmptyState, Label, Caption, MenuPanel, MenuEntry } from "widgets/controls.slint";
+import { Pressable, Switch, Dialog, Paragraph, Button, ButtonKind, Tip, IconButton, TextField, EmptyState, Label, Caption, MenuPanel, MenuEntry } from "widgets/controls.slint";
 import { TimelineGrid, GridState, TileData, HeaderData, MediaBadgeKind } from "pages/timeline-grid.slint";
 import { Library, LibraryDialog, AppView, CardItem, NavItem, CollectionOverview } from "pages/library.slint";
 import { FolderStrip, FolderPicker, FolderRow } from "pages/folder-picker.slint";
@@ -41,8 +41,37 @@ export {
     Periods, PeriodLevel, PeriodCard, PeriodHeading, EditState, EditTool, ViewerState, PhotoLight, PhotoHole, StripItem, CloudState, HydrationOverlayPhase, TimeShiftState, TimeShiftDiffItem, DiagnosticsState,
 }
 
+component ScopeOption inherits Pressable {
+    in property <bool> checked;
+    accessible-role: radio-button;
+    accessible-checked: root.checked;
+    accessible-checkable: true;
+    height: 36px;
+    Rectangle {
+        border-radius: Metrics.radius-control;
+        background: root.hovered ? Theme.surface-hover : transparent;
+        HorizontalLayout {
+            padding-left: 6px;
+            spacing: 10px;
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 18px;
+                    height: 18px;
+                    border-radius: 9px;
+                    border-color: root.checked ? Theme.brand : Theme.control-border;
+                    border-width: root.checked ? 5px : 1px;
+                    background: root.checked ? Theme.brand-ink : Theme.field;
+                }
+            }
+            Label { text: root.name; horizontal-stretch: 1; }
+        }
+    }
+}
+
 export component AppWindow inherits Window {
     out property <PhotoPlace> photo-place: viewer.place;
+    out property <float> page-offset: viewer.page-offset;
     title: @tr("Albumen");
     icon: @image-url("../assets/albumen-256.png");
     // Let winit calculate the undecorated client size from the first frame.
@@ -118,7 +147,7 @@ export component AppWindow inherits Window {
     // Where the photo grid starts, so that Rust can place the opening photo on its tile.
     out property <length> content-top: Metrics.toolbar-height + root.header-height + body.grid-y;
 
-    private property <bool> asking: Library.setup-open || Library.dialog != LibraryDialog.none || DedupeState.confirm-open
+    private property <bool> asking: Library.setup-open || SettingsState.path-open || Library.dialog != LibraryDialog.none || DedupeState.confirm-open
         || TimeShiftState.open || DiagnosticsState.open || StorageState.phase != StoragePhase.none || BatchInfoState.phase != BatchInfoPhase.none || CloudState.phase != HydrationOverlayPhase.hidden;
     private property <bool> covered: root.asking || ViewerState.open || AlbumLook.open;
     changed covered => { if !self.covered { root.focus-page(); } }
@@ -158,7 +187,26 @@ export component AppWindow inherits Window {
     // Looking at things while Space is held, see `peek.slint`. This part of it stands above all
     // others, so it hears the key whatever has the keyboard, and the pointer whatever is below it.
     private property <bool> peeks: Peek.held;
-    changed peeks => { if self.peeks { holder.focus(); } else { root.focus-page(); } }
+    changed peeks => {
+        Peek.over-panel = false;
+        if !Peek.inactive {
+            if self.peeks { holder.focus(); } else { root.focus-page(); }
+        }
+    }
+    out property <bool> can-hover: Peek.inactive && Pointer.inside && !root.asking
+        && !ViewerState.full-view && !EditState.open && !root.info-open && !root.floating
+        && !TextInputInterface.text-input-focused && Library.view != AppView.search;
+    changed can-hover => { Peek.hover(); }
+    public function hover-photo() -> int {
+        root.can-hover ? root.photo-below() : -1
+    }
+    public function activation-changed() {
+        root.space-taken = false;
+        if !Peek.inactive {
+            if Pointer.inside { Peek.by-pointer = true; }
+            root.find-keyboard();
+        }
+    }
     // Space started a look and is still down. Its repeats belong to nobody else, even after the
     // look has ended.
     private property <bool> space-taken;
@@ -175,9 +223,17 @@ export component AppWindow inherits Window {
             root.rests = false;
             Peek.by-pointer = true;
         }
+        if Peek.inactive {
+            Peek.hover();
+            return;
+        }
         if Peek.held && Peek.by-pointer {
-            let photo = root.photo-below();
-            if photo >= 0 { Peek.photo(photo); }
+            Peek.over-panel = quick-look.contains-point(Pointer.x, Pointer.y) || album-look.contains-point(Pointer.x, Pointer.y);
+            Peek.cancel-switch();
+            if !Peek.over-panel {
+                let photo = root.photo-below();
+                if photo >= 0 { Peek.photo(photo); }
+            }
         } else if !Peek.held {
             root.find-keyboard();
         }
@@ -271,6 +327,7 @@ export component AppWindow inherits Window {
         changed has-hover => {
             Pointer.inside = self.has-hover;
             if self.has-hover { root.pointer-came(); }
+            if Peek.inactive { Peek.hover(); }
         }
 
     // Has the keyboard during a look. Another window can take it, and then nobody tells that
@@ -442,7 +499,7 @@ export component AppWindow inherits Window {
                         message: Library.view == AppView.favorites ? @tr("Select photos and click the heart to see them here")
                             : Library.view == AppView.albums ? @tr("Albums show the photos in a folder, not those in its subfolders")
                             : Library.view != AppView.timeline || Library.scan-active ? ""
-                            : Library.has-folders ? "" : @tr("Scan your drives to see your photos and videos here");
+                            : Library.has-folders ? "" : @tr("Choose what to scan to see your photos and videos here");
                         private property <bool> can-add: Library.view == AppView.timeline && Library.can-add-folder && !Library.scan-active;
                         action: self.can-add ? @tr("Start scanning") : "";
                         action-icon: "search";
@@ -529,7 +586,7 @@ export component AppWindow inherits Window {
     }
 
     // Below the full viewer, which takes over from them without a gap.
-    AlbumPeek {}
+    album-look := AlbumPeek {}
     quick-look := QuickView {}
     viewer := PhotoViewer {
         enabled: ViewerState.full-view && !root.asking && !EditState.open;
@@ -557,26 +614,69 @@ export component AppWindow inherits Window {
     }
 
     if Library.setup-open : Dialog {
-        title: @tr("Scan local drives?");
-        message: @tr("Albumen finds your photos and videos and shows them in your library. The originals stay where they are and are never changed or uploaded.");
-        card-width: 488px;
-        confirm: @tr("Start scan");
-        cancel: @tr("Cancel");
-        can-confirm: true;
+        title: @tr("Choose What to Scan");
+        message: @tr("Add photos and videos to your Albumen library. Scanning won’t move, modify, or upload the originals.");
+        card-width: 480px;
+        confirm: @tr("Start Scanning");
+        cancel: @tr("Not Now");
+        can-confirm: Library.setup-drives || Library.setup-destination != "";
         confirmed => { Library.finish-setup(true); }
         dismissed => { Library.finish-setup(false); }
-        if Library.expanding-scope : Paragraph {
-            text: @tr("Removing the last folder expands the scan to all local drives, including connected removable drives.");
-            color: Theme.text-primary;
+        VerticalLayout {
+            ScopeOption {
+                name: @tr("Pictures Folder (Recommended)");
+                checked: !Library.setup-drives;
+                clicked => { Library.setup-drives = false; }
+            }
+            if Library.setup-destination != "" : HorizontalLayout {
+                padding-left: 34px;
+                Caption { text: Library.setup-destination; }
+            }
+            if !Library.setup-loading && Library.setup-destination == "" : Paragraph {
+                text: @tr("Pictures is unavailable. Choose a folder to get started.");
+                accessible-live-region: polite;
+            }
+            ScopeOption {
+                name: @tr("All Local Drives");
+                checked: Library.setup-drives;
+                clicked => { Library.setup-drives = true; }
+            }
+            Rectangle {
+                private property <float> shown: Library.setup-drives ? 1 : 0;
+                animate shown { duration: Motion.spatial; easing: Motion.effects-curve; }
+                height: details.preferred-height * self.shown;
+                visible: self.shown > 0.001;
+                clip: self.shown < 1;
+                opacity: self.shown;
+                details := VerticalLayout {
+                    y: 0px;
+                    height: self.preferred-height;
+                    padding-left: 34px;
+                    spacing: 8px;
+                    Paragraph {
+                        color: Theme.text-primary;
+                        font-weight: 600;
+                        accessible-live-region: polite;
+                        text: @tr("Images from apps and photos you may not want in your library could also appear.");
+                    }
+                    HorizontalLayout {
+                        Label { text: hidden.name; horizontal-stretch: 1; }
+                        hidden := Switch {
+                            name: @tr("Include Hidden Items");
+                            is-enabled: Library.setup-drives;
+                            checked: Library.setup-hidden;
+                            clicked => { Library.setup-hidden = !Library.setup-hidden; }
+                        }
+                    }
+                    Paragraph { text: @tr("Hidden files, hidden folders, and folders with a .nomedia file"); }
+                }
+            }
         }
-        Paragraph {
-            private property <bool> documents: SettingsState.has-documents && SettingsState.skip-documents;
-            text: self.documents && SettingsState.skip-app-folders ? @tr("System folders, Documents, and chat app folders aren’t included. You can change this in Settings at any time.")
-                : self.documents ? @tr("System folders and Documents aren’t included. You can change this in Settings at any time.")
-                : SettingsState.skip-app-folders ? @tr("System folders and chat app folders aren’t included. You can change this in Settings at any time.")
-                : @tr("System folders aren’t included. You can change this in Settings at any time.");
+        if SettingsState.roots.length > 0 : Paragraph {
+            text: @tr("This replaces your current folder list. Favorites are kept.");
         }
-        if !Library.expanding-scope : HorizontalLayout {
+        Paragraph { text: @tr("You can change this anytime in Settings."); }
+        HorizontalLayout {
             alignment: start;
             Button {
                 kind: ButtonKind.subtle;
@@ -586,6 +686,38 @@ export component AppWindow inherits Window {
             }
         }
         if Library.setup-error != "" : Paragraph { text: Library.setup-error; color: Theme.status-error; }
+    }
+    if SettingsState.path-open : Dialog {
+        title: SettingsState.path-excludes ? @tr("Exclude Folder") : @tr("Add Folder");
+        confirm: SettingsState.path-excludes ? @tr("Exclude") : @tr("Add Folder");
+        can-confirm: SettingsState.path-input != "" && !SettingsState.path-busy;
+        has-input: true;
+        confirmed => { SettingsState.submit-path(); }
+        dismissed => { SettingsState.dismiss-path(); }
+        HorizontalLayout {
+            spacing: 8px;
+            TextField {
+                init => { self.focus(); }
+                name: @tr("Folder path");
+                placeholder: @tr("Folder path");
+                text <=> SettingsState.path-input;
+                horizontal-stretch: 1;
+                is-enabled: !SettingsState.path-busy;
+                has-error: SettingsState.path-error != "";
+                edited(_) => { SettingsState.path-error = ""; }
+                accepted(_) => { SettingsState.submit-path(); }
+            }
+            Button {
+                label: @tr("Browse…");
+                is-enabled: !SettingsState.path-busy;
+                clicked => { SettingsState.browse-path(); }
+            }
+        }
+        if SettingsState.path-error != "" : Paragraph {
+            text: SettingsState.path-error;
+            color: Theme.status-error;
+            accessible-live-region: polite;
+        }
     }
     LibraryDialogs { visible: Library.dialog != LibraryDialog.none || DedupeState.confirm-open; }
     if TimeShiftState.open : TimeShiftDialog {}

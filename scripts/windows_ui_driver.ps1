@@ -77,6 +77,11 @@ public static class AlbumenUiWin32 {
     }
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(IntPtr hWnd, System.Text.StringBuilder name, int max);
+    public static string WindowTitle(IntPtr hWnd) {
+        var title = new System.Text.StringBuilder(128);
+        GetWindowText(hWnd, title, title.Capacity);
+        return title.ToString();
+    }
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowText(IntPtr hWnd, System.Text.StringBuilder text, int max);
 
     // Every top-level window of a process, one per line.

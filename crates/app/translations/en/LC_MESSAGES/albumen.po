@@ -41,9 +41,6 @@ msgstr "Albumen"
 msgid "Albumen appears in “Open with”"
 msgstr "Albumen appears in “Open with”"
 
-msgid "Albumen finds your photos and videos and shows them in your library. The originals stay where they are and are never changed or uploaded."
-msgstr "Albumen finds your photos and videos and shows them in your library. The originals stay where they are and are never changed or uploaded."
-
 msgid "Albumen {} is available"
 msgstr "Albumen {} is available"
 
@@ -323,9 +320,6 @@ msgstr "Height in pixels"
 msgid "Hidden"
 msgstr "Hidden"
 
-msgid "Hidden folders"
-msgstr "Hidden folders"
-
 msgid "Hide albums"
 msgstr "Hide albums"
 
@@ -343,9 +337,6 @@ msgstr "Include latest crash minidump"
 
 msgid "Include offline drives"
 msgstr "Include offline drives"
-
-msgid "Includes folders that contain a .nomedia file"
-msgstr "Includes folders that contain a .nomedia file"
 
 msgid "Increase similarity threshold"
 msgstr "Increase similarity threshold"
@@ -629,9 +620,6 @@ msgstr "Remove from Favorites"
 msgid "Remove {}"
 msgstr "Remove {}"
 
-msgid "Removing the last folder expands the scan to all local drives, including connected removable drives."
-msgstr "Removing the last folder expands the scan to all local drives, including connected removable drives."
-
 msgid "Rename"
 msgstr "Rename"
 
@@ -686,17 +674,14 @@ msgstr "Saving…"
 msgid "Scan automatically"
 msgstr "Scan automatically"
 
-msgid "Scan local drives?"
-msgstr "Scan local drives?"
-
 msgid "Scan now"
 msgstr "Scan now"
 
 msgid "Scan the library"
 msgstr "Scan the library"
 
-msgid "Scan your drives to see your photos and videos here"
-msgstr "Scan your drives to see your photos and videos here"
+msgid "Choose what to scan to see your photos and videos here"
+msgstr "Choose what to scan to see your photos and videos here"
 
 msgid "Scanning paused"
 msgstr "Scanning paused"
@@ -782,9 +767,6 @@ msgstr "Software update"
 msgid "Stable"
 msgstr "Stable"
 
-msgid "Start scan"
-msgstr "Start scan"
-
 msgid "Start scanning"
 msgstr "Start scanning"
 
@@ -802,18 +784,6 @@ msgstr "Straighten"
 
 msgid "Switch to portable mode?"
 msgstr "Switch to portable mode?"
-
-msgid "System folders and chat app folders aren’t included. You can change this in Settings at any time."
-msgstr "System folders and chat app folders aren’t included. You can change this in Settings at any time."
-
-msgid "System folders and Documents aren’t included. You can change this in Settings at any time."
-msgstr "System folders and Documents aren’t included. You can change this in Settings at any time."
-
-msgid "System folders aren’t included. You can change this in Settings at any time."
-msgstr "System folders aren’t included. You can change this in Settings at any time."
-
-msgid "System folders, Documents, and chat app folders aren’t included. You can change this in Settings at any time."
-msgstr "System folders, Documents, and chat app folders aren’t included. You can change this in Settings at any time."
 
 msgid "System Integration"
 msgstr "System Integration"
@@ -1006,3 +976,96 @@ msgstr "{} unsaved change(s)"
 
 msgid "{}% downloaded"
 msgstr "{}% downloaded"
+
+msgid "Add photos and videos to your Albumen library. Scanning won’t move, modify, or upload the originals."
+msgstr "Add photos and videos to your Albumen library. Scanning won’t move, modify, or upload the originals."
+
+msgid "Albumen will close and remove this library’s index, favorites, pairing choices, undo history, settings, and cache. Your original photos and videos won’t change."
+msgstr "Albumen will close and remove this library’s index, favorites, pairing choices, undo history, settings, and cache. Your original photos and videos won’t change."
+
+msgid "All Local Drives"
+msgstr "All Local Drives"
+
+msgid "Browse…"
+msgstr "Browse…"
+
+msgid "Choose Pictures or all local drives"
+msgstr "Choose Pictures or all local drives"
+
+msgid "Choose What to Scan"
+msgstr "Choose What to Scan"
+
+msgid "Choose…"
+msgstr "Choose…"
+
+msgid "Exclude"
+msgstr "Exclude"
+
+msgid "Exclude Folder"
+msgstr "Exclude Folder"
+
+msgid "Folder path"
+msgstr "Folder path"
+
+msgid "Hidden files, hidden folders, and folders with a .nomedia file"
+msgstr "Hidden files, hidden folders, and folders with a .nomedia file"
+
+msgid "Hidden items"
+msgstr "Hidden items"
+
+msgid "Images from apps and photos you may not want in your library could also appear."
+msgstr "Images from apps and photos you may not want in your library could also appear."
+
+msgid "Include Hidden Items"
+msgstr "Include Hidden Items"
+
+msgid "No folders selected"
+msgstr "No folders selected"
+
+msgid "Not Now"
+msgstr "Not Now"
+
+msgid "Pictures Folder (Recommended)"
+msgstr "Pictures Folder (Recommended)"
+
+msgid "Pictures is unavailable. Choose a folder to get started."
+msgstr "Pictures is unavailable. Choose a folder to get started."
+
+msgid "Remove this library, favorites, and settings"
+msgstr "Remove this library, favorites, and settings"
+
+msgid "Reset Albumen"
+msgstr "Reset Albumen"
+
+msgid "Reset Albumen?"
+msgstr "Reset Albumen?"
+
+msgid "Reset App"
+msgstr "Reset App"
+
+msgid "Reset App…"
+msgstr "Reset App…"
+
+msgid "Resetting…"
+msgstr "Resetting…"
+
+msgid "Scan scope"
+msgstr "Scan scope"
+
+msgid "Start Scanning"
+msgstr "Start Scanning"
+
+msgid "This replaces your current folder list. Favorites are kept."
+msgstr "This replaces your current folder list. Favorites are kept."
+
+msgid "You can change this anytime in Settings."
+msgstr "You can change this anytime in Settings."
+
+msgid "Playback Speed"
+msgstr "Playback Speed"
+
+msgid "This speed isn’t available for this video."
+msgstr "This speed isn’t available for this video."
+
+msgid "Hold Space for 3×"
+msgstr "Hold Space for 3×"

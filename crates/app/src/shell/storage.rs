@@ -76,6 +76,46 @@ impl AppShell {
         }
     }
 
+    fn reset_app(&self) {
+        let Some(paths) = self.paths.clone() else {
+            return;
+        };
+        let Some(ui) = self.ui.upgrade() else { return };
+        let state = ui.global::<StorageState>();
+        if state.get_phase() != StoragePhase::AskReset
+            || self
+                .settings
+                .borrow()
+                .as_ref()
+                .is_none_or(|s| s.is_read_only())
+        {
+            return;
+        }
+        self.show_storage_phase(StoragePhase::Resetting);
+        self.skim.stop();
+        self.viewer.borrow_mut().shutdown();
+        self.video.shutdown();
+        let release = self.release_library();
+        let pending = self.tasks.take();
+        self.spawn_task("albumen-reset", move || {
+            release();
+            for task in pending {
+                if task.join().is_err() { return false; }
+            }
+            albumen_core_api::storage::reset_app(&paths).is_ok()
+        }, |shell, reset| {
+            if reset {
+                shell.restart_after_exit.set(false);
+                let _ = slint::quit_event_loop();
+            } else {
+                shell.viewer.borrow_mut().attach_worker(super::viewer::decode_done());
+                shell.storage_failed(shell.locale.get().pick(
+                    "Reset couldn’t finish. Check that the app’s files are writable and aren’t in use, then try again.",
+                    "未能完成重置。请确认应用数据可写且未被占用，然后重试。"));
+            }
+        });
+    }
+
     fn clear_cache(&self) {
         let Some(paths) = self.paths.clone() else {
             return;
@@ -180,7 +220,7 @@ impl AppShell {
             move || finish_move(&paths, paths.other_mode().as_ref()),
             |shell, left| {
                 if let Leftovers::Changed(dir) = left {
-                    let dir = dir.display();
+                    let dir = crate::format::display_path(&dir);
                     shell.set_status(match shell.locale.get() {
                         UiLocale::ZhCn => format!("旧位置的数据已更改，未删除：{dir}"),
                         UiLocale::En => format!("The old data has changed and was kept: {dir}"),
@@ -219,7 +259,7 @@ impl AppShell {
 }
 
 fn shown(path: &std::path::Path) -> slint::SharedString {
-    path.to_string_lossy().as_ref().into()
+    crate::format::display_path(path).into()
 }
 
 fn storage_error(locale: UiLocale, error: &StorageError) -> String {
@@ -228,10 +268,13 @@ fn storage_error(locale: UiLocale, error: &StorageError) -> String {
             .pick("The target folder is read-only", "目标文件夹为只读")
             .to_owned(),
         StorageError::Occupied(dir) => match locale {
-            UiLocale::ZhCn => format!("那里已经有其他文件，请先移开：\n{}", dir.display()),
+            UiLocale::ZhCn => format!(
+                "那里已经有其他文件，请先移开：\n{}",
+                crate::format::display_path(dir)
+            ),
             UiLocale::En => format!(
                 "There are other files already. Move them away first:\n{}",
-                dir.display()
+                crate::format::display_path(dir)
             ),
         },
         StorageError::NoSpace { needed, available } => {
@@ -253,6 +296,7 @@ fn storage_error(locale: UiLocale, error: &StorageError) -> String {
 pub(super) fn wire(ui: &AppWindow) {
     let state = ui.global::<StorageState>();
     state.set_project_page(REPOSITORY.trim_start_matches("https://").into());
+    state.on_reset_app(|| with_shell(AppShell::reset_app));
     state.on_clear_cache(|| with_shell(AppShell::clear_cache));
     state.on_switch_mode(|| with_shell(AppShell::switch_storage));
     state.on_open_place(|unused| with_shell(|shell| shell.open_storage(unused)));

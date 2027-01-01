@@ -784,9 +784,26 @@ fn known_folder(
 /// The user's Pictures folder, wherever it was moved to.
 #[cfg(windows)]
 pub fn pictures_dir() -> Option<PathBuf> {
-    use windows::Win32::UI::Shell::{FOLDERID_Pictures, KF_FLAG_DEFAULT};
+    use windows::Win32::UI::Shell::{FOLDERID_Pictures, KF_FLAG_DONT_VERIFY};
 
-    known_folder(&FOLDERID_Pictures, KF_FLAG_DEFAULT).filter(|path| path.is_dir())
+    known_folder(&FOLDERID_Pictures, KF_FLAG_DONT_VERIFY)
+}
+
+/// Check only the selected drive, without opening a UNC share or enumerating This PC.
+#[cfg(windows)]
+pub fn on_local_drive(path: &Path) -> bool {
+    use std::path::{Component, Prefix};
+    use windows::Win32::Storage::FileSystem::GetDriveTypeW;
+    use windows::core::PCWSTR;
+    let Some(Component::Prefix(prefix)) = path.components().next() else {
+        return false;
+    };
+    let Prefix::Disk(letter) = prefix.kind() else {
+        return false;
+    };
+    let wide = [u16::from(letter), 58, 92, 0];
+    // SAFETY: the drive root is NUL-terminated and lives through GetDriveTypeW.
+    matches!(unsafe { GetDriveTypeW(PCWSTR(wide.as_ptr())) }, 2 | 3)
 }
 
 /// The current Documents location, including redirection to OneDrive or another drive.

@@ -287,7 +287,7 @@ fn start_resize_check(ui: &AppWindow, passed: Rc<Cell<bool>>) -> Timer {
             ),
             1 => (800., 500.),
             2 => (480., 340.),
-            3 => (ui.get_layout_width(), ui.get_layout_height()),
+            3 | 5 | 7 => (ui.get_layout_width(), ui.get_layout_height()),
             _ => (480., 340.),
         };
         let pane = if width >= 1008. {
@@ -297,7 +297,7 @@ fn start_resize_check(ui: &AppWindow, passed: Rc<Cell<bool>>) -> Timer {
         } else {
             0.
         };
-        let ready = window.is_maximized() == (stage == 3)
+        let ready = window.is_maximized() == matches!(stage, 3 | 5 | 7)
             && (ui.get_layout_width() - width).abs() <= 1.
             && (ui.get_layout_height() - height).abs() <= 1.
             && ui.get_sidebar_width() == pane;
@@ -322,8 +322,8 @@ fn start_resize_check(ui: &AppWindow, passed: Rc<Cell<bool>>) -> Timer {
         match stage {
             1 => window.set_size(LogicalSize::new(800., 500.)),
             2 => window.set_size(LogicalSize::new(480., 340.)),
-            3 => window.set_maximized(true),
-            4 => window.set_maximized(false),
+            3 | 5 | 7 => window.set_maximized(true),
+            4 | 6 | 8 => window.set_maximized(false),
             _ => {
                 passed.set(true);
                 quit();

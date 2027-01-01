@@ -117,8 +117,7 @@ pub(crate) struct AppShell {
     chrome: Rc<AppChrome>,
     restart_after_exit: Cell<bool>,
     picking_folder: Cell<bool>,
-    /// The folder that is being picked is one to skip.
-    picks_excluded: Cell<bool>,
+    folder_request: Cell<u64>,
     index_candidate: RefCell<Option<PathBuf>>,
 
     grid: Rc<RefCell<GridController>>,
@@ -212,7 +211,7 @@ impl AppShell {
             chrome,
             restart_after_exit: Cell::new(false),
             picking_folder: Cell::new(false),
-            picks_excluded: Cell::new(false),
+            folder_request: Cell::new(0),
             index_candidate: RefCell::default(),
             grid,
             bridge,

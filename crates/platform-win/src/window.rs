@@ -9,6 +9,61 @@
 use std::fmt;
 use std::marker::PhantomData;
 
+/// Called only while an inactive preview target is under the pointer. Return no
+/// sample if another window owns or covers that point, including click-through
+/// overlays that WindowFromPoint alone can miss. Never capture or consume input.
+#[cfg(windows)]
+pub fn inactive_hover_space(handle: isize, x: i32, y: i32) -> Option<bool> {
+    use windows::Win32::Foundation::{HWND, POINT, RECT};
+    use windows::Win32::Graphics::Gdi::ScreenToClient;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_SPACE};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GW_HWNDPREV, GetCursorPos, GetForegroundWindow, GetWindow, GetWindowRect, IsIconic,
+        IsWindowVisible, WindowFromPoint,
+    };
+    let hwnd = HWND(handle as *mut _);
+    let mut point = POINT::default();
+    // SAFETY: the OS validates the window handles. All out parameters point
+    // to live local values. Query only the down bit of the Space key.
+    unsafe {
+        let foreground = GetForegroundWindow();
+        if foreground.0.is_null()
+            || foreground == hwnd
+            || !IsWindowVisible(hwnd).as_bool()
+            || IsIconic(hwnd).as_bool()
+            || GetCursorPos(&mut point).is_err()
+            || WindowFromPoint(point) != hwnd
+        {
+            return None;
+        }
+        let mut above = hwnd;
+        // Walking the stacking order is conservative for transparent and shaped
+        // windows. Fail closed if the order keeps changing.
+        for _ in 0..128 {
+            let Ok(next) = GetWindow(above, GW_HWNDPREV) else {
+                ScreenToClient(hwnd, &raw mut point)
+                    .as_bool()
+                    .then_some(())?;
+                if point.x.abs_diff(x) > 1 || point.y.abs_diff(y) > 1 {
+                    return None;
+                }
+                return Some(GetAsyncKeyState(i32::from(VK_SPACE.0)) < 0);
+            };
+            above = next;
+            if IsWindowVisible(above).as_bool() && !IsIconic(above).as_bool() {
+                let mut rect = RECT::default();
+                GetWindowRect(above, &mut rect).ok()?;
+                if (rect.left..rect.right).contains(&point.x)
+                    && (rect.top..rect.bottom).contains(&point.y)
+                {
+                    return None;
+                }
+            }
+        }
+    }
+    None
+}
+
 /// Win32 subclass ID owned by Albumen (`"ALBW"`), kept distinct from
 /// `slint-borderless`'s `0x534C_4652`.
 pub const THEME_SUBCLASS_ID: usize = 0x414C_4257;
@@ -388,6 +443,14 @@ impl WindowThemeGuard {
             .replace(Some(std::rc::Rc::new(on_focus)));
     }
 
+    /// Observes top-level activation independently of child keyboard focus.
+    #[cfg(windows)]
+    pub fn set_on_activation(&self, notify: impl Fn(bool) + 'static) {
+        self.state
+            .on_activation
+            .replace(Some(std::rc::Rc::new(notify)));
+    }
+
     /// Clears any previously registered monitor-change callback.
     #[cfg(windows)]
     pub fn clear_on_monitor_change(&self) {
@@ -487,7 +550,7 @@ impl Drop for WindowThemeGuard {
 enum SizeDrag {
     Idle,
     Moving((u32, u32)),
-    Border,
+    Border((u32, u32)),
 }
 
 #[derive(Clone, Copy)]
@@ -529,9 +592,15 @@ impl ResizeState {
     fn request(&mut self, event: ResizeEvent) -> bool {
         match event {
             ResizeEvent::Begin => self.drag = SizeDrag::Moving(self.size),
-            ResizeEvent::Border => self.drag = SizeDrag::Border,
+            ResizeEvent::Border => {
+                if let SizeDrag::Moving(start) = self.drag {
+                    self.drag = SizeDrag::Border(start);
+                }
+            }
             ResizeEvent::End => {
-                if let SizeDrag::Moving(start) = std::mem::replace(&mut self.drag, SizeDrag::Idle) {
+                if let SizeDrag::Moving(start) | SizeDrag::Border(start) =
+                    std::mem::replace(&mut self.drag, SizeDrag::Idle)
+                {
                     return self.should_paint(start);
                 }
             }
@@ -574,6 +643,7 @@ mod win_subclass {
         query_os_appearance,
     };
 
+    type Activation = Rc<dyn Fn(bool)>;
     const MAX_SETTING_NAME_UNITS: usize = 128;
     /// Belongs to the common controls, which nothing else here needs.
     const WM_MOUSELEAVE: u32 = 0x02A3;
@@ -591,6 +661,7 @@ mod win_subclass {
         on_maximized: Option<Box<dyn Fn(bool)>>,
         pub(super) on_monitor_change: RefCell<Option<Rc<dyn Fn()>>>,
         pub(super) on_focus: RefCell<Option<Rc<dyn Fn()>>>,
+        pub(super) on_activation: RefCell<Option<Activation>>,
         last_monitor: Cell<isize>,
         pointer_has_left: Cell<bool>,
         resize: Cell<ResizeState>,
@@ -636,6 +707,7 @@ mod win_subclass {
             on_maximized,
             on_monitor_change: RefCell::new(None),
             on_focus: RefCell::new(None),
+            on_activation: RefCell::new(None),
             last_monitor: Cell::new(current_monitor(handle)),
             pointer_has_left: Cell::new(false),
             resize: Cell::new(ResizeState::new(
@@ -851,6 +923,14 @@ mod win_subclass {
             }
         }
 
+        if msg == windows::Win32::UI::WindowsAndMessaging::WM_ACTIVATE {
+            let active = wparam.0 & 0xffff != 0;
+            state.pointer_has_left.set(true);
+            let cb = state.on_activation.borrow().clone();
+            if let Some(cb) = cb {
+                let _ = catch_unwind(AssertUnwindSafe(|| cb(active)));
+            }
+        }
         if msg == WM_SETFOCUS {
             let cb = state.on_focus.borrow().clone();
             if let Some(cb) = cb {
@@ -1217,12 +1297,14 @@ mod tests {
     }
 
     #[test]
-    fn sync_resize_skips_border_drags_and_defers_a_snap_until_release() {
+    fn sync_resize_coalesces_border_drags_and_snaps_until_release() {
         use ResizeEvent::{Begin, Border, End, Size};
         let mut state = ResizeState::new((800, 600), None);
-        for event in [Begin, Border, Size(810, 600), Border, Size(820, 600), End] {
+        for event in [Begin, Border, Size(810, 600), Border, Size(820, 600)] {
             assert!(!state.request(event));
         }
+        assert!(state.request(End));
+        assert!(!state.request(End));
         assert!(!state.request(Size(820, 600)));
         assert!(!state.request(Begin));
         assert!(!state.request(End)); // Only moved.

@@ -29,9 +29,16 @@ pub fn runtime_dir() -> Option<PathBuf> {
 pub fn pictures_dir() -> Option<PathBuf> {
     let home = absolute_env("HOME")?;
     let config = fs::read_to_string(config_home()?.join("user-dirs.dirs")).unwrap_or_default();
-    let dir = pictures_entry(&config, &home).unwrap_or_else(|| home.join("Pictures"));
+    let dir = if config
+        .lines()
+        .any(|line| line.trim().starts_with("XDG_PICTURES_DIR="))
+    {
+        pictures_entry(&config, &home)?
+    } else {
+        home.join("Pictures")
+    };
     // Desktops without such a folder point the entry at the home folder itself.
-    (dir != home && dir.is_dir()).then_some(dir)
+    (dir != home && dir.parent().is_some()).then_some(dir)
 }
 
 fn pictures_entry(config: &str, home: &Path) -> Option<PathBuf> {
@@ -41,7 +48,10 @@ fn pictures_entry(config: &str, home: &Path) -> Option<PathBuf> {
         .trim()
         .trim_matches('"');
     match value.strip_prefix("$HOME") {
-        Some(rest) => Some(home.join(rest.trim_start_matches('/'))),
+        Some(rest) if rest.is_empty() || rest.starts_with('/') => {
+            Some(home.join(rest.trim_start_matches('/')))
+        }
+        Some(_) => None,
         None => Some(PathBuf::from(value)).filter(|dir| dir.is_absolute()),
     }
 }
@@ -98,6 +108,7 @@ mod tests {
             entry("XDG_PICTURES_DIR=\"/mnt/fotos\""),
             Some("/mnt/fotos".into())
         );
+        assert_eq!(entry("XDG_PICTURES_DIR=\"$HOMELESS/photos\""), None);
         assert_eq!(entry("XDG_MUSIC_DIR=\"$HOME/Music\""), None);
     }
 }

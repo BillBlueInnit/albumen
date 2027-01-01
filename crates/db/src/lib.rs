@@ -42,6 +42,22 @@ pub use schema::{INDEX_SCHEMA_VERSION, LIBRARY_SCHEMA_VERSION};
 pub use search::{SearchFilter, highest_rating, search_items};
 pub use writer::{DbWriteCmd, DbWriterHandle, ThumbMove};
 
+/// Identify our databases before a user-requested reset. Never open an arbitrary
+/// database through the normal writer, which can migrate or rebuild it.
+pub fn is_albumen_database(path: &std::path::Path, library: bool) -> bool {
+    let Ok(db) =
+        rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+    else {
+        return false;
+    };
+    let check = if library {
+        "SELECT favorites.content_hash, roots.rel_root, user_overrides.local_wall_ms FROM favorites, roots, user_overrides LIMIT 0"
+    } else {
+        "SELECT volumes.volume_key, dirs.rel_dir, files.grid_pack_id, files.is_cloud_placeholder FROM volumes, dirs, files LIMIT 0"
+    };
+    db.prepare(check).is_ok()
+}
+
 /// Error returned by database operations (no `rusqlite` types leak publicly,
 /// and no raw user filesystem paths appear in `Display` output per ADR 0020).
 #[derive(Debug, Error)]

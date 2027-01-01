@@ -41,9 +41,6 @@ msgstr "Albumen"
 msgid "Albumen appears in “Open with”"
 msgstr "“打开方式”中已有 Albumen"
 
-msgid "Albumen finds your photos and videos and shows them in your library. The originals stay where they are and are never changed or uploaded."
-msgstr "Albumen 会查找照片和视频，并将它们显示在图库中。原始文件保留在原位置，不会被修改或上传。"
-
 msgid "Albumen {} is available"
 msgstr "Albumen {} 可以更新"
 
@@ -323,9 +320,6 @@ msgstr "高度（像素）"
 msgid "Hidden"
 msgstr "隐藏"
 
-msgid "Hidden folders"
-msgstr "隐藏文件夹"
-
 msgid "Hide albums"
 msgstr "收起相册"
 
@@ -343,9 +337,6 @@ msgstr "包含最新崩溃转储文件"
 
 msgid "Include offline drives"
 msgstr "包含离线磁盘"
-
-msgid "Includes folders that contain a .nomedia file"
-msgstr "包括含有 .nomedia 文件的文件夹"
 
 msgid "Increase similarity threshold"
 msgstr "提高相似度阈值"
@@ -629,9 +620,6 @@ msgstr "取消收藏"
 msgid "Remove {}"
 msgstr "移除 {}"
 
-msgid "Removing the last folder expands the scan to all local drives, including connected removable drives."
-msgstr "移除最后一个文件夹后，扫描范围将扩大至全部本地磁盘，包括已连接的移动磁盘。"
-
 msgid "Rename"
 msgstr "重命名"
 
@@ -686,17 +674,14 @@ msgstr "正在保存…"
 msgid "Scan automatically"
 msgstr "自动扫描"
 
-msgid "Scan local drives?"
-msgstr "扫描本地磁盘？"
-
 msgid "Scan now"
 msgstr "立即扫描"
 
 msgid "Scan the library"
 msgstr "扫描图库"
 
-msgid "Scan your drives to see your photos and videos here"
-msgstr "扫描本地磁盘后，照片和视频会显示在这里"
+msgid "Choose what to scan to see your photos and videos here"
+msgstr "选择扫描范围后，照片和视频会显示在这里"
 
 msgid "Scanning paused"
 msgstr "扫描已暂停"
@@ -782,9 +767,6 @@ msgstr "软件更新"
 msgid "Stable"
 msgstr "稳定版"
 
-msgid "Start scan"
-msgstr "开始扫描"
-
 msgid "Start scanning"
 msgstr "开始扫描"
 
@@ -802,18 +784,6 @@ msgstr "校正角度"
 
 msgid "Switch to portable mode?"
 msgstr "切换到便携模式？"
-
-msgid "System folders and chat app folders aren’t included. You can change this in Settings at any time."
-msgstr "不包括系统文件夹和聊天应用的文件夹。你可以随时在设置中更改。"
-
-msgid "System folders and Documents aren’t included. You can change this in Settings at any time."
-msgstr "不包括系统文件夹和“文档”。你可以随时在设置中更改。"
-
-msgid "System folders aren’t included. You can change this in Settings at any time."
-msgstr "不包括系统文件夹。你可以随时在设置中更改。"
-
-msgid "System folders, Documents, and chat app folders aren’t included. You can change this in Settings at any time."
-msgstr "不包括系统文件夹、“文档”和聊天应用的文件夹。你可以随时在设置中更改。"
 
 msgid "System Integration"
 msgstr "系统集成"
@@ -1006,3 +976,96 @@ msgstr "{} 项未保存的更改"
 
 msgid "{}% downloaded"
 msgstr "已下载 {}%"
+
+msgid "Add photos and videos to your Albumen library. Scanning won’t move, modify, or upload the originals."
+msgstr "将照片和视频添加到 Albumen 图库。扫描不会移动、修改或上传原文件。"
+
+msgid "Albumen will close and remove this library’s index, favorites, pairing choices, undo history, settings, and cache. Your original photos and videos won’t change."
+msgstr "将清除当前图库索引、收藏、配对记录、撤销历史、设置和缓存。原始照片和视频不受影响。Albumen 将关闭。"
+
+msgid "All Local Drives"
+msgstr "所有本地磁盘"
+
+msgid "Browse…"
+msgstr "浏览…"
+
+msgid "Choose Pictures or all local drives"
+msgstr "选择图片文件夹或所有本地磁盘"
+
+msgid "Choose What to Scan"
+msgstr "选择扫描范围"
+
+msgid "Choose…"
+msgstr "选择…"
+
+msgid "Exclude"
+msgstr "排除"
+
+msgid "Exclude Folder"
+msgstr "排除文件夹"
+
+msgid "Folder path"
+msgstr "文件夹路径"
+
+msgid "Hidden files, hidden folders, and folders with a .nomedia file"
+msgstr "包括隐藏文件、隐藏文件夹及含 .nomedia 文件的文件夹"
+
+msgid "Hidden items"
+msgstr "隐藏项"
+
+msgid "Images from apps and photos you may not want in your library could also appear."
+msgstr "其他应用的图片和本不想收录的照片也可能出现在图库中。"
+
+msgid "Include Hidden Items"
+msgstr "包含隐藏项"
+
+msgid "No folders selected"
+msgstr "未选择文件夹"
+
+msgid "Not Now"
+msgstr "暂不扫描"
+
+msgid "Pictures Folder (Recommended)"
+msgstr "图片文件夹（推荐）"
+
+msgid "Pictures is unavailable. Choose a folder to get started."
+msgstr "无法访问图片文件夹，请选择其他文件夹。"
+
+msgid "Remove this library, favorites, and settings"
+msgstr "清除当前图库、收藏和设置"
+
+msgid "Reset Albumen"
+msgstr "重置 Albumen"
+
+msgid "Reset Albumen?"
+msgstr "重置 Albumen？"
+
+msgid "Reset App"
+msgstr "重置应用"
+
+msgid "Reset App…"
+msgstr "重置应用…"
+
+msgid "Resetting…"
+msgstr "正在重置…"
+
+msgid "Scan scope"
+msgstr "扫描范围"
+
+msgid "Start Scanning"
+msgstr "开始扫描"
+
+msgid "This replaces your current folder list. Favorites are kept."
+msgstr "这将替换当前文件夹列表。收藏会保留。"
+
+msgid "You can change this anytime in Settings."
+msgstr "你可以随时在设置中更改扫描范围。"
+
+msgid "Playback Speed"
+msgstr "播放速度"
+
+msgid "This speed isn’t available for this video."
+msgstr "此视频不支持该播放速度。"
+
+msgid "Hold Space for 3×"
+msgstr "长按空格临时 3 倍速"
