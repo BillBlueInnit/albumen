@@ -15,8 +15,10 @@ pub const NO_MEDIA: &str = ".nomedia";
 
 /// Folders in which apps keep pictures that nobody has taken or chosen. Users can move most of them
 /// to another drive, where they keep their names.
-const APP_FOLDERS: [&str; 6] = [
+const APP_FOLDERS: [&str; 8] = [
     "Tencent Files",
+    "QQNT",
+    "nt_qq",
     "WeChat Files",
     "xwechat_files",
     "WXWork",
@@ -25,7 +27,7 @@ const APP_FOLDERS: [&str; 6] = [
 ];
 
 /// Count this up if the rules themselves change, so that every folder is looked at again.
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScanRules {
@@ -105,7 +107,8 @@ impl RuledReader<'_> {
             return Vec::new();
         }
         let is_kept = |entry: &RawDirEntry| {
-            !(self.rules.skip_hidden && entry.is_hidden)
+            !(self.rules.skip_hidden
+                && (entry.is_hidden || entry.name.as_encoded_bytes().starts_with(b".")))
                 && !(entry.is_dir && self.rules.skips_folder(&dir.join(&entry.name)))
         };
         entries.into_iter().filter(is_kept).collect()
@@ -209,8 +212,11 @@ mod tests {
             "Stuff/WeChat Files/wxid_1/FileStorage/Image/b.jpg",
             "Stuff/xwechat_files/c.jpg",
             "tencent files/123/Image/Group2/d.jpg",
+            "Archive/qqnt/Images/e.jpg",
+            "Moved/NT_QQ/Images/f.jpg",
             // Not the same name.
             "WeChat Files from Mum/g.jpg",
+            "QQNT photos/h.jpg",
         ]);
         let rules = ScanRules {
             skip_app_folders: true,
@@ -218,12 +224,17 @@ mod tests {
         };
         assert_eq!(
             drive.found("", &rules),
-            set(&["Photos/a.jpg", "WeChat Files from Mum/g.jpg"])
+            set(&[
+                "Photos/a.jpg",
+                "QQNT photos/h.jpg",
+                "WeChat Files from Mum/g.jpg"
+            ])
         );
-        assert_eq!(drive.found("", &ScanRules::default()).len(), 5);
+        assert_eq!(drive.found("", &ScanRules::default()).len(), 8);
         // Added by itself, such a folder is wanted.
         let chosen = drive.found("Stuff/WeChat Files", &rules);
         assert_eq!(chosen, set(&["wxid_1/FileStorage/Image/b.jpg"]));
+        assert_eq!(drive.found("Archive/qqnt", &rules), set(&["Images/e.jpg"]));
     }
 
     #[test]
@@ -249,6 +260,18 @@ mod tests {
         // A folder with that name is nothing special, except that it is hidden.
         let drive = Drive::with(&["a/.nomedia/x.jpg", "a/1.jpg"]);
         assert_eq!(drive.found("", &ScanRules::default()), set(&["a/1.jpg"]));
+        let include = ScanRules {
+            skip_hidden: false,
+            ..ScanRules::default()
+        };
+        assert_eq!(
+            drive.found("", &include),
+            set(&["a/1.jpg", "a/.nomedia/x.jpg"])
+        );
+        assert_eq!(
+            drive.found("a/.nomedia", &ScanRules::default()),
+            set(&["x.jpg"])
+        );
     }
 
     /// Folders that have not changed are listed without their files.
@@ -271,7 +294,6 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
     #[test]
     fn hidden_files_and_folders_are_left_out_but_not_a_hidden_root() {
         let drive = Drive::with(&[".thumbs/1.jpg", ".2.jpg", "a/3.jpg", ".own/b/4.jpg"]);
