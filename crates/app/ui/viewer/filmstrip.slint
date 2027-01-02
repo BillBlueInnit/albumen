@@ -267,7 +267,7 @@ export component Filmstrip inherits TouchArea {
             root.last-frame = 0ms;
             return;
         }
-        let time = root.last-frame == 0ms ? 16ms : clamp(root.frame - root.last-frame, 1ms, 32ms);
+        let time = root.last-frame == 0ms ? 16ms : clamp(root.frame - root.last-frame, 0ms, 50ms);
         root.last-frame = root.frame;
         if root.speed == 0 {
             root.held += (root.current - root.held) * (1 - pow(root.past-end() ? 0.55 : 0.78, time / 16ms));

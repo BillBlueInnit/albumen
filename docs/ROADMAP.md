@@ -18,6 +18,8 @@ Use a disposable portable directory with a `data/config.toml` that lists test fo
 
 负责人又说：卡顿主要是动画流畅度。照片条弹回和惯性、切换、缩放、过渡都有小卡顿和偶发掉帧，不能只看滚动的平均帧率。要按帧时间找出尖峰和抖动，修好，并给出修复前后的 p95、p99 和超过 16.7 ms 的帧数。同时修掉 `a_live_photo_is_one_photo_with_a_moving_part`：`IMG_1.JPG` 和 `IMG_1.MOV` 没有配成一张实况照片。
 
+负责人看了 `cefafbc` 的帧时间：打开照片超过 16.7 ms 的帧从 7 涨到 18，p95 从 17.7 到 19.6，照片条惯性和弹回也略差。要把那几项改动逐项单独对比，每项至少 7 次，分清噪声和真变化。变差的撤掉或改掉，每项动画都不能比修复前差。
+
 - 看图时触控板左右滑到第一张或最后一张，照片和底部照片条、设置里的照片条都要立刻回弹，不能被惯性继续往外拉住。
 - 看图时横向滑动、底部照片条要更跟手，减少卡住的感觉。
 - 视频倍速必须真正生效：菜单选择和长按空格的临时 3 倍速都要改变播放速度。菜单里大的倍率在上，小的在下。
@@ -38,7 +40,7 @@ Use a disposable portable directory with a `data/config.toml` that lists test fo
 | 图库触控板上下滑没有惯性 | 原来只有 Wayland 会报告手指离开。现在触控板停报约 40 ms 后，按刚才的速度继续滑，再按指数减速 | `controllers/grid/mod.rs` |
 | 侧栏速览偏快 | 侧栏相册速览改用 `spatial-fast`（200 ms） | `album-look.slint`、`quick-view.slint` 的 `PeekPanel` |
 | 相册卡片速览收回时闪一下 | 卡片封面单独做连续变换：从铺满卡片收到它在格子里的位置。标题和其他照片随开合淡入淡出 | `album-look.slint`、`shell/album_look.rs` |
-| 动画帧时间有尖峰 | 翻页预览不再互相取消，前后多留几张。看图时留下已经解码的缩略图。照片条和翻页按实际帧间隔走，晚到的一帧最多按 32 ms 推进。滚动时新到的缩略图不再淡入。`--bench-motion` 记录各段帧时间 | `strip.rs`、`browse.rs`、`filmstrip.slint`、`viewer.slint`、`timeline-grid.slint`、`launch/harness/motion.rs` |
+| 动画帧时间有尖峰 | `cefafbc` 的预取、保留缩略图和 32 ms 帧间隔在 7 次对比里没有稳定变好，已撤回。留下的是运动时不淡入：照片条滑动时不再做亮度和到场淡入，图库滚动时新缩略图直接出现。`--bench-motion` 记录各段帧时间 | `filmstrip.slint`、`timeline-grid.slint`、`launch/harness/motion.rs` |
 | 实况照片没有配上 | 配对不再依赖能不能播放。没有播放库时，同一标识的照片和短片仍算一张 | `core-api/src/engine.rs` |
 
 还没在负责人的 Windows 触控板、真视频和相册页上试过。自动测试只能覆盖几何和状态。

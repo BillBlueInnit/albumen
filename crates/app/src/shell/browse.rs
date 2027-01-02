@@ -449,9 +449,7 @@ impl AppShell {
             return;
         }
         if let Ok(mut grid) = self.grid.try_borrow_mut() {
-            // Keep the pictures the grid and the viewer already paid to decode.
-            // Dropping them makes the next page turn and the return to the grid wait.
-            grid.rest(false);
+            grid.rest(true);
         }
         return_unused_memory();
     }
