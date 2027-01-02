@@ -207,11 +207,17 @@ impl AppShell {
         state.set_has_strip(count > 1);
 
         let mut asked = strip.asked.borrow_mut();
-        if wanted.iter().any(|(_, id)| !asked.contains(id)) {
-            wanted.sort_unstable();
-            *asked = wanted.iter().map(|&(_, id)| id).collect();
-            grid.send(CoreCommand::ReplacePictures {
-                items: wanted.into_iter().map(|(_, id)| id).collect(),
+        // Keep pictures that are still on the way. Replacing the request on every
+        // step cancelled thumbnails the strip still needed, so a long drag stayed blank.
+        let mut fresh: Vec<_> = wanted
+            .into_iter()
+            .filter(|(_, id)| !asked.contains(id))
+            .collect();
+        if !fresh.is_empty() {
+            fresh.sort_unstable();
+            asked.extend(fresh.iter().map(|&(_, id)| id));
+            grid.send(CoreCommand::LoadPictures {
+                items: fresh.into_iter().map(|(_, id)| id).collect(),
                 px: (PICTURE_SIZE * ui.window().scale_factor()).ceil() as u16,
                 generation: STRIP_GENERATION,
             });
@@ -242,6 +248,7 @@ impl AppShell {
             pictures.retain(|&id, _| slots.contains(&Some(id)));
         }
         pictures.insert(id, image);
+        strip.asked.borrow_mut().remove(&id);
     }
 
     /// Loads stand-ins for the photo at `current` and those next to it, the closest first.
@@ -318,6 +325,8 @@ pub(super) fn wire(ui: &AppWindow) {
     let state = ui.global::<ViewerState>();
     state.on_open_from_strip(|at| with_shell(|shell| shell.open_from_strip(at)));
     state.on_skim_to(|at| with_shell(|shell| shell.skim_to(at)));
+    state.on_touchpad_coasting(albumen_core_api::pointer::touchpad_coasting);
+    state.on_touchpad_held(albumen_core_api::pointer::touchpad_held);
 }
 
 #[cfg(test)]

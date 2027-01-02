@@ -326,6 +326,8 @@ component StripPreview inherits FocusScope {
                 grabbed => { root.keyed = false; root.focus(); }
                 pulled(at) => { root.tried = at; }
                 chosen(at) => { root.tried = at; }
+                coasting => { ViewerState.touchpad-coasting() }
+                fingers-held => { ViewerState.touchpad-held() }
                 scroll(dx, dy, ctrl) => { root.go(ViewerState.scroll-photo(dx, dy, ctrl, 0px, 0px, true)); }
             }
             if root.has-focus && root.keyed : FocusRing { ring-radius: Metrics.radius-overlay; }

@@ -473,6 +473,49 @@ fn the_strip_is_not_thrown_against_the_last_movement() {
 }
 
 #[test]
+fn coasting_past_the_end_of_the_strip_springs_back() {
+    let rig = Rig::new(1000., 700., false);
+    let state = rig.ui.global::<ViewerState>();
+    let items = (-4..=4).map(|at| StripItem {
+        valid: true,
+        at,
+        ..Default::default()
+    });
+    state.set_strip(slint::ModelRc::new(slint::VecModel::from_iter(items)));
+    state.set_has_strip(true);
+    state.set_strip_size(1);
+    state.set_strip_first(-4);
+    state.set_strip_last(4);
+    state.set_strip_place(4);
+    let weak = rig.ui.as_weak();
+    state.on_skim_to(move |at| weak.unwrap().global::<ViewerState>().set_strip_place(at));
+    state.on_touchpad_coasting(|| true);
+    state.set_open(true);
+    rig.frames(20);
+
+    let size = rig.window.size();
+    let pos = LogicalPosition::new(size.width as f32 * 0.5, size.height as f32 - 40.);
+    rig.window
+        .dispatch_event(WindowEvent::PointerMoved { position: pos });
+    // Large leftover deltas used to keep the strip pulled past the last photo.
+    for _ in 0..8 {
+        rig.window.dispatch_event(WindowEvent::PointerScrolled {
+            position: pos,
+            delta_x: -48.,
+            delta_y: 0.,
+        });
+        rig.frames(2);
+    }
+    rig.frames(40);
+    assert_eq!(
+        state.get_strip_place(),
+        4,
+        "coasting past the last photo stayed at {}",
+        state.get_strip_place()
+    );
+}
+
+#[test]
 fn both_photos_get_smaller_when_closing_while_a_page_turns() {
     let rig = Rig::new(800., 540., false);
     let state = rig.ui.global::<ViewerState>();

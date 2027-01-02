@@ -39,6 +39,16 @@ pub fn fingers_on_touchpad() -> bool {
     }
 }
 
+/// Windows keeps sending touchpad scrolling after the fingers leave. Other systems say no.
+pub fn touchpad_coasting() -> bool {
+    scroll_source() == ScrollSource::Touchpad && !fingers_on_touchpad() && cfg!(windows)
+}
+
+/// Fingers are still on the pad. False where the system does not say.
+pub fn touchpad_held() -> bool {
+    fingers_on_touchpad()
+}
+
 /// What the scrolling that is handled right now comes from. For the thread of the window.
 pub fn scroll_source() -> ScrollSource {
     #[cfg(windows)]

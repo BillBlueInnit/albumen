@@ -1015,6 +1015,8 @@ export component PhotoViewer inherits FocusScope {
                 grabbed => { root.wake(); root.hurry = 0; root.arrow = 0; ViewerState.reset-gestures(); }
                 pulled(at) => { root.wake(); ViewerState.skim-to(at); }
                 chosen(at) => { root.wake(); ViewerState.open-from-strip(at); }
+                coasting => { ViewerState.touchpad-coasting() }
+                fingers-held => { ViewerState.touchpad-held() }
                 scroll(dx, dy, ctrl) => {
                     let by = ViewerState.scroll-photo(dx, dy, ctrl, 0px, 0px, true);
                     if by != 0 { root.navigate(by); }

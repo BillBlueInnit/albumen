@@ -64,6 +64,8 @@ export component Filmstrip inherits TouchArea {
     callback chosen(int);
     callback pulled(int);
     callback scroll(length, length, bool);
+    callback coasting() -> bool;
+    callback fingers-held() -> bool;
 
     private property <bool> dragging;
     private property <bool> pressing;
@@ -79,6 +81,8 @@ export component Filmstrip inherits TouchArea {
     private property <float> speed;
     // Let go between two photos, it moves on to the open one.
     private property <bool> homing;
+    // After an end bounce, leftover inertia must not pull the strip out again.
+    private property <bool> ending;
 
     // Only this one is animated. The hand moves the strip without any delay. The spring keeps its
     // speed from one photo to the next, so a held key moves the strip evenly. It takes as long as
@@ -120,6 +124,11 @@ export component Filmstrip inherits TouchArea {
         root.homing = true;
         root.dragging = false;
         root.pushed = false;
+        root.ending = true;
+    }
+    function outward(by: length) -> bool {
+        // `push` moves `held` by `-by / pitch`.
+        (root.held <= root.first && by > 0px) || (root.held >= root.last && by < 0px)
     }
     public function stop() {
         root.homing = false;
@@ -127,13 +136,18 @@ export component Filmstrip inherits TouchArea {
         root.pushed = false;
         root.pressing = false;
         root.speed = 0;
+        root.ending = false;
     }
 
     // Two fingers pull it as well. Without a word that they have left, a pause tells.
     private property <bool> pushed;
     private property <int> fingers: Pointer.lifted;
     changed fingers => { root.let-go(); }
-    lift := Timer { interval: 100ms; running: root.pushed; triggered => { root.let-go(); } }
+    lift := Timer { interval: 100ms; running: root.pushed; triggered => {
+        // A finger that pauses is still holding the strip.
+        if root.fingers-held() { lift.restart(); return; }
+        root.let-go();
+    } }
     function push(by: length) {
         if !root.pushed {
             root.grabbed();
@@ -148,10 +162,6 @@ export component Filmstrip inherits TouchArea {
         }
         lift.restart();
         root.pull-to(root.held - by / root.pitch);
-        // Inertia after the fingers have left must not keep the strip pulled past the end.
-        if root.past-end() && abs(by) < 8px {
-            root.spring-back();
-        }
     }
     // How fast it goes on by itself. The pace is measured every 30 ms, so whoever turned back in
     // the last moment, and did not only tremble, would throw it the wrong way.
@@ -192,6 +202,12 @@ export component Filmstrip inherits TouchArea {
     scroll-event(event) => {
         // A swipe is not cut off by the curve that a hand moves in.
         if abs(event.delta-x) > abs(event.delta-y) || (root.pushed && !event.modifiers.control) {
+            // System inertia after the fingers leave must not keep the strip pulled past an end.
+            if root.coasting() && (root.ending || root.past-end() || root.outward(event.delta-x)) {
+                root.spring-back();
+                return EventResult.accept;
+            }
+            if !root.coasting() { root.ending = false; }
             root.push(event.delta-x);
             return EventResult.accept;
         }

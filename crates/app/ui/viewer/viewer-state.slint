@@ -140,6 +140,10 @@ export global ViewerState {
     callback toggle-zoom(length, length);
     callback open-elsewhere();
     callback scroll-photo(length, length, bool, length, length, bool) -> int;
+    // Windows touchpad scrolling that continues after the fingers have left.
+    callback touchpad-coasting() -> bool;
+    // Fingers are still on the touchpad. False where the system does not say.
+    callback touchpad-held() -> bool;
     callback pinch(float, length, length);
     callback reset-gestures();
     callback pan-by(length, length);
