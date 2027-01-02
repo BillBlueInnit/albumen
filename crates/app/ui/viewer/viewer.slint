@@ -349,7 +349,7 @@ export component PhotoViewer inherits FocusScope {
             root.last-frame = 0ms;
             return;
         }
-        let time = root.last-frame == 0ms ? 16ms : clamp(root.frame - root.last-frame, 0ms, 50ms);
+        let time = root.last-frame == 0ms ? 16ms : clamp(root.frame - root.last-frame, 1ms, 32ms);
         root.last-frame = root.frame;
         let slowed = Motion.slowed(root.coast, time);
         root.coasted += Motion.rolled(root.coast, slowed);

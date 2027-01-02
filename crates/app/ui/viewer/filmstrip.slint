@@ -267,7 +267,7 @@ export component Filmstrip inherits TouchArea {
             root.last-frame = 0ms;
             return;
         }
-        let time = root.last-frame == 0ms ? 16ms : clamp(root.frame - root.last-frame, 0ms, 50ms);
+        let time = root.last-frame == 0ms ? 16ms : clamp(root.frame - root.last-frame, 1ms, 32ms);
         root.last-frame = root.frame;
         if root.speed == 0 {
             root.held += (root.current - root.held) * (1 - pow(root.past-end() ? 0.55 : 0.78, time / 16ms));
@@ -312,9 +312,9 @@ export component Filmstrip inherits TouchArea {
             accessible-item-selected: item.at == root.current;
             accessible-action-default => { root.chosen(item.at); }
             private property <float> lit: item.at == root.pointed ? 1 : 0;
-            animate lit { duration: Motion.effects-fast; easing: Motion.effects-curve; }
+            animate lit { duration: root.busy ? 0ms : Motion.effects-fast; easing: Motion.effects-curve; }
             private property <float> there: item.has-image ? 1 : 0;
-            animate there { duration: Motion.effects-fast; easing: Motion.effects-curve; }
+            animate there { duration: root.busy ? 0ms : Motion.effects-fast; easing: Motion.effects-curve; }
             // The brightness goes with the place and not with the time, like the size. Most pictures
             // are not in the middle, and nothing that they are painted with may depend on the place.
             // Otherwise all of them would be painted again for each frame.

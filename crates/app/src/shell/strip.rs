@@ -28,7 +28,7 @@ const MAX_PICTURES: usize = 200;
 /// Shorter side of a stored thumbnail, which shows a passing photo well enough.
 const PREVIEW_PX: u16 = 384;
 /// Previews on each side of the open photo that are loaded ahead.
-const PREVIEW_REACH: usize = 3;
+const PREVIEW_REACH: usize = 8;
 /// About 10 MB of previews.
 const MAX_PREVIEWS: usize = 12;
 
@@ -271,7 +271,8 @@ impl AppShell {
             .filter(|id| !previews.contains_key(id))
             .collect();
         if !items.is_empty() {
-            grid.send(CoreCommand::ReplacePictures {
+            // A later page must not cancel the preview the current turn is waiting for.
+            grid.send(CoreCommand::LoadPictures {
                 items,
                 px: PREVIEW_PX,
                 generation: PREVIEW_GENERATION,

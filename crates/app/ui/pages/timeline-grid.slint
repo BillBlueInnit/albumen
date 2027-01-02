@@ -190,6 +190,7 @@ component TileFace inherits Rectangle {
     in property <color> ground: Theme.canvas;
     // Fades it in. An opacity of the whole tile would need a texture for each one.
     in property <float> presence: 1;
+    in property <bool> scrolling;
 
     Rectangle {
         clip: true;
@@ -203,7 +204,7 @@ component TileFace inherits Rectangle {
             height: parent.height;
             image-fit: cover;
             private property <float> loaded: tile.has-image ? 1 : 0;
-            animate loaded { duration: tile.has-image ? Motion.effects : 0ms; easing: Motion.effects-curve; }
+            animate loaded { duration: tile.has-image && !root.scrolling ? Motion.effects : 0ms; easing: Motion.effects-curve; }
             opacity: self.loaded * root.presence;
         }
         if !tile.has-image && (tile.is-offline || tile.is-cloud || tile.media-badge == MediaBadgeKind.video) : Glyph {
@@ -246,6 +247,7 @@ component TileFace inherits Rectangle {
 component GridTile inherits Rectangle {
     in property <TileData> tile;
     in property <bool> grid-has-focus: true;
+    in property <bool> scrolling;
     in property <float> arrival: 1;
     callback pressed();
     callback menu-requested(length, length);
@@ -300,6 +302,7 @@ component GridTile inherits Rectangle {
         height: parent.height - 2 * root.inset;
         tile: root.tile;
         shaded: root.hovered;
+        scrolling: root.scrolling;
         presence: tile.arrives ? root.arrival : 1;
         // A picked photo has stepped back onto the color of the selection.
         ground: root.picked > 0.5 ? Theme.selection-ground : Theme.canvas;
@@ -545,12 +548,14 @@ export component TimelineGrid inherits FocusScope {
             width: self.size;
             height: self.size;
             tile: tile;
+            scrolling: GridState.gliding || GridState.rushing;
         }
 
         for tile in GridState.tiles : GridTile {
             visible: tile.valid;
             grid-has-focus: root.keyboard && root.has-focus;
             arrival: root.travelled;
+            scrolling: GridState.gliding || GridState.rushing;
             tile: tile;
             pressed => { root.keyboard = false; root.focus(); }
             menu-requested(x, y) => { root.menu-requested(x, y); }

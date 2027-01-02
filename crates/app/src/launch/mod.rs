@@ -103,7 +103,7 @@ pub(crate) fn run() -> ExitCode {
 /// is one. `Err` carries the exit code when this process has nothing left to do.
 fn prepare(opts: &CliOptions) -> Result<Option<AppPaths>, ExitCode> {
     let mut paths = None;
-    if opts.is_normal_launch() || opts.smoke_library {
+    if opts.is_normal_launch() || opts.smoke_library || opts.bench_motion {
         paths = AppPaths::resolve_from_env(None)
             .inspect_err(|err| eprintln!("albumen: warning: could not resolve app paths: {err}"))
             .ok();
@@ -112,7 +112,7 @@ fn prepare(opts: &CliOptions) -> Result<Option<AppPaths>, ExitCode> {
         let portable = paths
             .as_ref()
             .is_some_and(|p| p.is_portable && p.config_path().is_file());
-        if !portable || opts.bench_grid || opts.items_explicit {
+        if !portable || opts.bench_grid || opts.bench_motion || opts.items_explicit {
             eprintln!(
                 "albumen: --smoke-library requires a portable fixture with data/config.toml and no synthetic options"
             );

@@ -393,13 +393,10 @@ impl HeadlessEngine {
     }
 
     /// Finds out which photos and movies are two halves of a Live Photo.
+    /// Pairing is an index fact. A missing player does not split them again.
     pub(crate) fn pair_live_photos(&self, volume: VolumeId) -> Result<(), EngineError> {
         let writer = self.writer()?;
-        let decisions = if albumen_media::playback_supported() {
-            Some(self.read_library(LibraryDb::live_decisions)?)
-        } else {
-            None
-        };
+        let decisions = Some(self.read_library(LibraryDb::live_decisions)?);
         writer.send(DbWriteCmd::PairLivePhotos(volume, decisions))?;
         writer.flush()?;
         Ok(())

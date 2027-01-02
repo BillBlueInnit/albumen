@@ -81,7 +81,7 @@ impl Half {
 
 /// Brings `clip_id` and `photo_id` of a volume up to date. Only changed rows are written.
 ///
-/// No playback backend means no hidden movies, including previously paired ones.
+/// `None` releases every pair, including ones that were already stored.
 pub(crate) fn pair_live_photos(
     conn: &Connection,
     volume: VolumeId,

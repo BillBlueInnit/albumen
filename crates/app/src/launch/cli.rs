@@ -39,6 +39,7 @@ pub(crate) struct CliOptions {
     pub smoke_resize: bool,
     pub smoke_library: bool,
     pub bench_grid: bool,
+    pub bench_motion: bool,
     pub renderer: Option<RendererChoice>,
     pub fallback_attempted: bool,
     pub items: usize,
@@ -61,6 +62,7 @@ impl CliOptions {
             smoke_resize: false,
             smoke_library: false,
             bench_grid: false,
+            bench_motion: false,
             renderer: None,
             fallback_attempted: false,
             items: 100_000,
@@ -90,6 +92,7 @@ impl CliOptions {
                     opts.smoke_library = true;
                 }
                 "--bench-grid" => opts.bench_grid = true,
+                "--bench-motion" => opts.bench_motion = true,
                 "--fallback-attempted" => opts.fallback_attempted = true,
                 "--high-contrast" => {
                     opts.theme = ThemePreset::HighContrast;
@@ -161,9 +164,16 @@ impl CliOptions {
             }
             i += 1;
         }
-        if opts.smoke_resize && (opts.bench_grid || opts.smoke_library || opts.open_file.is_some())
+        if opts.smoke_resize
+            && (opts.bench_grid
+                || opts.bench_motion
+                || opts.smoke_library
+                || opts.open_file.is_some())
         {
             return Err("--smoke-resize requires the synthetic grid without a file".into());
+        }
+        if opts.bench_grid && opts.bench_motion {
+            return Err("--bench-grid and --bench-motion cannot run together".into());
         }
         Ok(opts)
     }
@@ -185,12 +195,12 @@ impl CliOptions {
 
     /// Whether a person started the app, as opposed to a smoke test or benchmark.
     pub(crate) const fn is_normal_launch(&self) -> bool {
-        !self.smoke_test && !self.bench_grid
+        !self.smoke_test && !self.bench_grid && !self.bench_motion
     }
 
     /// Whether the timeline shows indexed folders instead of synthetic items.
     pub(crate) const fn uses_library(&self) -> bool {
-        self.smoke_library || (self.is_normal_launch() && !self.items_explicit)
+        self.smoke_library || self.bench_motion || (self.is_normal_launch() && !self.items_explicit)
     }
 
     /// Whether a renderer failure may relaunch with the software renderer.
@@ -220,6 +230,7 @@ pub(crate) fn print_usage() {
                --smoke-resize             Verify initial size, responsive layout and maximize/restore\n\
                --smoke-library            Verify a portable test library renders cached photos\n\
                --bench-grid               Run scripted 100k scroll/scrub/idle benchmark\n\
+              --bench-motion             Record frame times of viewer and grid animations\n\
                --renderer <femtovg|software>  Force Slint renderer backend\n\
                --items <N>                Synthetic item count (max {MAX_CLI_ITEMS})\n\
                --simulate-decode-ms <M>   Synthetic per-thumbnail decode delay (ms)\n\
@@ -286,6 +297,8 @@ mod tests {
         ]))
         .unwrap();
         assert!(opts.bench_grid);
+        let motion = CliOptions::parse_from(args(&["--bench-motion"])).unwrap();
+        assert!(motion.bench_motion && !motion.is_normal_launch());
         assert_eq!(opts.renderer, Some(RendererChoice::Software));
         assert_eq!(opts.items, 250);
         assert_eq!(opts.simulate_decode_ms, 4);

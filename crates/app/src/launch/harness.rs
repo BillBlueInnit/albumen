@@ -16,6 +16,7 @@ use crate::launch::{DEFAULT_WINDOW_HEIGHT_PX, DEFAULT_WINDOW_WIDTH_PX};
 use crate::{AppWindow, ViewerState};
 
 mod media;
+mod motion;
 mod navigation;
 mod zoom;
 
@@ -80,6 +81,7 @@ pub(crate) struct Harness {
     smoke_video: bool,
     _smoke: Option<Timer>,
     _bench: Option<BenchDriver>,
+    motion: Option<motion::MotionBench>,
 }
 
 /// Grid counters read before shutdown clears them.
@@ -105,7 +107,9 @@ impl Harness {
     pub(crate) fn start(opts: &CliOptions, ui: &AppWindow, grid: &Grid, started: Instant) -> Self {
         let frames = Rc::new(FrameLog::default());
         let log = frames.clone();
-        let bench = opts.bench_grid;
+        let bench = opts.bench_grid || opts.bench_motion;
+        let motion_log = opts.bench_motion.then(motion::MotionBench::log);
+        let motion_frames = motion_log.clone();
         let notifier_supported = (bench || cfg!(windows))
             && ui
                 .window()
@@ -116,6 +120,9 @@ impl Harness {
                     }
                     if bench && matches!(state, RenderingState::AfterRendering) {
                         log.record();
+                        if let Some(motion) = &motion_frames {
+                            motion.record();
+                        }
                     }
                 })
                 .is_ok();
@@ -164,6 +171,7 @@ impl Harness {
         let bench = opts
             .bench_grid
             .then(|| BenchDriver::start(ui, grid.clone(), frames.clone(), notifier_supported));
+        let motion = motion_log.map(|log| motion::MotionBench::start(ui, grid.clone(), log));
         Self {
             started,
             frames,
@@ -172,6 +180,7 @@ impl Harness {
             smoke_video,
             _smoke: smoke,
             _bench: bench,
+            motion,
         }
     }
 
@@ -207,6 +216,9 @@ impl Harness {
         }
         if opts.bench_grid {
             self.report_bench(opts, renderer, stats);
+        }
+        if let Some(motion) = &self.motion {
+            motion.report(renderer);
         }
         ExitCode::SUCCESS
     }
