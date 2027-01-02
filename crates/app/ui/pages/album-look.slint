@@ -28,6 +28,10 @@ export global AlbumLook {
     in property <length> source-y;
     in property <length> source-w;
     in property <length> source-h;
+    // The cover of the card. A look from the sidebar has none.
+    in property <bool> has-cover;
+    in property <image> cover;
+    in property <int> cover-at: 0;
 }
 
 export component AlbumPeek inherits Rectangle {
@@ -38,6 +42,9 @@ export component AlbumPeek inherits Rectangle {
         (ViewerState.quick-room-h(root.height) - 48px - (root.rows + 1) * root.gap) / root.rows);
     private property <length> target-w: max(240px, root.columns * (root.cell + root.gap) + root.gap);
     private property <length> target-h: 48px + root.rows * (root.cell + root.gap);
+    private property <bool> from-card: !AlbumLook.in-navigation && AlbumLook.has-cover;
+    private property <int> cover-col: mod(max(0, AlbumLook.cover-at), root.columns);
+    private property <int> cover-row: floor(max(0, AlbumLook.cover-at) / root.columns);
 
     accessible-role: region;
     accessible-label: AlbumLook.title + ", " + AlbumLook.count;
@@ -53,6 +60,8 @@ export component AlbumPeek inherits Rectangle {
         source-h: AlbumLook.source-h;
         panel-w: root.target-w;
         panel-h: root.target-h;
+        open-for: AlbumLook.in-navigation ? Motion.spatial-fast : Motion.look;
+        close-for: AlbumLook.in-navigation ? Motion.spatial-fast : Motion.look-away;
         expand => { Peek.expand(0px, 0px, 0px, 0px); }
         Rectangle {
             background: Theme.surface;
@@ -65,7 +74,8 @@ export component AlbumPeek inherits Rectangle {
             width: look.content-w;
             height: look.content-h;
             opacity: AlbumLook.in-navigation && !Metrics.reduced-motion
-                ? clamp((look.opened - 0.62) / 0.34, 0, 1) : 1;
+                ? clamp((look.opened - 0.62) / 0.34, 0, 1)
+                : root.from-card && !Metrics.reduced-motion ? look.opened : 1;
             visible: self.opacity > 0.001;
             title := Text {
                 x: 16px * look.drawn;
@@ -92,6 +102,8 @@ export component AlbumPeek inherits Rectangle {
             }
             for picture[index] in AlbumLook.pictures : Rectangle {
                 private property <bool> stands-for-more: AlbumLook.more != "" && index == AlbumLook.pictures.length - 1;
+                // The cover is drawn on its own so it can travel back to the card.
+                visible: !root.from-card || index != AlbumLook.cover-at;
                 x: (root.gap + mod(index, root.columns) * (root.cell + root.gap)) * look.drawn;
                 y: (48px + floor(index / root.columns) * (root.cell + root.gap)) * look.drawn;
                 width: root.cell * look.drawn;
@@ -126,6 +138,22 @@ export component AlbumPeek inherits Rectangle {
                     font-weight: 600;
                 }
             }
+        }
+        // The cover stays visible for the whole trip, so closing ends on the card photo
+        // instead of flashing back to it after the panel has shrunk.
+        if root.from-card : Rectangle {
+            x: (root.gap + root.cover-col * (root.cell + root.gap)) * look.drawn * look.opened;
+            y: (48px + root.cover-row * (root.cell + root.gap)) * look.drawn * look.opened;
+            width: look.content-w + (root.cell * look.drawn - look.content-w) * look.opened;
+            height: look.content-h + (root.cell * look.drawn - look.content-h) * look.opened;
+            clip: true;
+            Image {
+                width: parent.width;
+                height: parent.height;
+                source: AlbumLook.cover;
+                image-fit: cover;
+            }
+            RoundCorners { ground: Theme.surface; }
         }
     }
 }

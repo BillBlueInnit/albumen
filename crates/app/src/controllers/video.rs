@@ -225,7 +225,6 @@ impl VideoController {
     pub(crate) fn set_speed(&self, ui: &AppWindow, index: i32) {
         let viewer = ui.global::<ViewerState>();
         if let Some(&rate) = SPEEDS.get(index as usize)
-            && viewer.get_playback_started()
             && !viewer.get_quick()
             && !viewer.get_clip_alone()
         {
@@ -239,7 +238,6 @@ impl VideoController {
         let state = ui.global::<ViewerState>();
         if held {
             if self.before_boost.get().is_some()
-                || !state.get_playback_started()
                 || state.get_failed()
                 || state.get_quick()
                 || state.get_clip_alone()

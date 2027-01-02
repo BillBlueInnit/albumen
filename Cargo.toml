@@ -22,7 +22,7 @@ default-members = ["crates/app"]
 
 [workspace.package]
 # Single source of truth for the app version. The release tag must be `v<version>`.
-version = "0.0.1-beta.5"
+version = "0.0.1-beta.6"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/BillBlueInnit/albumen"

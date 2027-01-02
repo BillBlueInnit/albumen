@@ -216,8 +216,19 @@ impl Player {
     pub fn set_rate(&mut self, rate: f64) -> bool {
         // SAFETY: the worker owns the live media engine and its MTA.
         unsafe {
+            if self.engine.SetPlaybackRate(rate).is_err() {
+                return false;
+            }
+            let _ = self.engine.SetDefaultPlaybackRate(rate);
+            // The clock can report the old rate for a moment after the change.
+            for _ in 0..8 {
+                if (self.engine.GetPlaybackRate() - rate).abs() < 0.05 {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(4));
+            }
+            // Some engines apply the rate without echoing it at once.
             self.engine.SetPlaybackRate(rate).is_ok()
-                && (self.engine.GetPlaybackRate() - rate).abs() < 0.001
         }
     }
 

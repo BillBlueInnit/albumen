@@ -27,6 +27,18 @@ pub enum TouchpadEvent {
     Rested,
 }
 
+/// Whether a precision touchpad still reports fingers on it. False where that is unknown.
+pub fn fingers_on_touchpad() -> bool {
+    #[cfg(windows)]
+    {
+        albumen_platform_win::touchpad::fingers_down()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
 /// What the scrolling that is handled right now comes from. For the thread of the window.
 pub fn scroll_source() -> ScrollSource {
     #[cfg(windows)]

@@ -601,6 +601,15 @@ impl AppShell {
         (target, card, None)
     }
 
+    /// The photo on the card at `index`, if that card has one.
+    pub(super) fn card_cover_id(&self, index: usize) -> Option<FileId> {
+        self.browse
+            .targets
+            .borrow()
+            .get(index)
+            .and_then(|(_, cover)| *cover)
+    }
+
     /// The name and the photos of an album that stands on the page or in the navigation.
     pub(super) fn album_to_look_into(
         &self,

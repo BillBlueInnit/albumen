@@ -247,6 +247,7 @@ fn run_session(
     let mut settle_until = Instant::now();
     let mut last = None;
     let mut rate_rejected = None;
+    let mut wanted_rate = 1.;
     loop {
         let commands = {
             let mut state = shared.lock().expect("video mailbox");
@@ -261,13 +262,20 @@ fn run_session(
             settle_until = Instant::now() + Duration::from_millis(750);
         }
         if let Some(rate) = commands.rate {
+            wanted_rate = rate;
             rate_rejected = (!player.set_rate(rate)).then_some(rate);
             if rate_rejected.is_some() {
+                wanted_rate = 1.;
                 player.set_rate(1.);
             }
             settle_until = Instant::now() + Duration::from_millis(750);
         }
+        let started = commands.playing == Some(true);
         commands.apply(player.as_mut())?;
+        // Play can put the engine back to 1×. Keep the speed that was asked for.
+        if started && rate_rejected.is_none() {
+            let _ = player.set_rate(wanted_rate);
+        }
         let mut state = player.poll()?;
         state.rate_rejected = state.rate_rejected.or(rate_rejected);
         if state.frame.is_some()

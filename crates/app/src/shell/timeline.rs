@@ -18,6 +18,10 @@ impl AppShell {
     pub(crate) fn calm_grid(&self) {
         self.update_grid(GridController::calm);
     }
+
+    pub(crate) fn coast_grid(&self) {
+        self.update_grid(GridController::on_lifted);
+    }
 }
 
 fn with_grid(change: impl FnOnce(&mut GridController)) {

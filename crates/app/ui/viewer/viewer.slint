@@ -1011,7 +1011,7 @@ export component PhotoViewer inherits FocusScope {
                 current: ViewerState.strip-place;
                 first: ViewerState.strip-first;
                 last: ViewerState.strip-last;
-                glides: ViewerState.strip-glides;
+                glides: ViewerState.strip-glides && !ViewerState.fast-page;
                 grabbed => { root.wake(); root.hurry = 0; root.arrow = 0; ViewerState.reset-gestures(); }
                 pulled(at) => { root.wake(); ViewerState.skim-to(at); }
                 chosen(at) => { root.wake(); ViewerState.open-from-strip(at); }
@@ -1065,14 +1065,14 @@ export component PhotoViewer inherits FocusScope {
                     is-enabled: ViewerState.playback-started && !root.boosted;
                     name: @tr("Playback Speed");
                     clicked => { speeds.show(); }
-                    private property <[string]> rates: ["0.5×", "0.75×", "1×", "1.25×", "1.5×", "2×"];
+                    private property <[string]> rates: ["2×", "1.5×", "1.25×", "1×", "0.75×", "0.5×"];
                     private property <bool> has-menu: speeds.is-open;
                     changed has-menu => { root.has-menu = self.has-menu; }
                     Rectangle {
                         border-radius: Metrics.radius-control;
                         background: parent.pressed ? Theme.glass-active : parent.hovered ? Theme.glass-hover : transparent;
                     }
-                    GlassText { text: root.boosted && !ViewerState.speed-unavailable ? "3×" : parent.rates[ViewerState.speed-index]; font-weight: 600; }
+                    GlassText { text: root.boosted && !ViewerState.speed-unavailable ? "3×" : parent.rates[5 - ViewerState.speed-index]; font-weight: 600; }
                     speeds := PopupWindow {
                         close-policy: PopupClosePolicy.close-on-click-outside;
                         x: parent.width - self.width;
@@ -1087,9 +1087,9 @@ export component PhotoViewer inherits FocusScope {
                                 y: 4px + index * 36px;
                                 width: parent.width - 8px;
                                 label: rate;
-                                icon: index == ViewerState.speed-index ? "check" : "";
+                                icon: 5 - index == ViewerState.speed-index ? "check" : "";
                                 indented: true;
-                                clicked => { ViewerState.set-speed(index); speeds.close(); }
+                                clicked => { ViewerState.set-speed(5 - index); speeds.close(); }
                             }
                         }
                     }

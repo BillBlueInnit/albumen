@@ -40,6 +40,11 @@ impl Tracker {
     }
 
     /// `hears` is whether a touchpad would have been noticed.
+    fn fingers_down(&self, now: Instant) -> bool {
+        self.touched
+            .is_some_and(|at| now.saturating_duration_since(at) < Duration::from_millis(50))
+    }
+
     fn scroll(&mut self, hears: bool, now: Instant) -> Option<Source> {
         let since = |at: Instant| now.saturating_duration_since(at);
         let running = self
@@ -59,7 +64,7 @@ impl Tracker {
 }
 
 #[cfg(windows)]
-pub use native::scroll_source;
+pub use native::{fingers_down, scroll_source};
 #[cfg(windows)]
 pub(crate) use native::{listen, on_message, unlisten};
 
@@ -67,6 +72,12 @@ pub(crate) use native::{listen, on_message, unlisten};
 #[cfg(not(windows))]
 pub fn scroll_source() -> Option<Source> {
     None
+}
+
+/// Whether a precision touchpad still reports contacts. Other systems say no.
+#[cfg(not(windows))]
+pub fn fingers_down() -> bool {
+    false
 }
 
 #[cfg(windows)]
@@ -96,6 +107,11 @@ mod native {
         static TRACKER: RefCell<Tracker> = const { RefCell::new(Tracker::new()) };
         static HAS_TOUCHPAD: Cell<bool> = const { Cell::new(false) };
         static ANSWER: Cell<Option<(Source, Instant)>> = const { Cell::new(None) };
+    }
+
+    /// Contacts were reported a moment ago, so the fingers are still on the pad.
+    pub fn fingers_down() -> bool {
+        TRACKER.with_borrow(|tracker| tracker.fingers_down(Instant::now()))
     }
 
     /// What the scrolling that is handled right now comes from. For the thread of the window.

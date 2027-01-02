@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use albumen_core_api::editor::histogram;
 use albumen_core_api::model::FileId;
 use albumen_core_api::playback::Movie;
-use albumen_core_api::pointer::scroll_source;
+use albumen_core_api::pointer::{fingers_on_touchpad, scroll_source};
 use albumen_core_api::shell_integration::open_with_another_app;
 use albumen_core_api::viewer::{ViewerError, is_video};
 use albumen_core_api::{LibraryEdit, ScanScope};
@@ -1178,6 +1178,20 @@ impl AppShell {
             self.gestures.borrow_mut().refused(by);
             input = Input::Ignore;
         }
+        // Windows keeps sending inertia after the fingers leave. At the ends that must
+        // not keep the photo pulled; it springs back as soon as the contacts are gone.
+        if !strip
+            && !fingers_on_touchpad()
+            && scroll_source() == albumen_core_api::pointer::ScrollSource::Touchpad
+        {
+            let offset = self.gestures.borrow().offset();
+            let at_end =
+                (offset < 0. && !self.has_sibling(1)) || (offset > 0. && !self.has_sibling(-1));
+            if at_end {
+                self.end_swipe();
+                return 0;
+            }
+        }
         self.follow_swipe();
         match input {
             Input::Page(by) => by,
@@ -1214,10 +1228,25 @@ impl AppShell {
         if offset == 0. {
             self.swipe_timer.stop();
         } else {
-            self.swipe_timer
-                .start(TimerMode::SingleShot, Gestures::PAUSE, || {
-                    with_shell(AppShell::end_swipe);
-                });
+            // At the ends the pull must not wait for the whole gesture to die out.
+            let wait = self
+                .ui
+                .upgrade()
+                .map(|ui| {
+                    let state = ui.global::<ViewerState>();
+                    let offset = state.get_swipe();
+                    if (offset < 0. && !state.get_has_next())
+                        || (offset > 0. && !state.get_has_prev())
+                    {
+                        Duration::from_millis(48)
+                    } else {
+                        Gestures::PAUSE
+                    }
+                })
+                .unwrap_or(Gestures::PAUSE);
+            self.swipe_timer.start(TimerMode::SingleShot, wait, || {
+                with_shell(AppShell::end_swipe);
+            });
         }
     }
 
@@ -1227,6 +1256,14 @@ impl AppShell {
         self.end_swipe();
         self.with_ui(|_, ui| {
             let state = ui.global::<ViewerState>();
+            let outward = match release {
+                Release::Fling(rate) => rate.signum() as i32,
+                Release::Step(by) => by,
+                Release::Stay => 0,
+            };
+            if (outward > 0 && !state.get_has_next()) || (outward < 0 && !state.get_has_prev()) {
+                return;
+            }
             match release {
                 Release::Fling(rate) if !ui.global::<Metrics>().get_reduced_motion() => {
                     fling(ui, rate);

@@ -120,7 +120,8 @@ impl Push {
         // The first movement took place before it was reported.
         let moved: f64 = recent.iter().skip(1).map(|(_, delta)| delta).sum();
         let time = last.duration_since(*first).as_secs_f64();
-        if time < 0.005 || now.duration_since(*last) > Duration::from_millis(50) {
+        // The pause that notices a lift is a little longer than one frame of fingers.
+        if time < 0.005 || now.duration_since(*last) > Duration::from_millis(70) {
             return 0.0;
         }
         (moved / time).clamp(-Self::MOST, Self::MOST)
@@ -246,6 +247,8 @@ pub(crate) struct GridController {
     glide: Option<Glide>,
     wheel: Wheel,
     push: Push,
+    /// Windows and macOS do not say when the fingers leave. A pause in their scrolling does.
+    coast_timer: Timer,
     /// What a pinch adds up to since the last step, as a logarithm.
     stretched: f64,
     stretched_at: Option<Instant>,
@@ -356,6 +359,7 @@ impl GridController {
             glide: None,
             wheel: Wheel::default(),
             push: Push::default(),
+            coast_timer: Timer::default(),
             stretched: 0.0,
             stretched_at: None,
             scroll_forward: true,
@@ -602,14 +606,21 @@ impl GridController {
             ScrollSource::Unknown => delta_y.abs() >= 40.0,
         };
         if turns_wheel && !self.reduced_motion() {
+            self.coast_timer.stop();
             return self.on_wheel(delta_y);
         }
         self.push.add(delta_y, Instant::now());
         self.on_scroll_by(delta_y);
+        // Keep the last speed. A later pause starts the coast if nobody reported the lift.
+        self.coast_timer
+            .start(TimerMode::SingleShot, Duration::from_millis(40), || {
+                crate::shell::with_shell(crate::shell::AppShell::coast_grid);
+            });
     }
 
     /// The fingers have left the touchpad, so the photos go on with the speed they had.
     pub(crate) fn on_lifted(&mut self) {
+        self.coast_timer.stop();
         let now = Instant::now();
         let speed = self.push.speed(now);
         self.push = Push::default();
@@ -630,6 +641,7 @@ impl GridController {
 
     /// Fingers on the touchpad hold what is still moving.
     pub(crate) fn on_rested(&mut self) {
+        self.coast_timer.stop();
         self.push = Push::default();
         if self.glide.as_ref().is_some_and(|glide| glide.coasts) {
             self.set_glide(None);
@@ -1829,7 +1841,7 @@ mod tests {
         }
         let speed = push.speed(at(80));
         assert!((speed - 2000.0).abs() < 1.0, "{speed}");
-        assert_eq!(push.speed(at(140)), 0.0);
+        assert_eq!(push.speed(at(160)), 0.0);
         assert_eq!(Push::default().speed(start), 0.0);
         let mut glide = Glide {
             target: speed * Glide::COASTS_FOR,

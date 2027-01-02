@@ -22,8 +22,10 @@ export component PeekPanel inherits Rectangle {
     // A photo fills the panel whatever shape that has on the way to the one of another photo.
     in property <bool> holds-photo;
     in property <string> label;
+    in property <duration> open-for: Motion.look;
+    in property <duration> close-for: Motion.look-away;
     out property <float> opened: root.open ? 1 : 0;
-    animate opened { duration: root.open ? Motion.look : Motion.look-away; easing: Motion.effects-curve; }
+    animate opened { duration: root.open ? root.open-for : root.close-for; easing: Motion.effects-curve; }
     callback expand();
     // Hit test the animated, clipped panel, not its final bounding box.
     public pure function contains-point(px: length, py: length) -> bool {

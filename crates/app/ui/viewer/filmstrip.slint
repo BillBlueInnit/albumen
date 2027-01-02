@@ -112,6 +112,15 @@ export component Filmstrip inherits TouchArea {
             if target != root.current { root.stop(); }
         }
     }
+    function past-end() -> bool {
+        root.held < root.first || root.held > root.last
+    }
+    function spring-back() {
+        root.speed = 0;
+        root.homing = true;
+        root.dragging = false;
+        root.pushed = false;
+    }
     public function stop() {
         root.homing = false;
         root.dragging = false;
@@ -139,6 +148,10 @@ export component Filmstrip inherits TouchArea {
         }
         lift.restart();
         root.pull-to(root.held - by / root.pitch);
+        // Inertia after the fingers have left must not keep the strip pulled past the end.
+        if root.past-end() && abs(by) < 8px {
+            root.spring-back();
+        }
     }
     // How fast it goes on by itself. The pace is measured every 30 ms, so whoever turned back in
     // the last moment, and did not only tremble, would throw it the wrong way.
@@ -148,7 +161,7 @@ export component Filmstrip inherits TouchArea {
     }
     function let-go() {
         if !root.pushed { return; }
-        root.speed = root.thrown();
+        root.speed = root.past-end() ? 0 : root.thrown();
         root.pushed = false;
         root.dragging = false;
         root.homing = true;
@@ -197,7 +210,7 @@ export component Filmstrip inherits TouchArea {
             root.pressing = true;
         } else if event.kind == PointerEventKind.up && root.pressing {
             if root.dragging {
-                root.speed = root.thrown();
+                root.speed = root.past-end() ? 0 : root.thrown();
                 root.homing = true;
             } else if !root.caught && root.at-point(self.mouse-x) != root.current
                 && root.at-point(self.mouse-x) >= root.first && root.at-point(self.mouse-x) <= root.last {
@@ -241,7 +254,7 @@ export component Filmstrip inherits TouchArea {
         let time = root.last-frame == 0ms ? 16ms : clamp(root.frame - root.last-frame, 0ms, 50ms);
         root.last-frame = root.frame;
         if root.speed == 0 {
-            root.held += (root.current - root.held) * (1 - pow(0.78, time / 16ms));
+            root.held += (root.current - root.held) * (1 - pow(root.past-end() ? 0.55 : 0.78, time / 16ms));
             if abs(root.held - root.current) < 0.01 && abs(root.resting - root.current) < 0.01 { root.homing = false; }
             return;
         }
@@ -250,7 +263,7 @@ export component Filmstrip inherits TouchArea {
         root.speed = abs(slowed) < 2 ? 0 : slowed;
         // Comes last, because it stops the strip if going on is refused.
         root.pull-to(root.held + by);
-        if root.held < root.first || root.held > root.last { root.speed = 0; }
+        if root.past-end() { root.spring-back(); }
     }
 
     // Next to a panel that opens, it gives way and changes its width.

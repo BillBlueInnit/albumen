@@ -18,7 +18,7 @@ const MOST: usize = 24;
 /// Shorter side of a stored thumbnail.
 const LARGEST_PX: f32 = 384.;
 /// The pictures stay until the look has gone back to its album.
-const LEAVES: Duration = Duration::from_millis(250);
+const LEAVES: Duration = Duration::from_millis(360);
 
 #[derive(Default)]
 pub(super) struct Look {
@@ -69,6 +69,13 @@ impl AppShell {
             });
             look.pictures.set_vec(pictures.collect::<Vec<_>>());
             look.ids.replace(items.iter().map(|item| item.id).collect());
+            let cover_id = (!in_navigation)
+                .then(|| shell.card_cover_id(index))
+                .flatten();
+            let cover = cover_id.and_then(|id| shell.cover(id));
+            let cover_at = cover_id
+                .and_then(|id| items.iter().position(|item| item.id == id))
+                .unwrap_or(0);
             let window = ui.window();
             let scale = window.scale_factor();
             let cell = window.size().width as f32 * 0.75 / columns as f32;
@@ -89,6 +96,9 @@ impl AppShell {
             });
             // Keep the origin with this model until the panel finishes closing.
             state.set_in_navigation(in_navigation);
+            state.set_has_cover(cover.is_some());
+            state.set_cover(cover.unwrap_or_default());
+            state.set_cover_at(count_i32(cover_at));
             state.set_source_x(from.x);
             state.set_source_y(from.y);
             state.set_source_w(from.width);
